@@ -85,7 +85,7 @@ const result = { ...(last ?? {}), status, exit_code: Number(code), model: model 
 	fallback_model: fallbackModel || null, fallback_after: fallbackModel ? Number(fallbackAfter) : null, fallback_retry_primary: fallbackModel ? Number(fallbackRetry) : null,
 	code: codeMode, code_api: codeMode === "false" ? null : codeApi || last?.code_api || null, code_api_auto: codeMode === "false" ? null : !codeApi, code_oracle: codeMode === "false" ? null : codeOracle || null, ft_flags: process.env.FT_FLAGS || null };
 writeFileSync(`${dir}/result.json`, `${JSON.stringify(result, null, 2)}\n`);
-console.log(JSON.stringify({ status, success: result.success, claimed: result.claimed, env_steps: result.env_steps }));
+console.log(JSON.stringify({ status, success: result.success, claimed: result.claimed, env_steps: result.env_steps, ...(result.exit_code ? { exit_code: result.exit_code } : {}) }));
 ' "$1" "$2" "${config[@]}"
 }
 
@@ -165,6 +165,8 @@ const planned = pm.rows ? `, planner_models primary=${pm.primary} fallback=${pm.
 const n = (s) => rows.filter((r) => r.status === s).length;
 const scored = n("success") + n("failure");
 const lies = rows.filter((r) => r.status === "failure" && r.claimed === "success").length;
+// Scored episodes whose pi exited with a code other than 0: a replay that stopped before the end of its recording does.
+const short = rows.filter((r) => (r.status === "success" || r.status === "failure") && r.exit_code).length;
 const rate = scored ? ((100 * n("success")) / scored).toFixed(1) : "-";
 const invalid = rows.length - scored;
 const tasks = [...new Set(cells.map((c) => c.replace(/_s\d+$/, "")))];
@@ -172,6 +174,6 @@ const per = tasks.length > 1 ? ` [${tasks.map((e) => {
 	const mine = rows.filter((r, i) => cells[i].replace(/_s\d+$/, "") === e);
 	return `${e} ${mine.filter((r) => r.status === "success").length}/${mine.filter((r) => r.status === "success" || r.status === "failure").length}`;
 }).join(", ")}]` : "";
-console.log(`${[...configs][0] ?? "-"}: success ${n("success")}/${scored} (${rate}%)${per}, claimed-but-failed ${lies}, invalid ${invalid} (env_error ${n("env_error")}, planner_error ${n("planner_error")}, timeout ${n("timeout")}, missing ${n("missing")}, duplicate ${n("duplicate_result")}) of ${rows.length}${planned}`);
+console.log(`${[...configs][0] ?? "-"}: success ${n("success")}/${scored} (${rate}%)${per}, claimed-but-failed ${lies}${short ? `, pi exit code not 0: ${short}` : ""}, invalid ${invalid} (env_error ${n("env_error")}, planner_error ${n("planner_error")}, timeout ${n("timeout")}, missing ${n("missing")}, duplicate ${n("duplicate_result")}) of ${rows.length}${planned}`);
 if (invalid) process.exit(1);
 ' "$out" "${cells[@]}"

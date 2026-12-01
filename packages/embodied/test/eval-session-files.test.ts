@@ -96,3 +96,48 @@ test("robocasa/eval.sh (robocasa365) takes the result from pi's session file alo
 	const result = JSON.parse(readFileSync(join(dir, "out", "target", "OpenDrawer_m0", "result.json"), "utf8"));
 	assert.equal(result.status, "failure", r.stdout + r.stderr);
 });
+
+/** A pi that writes a session with a result the environment scored as a success, and exits with `code`. */
+function scored(dir: string, code: number) {
+	const pi = join(dir, `pi-${code}`);
+	writeFileSync(
+		pi,
+		`#!/usr/bin/env bash
+while [ $# -gt 0 ]; do [ "$1" = --session-dir ] && d=$2; shift; done
+echo '${SESSION_HEADER}' > "$d/${SESSION_FILE}"
+echo '${CLAIMED}' >> "$d/${SESSION_FILE}"
+exit ${code}
+`,
+	);
+	chmodSync(pi, 0o755);
+	return pi;
+}
+
+for (const [robot, positional, cell, env] of CELLS.filter(([robot]) => robot !== "humanclaw"))
+	test(`${robot}/eval.sh shows a scored episode whose pi exited with a code other than 0 (a replay that stopped short), in its line and in the summary`, (t) => {
+		const dir = mkdtempSync(join(tmpdir(), "eval-sessions-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const script = new URL(`../src/robots/${robot}/eval.sh`, import.meta.url).pathname;
+		const run = (code: number) => {
+			const out = join(dir, `out-${code}`);
+			const r = spawnSync("bash", [script, out, ...positional], {
+				env: { ...process.env, PI: scored(dir, code), TIME_LIMIT: "0", ...env },
+				encoding: "utf8",
+			});
+			const result = JSON.parse(readFileSync(join(out, cell, "result.json"), "utf8"));
+			return { result, said: r.stdout, all: r.stdout + r.stderr };
+		};
+		const short = run(1);
+		assert.equal(short.result.status, "success", short.all);
+		assert.equal(short.result.exit_code, 1);
+		// The episode's own line, where the script's output shows one (robodojo's does not here), and the count of
+		// such episodes in the summary (robotwin's cell list has several seeds).
+		const lines = short.said.split("\n").filter((l) => l.startsWith('{"status"'));
+		if (robot !== "robodojo") assert.ok(lines.length > 0, short.all);
+		for (const l of lines) assert.match(l, /^\{"status":"success".*"exit_code":1\}$/, short.all);
+		assert.match(short.said, /claimed-but-failed 0, pi exit code not 0: [1-9]\d*, /, short.all);
+		const whole = run(0);
+		assert.equal(whole.result.status, "success", whole.all);
+		assert.doesNotMatch(whole.said, /exit_code|exit code not 0/, whole.all);
+		assert.match(whole.said, /claimed-but-failed 0, (unstable 0 \(replaced\), )?invalid 0 /, whole.all);
+	});
