@@ -1084,7 +1084,13 @@ test("verifier: an aborted run propagates, without a retry or a refusal", async 
 		/aborted/,
 	);
 	assert.equal(f.asked.length, 1);
-	assert.equal(f.entries.filter((e) => e.customType === VERIFY_ENTRY).length, 0);
+	// The entry says what the check did before the abort (its retreat), and holds no verdict and no refusal.
+	const written = f.entries.filter((e) => e.customType === VERIFY_ENTRY).map((e) => e.data as Record<string, unknown>);
+	assert.equal(written.length, 1);
+	assert.equal(written[0].aborted, true);
+	assert.ok(Array.isArray(written[0].retreat));
+	assert.equal(written[0].refused, undefined);
+	assert.equal(written[0].complete, undefined);
 });
 
 const hasFfmpeg = (() => {

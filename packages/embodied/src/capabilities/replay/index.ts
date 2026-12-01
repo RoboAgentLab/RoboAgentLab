@@ -48,7 +48,14 @@
  * parse is left out with a note, as pi leaves it out (a run killed while pi wrote an entry). A
  * session that branches (pi's /tree) is replayed along the branch ending at its last entry; one with
  * a call off that branch that ran, or may have (a result that does not say it never ran, or no
- * result), is refused: the robot went where the branch's calls do not start from. Calls to pi's
+ * result), is refused: the robot went where the branch's calls do not start from. A finish that
+ * never ran, before which the units verifier's retreat lifted a gripper (the units_verify entry
+ * written right before its result holds a lift that ran; the verifier refused it, or a later hook
+ * did), moved the robot: it is sent again, so that this run's verifier lifts again and judges anew,
+ * and the replay refuses it itself when no hook before its own does (the replay is loaded after the
+ * robot, so its hook comes after the robot's). The replay stops at such a finish when this run's
+ * verifier did not lift the same arms before it (it is off, its lift did not run, or the finish was
+ * refused before the verifier saw it), or had no model of its own to judge it. Calls to pi's
  * workspace-writing tools
  * (write, edit, bash) are skipped too: replayed, they would rewrite the recorded run's files. A
  * recorded policy_goal (../policy) that ran, or that the recording holds no result for, is not sent
@@ -92,6 +99,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { sessionFiles } from "../../infra/session-files.ts";
+import { VERIFY_ENTRY } from "../../modes/units/types.ts";
 import { NON_MOTION, unknownOutcome } from "../../planner/closed-loop.ts";
 import { STRAY_REFUSAL } from "../../primitives/arguments.ts";
 import { TASK_ENTRY, WITHHOLD_EVENT } from "../../robot.ts";
@@ -100,9 +108,11 @@ type Json = Record<string, unknown>;
 /**
  * A recorded call; `error` is what its recorded result says of its failure, if it failed: an error result, or a
  * result whose details report a failure (reportsFailure); `unknown`, that the failure left the robot's state
- * unknown (outcome).
+ * unknown (outcome). `lifted`: a finish that never ran, before which the units verifier's retreat lifted a gripper
+ * (the arms it lifted: liftedArms below): the robot moved. A replay sends it so that this run's verifier lifts again, and refuses it
+ * itself when nothing else does.
  */
-export type Call = { name: string; arguments: Json; error?: string; unknown?: true };
+export type Call = { name: string; arguments: Json; error?: string; unknown?: true; lifted?: string[] };
 /**
  * `blocked`: the turn's calls a replay does not send, with the reason: they never ran in the recording, or
  * (`unfinished`) the recording does not say how far they ran: it holds no result for them, or their result is an
@@ -128,6 +138,9 @@ const SKIP = new Set(["write", "edit", "bash"]);
  * that the recording holds no result for; one that never ran is skipped.
  */
 const UNREPLAYABLE = new Set(["policy_goal"]);
+/** The replay's own refusal of a recorded finish that never ran after the verifier's lift (Call.lifted), and its pattern. */
+const refusedToo = (why: string) => `replay refused this call, as the recording's did not run (${why})`;
+const REFUSED_TOO = /^replay refused this call, as the recording's did not run \([\s\S]*\)$/;
 /** The replay's own refusal of the calls it withholds after a divergence, and the pattern that reads it back. */
 const withheld = (why: string) => `replay stopped (${why}); this recorded call was not sent`;
 const WITHHELD = /^replay stopped \([\s\S]*\); this recorded call was not sent$/;
@@ -141,6 +154,7 @@ const WITHHELD = /^replay stopped \([\s\S]*\); this recorded call was not sent$/
  */
 const NOT_RUN = [
 	WITHHELD,
+	REFUSED_TOO,
 	/^Tool execution was blocked$/,
 	/^Operation aborted$/,
 	/^Tool \S+ not found$/,
@@ -348,6 +362,19 @@ function didNothing(c: ToolCall, r: ToolResultMessage): boolean {
 	);
 }
 
+/**
+ * The arms whose gripper the units verifier's retreat lifted before it judged a finish, by its units_verify entry
+ * (../../modes/units/verifier.ts): those of its lifts that ran, sorted ("" for a robot of one arm). None for a hold
+ * refusal (no retreat) and for a retreat whose lifts were all skipped or refused.
+ */
+const liftedArms = (check: unknown): string[] =>
+	isJson(check) && Array.isArray(check.retreat)
+		? check.retreat
+				.flatMap((r: unknown) =>
+					isJson(r) && typeof r.ran === "string" ? [typeof r.arm === "string" ? r.arm : ""] : [],
+				)
+				.sort()
+		: [];
 /** Why a call the recording holds no result for is not sent. */
 const NO_RESULT = "the recording holds no result for it";
 /** The reason of a call that never ran whose result has no text. */
@@ -472,6 +499,21 @@ export function loadRecording(path: string): Recording {
 		its.set(m.toolCallId, [...(its.get(m.toolCallId) ?? []), m]);
 		strayOf.set(reply, its);
 	}
+	// The units verifier's entry for a finish is the one it wrote right before that finish's result: between them
+	// lie only entries that are no messages (the units' state). On the branch and off it.
+	const checkOf = new Map<ToolResultMessage, unknown>();
+	for (const e of entries) {
+		const m = messageOf(e);
+		if (m?.role !== "toolResult" || m.toolName !== "finish") continue;
+		let p = typeof e.parentId === "string" ? byId.get(e.parentId) : undefined;
+		for (let hops = 0; p && p.type !== "message" && hops < entries.length; hops++) {
+			if (p.type === "custom" && p.customType === VERIFY_ENTRY) {
+				checkOf.set(m, p.data);
+				break;
+			}
+			p = typeof p.parentId === "string" ? byId.get(p.parentId) : undefined;
+		}
+	}
 	/** A reply's calls as a replay reads them: those to send, those not to, and the first unfinished one that matters. */
 	const read = (m: AssistantMessage, results: Map<string, ToolResultMessage[]> | undefined, on: boolean) => {
 		// pi runs the calls of a reply that ended normally only: an errored or aborted reply's calls never
@@ -496,6 +538,7 @@ export function loadRecording(path: string): Recording {
 			const o = r && outcome(c.name, r, () => error ?? said(r));
 			const end = timed || !on ? undefined : last.get(c.id);
 			const aborted = r && cutBy(r);
+			const arms = c.name === "finish" && r ? liftedArms(checkOf.get(r)) : [];
 			if (abnormal !== undefined)
 				blocked.push({
 					name: c.name,
@@ -509,8 +552,17 @@ export function loadRecording(path: string): Recording {
 			else if (
 				neverEntered(c, r, timed) ||
 				(error !== undefined && (refused(c, error) || (end?.isError && refused(c, resultText(end)))))
-			)
-				blocked.push({ name: c.name, reason: brief(o.kind === "succeeded" ? said(r) : o.text).trim() || NOTHING });
+			) {
+				// A finish that never ran, refused after the verifier's lift (by the verifier, or by a later hook): the
+				// lift moved the robot. Sent, so that this run's verifier lifts as it did.
+				if (error !== undefined && arms.length)
+					calls.push({ name: c.name, arguments: c.arguments, error, lifted: arms });
+				else
+					blocked.push({
+						name: c.name,
+						reason: brief(o.kind === "succeeded" ? said(r) : o.text).trim() || NOTHING,
+					});
+			}
 			// An abort cut it while it ran. (A look-only call moved nothing however far it ran: no stop is made at it.)
 			else if (aborted !== undefined) unfinished(c.name, `an abort cut it while it ran: ${brief(aborted)}`);
 			else if (!r.isError && o.kind !== "succeeded" && didNothing(c, r))
@@ -554,7 +606,7 @@ export function loadRecording(path: string): Recording {
 		const thinking = m.content.flatMap((c) => (c.type === "thinking" ? [c.thinking] : [])).join("\n");
 		turns.push({ text, thinking, calls, blocked, ...(cut ? { cut } : {}) });
 	}
-	const finished = turns.some((t) => t.calls.some((c) => c.name === "finish"));
+	const finished = turns.some((t) => t.calls.some((c) => c.name === "finish" && !c.lifted));
 	return { path: file, turns, task, finished, unread };
 }
 
@@ -601,7 +653,19 @@ export default function replay(pi: ExtensionAPI) {
 	let session: string | undefined;
 	/** The calls of the turn in flight, with what the recording says of each one's failure (Call.error, .unknown). */
 	/** The calls of the last turn given; `ended` once pi ended the call (it ran, or a hook blocked it). */
-	let emitted: { id: string; name: string; recorded?: string; unknown?: true; ended?: true }[] = [];
+	let emitted: {
+		id: string;
+		name: string;
+		recorded?: string;
+		unknown?: true;
+		ended?: true;
+		/** A recorded finish that never ran after the verifier's lift (Call.lifted). */
+		lifted?: string[];
+		/** How many entries this session's verifier had written when the call started. */
+		liftsBefore?: number;
+		/** Why the replay stops at this call though its outcome is the recording's (a lifted finish: `unlifted`). */
+		stop?: string;
+	}[] = [];
 	/** Why the replay stopped inside the current batch: its first call whose outcome diverged from the recording. */
 	let halt: string | undefined;
 	/**
@@ -680,8 +744,38 @@ export default function replay(pi: ExtensionAPI) {
 	// Whatever ended the run (finish, a terminating block, an abort).
 	pi.on("agent_end", runEnds);
 
+	/** The entries this session's units verifier has written. */
+	const verifies = (ctx: ExtensionContext) =>
+		ctx.sessionManager
+			.getBranch()
+			.flatMap((e) => (e.type === "custom" && e.customType === VERIFY_ENTRY ? [e.data] : []));
+	/**
+	 * Why the replay stops at a recorded finish that never ran after the verifier's lift, once this run refused it too:
+	 * this run's verifier did not judge it with a model of its own (it asked the replay's, which answers no such
+	 * request; refused so, the finish would be let through unchecked once the verifier's error budget is spent), or
+	 * did not lift the arms the recording's lifted before it, so the robot is not where the recorded calls after it
+	 * start from. The replay's own refusal quotes the recorded one, whatever that says: it is read for neither.
+	 */
+	const unlifted = (e: (typeof emitted)[number], said: string, ctx: ExtensionContext) => {
+		if (!REFUSED_TOO.test(said.trim()) && said.includes(NOT_A_TURN))
+			return `finish was refused as in the recording, but the units verifier had no model of its own to judge it (name one: --aux-model, or the deployment's aux.verify)`;
+		const now = [
+			...new Set(
+				verifies(ctx)
+					.slice(e.liftsBefore ?? 0)
+					.flatMap(liftedArms),
+			),
+		].sort();
+		const then = e.lifted ?? [];
+		if (now.length === then.length && now.every((a, i) => a === then[i])) return undefined;
+		const arms = (list: string[]) =>
+			list.some(Boolean) ? `the ${list.join(" and ")} gripper${list.length > 1 ? "s" : ""}` : "the gripper";
+		return `finish was refused as in the recording, but before it this run's units verifier lifted ${now.length ? arms(now) : "no gripper"} where the recording's lifted ${arms(then)} (the verifier is off, its lift did not run, or the finish was refused before the verifier saw it: replay with the units verifier on as the recorded run had it, and the replay loaded after the robot)`;
+	};
+
 	/** How this run's outcome of an emitted call diverged from the recording's, if it did. */
 	const divergence = (e: (typeof emitted)[number], o: Outcome) => {
+		if (e.stop !== undefined) return e.stop;
 		const then = e.recorded === undefined ? "succeeded" : e.unknown ? "unknown" : "failed";
 		if (o.kind === then) return undefined;
 		const now =
@@ -703,13 +797,18 @@ export default function replay(pi: ExtensionAPI) {
 	// Robot tools and finish are sequential, so pi runs such a batch one call at a time and this hook
 	// sees each outcome before the next call is prepared. Every call ends here, also one another
 	// handler blocked (the robot's gate, the operator), which gets no tool_result.
-	pi.on("tool_execution_end", (event) => {
+	pi.on("tool_execution_start", (event, ctx) => {
+		const e = emitted.find((x) => x.id === event.toolCallId);
+		if (e?.lifted) e.liftsBefore = verifies(ctx).length;
+	});
+	pi.on("tool_execution_end", (event, ctx) => {
 		const e = emitted.find((x) => x.id === event.toolCallId);
 		if (!e) return;
 		e.ended = true;
 		if (halt !== undefined) return;
 		// An untyped tool's result may come without content.
 		const content = event.result?.content ?? [];
+		if (e.lifted && event.isError) e.stop = unlifted(e, resultText({ content }), ctx);
 		halt = divergence(
 			e,
 			outcome(e.name, { isError: event.isError, content, details: event.result?.details }, () =>
@@ -720,7 +819,13 @@ export default function replay(pi: ExtensionAPI) {
 	// The same refusal where no robot base asks first (a replay loaded before the robot, or without one).
 	pi.on("tool_call", (event) => {
 		const reason = withholds(event.toolCallId);
-		return reason === undefined ? undefined : { block: true, reason };
+		if (reason !== undefined) return { block: true, reason };
+		// A recorded finish that never ran after the verifier's lift: refused here when no hook before this one
+		// refused it (this run's verifier let it through, or is off), so that it does not run where the recording's
+		// did not. With the replay loaded after the robot (the command above) this hook comes after the robot's; loaded
+		// before it, this refusal comes first, the verifier lifts nothing, and the replay stops at this finish.
+		const e = emitted.find((x) => x.id === event.toolCallId);
+		return e?.lifted ? { block: true, reason: refusedToo(brief(e.recorded ?? "")) } : undefined;
 	});
 
 	/**
@@ -855,6 +960,7 @@ export default function replay(pi: ExtensionAPI) {
 				name: c.name,
 				...(kept[i].error !== undefined ? { recorded: kept[i].error } : {}),
 				...(kept[i].unknown ? { unknown: true as const } : {}),
+				...(kept[i].lifted ? { lifted: kept[i].lifted } : {}),
 			}));
 			const text = [...notes.map((n) => `replay: ${n}`), turn.text].filter(Boolean).join("\n");
 			return { notes, text, thinking: turn.thinking, calls };
