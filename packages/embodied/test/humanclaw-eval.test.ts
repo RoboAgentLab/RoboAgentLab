@@ -132,6 +132,26 @@ test("humanclaw/eval.sh keys pi mode's planner flags as eval-options.sh parses t
 	assert.equal(run(fresh(), ["--anchor-image=false"]).status, 2);
 });
 
+test("humanclaw/eval.sh refuses --vdm-video in paper mode, as it refuses --vdm, and keys it in pi mode by its frame count", () => {
+	for (const flag of ["--vdm", "--vdm-video"]) {
+		const refused = run(fresh(), [flag], { mode: "paper" });
+		assert.equal(refused.status, 2, flag);
+		assert.match(
+			refused.stderr,
+			/--mode paper runs HumanCLAW's planner as published: no .*--vdm, --vdm-video,/,
+			flag,
+		);
+	}
+	const out = fresh();
+	const r = run(out, ["--vdm-video", "--vdm-video-frames", "6"]);
+	assert.equal(r.status, 0, r.stderr);
+	assert.match(config(out), /\/vdm_video=6$/);
+	// A run without it is another configuration.
+	const plain = run(out, []);
+	assert.equal(plain.status, 1);
+	assert.match(plain.stderr, /holds a result of another configuration/);
+});
+
 test("humanclaw/eval.sh takes --humanclaw-max-steps only as a --smoke, and keys it", () => {
 	const out = fresh();
 	const refused = run(out, ["--humanclaw-max-steps", "5"]);

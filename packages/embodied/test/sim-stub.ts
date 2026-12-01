@@ -52,7 +52,8 @@ export function stubPi(values: Record<string, unknown> = {}) {
 		abort: () => {},
 		sessionManager: {
 			getBranch: () => branch,
-			getEntries: () => branch,
+			// Every entry of the session: the custom entries the extension appended, then the branch's messages.
+			getEntries: () => [...entries.map((e) => ({ type: "custom", customType: e.type, data: e.data })), ...branch],
 			getSessionDir: () => dir,
 			getSessionFile: () => undefined,
 			getSessionId: () => "sess",

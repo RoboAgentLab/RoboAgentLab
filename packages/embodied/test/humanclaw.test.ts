@@ -112,7 +112,7 @@ test("psvBase reads --model humanclaw-psv/<base> from argv only", () => {
 	assert.equal(psvBase(["pi", "--model", "selfhost/muse"]), undefined);
 });
 
-import humanclaw from "../src/robots/humanclaw/index.ts";
+import humanclaw, { RESET_ENTRY, rerun } from "../src/robots/humanclaw/index.ts";
 import { fakeEnv, rgb, stubPi } from "./sim-stub.ts";
 
 test("pi mode: act records target_visible and runs the unit's SkillCall; STOP ends and finishes the rollout", async (t) => {
@@ -182,6 +182,154 @@ test("paper mode needs humanclaw-psv and --units=both; pi-mode modules are refus
 	await p.emit("session_start");
 	process.exitCode = undefined;
 	assert.deepEqual(p.active(), []);
+});
+
+/** The fake env server of one episode (ego 4x4): env.step ends it at Stop/Stand; `calls` is every RPC it got. */
+async function oneEpisode() {
+	let step = 0;
+	const obsOf = (done = false) => ({
+		ego: rgb(4, 4),
+		instruction: "Find the bed.",
+		step,
+		max_steps: 100,
+		done,
+		stopped: done,
+		episode: {
+			scene_id: "s",
+			episode_id: "0",
+			object_category: "bed",
+			rollout: 0,
+			key: "s_ep0_bed",
+			output_dir: "/out/s_ep0_bed/rollout_00",
+		},
+	});
+	return fakeEnv((c) => {
+		if (c.method === "env.reset") {
+			step = 0;
+			return obsOf();
+		}
+		if (c.method === "env.step") {
+			step++;
+			return { ...obsOf(c.kwargs.skill === "stand"), collision: {} };
+		}
+		if (c.method === "env.finish")
+			return { metrics: null, steps: step, active_stop: true, videos: [], metrics_path: null };
+		return undefined;
+	});
+}
+
+/** console.error's lines while `fn` runs (a robot that fails to start says why there without a UI). */
+async function stderrOf(fn: () => Promise<unknown>) {
+	const lines: string[] = [];
+	const log = console.error;
+	console.error = (...line: unknown[]) => void lines.push(line.join(" "));
+	try {
+		await fn();
+	} finally {
+		console.error = log;
+		process.exitCode = undefined;
+	}
+	return lines;
+}
+
+test("paper mode refuses the pi-mode modules (--vdm, --vdm-video, --units-verify) before the env server is asked, and starts without them", async (t) => {
+	const env = await oneEpisode();
+	const argv = process.argv;
+	t.after(() => {
+		process.argv = argv;
+		env.close();
+	});
+	process.argv = ["node", "pi", "--model", "humanclaw-psv/selfhost/q"];
+	const paper = { units: "both", "humanclaw-mode": "paper", "env-url": env.url };
+	for (const f of ["vdm", "vdm-video", "units-verify"]) {
+		const s = stubPi({ ...paper, [f]: true });
+		humanclaw(s.pi);
+		const said = await stderrOf(() => s.emit("session_start"));
+		assert.deepEqual(s.active(), [], f);
+		assert.deepEqual(
+			said.filter((l) => l.startsWith("[humanclaw] unavailable:")),
+			[`[humanclaw] unavailable: --${f} is a pi-mode module; paper mode runs HumanCLAW's planner as published`],
+			f,
+		);
+	}
+	assert.equal(env.calls.length, 0, "no module asked the env server anything");
+	const s = stubPi(paper);
+	humanclaw(s.pi);
+	await stderrOf(() => s.emit("session_start"));
+	assert.ok(s.active().includes("act"), `paper mode starts: ${s.active()}`);
+	assert.equal(env.calls.filter((c) => c.method === "env.reset").length, 1);
+});
+
+test("rerun: a session's entries say whether it ran its rollout (a planner's call or its result) or was forked from one that started it (a reset entry another session wrote); entries of any other shape count for nothing", () => {
+	const reset = (data: unknown) => ({ type: "custom", customType: RESET_ENTRY, data });
+	const call = {
+		type: "message",
+		message: {
+			role: "assistant",
+			content: [
+				{ type: "text", text: "look first" },
+				{ type: "toolCall", id: "c", name: "look", arguments: {} },
+			],
+		},
+	};
+	const result = { type: "message", message: { role: "toolResult", toolCallId: "c", toolName: "look", content: [] } };
+	const nothing = [
+		null,
+		undefined,
+		3,
+		"entry",
+		{},
+		{ type: "message" },
+		{ type: "message", message: null },
+		{ type: "message", message: { role: "assistant", content: "a reply as a string" } },
+		{ type: "message", message: { role: "assistant", content: [null, 4, { type: "text", text: "no call" }] } },
+		{ type: "message", message: { role: "user", content: "Solve the task." } },
+		{ type: "custom", customType: "robot_task", data: { robot: "humanclaw", session: "other" } },
+		reset({ session: "s" }),
+	];
+	assert.equal(rerun([], "s"), undefined);
+	assert.equal(rerun(nothing, "s"), undefined);
+	for (const ran of [call, result]) {
+		assert.equal(rerun([...nothing, ran], "s"), "ran");
+		assert.equal(rerun([reset({ session: "t" }), ran], "s"), "ran");
+	}
+	for (const data of [{ session: "t" }, {}, null, { session: 3 }]) assert.equal(rerun([reset(data)], "s"), "forked");
+	// Calls from before the session was HumanCLAW's (a plain pi session, another robot's) are no rollout of its.
+	const other = { type: "custom", customType: "robot_task", data: { robot: "libero" } };
+	const task = { type: "custom", customType: "robot_task", data: { robot: "humanclaw" } };
+	assert.equal(rerun([call, result], "s"), undefined);
+	assert.equal(rerun([other, call, result, task, reset({ session: "s" })], "s"), undefined);
+	assert.equal(rerun([other, call, task, result], "s"), "ran");
+});
+
+test("a session that already ran its rollout does not start it again: a later start is refused before the env server is asked, while a start with no call since its reset resets again; each reset is recorded", async (t) => {
+	const env = await oneEpisode();
+	t.after(() => env.close());
+	const s = stubPi({ "env-url": env.url, units: "both", "humanclaw-mode": "pi" });
+	humanclaw(s.pi);
+	const resets = () => env.calls.filter((c) => c.method === "env.reset").length;
+	await stderrOf(() => s.emit("session_start"));
+	// pi announcing the start twice, or a reload before the first prompt: nothing ran, so the rollout is reset again.
+	await stderrOf(() => s.emit("session_start"));
+	assert.equal(resets(), 2);
+	assert.deepEqual(
+		s.entries.filter((e) => e.type === RESET_ENTRY).map((e) => e.data),
+		[1, 2].map(() => ({
+			episode: "one",
+			rollout: 0,
+			key: "s_ep0_bed",
+			output_dir: "/out/s_ep0_bed/rollout_00",
+			session: "sess",
+		})),
+	);
+	const acted = await s.run("act", { unit: "TURN_RIGHT", param: 200, target_visible: true });
+	s.record("act", acted.details);
+	const said = await stderrOf(() => s.emit("session_start"));
+	assert.deepEqual(s.active(), []);
+	assert.deepEqual(said, [
+		"[humanclaw] unavailable: this session, or the one it was forked from, already ran rollout 0 of episode one, and the env server clears a rollout's earlier artifacts (metrics, step records, videos) when it resets it: start a new session, with --rollout <another index> to keep them",
+	]);
+	assert.equal(resets(), 2, "the env server was not asked to reset the rollout again");
 });
 
 test("humanclaw-psv turns: look first, then one act per decision from the base model's JSON, finish when done", async () => {
