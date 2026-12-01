@@ -15,6 +15,7 @@ import fsModule, {
 	rmSync,
 	statSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import fsPromises from "node:fs/promises";
@@ -64,6 +65,11 @@ test("merge publishes drafts, merges evidence, archives conflicts and task pairs
 	writeFileSync(join(inbox("10_t2_s0"), "broken.md"), "no frontmatter");
 	writeFileSync(join(run, "10_t2_s0.json"), "{}");
 	writeFileSync(join(run, "10_t2_s0_recipe.jsonl"), "{}\n");
+	// The pair keeps the run's times and mode.
+	const solvedAt = new Date("2026-01-02T03:04:05Z");
+	chmodSync(join(run, "10_t2_s0.json"), 0o600);
+	chmodSync(join(run, "10_t2_s0_recipe.jsonl"), 0o640);
+	for (const f of ["10_t2_s0.json", "10_t2_s0_recipe.jsonl"]) utimesSync(join(run, f), solvedAt, solvedAt);
 
 	const first = await mergeMemory(root, "10_t2_s0", run, true);
 	assert.deepEqual([first.global, first.suite, first.task, first.evidence, first.conflicts], [1, 1, 1, 0, 0]);
@@ -73,6 +79,12 @@ test("merge publishes drafts, merges evidence, archives conflicts and task pairs
 	assert.ok(existsSync(join(root, "_internal", "merged", "10_t2_s0", "wip")));
 	assert.ok(!existsSync(inbox("10_t2_s0")));
 	assert.ok(existsSync(join(root, "task_only", "10_t2_s0_recipe.jsonl")));
+	for (const f of ["10_t2_s0.json", "10_t2_s0_recipe.jsonl"])
+		assert.equal(statSync(join(root, "task_only", f)).mtimeMs, solvedAt.getTime(), f);
+	assert.deepEqual(
+		["10_t2_s0.json", "10_t2_s0_recipe.jsonl"].map((f) => statSync(join(root, "task_only", f)).mode & 0o777),
+		[0o600, 0o640],
+	);
 	assert.match(
 		readFileSync(join(root, "MEMORY.md"), "utf8"),
 		/- \[Lift before carrying\]\(global\/lift-first\.md\) — after pi0_pick: carry/,
@@ -122,6 +134,255 @@ test("a LIBERO-plus cell publishes its own suite note; the plain name is refused
 	assert.equal((await mergeMemory(root, "10_task_t2_s0", run, false)).suite, 1);
 	assert.deepEqual(validateMemory(root), []);
 });
+
+/** Every entry under `dir`, not following links: a file's text, "<dir>", or "-> <target>" for a link. */
+function snapshot(dir: string): Record<string, string> {
+	const out: Record<string, string> = {};
+	const walk = (rel: string) => {
+		for (const name of readdirSync(join(dir, rel)).sort()) {
+			const path = join(dir, rel, name);
+			const at = lstatSync(path);
+			const key = join(rel, name);
+			if (at.isSymbolicLink()) out[key] = `-> ${readlinkSync(path)}`;
+			else if (at.isDirectory()) {
+				out[key] = "<dir>";
+				walk(key);
+			} else out[key] = at.isFile() ? readFileSync(path, "utf8") : "<other>";
+		}
+	};
+	walk("");
+	return out;
+}
+
+test("a merge reads and writes the library alone: what a link leads out of it is left as it is and named", async (t) => {
+	const base = realpathSync.native(mkdtempSync(join(tmpdir(), "merge-links-")));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	const root = join(base, "memory", "libero");
+	const run = join(base, "run");
+	const outside = join(base, "outside");
+	const inbox = join(root, "_internal", "inbox", "c_s0");
+	for (const d of [
+		inbox,
+		join(root, "global"),
+		run,
+		join(outside, "suite"),
+		join(outside, "merged"),
+		join(outside, "conflicts"),
+	])
+		mkdirSync(d, { recursive: true });
+	const draft = (id: string, body: string) => globalDraft("c_s0", body).replace("lift-first", id);
+	writeFileSync(join(outside, "shared.md"), draft("shared", "SHARED OUTSIDE"));
+	writeFileSync(join(outside, "secret.json"), "SECRET\n");
+	writeFileSync(join(outside, "stray.md"), draft("stray", "A DRAFT OUTSIDE"));
+	// Links out of the library: a leaf to nothing, a leaf to a leaf elsewhere, the suite tier, the merge archive, the
+	// conflicts archive, the index, a draft in the inbox; and the run's audit to a file elsewhere.
+	symlinkSync(join(outside, "planted.md"), join(root, "global", "planted.md"));
+	symlinkSync(join(outside, "shared.md"), join(root, "global", "shared.md"));
+	symlinkSync(join(outside, "suite"), join(root, "suite"));
+	symlinkSync(join(outside, "merged"), join(root, "_internal", "merged"));
+	symlinkSync(join(outside, "conflicts"), join(root, "_internal", "conflicts"));
+	symlinkSync(join(outside, "index.md"), join(root, "MEMORY.md"));
+	symlinkSync(join(outside, "stray.md"), join(inbox, "stray.md"));
+	symlinkSync(join(outside, "secret.json"), join(run, "c_s0.json"));
+	writeFileSync(join(run, "c_s0_recipe.jsonl"), '{"action":"move"}\n');
+	// A link that stays in the library is followed: the evidence of its leaf is merged there.
+	writeFileSync(join(root, "global", "kept.md"), globalDraft("other_s1", "KEPT").replace("lift-first", "kept"));
+	symlinkSync("kept.md", join(root, "global", "alias.md"));
+	// The cell's drafts: one for each link, one ordinary.
+	for (const id of ["planted", "shared", "alias", "fresh"])
+		writeFileSync(join(inbox, `${id}.md`), draft(id, "THE PLANNER'S DRAFT"));
+	writeFileSync(
+		join(inbox, "suite_c_s0_draft.md"),
+		leaf(
+			"scope: suite\nsuite: libero10\nregime: task\ntask_id: 2\ntask_language: put the bowl on the plate\nconfidence: single-shot\nevidence:\n  cells: [c_s0]",
+			"\nTHE PLANNER'S SUITE NOTE\n",
+		),
+	);
+	const before = snapshot(outside);
+	const result = await mergeMemory(root, "c_s0", run, true);
+	assert.deepEqual(snapshot(outside), before);
+	// The links are links still, the ordinary draft and the one through the link inside are merged.
+	for (const link of [
+		"global/planted.md",
+		"global/shared.md",
+		"suite",
+		"_internal/merged",
+		"_internal/conflicts",
+		"MEMORY.md",
+	])
+		assert.ok(lstatSync(join(root, link)).isSymbolicLink(), link);
+	assert.match(readFileSync(join(root, "global", "fresh.md"), "utf8"), /THE PLANNER'S DRAFT/);
+	assert.deepEqual(
+		(splitFrontmatter(readFileSync(join(root, "global", "kept.md"), "utf8")).meta.evidence as { cells: string[] })
+			.cells,
+		["c_s0", "other_s1"],
+	);
+	assert.deepEqual([result.global, result.suite, result.task, result.evidence], [1, 0, 0, 1]);
+	assert.deepEqual(
+		result.skipped.sort(),
+		[
+			"MEMORY.md leads out of the library or is no file: not regenerated".replace(
+				"MEMORY.md",
+				join(root, "MEMORY.md"),
+			),
+			"_internal/conflicts/ leads out of the library or is no directory: nothing is read or written there",
+			// The draft through the link inside differs from the leaf: its prose would be archived as a conflict.
+			"_internal/conflicts/alias__from_c_s0.md leads out of the library or is no file: not archived",
+			"_internal/merged/ leads out of the library or is no directory: nothing is read or written there",
+			"planted.md: global/planted.md leads out of the library or is no file: left as it is",
+			"shared.md: global/shared.md leads out of the library or is no file: left as it is",
+			"stray.md: leads out of the library or is no file",
+			"suite/ leads out of the library or is no directory: nothing is read or written there",
+			"suite_c_s0_draft.md: suite/suite_libero10_task_t2.md leads out of the library or is no file: left as it is",
+			`the task pair in ${run} is not two regular files: not copied`,
+		].sort(),
+	);
+	// The inbox stays where it is: its archive leads out.
+	assert.ok(existsSync(join(inbox, "fresh.md")));
+});
+
+test("in the library's own directories a merge passes over a file name that leads out of it or cannot be looked up", async (t) => {
+	const base = realpathSync.native(mkdtempSync(join(tmpdir(), "merge-names-")));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	const root = join(base, "libero");
+	const outside = join(base, "outside");
+	const inbox = join(root, "_internal", "inbox", "c_s0");
+	for (const d of [inbox, join(root, "global"), join(root, "_internal", "conflicts"), join(outside, "suite")])
+		mkdirSync(d, { recursive: true });
+	// A leaf whose evidence the draft extends, with other prose: the archive of that prose is a link out.
+	writeFileSync(
+		join(root, "global", "shared.md"),
+		globalDraft("other_s1", "THE LEAF'S PROSE").replace("lift-first", "shared"),
+	);
+	writeFileSync(join(inbox, "shared.md"), globalDraft("c_s0", "THE DRAFT'S PROSE").replace("lift-first", "shared"));
+	symlinkSync(join(outside, "conflict.md"), join(root, "_internal", "conflicts", "shared__from_c_s0.md"));
+	// A draft whose id is longer than a name can be.
+	writeFileSync(join(inbox, "long.md"), globalDraft("c_s0", "x").replace("lift-first", "x".repeat(300)));
+	// A tier elsewhere, with a leaf there that the index must not name.
+	writeFileSync(
+		join(outside, "suite", "far.md"),
+		globalDraft("c_s0", "x").replace("Lift before carrying", "FAR AWAY"),
+	);
+	symlinkSync(join(outside, "suite"), join(root, "suite"));
+	const before = snapshot(outside);
+	const result = await mergeMemory(root, "c_s0", join(base, "run"), false);
+	assert.deepEqual(snapshot(outside), before);
+	assert.deepEqual([result.global, result.evidence, result.conflicts], [0, 1, 0]);
+	assert.deepEqual(result.skipped.sort(), [
+		"_internal/conflicts/shared__from_c_s0.md leads out of the library or is no file: not archived",
+		`long.md: global/${"x".repeat(300)}.md leads out of the library or is no file: left as it is`,
+		"suite/ leads out of the library or is no directory: nothing is read or written there",
+	]);
+	const index = readFileSync(join(root, "MEMORY.md"), "utf8");
+	assert.match(index, /\(global\/shared\.md\)/);
+	assert.doesNotMatch(index, /FAR AWAY|far\.md/);
+	assert.ok(lstatSync(join(root, "_internal", "conflicts", "shared__from_c_s0.md")).isSymbolicLink());
+});
+
+test("a merge whose inbox leads out of the library reads no draft there and moves nothing", async (t) => {
+	const base = realpathSync.native(mkdtempSync(join(tmpdir(), "merge-inbox-")));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	const root = join(base, "libero");
+	const outside = join(base, "outside");
+	mkdirSync(join(root, "_internal", "inbox"), { recursive: true });
+	mkdirSync(outside);
+	writeFileSync(join(outside, "fresh.md"), globalDraft("c_s0", "A DRAFT OUTSIDE"));
+	symlinkSync(outside, join(root, "_internal", "inbox", "c_s0"));
+	const before = snapshot(outside);
+	const result = await mergeMemory(root, "c_s0", join(base, "run"), false);
+	assert.deepEqual(result.skipped, [
+		"_internal/inbox/c_s0/ leads out of the library or is no directory: nothing is read or written there",
+	]);
+	assert.equal(result.global, 0);
+	assert.deepEqual(snapshot(outside), before);
+	assert.ok(lstatSync(join(root, "_internal", "inbox", "c_s0")).isSymbolicLink());
+	assert.deepEqual(readdirSync(join(root, "_internal", "merged")), []);
+});
+
+test("a new file of the library is made only where nothing took its name since it was looked up", async (t) => {
+	// Someone puts a link at a leaf's name between the merge's look and its write: the write fails, nothing lands there.
+	const base = realpathSync.native(mkdtempSync(join(tmpdir(), "merge-race-")));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	const root = join(base, "libero");
+	const inbox = join(root, "_internal", "inbox", "c_s0");
+	mkdirSync(inbox, { recursive: true });
+	writeFileSync(join(inbox, "fresh.md"), globalDraft("c_s0", "THE PLANNER'S DRAFT").replace("lift-first", "fresh"));
+	const dest = join(root, "global", "fresh.md");
+	const landed = join(base, "landed.md");
+	const lstat = fsModule.lstatSync;
+	const patched = fsModule as { lstatSync: typeof fsModule.lstatSync };
+	let planted = false;
+	patched.lstatSync = ((path: PathLike, options?: object) => {
+		if (!planted && String(path) === dest) {
+			planted = true;
+			symlinkSync(landed, dest);
+			throw Object.assign(new Error(`ENOENT: no such file or directory, lstat '${path}'`), { code: "ENOENT" });
+		}
+		return lstat(path, options as never);
+	}) as typeof fsModule.lstatSync;
+	syncBuiltinESMExports();
+	try {
+		await assert.rejects(mergeMemory(root, "c_s0", join(base, "run"), false), { code: "EEXIST" });
+	} finally {
+		patched.lstatSync = lstat;
+		syncBuiltinESMExports();
+	}
+	assert.ok(planted);
+	assert.ok(!existsSync(landed));
+	assert.ok(lstatSync(dest).isSymbolicLink());
+});
+
+test("a merge whose _internal/ leads out of the library merges nothing and makes nothing there", async (t) => {
+	const base = realpathSync.native(mkdtempSync(join(tmpdir(), "merge-internal-")));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	const root = join(base, "memory", "libero");
+	const outside = join(base, "outside");
+	mkdirSync(join(outside, "inbox", "c_s0"), { recursive: true });
+	mkdirSync(root, { recursive: true });
+	writeFileSync(join(outside, "inbox", "c_s0", "fresh.md"), globalDraft("c_s0", "A DRAFT OUTSIDE"));
+	symlinkSync(outside, join(root, "_internal"));
+	const before = snapshot(outside);
+	const result = await mergeMemory(root, "c_s0", join(base, "run"), false);
+	assert.deepEqual(result.skipped, [
+		"_internal/ leads out of the library or is no directory: nothing is read or written there",
+	]);
+	assert.deepEqual(snapshot(outside), before);
+	assert.deepEqual(readdirSync(root), ["_internal"]);
+});
+
+test(
+	"a pipe among the drafts or at a leaf's name is no file: the merge passes it over and returns",
+	{ skip: process.platform === "win32" && "needs mkfifo" },
+	async (t) => {
+		// In a child with a time limit: reading a pipe waits for a writer, and nothing in this process could stop that.
+		const base = realpathSync.native(mkdtempSync(join(tmpdir(), "merge-pipe-")));
+		t.after(() => rmSync(base, { recursive: true, force: true }));
+		const root = join(base, "libero");
+		const inbox = join(root, "_internal", "inbox", "c_s0");
+		mkdirSync(inbox, { recursive: true });
+		mkdirSync(join(root, "global"));
+		assert.equal(spawnSync("mkfifo", [join(inbox, "pipe.md")]).status, 0);
+		assert.equal(spawnSync("mkfifo", [join(root, "global", "lift-first.md")]).status, 0);
+		writeFileSync(join(inbox, "lift-first.md"), globalDraft("c_s0", "a draft"));
+		const module = new URL("../src/capabilities/memory/corpus.ts", import.meta.url).href;
+		const script =
+			"import(process.argv[1]).then(async (m) => console.log(JSON.stringify((await m.mergeMemory(process.argv[2], 'c_s0', process.argv[3], false)).skipped)))";
+		const r = spawnSync(
+			process.execPath,
+			["--experimental-strip-types", "-e", script, module, root, join(base, "run")],
+			{
+				encoding: "utf8",
+				timeout: 60_000,
+				killSignal: "SIGKILL",
+			},
+		);
+		assert.equal(r.signal, null, "the merge did not return");
+		assert.deepEqual(JSON.parse(r.stdout), [
+			"lift-first.md: global/lift-first.md leads out of the library or is no file: left as it is",
+			"pipe.md: leads out of the library or is no file",
+		]);
+	},
+);
 
 test("guard enforces the memory boundary", () => {
 	const g = {
@@ -1642,6 +1903,43 @@ async function solvedCell(tag: string, flags: Record<string, unknown> = {}) {
 		settle: () => hooks.get("agent_settled")?.({}, ctx),
 	};
 }
+
+test("the audit and the recipe are files of the output dir: a link at their names is replaced, not written through", async (t) => {
+	const c = await solvedCell("goal_t3_s7");
+	t.after(() => rmSync(c.base, { recursive: true, force: true }));
+	const elsewhere = join(c.base, "elsewhere");
+	mkdirSync(elsewhere);
+	writeFileSync(join(elsewhere, "kept.json"), "KEPT\n");
+	// A link to a file elsewhere, and dangling ones: a write through them would land there.
+	symlinkSync(join(elsewhere, "kept.json"), join(c.run, "goal_t3_s7.json"));
+	symlinkSync(join(elsewhere, "recipe.jsonl"), join(c.run, "goal_t3_s7_recipe.jsonl"));
+	symlinkSync("../elsewhere/meta.json", join(c.run, "goal_t3_s7_recipe.meta.json"));
+	const r = await c.audit("THE PLANNER'S NOTES");
+	assert.equal(r.details.path, join(c.run, "goal_t3_s7.json"));
+	await c.settle();
+	assert.deepEqual(readdirSync(elsewhere), ["kept.json"]);
+	assert.equal(readFileSync(join(elsewhere, "kept.json"), "utf8"), "KEPT\n");
+	// The three are regular files in the output dir now, and nothing else was left there.
+	assert.deepEqual(readdirSync(c.run).sort(), [
+		"goal_t3_s7.json",
+		"goal_t3_s7_recipe.jsonl",
+		"goal_t3_s7_recipe.meta.json",
+	]);
+	for (const name of readdirSync(c.run)) assert.ok(lstatSync(join(c.run, name)).isFile(), name);
+	assert.equal(JSON.parse(readFileSync(join(c.run, "goal_t3_s7.json"), "utf8")).strategy_notes, "THE PLANNER'S NOTES");
+	assert.equal(
+		readFileSync(join(c.run, "goal_t3_s7_recipe.jsonl"), "utf8"),
+		`${JSON.stringify({ action: "move_to", xyz: [0, 0, 1] })}\n`,
+	);
+	assert.deepEqual(JSON.parse(readFileSync(join(c.run, "goal_t3_s7_recipe.meta.json"), "utf8")), { planner: "model" });
+	// A directory under the audit's name is no file to replace: the call fails, and leaves nothing beside it.
+	const d = await solvedCell("goal_t3_s8");
+	t.after(() => rmSync(d.base, { recursive: true, force: true }));
+	mkdirSync(join(d.run, "goal_t3_s8.json"));
+	await assert.rejects(d.audit("notes"));
+	assert.deepEqual(readdirSync(d.run), ["goal_t3_s8.json"]);
+	assert.deepEqual(readdirSync(join(d.run, "goal_t3_s8.json")), []);
+});
 
 test("a refused memory start writes no audit and exports no recipe", async (t) => {
 	for (const [tag, flags] of [

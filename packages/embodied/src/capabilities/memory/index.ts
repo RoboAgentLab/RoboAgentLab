@@ -8,16 +8,7 @@
  */
 
 import { createHash } from "node:crypto";
-import {
-	existsSync,
-	lstatSync,
-	mkdirSync,
-	readFileSync,
-	readlinkSync,
-	realpathSync,
-	type Stats,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,7 +23,7 @@ import { Type } from "typebox";
 import { dir as cfgDir } from "../../infra/config.ts";
 import { SESSION_FILE_NAME } from "../../infra/session-files.ts";
 import { branchProviders, plannerOf } from "../../planner/kind.ts";
-import { hasFiles, mergeMemory, rebuildIndex, str, validateMemory, validTag } from "./corpus.ts";
+import { hasFiles, mergeMemory, rebuildIndex, replaceFile, str, validateMemory, validTag } from "./corpus.ts";
 import { syncMemory } from "./sync.ts";
 
 const READABLE = ["global", "suite", "task_only", "results"];
@@ -615,9 +606,10 @@ export function memory(pi: ExtensionAPI, opts: MemoryOptions = {}) {
 		const path = join(outputDir, `${cell.tag}_recipe.jsonl`);
 		if (commands) {
 			mkdirSync(outputDir, { recursive: true });
-			writeFileSync(path, commands.map((c) => `${JSON.stringify(c)}\n`).join(""));
+			// As new files of the output dir: a link at their names is replaced, not written through.
+			replaceFile(path, commands.map((c) => `${JSON.stringify(c)}\n`).join(""));
 			// Who solved it (../planner.ts): a person's or a replayed solve is not a model's recipe.
-			writeFileSync(
+			replaceFile(
 				join(outputDir, `${cell.tag}_recipe.meta.json`),
 				`${JSON.stringify({ planner: plannerOf(branchProviders(branch)) })}\n`,
 			);
@@ -649,7 +641,7 @@ export function memory(pi: ExtensionAPI, opts: MemoryOptions = {}) {
 				const facts = audit.facts();
 				const doc = { ...facts, ...params, ...facts };
 				mkdirSync(outputDir, { recursive: true });
-				writeFileSync(path, `${JSON.stringify(doc, null, 2)}\n`);
+				replaceFile(path, `${JSON.stringify(doc, null, 2)}\n`);
 				return { content: [{ type: "text", text: `audit written: ${path}` }], details: { path, audit: doc } };
 			},
 		});
