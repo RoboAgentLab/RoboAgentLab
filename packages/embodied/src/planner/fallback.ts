@@ -17,7 +17,15 @@
  * errors, timeouts), one whose message matches `--fallback-on` (default `RELAY_ERRORS`: a relay's 4xx
  * "not supported" / "no credits" answers), or one that streams nothing for `--fallback-timeout` s
  * (default 120; 0 = none). Any other error (a bad request, missing auth) ends the turn as it would
- * without this provider; so does the backup failing. An abort is never a failure.
+ * without this provider; so does the backup failing. An abort is never a failure. A `flash/...`
+ * delegate (../capabilities/flash) has no idle limit: it streams nothing until the replay's next call
+ * is ready, and re-localizing the plan can take minutes; the robot's own calls bound it.
+ *
+ * Only a turn of the session's own loop is a turn here: pi sends the session's id with each, and marks
+ * its one-off summaries as not to be cached. Any other request (the dashboard's model check, a question
+ * from a check that asks the session's model, pi's compaction and summaries) is asked of the planning
+ * delegate and, when it fails there as a turn would on the primary, of the backup once; it counts in no
+ * turn total, switches nothing and writes no entry (what a failed attempt cost still reaches the budget).
  *
  * Streaming is per turn, not per token: the delegate's events are relayed once its turn has completed.
  * A turn that fails midway thus leaves nothing behind and is redone on the other model inside the same
@@ -132,6 +140,8 @@ export function fallback(pi: ExtensionAPI, argv: readonly string[] = process.arg
 	const turns: Record<Role, number> = { primary: 0, fallback: 0 };
 	/** What the failed attempts since the last switch consumed (when the delegate reported usage before failing). */
 	let wasted = { attempts: 0, cost_usd: 0, tokens: 0 };
+	/** The session's id, which pi sends with every request of the session's own loop. */
+	let session: string | undefined;
 
 	const note = (line: string) => {
 		if (!hasUI) console.error(`[fallback] ${line}`);
@@ -185,7 +195,7 @@ export function fallback(pi: ExtensionAPI, argv: readonly string[] = process.arg
 		const onAbort = () => own.abort();
 		if (signal?.aborted) own.abort();
 		else signal?.addEventListener("abort", onAbort, { once: true });
-		const idle = Number(pi.getFlag("fallback-timeout")) * 1000;
+		const idle = model.provider === "flash" ? 0 : Number(pi.getFlag("fallback-timeout")) * 1000;
 		let timedOut = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const arm = () => {
@@ -242,31 +252,42 @@ export function fallback(pi: ExtensionAPI, argv: readonly string[] = process.arg
 		const after = Math.max(1, Number(pi.getFlag("fallback-after")) || 2);
 		const retryPrimary = Number(pi.getFlag("fallback-retry-primary")) || 0;
 		const on = new RegExp(String(pi.getFlag("fallback-on") ?? RELAY_ERRORS.source), "i");
+		// The session's own turn, or a request from elsewhere, which changes nothing here (see the header).
+		const own = session !== undefined && options?.sessionId === session && options?.cacheRetention !== "none";
 		const turn = turns.primary + turns.fallback + 1;
-		if (active === "fallback" && retryPrimary > 0 && onFallback >= retryPrimary)
+		if (own && active === "fallback" && retryPrimary > 0 && onFallback >= retryPrimary)
 			switchTo("primary", `retrying the primary after ${onFallback} fallback turns`, turn);
+		/** The delegate a request from elsewhere is asked of: the planning one, then the backup once. */
+		let asked: Role = active;
 		for (;;) {
-			const a = await attempt(models[active], context, options);
+			const at: Role = own ? active : asked;
+			const a = await attempt(models[at], context, options);
 			const m = a.message;
 			if (m.stopReason !== "error" && m.stopReason !== "aborted") {
-				if (active === "primary") failures = 0;
-				else onFallback++;
-				turns[active]++;
+				if (own) {
+					if (active === "primary") failures = 0;
+					else onFallback++;
+					turns[active]++;
+				}
 				for (const ev of a.events) out.push(ev);
 				out.end();
 				return;
 			}
 			const counts =
 				m.stopReason === "error" && (a.timedOut || isRetryableAssistantError(m) || on.test(m.errorMessage ?? ""));
-			if (!counts || options?.signal?.aborted || active === "fallback") return end(m);
-			// pi never sees this attempt: what it consumed goes to the budget here and into the next switch entry.
+			if (!counts || options?.signal?.aborted || at === "fallback") return end(m);
+			// pi never sees this attempt: what it consumed goes to the budget here, and a turn's into the next switch entry.
 			const usd = m.usage?.cost?.total ?? 0;
+			if (usd > 0) pi.events.emit(VLM_COST_EVENT, usd);
+			if (!own) {
+				asked = "fallback";
+				continue;
+			}
 			wasted = {
 				attempts: wasted.attempts + 1,
 				cost_usd: wasted.cost_usd + usd,
 				tokens: wasted.tokens + (m.usage?.totalTokens ?? 0),
 			};
-			if (usd > 0) pi.events.emit(VLM_COST_EVENT, usd);
 			failures++;
 			if (failures < after) {
 				note(`turn ${turn}: ${refs.primary} failed (${failures}/${after}): ${brief(m.errorMessage)}`);
@@ -305,6 +326,7 @@ export function fallback(pi: ExtensionAPI, argv: readonly string[] = process.arg
 	);
 
 	pi.on("session_start", (_event, ctx) => {
+		session = ctx.sessionManager.getSessionId();
 		registry = ctx.modelRegistry;
 		hasUI = ctx.hasUI;
 		warned = false;

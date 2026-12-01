@@ -37,6 +37,8 @@ const OTHER = "relay/gpt-6-astra";
 const ARGV = ["node", "pi", "--model", `ensemble/${BASE}`];
 
 const CLAUDE = "anthropic/claude-x";
+/** The stub's session id. pi sends a session's id with every request of that session's own loop. */
+const SESSION = "session-1";
 
 const model = (ref: string): Model<any> => {
 	const [provider, id] = [ref.slice(0, ref.indexOf("/")), ref.slice(ref.indexOf("/") + 1)];
@@ -179,7 +181,7 @@ function fakePi(flagValues: Record<string, unknown> = {}, known: string[] = []) 
 		ui: { notify: () => {} },
 		model: { provider: "ensemble", id: BASE, contextWindow: 128_000, maxTokens: 16_384 } as Record<string, unknown>,
 		modelRegistry: registry,
-		sessionManager: { getBranch: () => [] },
+		sessionManager: { getBranch: () => [], getSessionId: () => SESSION },
 	};
 	const emit = async (name: string, event: Record<string, unknown> = {}) => {
 		for (const fn of handlers.get(name) ?? []) await fn({ type: name, ...event }, ctx);
@@ -189,7 +191,8 @@ function fakePi(flagValues: Record<string, unknown> = {}, known: string[] = []) 
 		const context = {
 			messages: [{ role: "user", content: [{ type: "text", text: "Solve the task." }], timestamp: 1 }],
 		};
-		const stream = provider.streamSimple(provider.getModels()[0], context, { signal, reasoning });
+		// As the session's own loop asks: with the session's id.
+		const stream = provider.streamSimple(provider.getModels()[0], context, { signal, reasoning, sessionId: SESSION });
 		for await (const _ of stream);
 		const message: AssistantMessage = await stream.result();
 		// What robot.ts does at message_end.

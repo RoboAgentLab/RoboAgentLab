@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
 	type AssistantMessage,
@@ -6,18 +9,25 @@ import {
 	createAssistantMessageEventStream,
 	type Model,
 } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import type { FlashHook } from "../src/capabilities/flash/index.ts";
 import { FALLBACK_ENTRY, fallback, fallbackArgs } from "../src/planner/fallback.ts";
 import { defineRobot, RESULT_ENTRY } from "../src/robot.ts";
 import { deployFlags } from "./helpers/deployment.ts";
+import { llm, vlm, within, withSession } from "./helpers/pi-session.ts";
 
 type Handler = (event: any, ctx: any) => unknown;
 /** One scripted delegate turn: a reply, an error message, an error after some text, or silence. */
-type Script = "ok" | { error: string; cost?: number } | { midway: string } | "hang";
+type Script = "ok" | { error: string; cost?: number } | { midway: string } | { late: number } | "hang";
 
 const PRIMARY = "relay/gpt-6-astra";
 const BACKUP = "selfhost/muse-glimmer-30b";
+/** A recorded plan's replay (../src/capabilities/flash), which streams nothing until its next call is ready. */
+const FLASH = "flash/replay";
+/** The stub's session id. pi sends a session's id with every request of that session's own loop. */
+const SESSION = "session-1";
 const ARGV = ["node", "pi", "--model", `fallback/${PRIMARY}`, "--fallback-model", BACKUP];
 
 const model = (ref: string): Model<any> => {
@@ -46,7 +56,9 @@ function fakePi(flagValues: Record<string, unknown> = {}) {
 	const entries: { type: string; data: any }[] = [];
 	const stderr: string[] = [];
 	const tools = new Map<string, any>();
-	const scripts: Record<string, Script[]> = { [PRIMARY]: [], [BACKUP]: [] };
+	const scripts: Record<string, Script[]> = { [PRIMARY]: [], [BACKUP]: [], [FLASH]: [] };
+	/** The id the stub's session manager gives (a later session_start may find another). */
+	const stub = { session: SESSION };
 	const calls: { model: string; options: any; signal: AbortSignal }[] = [];
 	const pi = {
 		on: (name: string, fn: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), fn]),
@@ -103,6 +115,16 @@ function fakePi(flagValues: Record<string, unknown> = {}) {
 				stream.end();
 			});
 			if (script === "hang") return stream;
+			if (typeof script === "object" && "late" in script) {
+				// Nothing streams until the reply is ready.
+				setTimeout(() => {
+					if (options.signal.aborted) return;
+					message.content.push({ type: "text", text: `late from ${ref}` });
+					stream.push({ type: "done", reason: "stop", message });
+					stream.end();
+				}, script.late);
+				return stream;
+			}
 			stream.push({ type: "start", partial: message });
 			if (typeof script === "object" && "error" in script) {
 				// A delegate that billed something before failing reports it on the error message.
@@ -140,7 +162,7 @@ function fakePi(flagValues: Record<string, unknown> = {}) {
 			unknown
 		>,
 		modelRegistry: registry,
-		sessionManager: { getBranch: () => [] },
+		sessionManager: { getBranch: () => [], getSessionId: () => stub.session },
 	};
 	const emit = async (name: string, event: Record<string, unknown> = {}) => {
 		for (const fn of handlers.get(name) ?? []) await fn({ type: name, ...event }, ctx);
@@ -150,16 +172,34 @@ function fakePi(flagValues: Record<string, unknown> = {}) {
 	const restore = () => {
 		console.error = log;
 	};
-	/** One turn of the registered `fallback` model: its events and final message. */
-	const turn = async (signal?: AbortSignal) => {
+	/** One turn of the registered `fallback` model, as the session's own loop asks for it (with its id). */
+	const turn = async (signal?: AbortSignal) => ask({ signal, reasoning: "low", sessionId: SESSION });
+	/** One request of the registered `fallback` model with `options` (one from elsewhere unless they carry the id). */
+	const ask = async (options: Record<string, unknown> = {}) => {
 		const provider = providers.find((p) => p.id === "fallback");
 		const events: AssistantMessageEvent[] = [];
-		const stream = provider.streamSimple(provider.getModels()[0], { messages: [] }, { signal, reasoning: "low" });
+		const stream = provider.streamSimple(provider.getModels()[0], { messages: [] }, options);
 		for await (const ev of stream) events.push(ev);
 		return { events, message: await stream.result() };
 	};
 	const switches = () => entries.filter((e) => e.type === FALLBACK_ENTRY).map((e) => e.data);
-	return { pi, ctx, emit, turn, providers, entries, events, switches, stderr, scripts, calls, tools, restore };
+	return {
+		pi,
+		ctx,
+		emit,
+		turn,
+		ask,
+		providers,
+		entries,
+		events,
+		switches,
+		stderr,
+		scripts,
+		calls,
+		tools,
+		restore,
+		stub,
+	};
 }
 
 test("fallbackArgs reads --model fallback/<primary> and --fallback-model in both flag forms", () => {
@@ -503,4 +543,212 @@ test("off: defineRobot without --fallback-model registers no provider and no pla
 	await f.emit("agent_end");
 	const [result] = f.entries.filter((e) => e.type === RESULT_ENTRY).map((e) => e.data);
 	assert.equal("planner_models" in result, false);
+});
+
+/** The kinds of request that are not the session's own turn, by the options they carry. */
+const ELSEWHERE: [string, Record<string, unknown>][] = [
+	["without the session's id", {}],
+	["under another id", { sessionId: "0193e1c0-0000-7000-8000-000000000000" }],
+	["a one-off summary under the session's id", { sessionId: SESSION, cacheRetention: "none" }],
+];
+
+test("a request that is not the session's own turn counts in no total and switches nothing: on a failing primary the backup answers it once; a reply, and an error that is no failure, come back as they are", async (t) => {
+	for (const [kind, options] of ELSEWHERE) {
+		const f = fakePi({ "fallback-after": "1" });
+		t.after(f.restore);
+		const fb = fallback(f.pi, ARGV)!;
+		await f.emit("session_start");
+		// A failure on the primary: the backup answers once, and what the failed attempt cost reaches the budget.
+		f.scripts[PRIMARY].push({ error: "Request failed (503): upstream unavailable", cost: 0.02 });
+		const answered = await f.ask(options);
+		assert.equal(answered.message.stopReason, "stop", kind);
+		assert.equal(`${answered.message.provider}/${answered.message.model}`, BACKUP, kind);
+		assert.deepEqual(
+			f.calls.map((c) => c.model),
+			[PRIMARY, BACKUP],
+			kind,
+		);
+		assert.deepEqual(
+			f.events.filter((e) => e.channel === "pi-embodied:vlm-cost").map((e) => e.data),
+			[0.02],
+			kind,
+		);
+		// A reply of the primary, and an error that is no failure, come back as they are.
+		const replied = await f.ask(options);
+		assert.equal(replied.message.stopReason, "stop", kind);
+		assert.equal(`${replied.message.provider}/${replied.message.model}`, PRIMARY, kind);
+		f.scripts[PRIMARY].push({ error: "Request failed (400): bad request" });
+		assert.equal((await f.ask(options)).message.errorMessage, "Request failed (400): bad request", kind);
+		assert.deepEqual(
+			f.calls.map((c) => c.model),
+			[PRIMARY, BACKUP, PRIMARY, PRIMARY],
+			kind,
+		);
+		// Nothing was counted or switched: the session's own turn is the primary's first.
+		assert.deepEqual(f.switches(), [], kind);
+		assert.deepEqual(fb.result(), { planner_models: { primary: 0, fallback: 0 } }, kind);
+		const own = await f.turn();
+		assert.equal(`${own.message.provider}/${own.message.model}`, PRIMARY, kind);
+		assert.deepEqual(fb.result(), { planner_models: { primary: 1, fallback: 0 } }, kind);
+	}
+});
+
+test("once the backup plans, a request from elsewhere is asked of it and its failure comes back as it is; --fallback-retry-primary counts only the session's own turns", async (t) => {
+	const f = fakePi({ "fallback-after": "1", "fallback-retry-primary": "2" });
+	t.after(f.restore);
+	const fb = fallback(f.pi, ARGV)!;
+	await f.emit("session_start");
+	f.scripts[PRIMARY].push({ error: "Request failed (503): upstream unavailable" });
+	await f.turn();
+	assert.equal(f.switches().length, 1);
+	for (const [kind, options] of ELSEWHERE) {
+		f.scripts[BACKUP].push({ error: "Request failed (503): backup down" });
+		assert.equal((await f.ask(options)).message.errorMessage, "Request failed (503): backup down", kind);
+		assert.equal(`${(await f.ask(options)).message.model}`, "muse-glimmer-30b", kind);
+	}
+	// Six requests from elsewhere on the backup brought the primary back no sooner: the turn of the switch was the
+	// backup's first own turn, the next is its second, and the one after it tries the primary again.
+	assert.equal(f.switches().length, 1);
+	await f.turn();
+	assert.equal(f.calls.at(-1)?.model, BACKUP);
+	await f.turn();
+	assert.equal(f.calls.at(-1)?.model, PRIMARY, "the primary is tried again after two own turns of the backup");
+	assert.deepEqual(fb.result(), { planner_models: { primary: 1, fallback: 2 } });
+});
+
+test("a failure of a request from elsewhere counts toward no switch and in no entry; when both delegates fail it the backup's error comes back; when the primary's retry is due it stays with the backup; a later session's id replaces the first", async (t) => {
+	const f = fakePi({ "fallback-after": "2", "fallback-retry-primary": "1" });
+	t.after(f.restore);
+	const fb = fallback(f.pi, ARGV)!;
+	await f.emit("session_start");
+	// Both delegates fail a request from elsewhere: each is asked once and the backup's error comes back.
+	f.scripts[PRIMARY].push({ error: "Request failed (503): upstream unavailable", cost: 0.5 });
+	f.scripts[BACKUP].push({ error: "Request failed (503): backup down" });
+	assert.equal((await f.ask({})).message.errorMessage, "Request failed (503): backup down");
+	assert.deepEqual(
+		f.calls.map((c) => c.model),
+		[PRIMARY, BACKUP],
+	);
+	// That failure was no failure of a turn: the next own turn's first failure is 1 of 2, and no switch follows.
+	f.scripts[PRIMARY].push({ error: "Request failed (503): upstream unavailable", cost: 0.01 });
+	const first = await f.turn();
+	assert.equal(`${first.message.provider}/${first.message.model}`, PRIMARY);
+	assert.deepEqual(f.switches(), []);
+	assert.equal(f.stderr.filter((l: string) => l.includes("(1/2)")).length, 1, f.stderr.join(""));
+	// A second failure in a row switches; the entry's failed attempts are the turns' two, not the request's.
+	f.scripts[PRIMARY].push(
+		{ error: "Request failed (503): upstream unavailable", cost: 0.01 },
+		{ error: "Request failed (503): upstream unavailable", cost: 0.01 },
+	);
+	await f.turn();
+	assert.equal(f.switches().length, 1);
+	assert.equal(f.switches()[0].failed.attempts, 3);
+	assert.ok(Math.abs(f.switches()[0].failed.cost_usd - 0.03) < 1e-9, JSON.stringify(f.switches()[0].failed));
+	// The backup has planned one own turn, so the primary's retry is due: a request from elsewhere does not take it.
+	const n = f.calls.length;
+	const elsewhere = await f.ask({});
+	assert.equal(`${elsewhere.message.provider}/${elsewhere.message.model}`, BACKUP);
+	assert.deepEqual(
+		f.calls.slice(n).map((c) => c.model),
+		[BACKUP],
+	);
+	assert.equal(f.switches().length, 1);
+	await f.turn();
+	assert.equal(f.calls.at(-1)?.model, PRIMARY, "the session's next own turn tries the primary again");
+	// A later start finds another id (and counts anew): the first id's requests are from elsewhere now.
+	f.stub.session = "session-2";
+	await f.emit("session_start");
+	await f.ask({ sessionId: SESSION });
+	assert.deepEqual(fb.result().planner_models, { primary: 0, fallback: 0 });
+	await f.ask({ sessionId: "session-2" });
+	const { primary, fallback: backup } = fb.result().planner_models;
+	assert.equal(primary + backup, 1);
+});
+
+test("a flash/... delegate has no idle limit: a replay's turn that streams nothing for longer than --fallback-timeout runs to its reply, while another delegate's is aborted", async (t) => {
+	const argv = ["node", "pi", "--model", `fallback/${FLASH}`, "--fallback-model", BACKUP];
+	const f = fakePi({ "fallback-timeout": "0.05", "fallback-after": "1" });
+	t.after(f.restore);
+	const fb = fallback(f.pi, argv)!;
+	await f.emit("session_start");
+	f.scripts[FLASH].push({ late: 150 });
+	const replayed = await f.turn();
+	assert.equal(
+		replayed.message.content.map((c: { type: string; text?: string }) => c.text ?? "").join(""),
+		`late from ${FLASH}`,
+	);
+	assert.deepEqual(f.switches(), []);
+	assert.deepEqual(fb.result(), { planner_models: { primary: 1, fallback: 0 } });
+	// The same silence from a chat model is a failure.
+	const g = fakePi({ "fallback-timeout": "0.05", "fallback-after": "1" });
+	t.after(g.restore);
+	fallback(g.pi, ARGV);
+	await g.emit("session_start");
+	g.scripts[PRIMARY].push({ late: 150 });
+	const switched = await g.turn();
+	assert.equal(`${switched.message.provider}/${switched.message.model}`, BACKUP);
+	assert.match(g.switches()[0].reason, /no reply from relay\/gpt-6-astra for 0.05 s/);
+});
+
+/** A toy robot whose Flash replay moves it with `go` (1, 2, then the finish); `reached` lists what reached it. */
+const flashToy = (reached: string[]) => (pi: ExtensionAPI) => {
+	const hook: FlashHook = {
+		load: () => ({ name: "toy", plan: [1, 2].map((x) => ({ action: "go", arguments: { x } })) }),
+		start: async () => ({
+			localized: 0,
+			rewrite: async (e) => ({ name: e.action, arguments: { x: Number(e.arguments.x) } }),
+		}),
+		over: (l) => (l.json as { solved?: boolean }).solved === true,
+		solved: (l) => (l.json as { solved?: boolean }).solved === true,
+	};
+	const r = defineRobot(pi, {
+		name: "toy",
+		task: [],
+		keepImages: 1,
+		start: async () => ["go", "finish"],
+		result: () => ({}),
+		status: () => ({ step: 0 }),
+		finish: {
+			description: "finish",
+			parameters: Type.Object({ status: Type.String(), summary: Type.String() }),
+			result: (p: { status: string }) => ({ content: [{ type: "text" as const, text: p.status }], details: p }),
+		},
+		flash: hook,
+	});
+	r.tool("go", "go", Type.Object({ x: Type.Number() }), async (p: { x: number }) => {
+		reached.push(`go ${p.x}`);
+		return { content: [{ type: "text", text: JSON.stringify({ x: p.x, solved: p.x === 2 }) }], details: {} };
+	});
+};
+
+test("a real session under fallback/flash/replay with a --fallback-on that matches the replay's refusal: the dashboard's model check and a question to a VLM before the first turn are answered by the backup once, nothing switches, and the replay plays its plan whole", async () => {
+	const reached: string[] = [];
+	const model = "fallback/flash/replay";
+	await withSession(
+		mkdtempSync(join(tmpdir(), "fallback-elsewhere-")),
+		[flashToy(reached)],
+		async ({ session, faux, ctx }) => {
+			faux.setResponses([
+				fauxAssistantMessage("the backup says OK"),
+				fauxAssistantMessage("the backup sees a cube"),
+			]);
+			assert.match(
+				await within(5000, llm(ctx()), "the model check"),
+				/^ok: answered in \d+ ms \("the backup says OK"\)$/,
+			);
+			assert.equal(await within(5000, vlm(ctx()), "the question"), "the backup sees a cube");
+			await within(10_000, session.prompt("Solve the task."), "the prompt");
+			assert.deepEqual(reached, ["go 1", "go 2"]);
+			await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+			const entries = session.sessionManager.getEntries() as { type: string; customType?: string; data?: any }[];
+			assert.deepEqual(
+				entries.filter((e) => e.type === "custom" && e.customType === FALLBACK_ENTRY),
+				[],
+			);
+			const row = entries.filter((e) => e.type === "custom" && e.customType === RESULT_ENTRY).at(-1)?.data;
+			assert.equal(row?.claimed, "success");
+			assert.equal(row?.planner_models?.fallback, 0);
+		},
+		{ argv: ["--model", model, "--fallback-model", "faux/faux-1"], flags: { "fallback-on": "." }, model },
+	);
 });
