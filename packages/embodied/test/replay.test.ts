@@ -6,6 +6,7 @@ import { after, test } from "node:test";
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import replay, { loadRecording, REPLAY_ENTRY, taskDiff } from "../src/capabilities/replay/index.ts";
+import { NON_MOTION } from "../src/planner/closed-loop.ts";
 import { RELAY_ERRORS } from "../src/planner/fallback.ts";
 import { strayArguments, strayRefusal } from "../src/primitives/arguments.ts";
 import { deployFlags } from "./helpers/deployment.ts";
@@ -388,9 +389,10 @@ function sessionOf(turns: { content: unknown[]; stopReason?: string; errors?: Re
 
 /**
  * What a recording holds for a call: an error result (a list: one text part each), pi's time of the tool's execute()
- * (`ms`), a result whose content is `raw` as given, or no result (`none`).
+ * (`ms`), a result whose content is `raw` as given, a result that is no error and `said` that, or no result (`none`);
+ * `details` are the result's.
  */
-type Outcome = { error?: string | string[]; ms?: number; none?: true; raw?: unknown };
+type Outcome = { error?: string | string[]; ms?: number; none?: true; raw?: unknown; said?: string; details?: unknown };
 /**
  * A session of `turns` whose calls have `outcomes` by position (default: a result "{}" without a time). `ms` on a
  * turn is pi's time of the reply. pi records how long a reply took, and how long the tool ran for every call whose
@@ -420,8 +422,9 @@ function sessionWith(turns: { content: unknown[]; outcomes?: Outcome[]; ms?: num
 					role: "toolResult",
 					toolCallId: c.id,
 					toolName: c.name,
-					content: "raw" in o ? o.raw : [o.error ?? "{}"].flat().map((text) => ({ type: "text", text })),
+					content: "raw" in o ? o.raw : [o.error ?? o.said ?? "{}"].flat().map((text) => ({ type: "text", text })),
 					isError: o.error !== undefined,
+					...(o.details === undefined ? {} : { details: o.details }),
 					...(o.ms === undefined ? {} : { durationMs: o.ms }),
 				},
 			});
@@ -437,25 +440,46 @@ const sentAndSkipped = (dir: string) =>
 
 /**
  * Execute turn `m`'s calls as pi does for a sequential batch: tool_call hooks, then the result; `errors` fail calls
- * by name. Every call ends with tool_execution_end; one a handler blocked gets no tool_result.
+ * by name, and a call named in `details` returns a result that is no error with those details, and in `said` with that
+ * text. Every call ends with tool_execution_end; one a handler blocked gets no tool_result.
  */
-async function runBatch(p: ReturnType<typeof fakePi>, m: any, errors: Record<string, string> = {}) {
+async function runBatch(
+	p: ReturnType<typeof fakePi>,
+	m: any,
+	errors: Record<string, string> = {},
+	details: Record<string, unknown> = {},
+	said: Record<string, string> = {},
+) {
 	const out: any[] = [];
 	const sent: string[] = [];
 	for (const c of calls(m)) {
 		const blocked = await p.emit("tool_call", { toolCallId: c.id, toolName: c.name, input: c.arguments });
 		const failed = blocked?.block ? (blocked.reason ?? "blocked") : errors[c.name];
 		if (!blocked?.block) sent.push(c.name);
-		const content = [{ type: "text", text: failed ?? "{}" }];
+		const content = [{ type: "text", text: failed ?? said[c.name] ?? "{}" }];
+		const more = !blocked?.block && c.name in details ? { details: details[c.name] } : {};
 		if (!blocked?.block)
-			await p.emit("tool_result", { toolCallId: c.id, input: c.arguments, content, isError: failed !== undefined });
+			await p.emit("tool_result", {
+				toolCallId: c.id,
+				input: c.arguments,
+				content,
+				...more,
+				isError: failed !== undefined,
+			});
 		await p.emit("tool_execution_end", {
 			toolCallId: c.id,
 			toolName: c.name,
-			result: { content },
+			result: { content, ...more },
 			isError: failed !== undefined,
 		});
-		out.push({ role: "toolResult", toolCallId: c.id, toolName: c.name, content, isError: failed !== undefined });
+		out.push({
+			role: "toolResult",
+			toolCallId: c.id,
+			toolName: c.name,
+			content,
+			...more,
+			isError: failed !== undefined,
+		});
 	}
 	return { results: out, sent };
 }
@@ -783,6 +807,844 @@ test("a call that failed in the recording but succeeds now stops the replay", as
 		assert.match(text(t2), /Replay stopped/);
 	} finally {
 		p.restore();
+	}
+});
+
+/**
+ * What tools return, as no error, for a call that did nothing: by tool, what the result said, its details, and what the
+ * replay's note quotes of it. units act (../src/modes/units), run_code (../src/modes/code), the operator's tools
+ * (../src/capabilities/operator.ts), a simulator's motion tool (its observation's `result`), a robot of
+ * ../src/primitives/steps.ts.
+ */
+const DID_NOTHING: [string, Outcome, string][] = [
+	[
+		"act",
+		{
+			said: "units: not run: every planned stage used its step cap; send a new plan or finish.",
+			details: { unit: "MV_FWD", ran: 0, stage_cap_exceeded: true },
+		},
+		"units: not run: every planned stage used its step cap; send a new plan or finish.",
+	],
+	[
+		"act",
+		{
+			said: "units: not run: the episode already ended (a terminal unit ran); call finish.",
+			details: { unit: "STOP", ran: 0 },
+		},
+		"units: not run: the episode already ended (a terminal unit ran); call finish.",
+	],
+	[
+		"act",
+		{
+			said: "video_ref failed: could not extract a demo brief from demo.mp4: no video frames in demo.mp4",
+			details: {
+				unit: "MV_FWD",
+				error: "could not extract a demo brief from demo.mp4: no video frames in demo.mp4",
+			},
+		},
+		"could not extract a demo brief from demo.mp4: no video frames in demo.mp4",
+	],
+	[
+		"act",
+		{
+			said: "video_ref failed: could not extract a demo brief from demo.mp4: Request timed out.",
+			details: { unit: "MV_FWD", error: "could not extract a demo brief from demo.mp4: Request timed out." },
+		},
+		"could not extract a demo brief from demo.mp4: Request timed out.",
+	],
+	[
+		"run_code",
+		{
+			said: "the operator declined this program; it did not run",
+			details: { status: "error", error: "the operator declined this program; it did not run" },
+		},
+		"the operator declined this program; it did not run",
+	],
+	[
+		"run_code",
+		{
+			said: "no operator UI to confirm the program; it did not run",
+			details: { status: "error", error: "no operator UI to confirm the program; it did not run" },
+		},
+		"no operator UI to confirm the program; it did not run",
+	],
+	[
+		"run_code",
+		{ said: "run_code: aborted before it ran", details: { status: "error" } },
+		"run_code: aborted before it ran",
+	],
+	[
+		"run_code",
+		{
+			said: "Episode already ended (terminated=True, truncated=False).",
+			details: { status: "error", error: "Episode already ended (terminated=True, truncated=False)." },
+		},
+		"Episode already ended (terminated=True, truncated=False).",
+	],
+	[
+		"request_operator_verdict",
+		{
+			said: '{"error":"verdict refused; no active confirmed attempt"}',
+			details: { error: "verdict refused; no active confirmed attempt" },
+		},
+		"verdict refused; no active confirmed attempt",
+	],
+	[
+		"request_scene_reset",
+		{
+			said: '{"error":"scene reset not confirmed","operator_aborted":false}',
+			details: { error: "scene reset not confirmed", operator_aborted: false },
+		},
+		"scene reset not confirmed",
+	],
+	[
+		"request_scene_reset",
+		{
+			said: '{"error":"this robot has no operator scene reset"}',
+			details: { error: "this robot has no operator scene reset" },
+		},
+		"this robot has no operator scene reset",
+	],
+	[
+		"request_scene_reset",
+		{
+			said: '{"error":"operator aborted this run; finish without further motion"}',
+			details: { error: "operator aborted this run; finish without further motion" },
+		},
+		"operator aborted this run; finish without further motion",
+	],
+	[
+		"move_delta",
+		{
+			said: '{"result":{"error":"the task is already solved; call finish"},"step":3}',
+			details: { result: { error: "the task is already solved; call finish" }, step: 3, success: true },
+		},
+		"the task is already solved; call finish",
+	],
+	[
+		"move_delta",
+		{
+			said: '{"result":{"error":"the task is solved; call finish"},"step":3}',
+			details: { result: { error: "the task is solved; call finish" }, step: 3, success: true },
+		},
+		"the task is solved; call finish",
+	],
+	[
+		"move_delta",
+		{
+			said: '{"result":{"error":"the episode is over (max steps)"},"step":300}',
+			details: { result: { error: "the episode is over (max steps)" }, step: 300 },
+		},
+		"the episode is over (max steps)",
+	],
+	[
+		"move_delta",
+		{
+			said: '{"result":{"error":"the episode is over; call finish"},"step":300}',
+			details: { result: { error: "the episode is over; call finish" }, step: 300 },
+		},
+		"the episode is over; call finish",
+	],
+	[
+		"move_to",
+		{
+			said: '{"error":"robot not initialized; see the session start error"}',
+			details: { error: "robot not initialized; see the session start error" },
+		},
+		"robot not initialized; see the session start error",
+	],
+	[
+		"move_delta",
+		{
+			said: '{"error":"ur5e is not initialized; see the session start error"}',
+			details: { error: "ur5e is not initialized; see the session start error" },
+		},
+		"ur5e is not initialized; see the session start error",
+	],
+];
+
+test("a recorded result that is no error but says its call did nothing is a call that never ran: it is skipped with what it said, with or without pi's times", () => {
+	const timed = loadRecording(
+		sessionWith(
+			DID_NOTHING.map(([name, o]) => ({ content: [call(name, {})], outcomes: [{ ...o, ms: 5 }], ms: 900 })),
+		),
+	);
+	assert.deepEqual(
+		timed.turns.map((t) => [t.calls.map((c) => c.name), t.blocked]),
+		DID_NOTHING.map(([name, , reason]) => [[], [{ name, reason }]]),
+	);
+	assert.deepEqual(
+		sentAndSkipped(sessionWith(DID_NOTHING.map(([name, o]) => ({ content: [call(name, {})], outcomes: [o] })))),
+		DID_NOTHING.map(([name]) => [[], [name]]),
+	);
+	// An error result is read by the texts of calls that never ran (NOT_RUN), not by what its details say.
+	assert.deepEqual(
+		sentAndSkipped(
+			sessionWith([
+				{
+					content: [call("act", {}), call("act", {})],
+					outcomes: [
+						{ error: "robot error: blocked", details: { unit: "MV_FWD", ran: 0 }, ms: 5 },
+						{ error: "video_ref failed: the robot raised it", ms: 5 },
+					],
+					ms: 900,
+				},
+			]),
+		),
+		[[["act", "act"], []]],
+	);
+});
+
+test("a recorded result that is no error but reports a failure in its details, of a call that ran, is a failure the replay expects again; details that report none are a success", () => {
+	const ran: [string, Outcome, string | undefined][] = [
+		// run_code's program ran and failed, or was stopped at its timeout (../src/modes/code: `status` with the `run`).
+		[
+			"run_code",
+			{
+				said: 'run_code: {"status": "error"}',
+				details: { status: "error", run: { status: "error", error: "NameError" } },
+			},
+			'run_code: {"status": "error"}',
+		],
+		[
+			"run_code",
+			{ said: 'run_code: {"status": "timeout"}', details: { status: "timeout", run: { status: "timeout" } } },
+			'run_code: {"status": "timeout"}',
+		],
+		// A real arm's motion that failed: ../src/primitives/steps.ts returns it with the state the arm is in.
+		[
+			"move_to",
+			{
+				said: '{"step": 4, "error": "IK failed for the target"}',
+				details: { step: 4, error: "IK failed for the target" },
+			},
+			"IK failed for the target",
+		],
+		// A simulator's motion that ran into the episode's end after it did work (BEHAVIOR's primitive), and units act
+		// that ran units before its last unit met the episode's end: they moved the robot.
+		[
+			"navigate_to_pose",
+			{
+				said: '{"result":{"error":"the episode is over (max steps)","steps":3}}',
+				details: {
+					result: { primitive: "navigate", ok: false, steps: 3, error: "the episode is over (max steps)" },
+				},
+			},
+			"the episode is over (max steps)",
+		],
+		[
+			"act",
+			{
+				said: "units: MV_FWD x2 of 3",
+				details: { unit: "MV_FWD", ran: 2, result: { error: "the episode is over" } },
+			},
+			"the episode is over",
+		],
+		// A simulator's motion refused for a reason that is not the episode's end.
+		[
+			"move_delta",
+			{ said: '{"result":{"error":"joint limit"}}', details: { result: { error: "joint limit" } } },
+			"joint limit",
+		],
+		// The operator confirmed the scene and the robot's reset failed.
+		[
+			"request_scene_reset",
+			{
+				said: '{"error":"robot reset failed"}',
+				details: { error: "robot reset failed", robot_reset: "Error: timeout" },
+			},
+			"robot reset failed",
+		],
+		// An outcome that timed out or is unknown.
+		["move_to", { said: "timed out", details: { timed_out: true } }, "timed out"],
+		["move_to", { said: "{}", details: { timeout: true } }, "{}"],
+		["move_to", { said: "{}", details: { status: "unknown" } }, "{}"],
+		["move_to", { said: "{}", details: { outcome: "unknown" } }, "{}"],
+		// Halting an arm acts on it, as no look does: a halt that failed is a failure, and one that timed out has an
+		// unknown outcome.
+		["halt_arm", { said: '{"error":"no reply"}', details: { error: "no reply" } }, "no reply"],
+		["halt_arm", { said: "{}", details: { timed_out: true } }, "{}"],
+		// What a failure says: the error its details give, the outer one first; a blank one says nothing.
+		["move_to", { said: "{}", details: { error: "outer", result: { error: "inner" } } }, "outer"],
+		["move_to", { said: "move refused", details: { error: "  ", status: "error" } }, "move refused"],
+		// units act that ran a unit whose motion returned its failure (../src/modes/units: the unit's details, ran 1).
+		[
+			"act",
+			{ said: "units: MV_FWD x1", details: { unit: "MV_FWD", ran: 1, executed: "MV_FWD", error: "IK failed" } },
+			"IK failed",
+		],
+		// No failure reported: a unit ran; a field that names no failure; what a look-only tool could not see or check.
+		["act", { said: "MV_FWD -> moved", details: { unit: "MV_FWD", ran: 2 } }, undefined],
+		[
+			"check_attached",
+			{ said: '{"attached":null}', details: { attached: null, error: "attachment check unavailable" } },
+			undefined,
+		],
+		["segment", { said: '{"error":"no mask"}', details: { error: "no mask" } }, undefined],
+		["view_env_state", { said: "{}", details: { result: { error: "render failed" } } }, undefined],
+		["move_to", { said: "{}", details: { error: null, status: "ran", timeout: 30 } }, undefined],
+		["move_to", { said: "{}", details: { error: "", result: { error: false }, outcome: "success" } }, undefined],
+		// A real arm's motion that returned, whose state step could not be recorded after it: the capture failed, not the
+		// motion.
+		[
+			"move_to",
+			{
+				said: '{"moved":true}',
+				details: {
+					moved: true,
+					state_capture_error: "camera wrist: timed out waiting for a frame",
+					error: "failed to capture state after move_to: camera wrist: timed out waiting for a frame",
+				},
+			},
+			undefined,
+		],
+		// Its own reply's fields are read as a recorded step holds them (under `result`): the UR5e's motion stopped at its
+		// own time limit (`timed_out`) is no unknown outcome, with or without a capture.
+		[
+			"move_delta",
+			{
+				said: "{}",
+				details: {
+					ok: true,
+					timed_out: true,
+					state_capture_error: "camera read failed: wrist: no frame",
+					error: "failed to capture state after move_delta: camera read failed: wrist: no frame",
+				},
+			},
+			undefined,
+		],
+		// units act ends at a unit whose capture failed (its halted() reads `error`): the later units never ran, and the act
+		// is a recorded failure.
+		[
+			"act",
+			{
+				said: "units: MV_LEFT x1 of 3 (stopped early)",
+				details: {
+					unit: "MV_LEFT",
+					ran: 1,
+					executed: "MV_LEFT",
+					state_capture_error: "camera read failed: wrist: no frame",
+					error: "failed to capture state after act: camera read failed: wrist: no frame",
+				},
+			},
+			"failed to capture state after act: camera read failed: wrist: no frame",
+		],
+		// The did-nothing readings are whole: run_code's alone; a listed refusal, the episode's end and video_ref's
+		// failure as the whole error or text, not inside a longer one.
+		["move_to", { said: "{}", details: { status: "error" } }, "{}"],
+		[
+			"request_scene_reset",
+			{ said: "{}", details: { error: "scene reset not confirmed by the safety check after it ran" } },
+			"scene reset not confirmed by the safety check after it ran",
+		],
+		[
+			"request_scene_reset",
+			{ said: "{}", details: { error: "robot reset failed: verdict refused; no active confirmed attempt" } },
+			"robot reset failed: verdict refused; no active confirmed attempt",
+		],
+		[
+			"move_delta",
+			{ said: "{}", details: { result: { error: "arm stopped: the episode is over" } } },
+			"arm stopped: the episode is over",
+		],
+		[
+			"act",
+			{ said: "units: MV_FWD x1; video_ref failed: earlier", details: { unit: "MV_FWD", ran: 1, error: "tilt" } },
+			"tilt",
+		],
+		// A look-only tool's report of a robot not up moves nothing either way: it is no failure, and it is sent.
+		["segment", { said: "{}", details: { error: "robot not initialized; see the session start error" } }, undefined],
+		// Tools that change nothing of the robot: finish (its details are the claim), pi's own and the web tools.
+		["finish", { said: "error", details: { status: "error", summary: "stuck" } }, undefined],
+		["web_fetch", { said: "{}", details: { error: "fetch failed", timed_out: true } }, undefined],
+		["read", { said: "{}", details: { error: "ENOENT" } }, undefined],
+		["finish", { said: "failure", details: { status: "failure", summary: "the cube fell" } }, undefined],
+		// A simulator's motion reports the episode's state with it (../src/robots/robodojo, ../src/robots/behavior): an
+		// unsolved step, the step that reached the step limit.
+		[
+			"move_delta",
+			{ said: "{}", details: { result: {}, success: false, ended: false, truncated: false, step: 4 } },
+			undefined,
+		],
+		[
+			"move_delta",
+			{ said: "{}", details: { result: {}, success: false, ended: true, truncated: true, step: 300 } },
+			undefined,
+		],
+	];
+	const rec = loadRecording(
+		sessionWith(ran.map(([name, o]) => ({ content: [call(name, {})], outcomes: [{ ...o, ms: 5 }], ms: 900 }))),
+	);
+	assert.deepEqual(
+		rec.turns.map((t) => [t.blocked, t.calls.map((c) => [c.name, c.error])]),
+		ran.map(([name, , error]) => [[], [[name, error]]]),
+	);
+	// Of those, the ones whose outcome is unknown: a timeout, or an outcome the result says it does not know.
+	assert.deepEqual(
+		rec.turns.flatMap((t) => t.calls.filter((c) => c.unknown).map((c) => [c.name, c.error])),
+		[
+			["run_code", 'run_code: {"status": "timeout"}'],
+			["move_to", "timed out"],
+			["move_to", "{}"],
+			["move_to", "{}"],
+			["move_to", "{}"],
+			["halt_arm", "{}"],
+		],
+	);
+});
+
+test("RoboTwin's and LIBERO's answer once the episode is over did nothing: recorded, it is skipped; at replay, where the recorded call ran, it stops the replay", async () => {
+	const ended: [string, Record<string, unknown>][] = [
+		["Episode is terminal (eval_success=true, budget_exhausted=false); call finish.", {}],
+		["Episode already ended (terminated=true, truncated=false).", { terminated: true, truncated: false }],
+		["Episode already ended (terminated=false).", { terminated: false, truncated: true }],
+	];
+	assert.deepEqual(
+		sentAndSkipped(
+			sessionWith(ended.map(([said, details]) => ({ content: [call("move", {})], outcomes: [{ said, details }] }))),
+		),
+		ended.map(() => [[], ["move"]]),
+	);
+	assert.deepEqual(
+		loadRecording(sessionWith([{ content: [call("move", {})], outcomes: [{ said: ended[0][0], details: {} }] }]))
+			.turns[0].blocked,
+		[{ name: "move", reason: ended[0][0] }],
+	);
+	// The same answer as a geometry tool gives it (an error in its details), and a LIBERO motion refused before any
+	// step: calls that did nothing too. A refused motion that had stepped ran, and is a recorded failure.
+	const refusal = (steps: number) => ({
+		said: "{}",
+		details: { result: { name: "move", refused: "refused: target is out of reach", steps_used: steps } },
+	});
+	assert.deepEqual(
+		sentAndSkipped(
+			sessionWith([
+				{ content: [call("move", {})], outcomes: [{ said: '{"error":"x"}', details: { error: ended[1][0] } }] },
+				{ content: [call("move", {})], outcomes: [refusal(0)] },
+				{ content: [call("move", {})], outcomes: [refusal(3)] },
+			]),
+		),
+		[
+			[[], ["move"]],
+			[[], ["move"]],
+			[["move"], []],
+		],
+	);
+	assert.match(
+		String(
+			loadRecording(sessionWith([{ content: [call("move", {})], outcomes: [refusal(3)] }])).turns[0].calls[0].error,
+		),
+		/out of reach|refused/,
+	);
+	// A move that ended the episode itself (LIBERO's terminated), a text that holds the answer among others, and a
+	// look-only tool's answer: calls that ran, as recorded.
+	assert.deepEqual(
+		sentAndSkipped(
+			sessionWith([
+				{ content: [call("move", {})], outcomes: [{ said: '{"terminated":true}', details: { terminated: true } }] },
+				{ content: [call("move", {})], outcomes: [{ said: `${ended[1][0]} Then: 2 steps.`, details: {} }] },
+				{ content: [call("view_env_state", {})], outcomes: [{ said: ended[1][0], details: ended[1][1] }] },
+			]),
+		),
+		[
+			[["move"], []],
+			[["move"], []],
+			[["view_env_state"], []],
+		],
+	);
+	for (const [said, details] of ended) {
+		const p = fakePi(
+			{
+				replay: sessionOf([
+					{ content: [call("move", { xyz: [1, 0, 0] }), call("grip", { v: 1 })] },
+					{ content: [call("finish", { status: "success", summary: "ok" })] },
+				]),
+			},
+			{},
+		);
+		try {
+			await p.emit("session_start");
+			const t1 = await p.turn();
+			const { results, sent } = await runBatch(p, t1, {}, { move: details }, { move: said });
+			assert.deepEqual(sent, ["move"], said);
+			const t2 = await p.turn([t1, ...results]);
+			assert.equal(calls(t2).length, 0, said);
+			assert.deepEqual(
+				text(t2).split("\n").slice(0, 2),
+				[`replay: move failed: ${said}; it succeeded in the recording`, "replay: grip not sent"],
+				said,
+			);
+		} finally {
+			p.restore();
+		}
+	}
+});
+
+test("a replayed result that is no error but reports a failure in its details is a failure: where the recorded call succeeded, the replay stops at it and withholds the rest of its turn", async () => {
+	// What each result reports, and the replay's note: a failure, or one after which the robot's state is unknown.
+	const failed = (said: string) => `move failed: ${said}`;
+	const unknown = (said: string) => `move's outcome is unknown: ${said}`;
+	const reported: [string, unknown, string][] = [
+		[
+			"a real arm's failed motion",
+			{ step: 4, error: "IK failed for the target" },
+			failed("IK failed for the target"),
+		],
+		[
+			"a simulator's refused motion",
+			{ result: { error: "the task is already solved; call finish" } },
+			failed("the task is already solved; call finish"),
+		],
+		["run_code's failed program", { status: "error", run: {} }, failed("{}")],
+		["run_code's timeout", { status: "timeout", run: {} }, unknown("{}")],
+		["an unknown status", { status: "unknown" }, unknown("{}")],
+		["an unknown outcome", { outcome: "unknown" }, unknown("{}")],
+		["a timeout flag", { timed_out: true }, unknown("{}")],
+		["a timeout mark", { timeout: true }, unknown("{}")],
+		["a timed-out error", { error: "env.step: timed out after 30 s" }, unknown("env.step: timed out after 30 s")],
+		["no unit ran", { unit: "MV_FWD", ran: 0 }, failed("{}")],
+		[
+			"no demo brief",
+			{ unit: "MV_FWD", error: "could not extract a demo brief" },
+			failed("could not extract a demo brief"),
+		],
+	];
+	const recording = () =>
+		sessionOf([
+			{ content: [call("move", { xyz: [1, 0, 0] }), call("grip", { v: 1 })] },
+			{ content: [call("finish", { status: "success", summary: "ok" })] },
+		]);
+	for (const [what, details, said] of reported) {
+		const p = fakePi({ replay: recording() }, {});
+		try {
+			await p.emit("session_start");
+			const t1 = await p.turn();
+			const { results, sent } = await runBatch(p, t1, {}, { move: details });
+			assert.deepEqual(sent, ["move"], what);
+			const t2 = await p.turn([t1, ...results]);
+			assert.equal(calls(t2).length, 0, what);
+			const lines = text(t2).split("\n");
+			assert.deepEqual(
+				lines.slice(0, 2),
+				[`replay: ${said}; it succeeded in the recording`, "replay: grip not sent"],
+				what,
+			);
+			assert.match(lines.at(-1) ?? "", /^Replay stopped: /, what);
+		} finally {
+			p.restore();
+		}
+	}
+	// A look-only tool (closed-loop's NON_MOTION) reports what it could not see or check, and moves nothing: the turn
+	// goes on. Halting an arm acts on it, as no look does: a halt that failed stops the replay.
+	for (const [tool, details, goes] of [
+		["check_attached", { attached: null, error: "attachment check unavailable" }, true],
+		["suggest_grasp", { decision: "abstain", error: "grasp advisor unavailable" }, true],
+		["segment", { error: "no mask" }, true],
+		["view_env_state", { result: { error: "render failed" } }, true],
+		["halt_arm", { error: "no reply" }, false],
+		// Nor do tools that are not the robot's, a timeout of theirs included; nor a motion whose state capture failed.
+		["web_fetch", { error: "fetch failed", timed_out: true }, true],
+		[
+			"move_to",
+			{
+				moved: true,
+				state_capture_error: "camera wrist: timed out",
+				error: "failed to capture state after move_to: camera wrist: timed out",
+			},
+			true,
+		],
+		[
+			"move_to",
+			{
+				ok: true,
+				timed_out: true,
+				state_capture_error: "camera read failed",
+				error: "failed to capture state after move_to: camera read failed",
+			},
+			true,
+		],
+		// But units act that a failed capture ended after its first unit did less than the recorded one.
+		[
+			"act",
+			{
+				unit: "MV_LEFT",
+				ran: 1,
+				executed: "MV_LEFT",
+				state_capture_error: "camera read failed",
+				error: "failed to capture state after act: camera read failed",
+			},
+			false,
+		],
+	] as const) {
+		const p = fakePi(
+			{
+				replay: sessionOf([
+					{ content: [call(tool, {}), call("move", { xyz: [1, 0, 0] })] },
+					{ content: [call("finish", { status: "success", summary: "ok" })] },
+				]),
+			},
+			{},
+		);
+		try {
+			await p.emit("session_start");
+			const t1 = await p.turn();
+			const { results, sent } = await runBatch(p, t1, {}, { [tool]: details });
+			assert.deepEqual(sent, goes ? [tool, "move"] : [tool], tool);
+			const t2 = await p.turn([t1, ...results]);
+			assert.deepEqual(
+				calls(t2).map((c: any) => c.name),
+				goes ? ["finish"] : [],
+				tool,
+			);
+		} finally {
+			p.restore();
+		}
+	}
+	// Every look-only tool alike.
+	for (const tool of [...NON_MOTION].filter((t) => t !== "halt_arm")) {
+		const p = fakePi(
+			{
+				replay: sessionOf([
+					{ content: [call(tool, {}), call("move", { xyz: [1, 0, 0] })] },
+					{ content: [call("finish", { status: "success", summary: "ok" })] },
+				]),
+			},
+			{},
+		);
+		try {
+			await p.emit("session_start");
+			const t1 = await p.turn();
+			const { results, sent } = await runBatch(p, t1, {}, { [tool]: { error: "unavailable", status: "timeout" } });
+			assert.deepEqual(sent, [tool, "move"], tool);
+			const t2 = await p.turn([t1, ...results]);
+			assert.deepEqual(
+				calls(t2).map((c: any) => c.name),
+				["finish"],
+				tool,
+			);
+		} finally {
+			p.restore();
+		}
+	}
+	// Details that report no failure: the turn ends as recorded and the replay goes on.
+	for (const details of [
+		{ error: null },
+		{ error: "" },
+		{ status: "ran" },
+		{ timeout: 30 },
+		{ ran: 2 },
+		{ result: { error: "" } },
+		{ outcome: "success" },
+		{ result: {}, success: false, ended: false, truncated: false, step: 4 },
+		{ result: {}, success: false, ended: true, truncated: true, step: 300 },
+	]) {
+		const p = fakePi({ replay: recording() }, {});
+		try {
+			await p.emit("session_start");
+			const t1 = await p.turn();
+			const { results, sent } = await runBatch(p, t1, {}, { move: details });
+			assert.deepEqual(sent, ["move", "grip"], JSON.stringify(details));
+			const t2 = await p.turn([t1, ...results]);
+			assert.deepEqual(
+				calls(t2).map((c: any) => c.name),
+				["finish"],
+				JSON.stringify(details),
+			);
+		} finally {
+			p.restore();
+		}
+	}
+});
+
+test("a recorded failure a result reported in its details: reported again, it is noted and the replay goes on; a success now stops the replay", async () => {
+	const recording = () =>
+		sessionWith([
+			{
+				content: [call("move", { xyz: [1, 0, 0] })],
+				outcomes: [{ said: '{"error":"IK failed"}', details: { error: "IK failed" }, ms: 5 }],
+				ms: 900,
+			},
+			{ content: [call("finish", { status: "success", summary: "ok" })], outcomes: [{ ms: 5 }], ms: 900 },
+		]);
+	for (const [details, next, note] of [
+		[
+			{ error: "IK failed again" },
+			["finish"],
+			"replay: move failed, as in the recording: IK failed again; continuing",
+		],
+		[{}, [], "replay: move succeeded; it failed in the recording (IK failed)"],
+	] as const) {
+		const p = fakePi({ replay: recording() }, {});
+		try {
+			await p.emit("session_start");
+			const t1 = await p.turn();
+			const { results } = await runBatch(p, t1, {}, { move: details });
+			const t2 = await p.turn([t1, ...results]);
+			assert.deepEqual(
+				calls(t2).map((c: any) => c.name),
+				next,
+			);
+			assert.equal(text(t2).split("\n")[0], note);
+		} finally {
+			p.restore();
+		}
+	}
+});
+
+test("a failure after which the robot's state is unknown is an outcome of its own: a replay stops where the recording's and this run's differ in that, and goes on where both are unknown", async () => {
+	const TIMED_OUT = "env.step: timed out after 30 s; the server is still running it";
+	// The recording: a move whose outcome is unknown (an error that timed out), a move that failed (IK), then finish.
+	const recording = () =>
+		sessionWith([
+			{ content: [call("move", { xyz: [1, 0, 0] })], outcomes: [{ error: TIMED_OUT, ms: 30_000 }], ms: 900 },
+			{
+				content: [call("move", { xyz: [2, 0, 0] })],
+				outcomes: [{ error: "robot error: IK failed", ms: 5 }],
+				ms: 900,
+			},
+			{ content: [call("finish", { status: "success", summary: "ok" })], outcomes: [{ ms: 5 }], ms: 900 },
+		]);
+	const turns = loadRecording(recording()).turns;
+	assert.deepEqual(
+		turns.map((t) => t.calls.map((c) => [c.error, c.unknown])),
+		[[[TIMED_OUT, true]], [["robot error: IK failed", undefined]], [[undefined, undefined]]],
+	);
+	/** The replay's note after the first move ends with `first`, and after the second with `second` when it gets there. */
+	const replayed = async (
+		first: { error?: string; details?: unknown },
+		second?: { error?: string; details?: unknown },
+	) => {
+		const p = fakePi({ replay: recording() }, {});
+		try {
+			await p.emit("session_start");
+			const t1 = await p.turn();
+			const r1 = (
+				await runBatch(
+					p,
+					t1,
+					first.error ? { move: first.error } : {},
+					"details" in first ? { move: first.details } : {},
+				)
+			).results;
+			const t2 = await p.turn([t1, ...r1]);
+			if (!second) return [text(t2).split("\n")[0], calls(t2).length];
+			const r2 = (
+				await runBatch(
+					p,
+					t2,
+					second.error ? { move: second.error } : {},
+					"details" in second ? { move: second.details } : {},
+				)
+			).results;
+			const t3 = await p.turn([t1, ...r1, t2, ...r2]);
+			return [text(t2).split("\n")[0], text(t3).split("\n")[0], calls(t3).map((c: any) => c.name)];
+		} finally {
+			p.restore();
+		}
+	};
+	// A definite failure where the recording's outcome was unknown, and the other way round: the replay stops.
+	assert.deepEqual(await replayed({ error: "robot error: IK failed" }), [
+		`replay: move failed: robot error: IK failed; its outcome was unknown in the recording (${TIMED_OUT})`,
+		0,
+	]);
+	assert.deepEqual(
+		await replayed({ error: "env.step: timed out after 30 s" }, { error: "env.step: timed out after 30 s" }),
+		[
+			"replay: move's outcome is unknown, as in the recording: env.step: timed out after 30 s; continuing",
+			"replay: move's outcome is unknown: env.step: timed out after 30 s; it failed in the recording (robot error: IK failed)",
+			[],
+		],
+	);
+	// A success where the recording's outcome was unknown stops it too; unknown both times, and a failure both times,
+	// go on to finish. A result that reports its timeout in its details is unknown as well.
+	assert.deepEqual(await replayed({}), [
+		`replay: move succeeded; its outcome was unknown in the recording (${TIMED_OUT})`,
+		0,
+	]);
+	assert.deepEqual(await replayed({ details: { status: "timeout" } }, { error: "robot error: IK failed again" }), [
+		"replay: move's outcome is unknown, as in the recording: {}; continuing",
+		"replay: move failed, as in the recording: robot error: IK failed again; continuing",
+		["finish"],
+	]);
+	// The robot's look-only tools move nothing: a timeout of theirs is a failure as any other.
+	const looking = sessionWith([
+		{
+			content: [call("view_env_state", {}), call("move", { xyz: [1, 0, 0] })],
+			outcomes: [{ error: "env.render: timed out after 10 s", ms: 5 }, { ms: 5 }],
+			ms: 900,
+		},
+		{ content: [call("finish", { status: "success", summary: "ok" })], outcomes: [{ ms: 5 }], ms: 900 },
+	]);
+	assert.deepEqual(
+		loadRecording(looking).turns[0].calls.map((c) => [c.name, c.unknown]),
+		[
+			["view_env_state", undefined],
+			["move", undefined],
+		],
+	);
+	const p = fakePi({ replay: looking }, {});
+	try {
+		await p.emit("session_start");
+		const t1 = await p.turn();
+		const { results, sent } = await runBatch(p, t1, { view_env_state: "env.render: timed out after 10 s" });
+		assert.deepEqual(sent, ["view_env_state", "move"]);
+		const t2 = await p.turn([t1, ...results]);
+		assert.deepEqual(
+			calls(t2).map((c: any) => c.name),
+			["finish"],
+		);
+		assert.equal(
+			text(t2).split("\n")[0],
+			"replay: view_env_state failed, as in the recording: env.render: timed out after 10 s; continuing",
+		);
+	} finally {
+		p.restore();
+	}
+	// Inside a multi-call turn: where the two differ in that, the rest of the turn is withheld; where both are unknown it
+	// is sent. Halting an arm is no look-only tool: a halt that timed out where the recorded one failed differs too.
+	for (const [what, tool, recorded, errors, details, goes] of [
+		["unknown, then failed", "move", { error: TIMED_OUT, ms: 5 }, { move: "robot error: IK failed" }, {}, false],
+		[
+			"failed, then unknown",
+			"move",
+			{ error: "robot error: IK failed", ms: 5 },
+			{},
+			{ move: { timed_out: true } },
+			false,
+		],
+		["unknown both times", "move", { error: TIMED_OUT, ms: 5 }, {}, { move: { status: "timeout" } }, true],
+		[
+			"a halt",
+			"halt_arm",
+			{ error: "robot error: halt refused", ms: 5 },
+			{ halt_arm: "halt_arm: timed out after 5 s" },
+			{},
+			false,
+		],
+	] as [string, string, Outcome, Record<string, string>, Record<string, unknown>, boolean][]) {
+		const q = fakePi(
+			{
+				replay: sessionWith([
+					{ content: [call(tool, {}), call("grip", { v: 1 })], outcomes: [recorded, { ms: 5 }], ms: 900 },
+					{ content: [call("finish", { status: "success", summary: "ok" })], outcomes: [{ ms: 5 }], ms: 900 },
+				]),
+			},
+			{},
+		);
+		try {
+			await q.emit("session_start");
+			const t1 = await q.turn();
+			const { results, sent } = await runBatch(q, t1, errors, details);
+			assert.deepEqual(sent, goes ? [tool, "grip"] : [tool], what);
+			const t2 = await q.turn([t1, ...results]);
+			assert.deepEqual(
+				calls(t2).map((c: any) => c.name),
+				goes ? ["finish"] : [],
+				what,
+			);
+		} finally {
+			q.restore();
+		}
 	}
 });
 
@@ -1416,15 +2278,31 @@ test("a call whose arguments did not parse is never sent: pi stored {} for it", 
 	]);
 });
 
-test("the text of a result that is no error is not read for a call that is sent: a content that is no list of parts does not matter", () => {
+test("a result that is no error and reports no failure is sent whatever its text, but the episode's-end answer: a content that is no list of parts does not matter", () => {
 	// A recording written by hand; pi writes a list of parts.
 	const dir = sessionWith([
 		{
 			content: [call("move", { xyz: [1, 0, 0] }), call("grip", { v: 1 }), call("view", {})],
-			outcomes: [{ raw: "moved" }, { raw: null }, { raw: undefined }],
+			outcomes: [{ raw: "moved" }, { raw: null }, { raw: undefined, details: { step: 1, error: null } }],
 		},
 	]);
 	assert.deepEqual(sentAndSkipped(dir), [[["move", "grip", "view"], []]]);
+	// One whose details report a failure says nothing with such a content, and its details say the failure.
+	const failing = sessionWith([
+		{
+			content: [call("move", { xyz: [1, 0, 0] }), call("act", { unit: "MV_UP" })],
+			outcomes: [
+				{ raw: "moved", details: { error: "IK failed" } },
+				{ raw: null, details: { ran: 0 } },
+			],
+		},
+	]);
+	const turn = loadRecording(failing).turns[0];
+	assert.deepEqual(
+		turn.calls.map((c) => [c.name, c.error]),
+		[["move", "IK failed"]],
+	);
+	assert.deepEqual(turn.blocked, [{ name: "act", reason: "its result says nothing" }]);
 });
 
 test("a call's result is its own turn's: a result under its id in another turn is not taken for it", () => {
