@@ -108,8 +108,8 @@ function recordSession(finish = true) {
 /** The stub's first session id. pi sends a session's id with every request of that session's own loop. */
 const SESSION = "session-1";
 
-/** `gate`: another extension's tool_call handler, loaded before the replay (the robot's gate). */
-function fakePi(flags: Record<string, unknown>, task: Record<string, string>, gate?: Handler) {
+/** `gate`: another extension's tool_call handler, loaded before the replay (the robot's gate); `hasUI`: a session with a UI. */
+function fakePi(flags: Record<string, unknown>, task: Record<string, string>, gate?: Handler, hasUI = false) {
 	flags = deployFlags(flags);
 	const handlers = new Map<string, Handler[]>();
 	const entries: { type: string; data: any }[] = [];
@@ -127,7 +127,7 @@ function fakePi(flags: Record<string, unknown>, task: Record<string, string>, ga
 		appendEntry: (type: string, data: any) => entries.push({ type, data }),
 	} as unknown as ExtensionAPI;
 	const ctx = {
-		hasUI: false,
+		hasUI,
 		cwd: "/",
 		model: { provider: "replay", id: "session" },
 		ui: { notify: () => {} },
@@ -144,6 +144,8 @@ function fakePi(flags: Record<string, unknown>, task: Record<string, string>, ga
 	};
 	const log = console.error;
 	console.error = (line: string) => stderr.push(line);
+	// A replay that stops without a UI sets the exit code; this process is the test runner.
+	const code = process.exitCode;
 	if (gate) handlers.set("tool_call", [gate]);
 	replay(pi);
 	const model = provider.getModels()[0];
@@ -176,6 +178,7 @@ function fakePi(flags: Record<string, unknown>, task: Record<string, string>, ga
 		model,
 		restore: () => {
 			console.error = log;
+			process.exitCode = code;
 		},
 	};
 }
@@ -1765,6 +1768,171 @@ test("a recorded policy_goal the recording holds no result for stops the replay 
 	} finally {
 		p.restore();
 	}
+});
+
+test("without a UI, a replay that ends before the recording's end (it stops at a diverging call, or pi ends the run first), or has no recording to replay, sets the exit code to 1; one that runs to the end does not", async () => {
+	/** The exit code the replay left after `run`, in a session with or without a UI (the stub restores the code). */
+	const exitAfter = async (
+		flags: Record<string, unknown>,
+		run: (p: ReturnType<typeof fakePi>) => Promise<unknown>,
+		hasUI = false,
+	) => {
+		const p = fakePi(flags, {}, undefined, hasUI);
+		try {
+			await p.emit("session_start");
+			await run(p);
+			return process.exitCode;
+		} finally {
+			p.restore();
+		}
+	};
+	const diverging = async (p: ReturnType<typeof fakePi>) => {
+		const t1 = await p.turn();
+		const { results } = await runBatch(p, t1, { move: "robot error: IK failed" });
+		const t2 = await p.turn([t1, ...results]);
+		assert.match(text(t2), /^Replay stopped: /m);
+	};
+	const recording = () =>
+		sessionOf([
+			{ content: [call("move", { xyz: [1, 0, 0] }), call("grip", { v: 1 })] },
+			{ content: [call("finish", { status: "success", summary: "ok" })] },
+		]);
+	assert.equal(await exitAfter({ replay: recording() }, diverging), 1);
+	// A later session of the process leaves the code a stop set, whatever its own replay does.
+	assert.equal(
+		await exitAfter({ replay: recording() }, async (p) => {
+			await diverging(p);
+			p.session.id = "session-2";
+			await p.emit("session_start");
+		}),
+		1,
+	);
+	// With a UI there is no exit code to set: the session goes on.
+	assert.equal(await exitAfter({ replay: recording() }, diverging, true), undefined);
+	// Nothing to replay: no --replay, or one that cannot be read; with a UI, no code either.
+	for (const flags of [{}, { replay: join(folder(), "none.jsonl") }])
+		for (const hasUI of [false, true])
+			assert.equal(
+				await exitAfter(
+					flags,
+					async (p) => {
+						assert.equal(calls(await p.turn()).length, 0);
+					},
+					hasUI,
+				),
+				hasUI ? undefined : 1,
+				JSON.stringify({ ...flags, hasUI }),
+			);
+	// pi ends the run before the replay's end, without asking for another turn: a refusal that ends the batch (a spent
+	// budget) after a call that diverged, or an end with recorded calls left unsent.
+	assert.equal(
+		await exitAfter({ replay: recording() }, async (p) => {
+			const t1 = await p.turn();
+			await runBatch(p, t1, { grip: "Planner tool_calls budget exhausted; the episode is over." });
+			await p.emit("agent_end");
+		}),
+		1,
+	);
+	assert.equal(
+		await exitAfter({ replay: recording() }, async (p) => {
+			await runBatch(p, await p.turn());
+			await p.emit("agent_end");
+		}),
+		1,
+	);
+	assert.equal(
+		await exitAfter({ replay: sessionOf([{ content: [call("move", { xyz: [1, 0, 0] })] }]) }, async (p) => {
+			await runBatch(p, await p.turn(), { move: "Planner turns budget exhausted; the episode is over." });
+			await p.emit("agent_end");
+		}),
+		1,
+	);
+	// A replay that runs to the end leaves the exit code as it is, a failure the recording also had included, and so
+	// does a second prompt once the replay is over.
+	const failing = () =>
+		sessionOf([
+			{ content: [call("grip", { v: 1 })], errors: { grip: "gripper jammed" } },
+			{ content: [call("finish", { status: "success", summary: "ok" })] },
+		]);
+	const toTheEnd = async (p: ReturnType<typeof fakePi>) => {
+		// Requests that are not the session's turn, before and between its turns, change nothing.
+		assert.equal((await p.side()).stopReason, "error");
+		const t1 = await p.turn();
+		const r1 = (await runBatch(p, t1, { grip: "gripper jammed" })).results;
+		assert.equal((await p.side({ sessionId: SESSION, cacheRetention: "none" })).stopReason, "error");
+		const t2 = await p.turn([t1, ...r1]);
+		assert.deepEqual(
+			calls(t2).map((c: any) => c.name),
+			["finish"],
+		);
+		const r2 = (await runBatch(p, t2)).results;
+		const t3 = await p.turn([t1, ...r1, t2, ...r2]);
+		assert.match(text(t3), /^Replay complete: /m);
+		await p.emit("agent_end");
+		assert.match(text(await p.turn()), /The replay already ran in this session\./);
+	};
+	assert.equal(await exitAfter({ replay: failing() }, toTheEnd), undefined);
+	// As in pi, where the finish ends the run as recorded without another turn.
+	assert.equal(
+		await exitAfter({ replay: failing() }, async (p) => {
+			const t1 = await p.turn();
+			const r1 = (await runBatch(p, t1, { grip: "gripper jammed" })).results;
+			await runBatch(p, await p.turn([t1, ...r1]));
+			await p.emit("agent_end");
+		}),
+		undefined,
+	);
+	// An abort with recorded calls left ends the replay short; one after the last recorded call does not.
+	const aborted = new AbortController();
+	aborted.abort();
+	assert.equal(
+		await exitAfter({ replay: recording() }, async (p) => {
+			const t1 = await p.turn();
+			const r1 = (await runBatch(p, t1)).results;
+			assert.equal((await p.turn([t1, ...r1], aborted.signal)).stopReason, "aborted");
+			await p.emit("agent_end");
+		}),
+		1,
+	);
+	assert.equal(
+		await exitAfter({ replay: sessionOf([{ content: [call("move", { xyz: [1, 0, 0] })] }]) }, async (p) => {
+			const t1 = await p.turn();
+			const r1 = (await runBatch(p, t1)).results;
+			assert.equal((await p.turn([t1, ...r1], aborted.signal)).stopReason, "aborted");
+			await p.emit("agent_end");
+			assert.match(text(await p.turn()), /The replay already ran in this session\./);
+		}),
+		undefined,
+	);
+	// An abort ends a batch at the call it lands in: pi runs none of the batch's later calls, so the recorded finish
+	// after that call never runs, though no recorded turn is left. So with the run ended there, or with the aborted
+	// request that follows.
+	const cut = () =>
+		sessionOf([
+			{ content: [call("move", { xyz: [1, 0, 0] }), call("finish", { status: "success", summary: "ok" })] },
+		]);
+	const firstOnly = async (p: ReturnType<typeof fakePi>) => {
+		const t1 = await p.turn();
+		const [c] = calls(t1);
+		assert.equal(await p.emit("tool_call", { toolCallId: c.id, toolName: c.name, input: c.arguments }), undefined);
+		const content = [{ type: "text", text: "{}" }];
+		await p.emit("tool_execution_end", { toolCallId: c.id, toolName: c.name, result: { content }, isError: false });
+		return [t1, { role: "toolResult", toolCallId: c.id, toolName: c.name, content, isError: false }];
+	};
+	assert.equal(
+		await exitAfter({ replay: cut() }, async (p) => {
+			await firstOnly(p);
+			await p.emit("agent_end");
+		}),
+		1,
+	);
+	assert.equal(
+		await exitAfter({ replay: cut() }, async (p) => {
+			assert.equal((await p.turn(await firstOnly(p), aborted.signal)).stopReason, "aborted");
+			await p.emit("agent_end");
+		}),
+		1,
+	);
 });
 
 /** What a request gets that is not a turn of the session's own loop. */

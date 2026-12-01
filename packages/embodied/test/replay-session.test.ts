@@ -330,7 +330,8 @@ const check: Recorded = { name: "check_attached", arguments: { object: "cube" } 
  * once the session's model is replay/session and before the prompt, with the context pi gives an extension; `aux` are
  * the answers of the scripted model, which is asked only when a flag or the deployment names it. Returns the moves
  * that reached the robot, each call's result, what the replay said (the session's replies and its stderr lines), the
- * session's entries of a type, and the robot's result row (written at pi's quit when the episode did not finish).
+ * session's entries of a type, the robot's result row (written at pi's quit when the episode did not finish), and the
+ * process's exit code once the prompt has run.
  */
 async function replaying(
 	turns: RecordedTurn[],
@@ -367,6 +368,8 @@ async function replaying(
 				await session.setModel(planner);
 				await o.before?.(ctx as ExtensionContext, session);
 				await session.prompt("Replay the session.");
+				// The exit code pi's print mode would exit with, when its own is 0 (withSession restores it).
+				const exit = process.exitCode;
 				await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 				const texts = (m: { content: { type: string; text?: string }[] }) =>
 					m.content.map((c) => (c.type === "text" ? c.text : "")).join("");
@@ -384,6 +387,7 @@ async function replaying(
 					stderr: stderr.filter((l) => l.startsWith("[replay]")),
 					entries,
 					row: entries(RESULT_ENTRY).at(-1) as Record<string, unknown> | undefined,
+					exit,
 				};
 			},
 			{ flags: { replay: file, ...o.flags } },
@@ -882,4 +886,22 @@ test("a real session: a move whose outcome the recording does not know (it timed
 		`move_to ERROR: replay stopped (move_to failed: ${IK}; its outcome was unknown in the recording (${timedOut})); this recorded call was not sent`,
 	);
 	assert.equal(batch.row?.claimed, null);
+});
+
+test("a real session without a UI: a replay that stops at a diverging call, or that a spent budget ends first, sets the exit code to 1; one that runs to the end, a recorded failure included, does not", async () => {
+	const short = await replaying([[move(9), move(0.6)], [finish]]);
+	assert.equal(short.said.at(-1), stopped(1, 2));
+	assert.equal(short.exit, 1);
+	assert.equal(short.row?.claimed, null);
+	const whole = await replaying([[move(9, {}, IK), move(0.6)], [finish]], {
+		// A request that is not the session's turn (the dashboard's model check) changes nothing.
+		before: async (ctx) => void assert.match(await llm(ctx), /^failed: /),
+	});
+	assert.equal(whole.row?.claimed, "success");
+	assert.equal(whole.exit, undefined);
+	// A refusal of the robot's that ends the run (a spent budget) ends the replay short as well.
+	const spent = await replaying([[move(0.5)], [move(0.6)], [finish]], { flags: { "max-tool-calls": "1" } });
+	assert.deepEqual(spent.reached, [0.5]);
+	assert.equal(spent.row?.planner_budget_exhausted, "tool_calls");
+	assert.equal(spent.exit, 1);
 });
