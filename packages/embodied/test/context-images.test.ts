@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { dropUnboundThinking, stubbedFrames, withoutBoundThinking } from "../src/planner/bound-thinking.ts";
 import { defineRobot, RESULT_ENTRY } from "../src/robot.ts";
 import { deployFlags } from "./helpers/deployment.ts";
 
@@ -200,4 +201,200 @@ test("append-only: each request starts with the previous one's messages, except 
 	// The defaults rewrite an earlier turn on every request: no request starts with the previous one.
 	const out = await requests(stubPi(), 24);
 	for (let n = 1; n < out.length; n++) assert.equal(grows(out[n - 1], out[n]), false, `default: request ${n}`);
+});
+
+/**
+ * An episode against an endpoint that signs each reply's thinking with the request it answered (Anthropic's):
+ * every request the robot's context handlers make, and for each thinking block a request sends back, whether the
+ * content before it is what the block was signed with.
+ */
+async function bound(f: ReturnType<typeof stubPi>, turns: number, api = "anthropic-messages") {
+	const history: any[] = [{ role: "user", content: "Solve the task." }];
+	const signedWith = new Map<string, string>();
+	const sent: { turn: number; request: number; intact: boolean }[] = [];
+	const contexts: any[][] = [];
+	for (let n = 0; n < turns; n++) {
+		const messages = structuredClone(history);
+		const request =
+			((await f.emit("context", { messages })) as { messages: any[] } | undefined)?.messages ?? messages;
+		contexts.push(request);
+		request.forEach((m: any, i: number) => {
+			for (const b of m.role === "assistant" ? m.content : [])
+				if (b.type === "thinking")
+					sent.push({
+						turn: Number(b.thinkingSignature.slice(3)),
+						request: n,
+						intact: signedWith.get(b.thinkingSignature) === JSON.stringify(request.slice(0, i)),
+					});
+		});
+		// The reply to this request: its thinking is signed with the request's whole content.
+		signedWith.set(`sig${n}`, JSON.stringify(request));
+		history.push(
+			{
+				role: "assistant",
+				api,
+				provider: "anthropic",
+				model: "claude",
+				content: [
+					{ type: "thinking", thinking: `reasoning ${n}`, thinkingSignature: `sig${n}` },
+					{ type: "toolCall", id: `c${n}`, name: "look", arguments: {} },
+				],
+				stopReason: "toolUse",
+			},
+			look(n),
+		);
+	}
+	return { sent, contexts };
+}
+
+test("signed thinking goes back only with the content it was signed with: a reply whose earlier frames were stubbed since loses its thinking in the request", async () => {
+	for (const flags of [
+		{},
+		{ "keep-images": "4" },
+		{ "keep-images": "1" },
+		{ "anchor-image": true },
+		{ "image-trim-every": "4" },
+		{ "image-trim-every": "3", "keep-images": "4" },
+		{ "image-trim-every": "4", "anchor-image": true },
+		{ "keep-images": "100" },
+	]) {
+		for (const api of ["anthropic-messages", "bedrock-converse-stream"]) {
+			const f = stubPi(flags);
+			{
+				const { sent } = await bound(f, 12, api);
+				assert.deepEqual(
+					sent.filter((s) => !s.intact),
+					[],
+					`${JSON.stringify(flags)} ${api}: a block was sent after other content than its own`,
+				);
+			}
+		}
+	}
+	// What is kept. Without a cut that moves (no frame stubbed yet, or none ever): every block, in every request.
+	const none = stubPi({ "keep-images": "100" });
+	{
+		const { sent } = await bound(none, 6);
+		assert.equal(sent.length, 0 + 1 + 2 + 3 + 4 + 5);
+	}
+	// keep-images 2 (the toy's), two frames a look. The first reply saw no frame, so nothing before it ever changes
+	// and it goes back in every request; each later reply saw frames that the next request but one stubs, and its
+	// thinking is in no request (its own look already moves the cut).
+	{
+		const { sent } = await bound(stubPi(), 6);
+		assert.deepEqual(
+			sent,
+			[1, 2, 3, 4, 5].map((request) => ({ turn: 0, request, intact: true })),
+		);
+	}
+	// With the cut moving every 4 frames (two looks), a later reply keeps its thinking until the next cut.
+	{
+		const { sent, contexts } = await bound(stubPi({ "image-trim-every": "4" }), 8);
+		// Looks 0..n-1 before request n, two frames each, keep 2, cut every 4: requests 3-4 stub 4 frames, 5-6 stub
+		// 8, 7 stubs 12. A reply after k looks saw stubbed(2k) of them stubbed.
+		assert.deepEqual(
+			sent.map((s) => [s.turn, s.request]),
+			[
+				[0, 1],
+				[0, 2],
+				[1, 2],
+				[0, 3],
+				[0, 4],
+				[3, 4],
+				[0, 5],
+				[0, 6],
+				[5, 6],
+				[0, 7],
+			],
+		);
+		assert.ok(sent.every((s) => s.intact));
+		// The frames are stubbed as without it.
+		assert.equal(kept(contexts[7]).length, 2);
+	}
+	// Thinking of an endpoint that does not sign it with the conversation is this handler's no business.
+	const other = stubPi();
+	{
+		const { sent } = await bound(other, 5, "openai-responses");
+		assert.equal(sent.length, 0 + 1 + 2 + 3 + 4);
+	}
+});
+
+test("a reply that loses its thinking keeps the rest of its content, the messages given are not edited, and frames in a user message are not counted", async () => {
+	const reply = (n: number, more: object[] = []) => ({
+		role: "assistant",
+		api: "anthropic-messages",
+		provider: "anthropic",
+		model: "claude",
+		content: [
+			{ type: "thinking", thinking: `reasoning ${n}`, thinkingSignature: `sig${n}` },
+			...more,
+			{ type: "text", text: `step ${n}` },
+			{ type: "toolCall", id: `c${n}`, name: "look", arguments: {} },
+		],
+		stopReason: "toolUse",
+	});
+	const redacted = { type: "thinking", thinking: "", thinkingSignature: "opaque", redacted: true };
+	const history: any[] = [
+		{ role: "user", content: "Solve the task." },
+		reply(0),
+		look(0),
+		// A picture the user sent is no camera frame: it is never stubbed and moves no cut.
+		{ role: "user", content: [{ type: "text", text: "like this" }, image("photo")] },
+		reply(1, [redacted]),
+		look(1),
+		reply(2),
+		look(2),
+	];
+	const before = structuredClone(history);
+	const f = stubPi();
+	const out = ((await f.emit("context", { messages: history })) as { messages: any[] }).messages;
+	assert.deepEqual(history, before, "the session's messages are untouched");
+	// Six frames, two kept: the replies after look 0 and look 1 lose their thinking, redacted included.
+	assert.deepEqual(out[1].content, before[1].content);
+	assert.deepEqual(out[4].content, [
+		{ type: "text", text: "step 1" },
+		{ type: "toolCall", id: "c1", name: "look", arguments: {} },
+	]);
+	assert.deepEqual(out[6].content, [
+		{ type: "text", text: "step 2" },
+		{ type: "toolCall", id: "c2", name: "look", arguments: {} },
+	]);
+	assert.equal(out[3].content[1].data, "photo");
+	// The same messages again: the same request.
+	assert.deepEqual(((await f.emit("context", { messages: history })) as { messages: any[] }).messages, out);
+	// The rule alone, on the counts: a user's picture before a reply does not make it one that saw a frame.
+	const two = [history[0], history[3], reply(0), look(0), look(1)];
+	assert.equal(
+		dropUnboundThinking(two, (n) => stubbedFrames(n, 2, 0)),
+		undefined,
+	);
+	assert.equal(stubbedFrames(7, 2, 0), 5);
+	assert.equal(stubbedFrames(7, 2, 4), 4);
+	assert.equal(stubbedFrames(1, 2, 4), 0);
+});
+
+test("--stateless leaves the earlier turns out: the reply it keeps goes without its signed thinking, another api's stays", () => {
+	const kept = [
+		{ role: "user", content: "Solve the task." },
+		{
+			role: "assistant",
+			api: "anthropic-messages",
+			content: [
+				{ type: "thinking", thinking: "r", thinkingSignature: "sig" },
+				{ type: "toolCall", id: "c", name: "act", arguments: {} },
+			],
+		},
+		look(3),
+		{
+			role: "assistant",
+			api: "openai-responses",
+			content: [{ type: "thinking", thinking: "r", thinkingSignature: "enc" }],
+		},
+	];
+	const before = structuredClone(kept);
+	const out = withoutBoundThinking(kept as any[]);
+	assert.deepEqual(out[1].content, [{ type: "toolCall", id: "c", name: "act", arguments: {} }]);
+	assert.equal(out[0], kept[0]);
+	assert.equal(out[2], kept[2]);
+	assert.equal(out[3], kept[3]);
+	assert.deepEqual(kept, before);
 });
