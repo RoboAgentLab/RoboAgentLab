@@ -38,7 +38,10 @@ export type VerifierState = {
 	/** Success claims refused because the verifier's VLM call failed, and its latest error. */
 	verifierErrors: number;
 	verifierError: string;
-	/** Whether the latest success finish the verifier let through had a verdict (undefined: none checked). */
+	/**
+	 * Whether the latest success finish the verifier let through, and that then ran, had a verdict (undefined: none
+	 * checked).
+	 */
 	finishVerified: boolean | undefined;
 	/** The latest camera images a robot tool returned (the verifier's view). */
 	images: ImageContent[];
@@ -165,6 +168,19 @@ export function registerVerifier(d: VerifierDeps) {
 		return log;
 	}
 
+	/** The finish the check last let through, with `finishVerified` as it was before, until that finish ends. */
+	let letThrough: { before: boolean | undefined } | undefined;
+	// A later hook may refuse the finish the check let through (exploration's guard, a replay): then no finish ran,
+	// and `finishVerified` is what it was.
+	pi.on("tool_execution_end", (event) => {
+		if (event.toolName !== "finish" || !letThrough) return;
+		if (event.isError) {
+			check.finishVerified = letThrough.before;
+			d.save();
+		}
+		letThrough = undefined;
+	});
+
 	// The final task check (core/runners/dual.py _completion_outcome): a success claim is judged once
 	// more from the images; NOT complete refuses `finish` (with the reason) while the replan budget lasts.
 	pi.on("tool_call", async (event, ctx) => {
@@ -246,9 +262,13 @@ export function registerVerifier(d: VerifierDeps) {
 				reason: `finish refused: the verifier is unavailable (${check.verifierError}), so the task could not be checked. Call \`finish\` again to retry the check. (This is not the verifier's NOT complete verdict.)`,
 			};
 		}
-		check.finishVerified = entry.model !== undefined && entry.unavailable !== true;
-		d.save();
-		if (!refuse) return undefined;
+		if (!refuse) {
+			// The finish it lets through: until it runs, what it was is kept in case a later hook refuses it.
+			letThrough = { before: check.finishVerified };
+			check.finishVerified = entry.model !== undefined && entry.unavailable !== true;
+			d.save();
+			return undefined;
+		}
 		check.replans++;
 		check.verdict = String(entry.reason ?? "");
 		// Replan from the live scene: the old plan and move history no longer apply.

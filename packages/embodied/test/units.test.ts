@@ -954,6 +954,29 @@ test("verifier: a success finish is checked once on the latest images; NOT compl
 	assert.equal(off.asked.length, 0);
 });
 
+test("verifier: finish_verified is the let-through finish's: a NOT complete refusal leaves none, and a later hook that refuses the finish it let through puts back what was before", async () => {
+	const no = '{"complete": false, "reason": "the soup can is beside the basket"}';
+	const yes = '{"complete": true, "reason": "in"}';
+	const f = await toyRobot({ "units-verify": "true", "aux-model": "selfhost/muse" }, { vlm: [no, yes, yes] });
+	await f.emit("tool_result", { toolName: "act", content: (await f.run("act", { unit: "STOP" })).content });
+	const claim = { toolName: "finish", input: { status: "success", summary: "" } };
+	const state = () => f.entries.filter((e) => e.customType === STATE_ENTRY).pop()?.data;
+	assert.equal((await f.emit("tool_call", claim))?.block, true);
+	assert.equal(state().finishVerified, undefined);
+	// The replan budget is spent: let through, then refused by a later hook (no finish ran).
+	assert.equal(await f.emit("tool_call", claim), undefined);
+	assert.equal(state().finishVerified, true);
+	await f.emit("tool_execution_end", { toolName: "finish", isError: true, result: { content: [] } });
+	assert.equal(state().finishVerified, undefined);
+	// Let through and run: it stays.
+	assert.equal(await f.emit("tool_call", claim), undefined);
+	await f.emit("tool_execution_end", { toolName: "finish", isError: false, result: { content: [] } });
+	assert.equal(state().finishVerified, true);
+	// Another tool's end changes nothing.
+	await f.emit("tool_execution_end", { toolName: "act", isError: true, result: { content: [] } });
+	assert.equal(state().finishVerified, true);
+});
+
 test("verifier: an unparseable verdict accepts the finish; dual-arm robots verify by default", async () => {
 	const f = await toyRobot({ "units-verify": "true" }, { vlm: ["I think it is done."] });
 	const obs = await f.run("act", { unit: "STOP" });
