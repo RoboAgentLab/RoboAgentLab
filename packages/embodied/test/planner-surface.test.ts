@@ -790,7 +790,12 @@ function flashPi(flagValues: Record<string, unknown> = {}, cwd = "/", sessionDir
 		hasUI: false,
 		cwd,
 		ui: { notify: () => {} },
-		sessionManager: { getBranch: () => [], getSessionId: () => "session-1", getSessionDir: () => sessionDir ?? "" },
+		sessionManager: {
+			getBranch: () => [],
+			getEntries: () => [],
+			getSessionId: () => "session-1",
+			getSessionDir: () => sessionDir ?? "",
+		},
 	};
 	const emit = async (name: string) => {
 		for (const fn of handlers.get(name) ?? []) await fn({ type: name }, ctx);

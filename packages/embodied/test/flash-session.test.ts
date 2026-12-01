@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, FileEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import dashboard from "../src/capabilities/dashboard/index.ts";
 import type { FlashCall, FlashHook, FlashProgram } from "../src/capabilities/flash/index.ts";
@@ -133,6 +133,8 @@ type Flashed = {
 	stderr: string[];
 	/** The requests the scripted model got. */
 	scripted: number;
+	/** The session's file: its header and entries. */
+	file: FileEntry[];
 };
 
 /**
@@ -154,6 +156,8 @@ async function flashing(
 		argv?: string[];
 		/** The session's model, as provider and id (default flash/replay). */
 		planner?: [string, string];
+		/** The session's file (its header and entries), as pi reads one it opens or forks; else a new session. */
+		entries?: FileEntry[];
 	} = {},
 ): Promise<Flashed> {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "flash-session-")));
@@ -205,9 +209,10 @@ async function flashing(
 					row: entries(RESULT_ENTRY).at(-1),
 					stderr,
 					scripted: faux.state.callCount,
+					file: [session.sessionManager.getHeader(), ...session.sessionManager.getEntries()] as FileEntry[],
 				};
 			},
-			{ flags: o.flags, deployment: o.deployment, argv: o.argv },
+			{ flags: o.flags, deployment: o.deployment, argv: o.argv, ...(o.entries ? { entries: o.entries } : {}) },
 		);
 	} finally {
 		rmSync(base, { recursive: true, force: true });
@@ -362,6 +367,63 @@ test("a real session: once the plan has finished a request gets the error, and t
 	assert.deepEqual(out.answers, [`failed: ${NOT_A_TURN}`, `error: ${NOT_A_TURN}`]);
 	assertWhole(out);
 	assert.equal(out.said.at(-1), "Flash replay already ran in this session.");
+});
+
+test("a real session reloaded after its replay replays nothing: its next prompt marks the new episode invalid and says why, and no call reaches the robot again", async () => {
+	const AGAIN =
+		"flash error: this branch of the session already holds a replay of the plan; start a new session (/new, or a new pi run) to replay it again";
+	const out = await flashing({
+		drive: async (session) => {
+			await session.prompt("Solve the task.");
+			await session.reload();
+			await session.prompt("Go on.");
+		},
+	});
+	assert.deepEqual(out.calls, CALLS, "the plan's calls once, under their ids");
+	assert.deepEqual(out.reached, ["look", "go 11", "go 12", "go 13"]);
+	const rows = out.entries(RESULT_ENTRY);
+	assert.deepEqual(
+		rows.map((r) => [r.claimed, r.env_error, r.error ?? null]),
+		[
+			["success", false, null],
+			[null, true, AGAIN],
+		],
+	);
+	assert.equal(out.said.at(-1), AGAIN);
+});
+
+test("a real session over a file whose branch holds the replay (resumed, or forked after it) replays nothing; a branch from before the replay replays the plan, its call ids after the file's", async () => {
+	const AGAIN =
+		"flash error: this branch of the session already holds a replay of the plan; start a new session (/new, or a new pi run) to replay it again";
+	const first = await flashing();
+	assertWhole(first);
+	const [header, ...entries] = first.file as [FileEntry & { id: string }, ...FileEntry[]];
+	for (const [what, head] of [
+		["resumed", header],
+		["forked", { ...header, id: "forked-session" }],
+	] as const) {
+		const out = await flashing({ entries: [head, ...entries] });
+		assert.deepEqual(out.reached, [], what);
+		assert.equal(out.said.at(-1), AGAIN, what);
+		assert.deepEqual([out.row?.env_error, out.row?.error, out.row?.claimed], [true, AGAIN, null], what);
+	}
+	// A branch from before the replay: a prompt beside the first one (its parent is the first prompt's).
+	const prompt = entries.find(
+		(e) => e.type === "message" && (e as { message: { role: string } }).message.role === "user",
+	);
+	assert.ok(prompt);
+	const beside = {
+		...prompt,
+		id: "branch-b",
+		message: { ...(prompt as { message: object }).message, content: "Solve the task again." },
+	} as FileEntry;
+	const branched = await flashing({ entries: [header, ...entries, beside] });
+	assert.deepEqual(branched.reached, ["look", "go 11", "go 12", "go 13"]);
+	assert.deepEqual(
+		branched.calls.map((c) => c.split(" ")[0]),
+		["flash_6", "flash_7", "flash_8", "flash_9", "flash_10"],
+	);
+	assert.equal(branched.row?.claimed, "success");
 });
 
 test("a real session: pi's own summaries ask the session's model and fail with the error: the bug report's between two turns and once the plan has finished, and a compaction afterwards; the plan runs whole", async () => {

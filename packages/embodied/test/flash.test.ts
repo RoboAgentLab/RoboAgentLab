@@ -45,11 +45,19 @@ function fakePi(flagValues: Record<string, unknown> = {}) {
 	} as unknown as ExtensionAPI;
 	/** The id of the session the stub is in: a test moves it on for a new session. */
 	const session = { id: SESSION };
+	/** The session's branch as pi hands it to a start: a test fills it for a session that has turns. */
+	const branch: unknown[] = [];
+	/** The session's other entries (another branch's): getEntries gives them and the branch. */
+	const entries: unknown[] = [];
 	const ctx = {
 		hasUI: false,
 		cwd: "/",
 		ui: { notify: () => {} },
-		sessionManager: { getBranch: () => [], getSessionId: () => session.id },
+		sessionManager: {
+			getBranch: () => branch,
+			getEntries: () => [...entries, ...branch],
+			getSessionId: () => session.id,
+		},
 	};
 	const emit = async (name: string, event: Record<string, unknown> = {}) => {
 		for (const fn of handlers.get(name) ?? []) await fn({ type: name, ...event }, ctx);
@@ -83,7 +91,7 @@ function fakePi(flagValues: Record<string, unknown> = {}) {
 	};
 	/** The answer to one from a caller that passes no options at all. */
 	const bare = (context: Record<string, unknown> = { messages: [] }) => request(context);
-	return { pi, emit, turn, ask, side, request, bare, session, providers };
+	return { pi, emit, turn, ask, side, request, bare, session, branch, entries, providers };
 }
 
 const toolCalls = (m: any): { id: string; name: string; arguments: any }[] =>
@@ -809,6 +817,171 @@ test("the session's id is kept at every session start, whatever its reason (star
 		assert.deepEqual([own.stopReason, toolCalls(own).length], ["toolUse", 1], reason);
 		before = p.session.id;
 	}
+});
+
+/** A later start's first turn when the branch already holds the replay. */
+const AGAIN =
+	"flash error: this branch of the session already holds a replay of the plan; start a new session (/new, or a new pi run) to replay it again";
+/** An assistant message as pi keeps it on a branch: the model's provider, a tool call. */
+const turnOf = (provider: string) => ({
+	type: "message",
+	message: {
+		role: "assistant",
+		provider,
+		model: "m",
+		content: [{ type: "toolCall", id: "c1", name: "go", arguments: {} }],
+	},
+});
+
+test("a start whose branch already holds a call Flash sent replays nothing, whatever its reason: its first turn marks the episode invalid and says why, without loading the plan; a Flash turn that sent no call does not count", async () => {
+	for (const reason of ["startup", "new", "resume", "fork", "reload"]) {
+		const p = fakePi();
+		const loads: string[] = [];
+		const invalid: string[] = [];
+		const { hook } = toyHook([{ action: "go", arguments: { x: 1 } }]);
+		const counted = {
+			...hook,
+			load: (cwd: string) => {
+				loads.push(cwd);
+				return hook.load(cwd);
+			},
+		};
+		flash(p.pi, counted, { invalid: (why) => invalid.push(why) });
+		p.branch.push({ type: "message", message: { role: "user", content: "Solve the task.", timestamp: 0 } });
+		p.branch.push(turnOf("flash"));
+		await p.emit("session_start", { reason });
+		const first = await within<any>(MS, p.turn(), reason);
+		assert.deepEqual([first.stopReason, toolCalls(first), textOf(first)], ["stop", [], AGAIN], reason);
+		assert.deepEqual([invalid, loads], [[AGAIN], []], reason);
+		// And it stays so: every later request of the episode is told why, and nothing more is marked.
+		const again = await within<any>(MS, p.turn(), reason);
+		assert.deepEqual([toolCalls(again), textOf(again), invalid.length], [[], AGAIN, 1]);
+	}
+	// Only a Flash turn that sent a call counts: a plan that failed to load (its finish) or an abort before the first
+	// call leaves the branch free to replay.
+	const finishOnly = {
+		type: "message",
+		message: {
+			role: "assistant",
+			provider: "flash",
+			model: "replay",
+			content: [{ type: "toolCall", id: "flash_1", name: "finish", arguments: { status: "failure", summary: "x" } }],
+		},
+	};
+	const aborted = { type: "message", message: { role: "assistant", provider: "flash", model: "replay", content: [] } };
+	const textOnly = {
+		type: "message",
+		message: { role: "assistant", provider: "flash", model: "replay", content: [{ type: "text", text: AGAIN }] },
+	};
+	for (const [what, entry] of [
+		["a finish alone", finishOnly],
+		["an aborted turn", aborted],
+		["a refused start's text", textOnly],
+	] as const) {
+		const p = fakePi();
+		const invalid: string[] = [];
+		flash(p.pi, toyHook([{ action: "go", arguments: { x: 1 } }]).hook, { invalid: (why) => invalid.push(why) });
+		p.branch.push(entry);
+		await p.emit("session_start", { reason: "reload" });
+		const first = await within<any>(MS, p.turn(), what);
+		assert.deepEqual([toolCalls(first).map((c) => c.name), invalid], [["look"], []], what);
+	}
+});
+
+test("the branch is read at the session's first turn, not at its start: a branch that moved in between decides", async () => {
+	// The start finds a branch with the replay; the first turn finds one without it (moved back): the plan replays.
+	const p = fakePi();
+	flash(p.pi, toyHook([{ action: "go", arguments: { x: 1 } }]).hook);
+	p.branch.push(turnOf("flash"));
+	await p.emit("session_start", { reason: "resume" });
+	p.branch.length = 0;
+	assert.deepEqual(
+		toolCalls(await within<any>(MS, p.turn(), "moved back")).map((c) => c.name),
+		["look"],
+	);
+	// And the other way: a start on a branch without it, a first turn on one with it: nothing is replayed.
+	const q = fakePi();
+	const invalid: string[] = [];
+	flash(q.pi, toyHook([{ action: "go", arguments: { x: 1 } }]).hook, { invalid: (why) => invalid.push(why) });
+	await q.emit("session_start", { reason: "resume" });
+	q.branch.push(turnOf("flash"));
+	const refused = await within<any>(MS, q.turn(), "moved to the replay");
+	assert.deepEqual([toolCalls(refused), textOf(refused), invalid], [[], AGAIN, [AGAIN]]);
+});
+
+test("the replay's call ids go on from the highest flash_<n> the session holds, on any branch", async () => {
+	const p = fakePi();
+	flash(p.pi, toyHook([{ action: "go", arguments: { x: 1 } }]).hook);
+	// An earlier call of another branch (not this one's), and a call id of another maker.
+	p.entries.push(
+		{
+			type: "message",
+			message: {
+				role: "assistant",
+				provider: "flash",
+				content: [{ type: "toolCall", id: "flash_7", name: "finish", arguments: {} }],
+			},
+		},
+		{ type: "message", message: { role: "toolResult", toolCallId: "ft_40", toolName: "act", content: [] } },
+	);
+	await p.emit("session_start", { reason: "resume" });
+	const first = await within<any>(MS, p.turn(), "first");
+	assert.deepEqual(
+		toolCalls(first).map((c) => c.id),
+		["flash_8"],
+	);
+	// A session whose ids reached the bound makes none: the turn fails with why, it does not hang.
+	const q = fakePi();
+	flash(q.pi, toyHook([{ action: "go", arguments: { x: 1 } }]).hook);
+	q.entries.push({
+		type: "message",
+		message: { role: "toolResult", toolCallId: `flash_${2 ** 50}`, toolName: "look", content: [] },
+	});
+	await q.emit("session_start", { reason: "resume" });
+	const bound = await within<any>(MS, q.turn(), "at the bound");
+	assert.deepEqual(
+		[bound.stopReason, toolCalls(bound), bound.errorMessage],
+		["error", [], `the session's call ids reached flash_${2 ** 50}; start a new session`],
+	);
+});
+
+test("a start whose branch holds no Flash turn replays the plan: another model's turns, entries that are not an assistant's, odd entries", async () => {
+	const p = fakePi();
+	const invalid: string[] = [];
+	flash(p.pi, toyHook([{ action: "go", arguments: { x: 1 } }]).hook, { invalid: (why) => invalid.push(why) });
+	p.branch.push(
+		{ type: "message", message: { role: "user", content: "Solve the task.", timestamp: 0 } },
+		turnOf("anthropic"),
+		{
+			type: "message",
+			message: { role: "toolResult", toolCallId: "c1", toolName: "go", content: [], isError: false },
+		},
+		{ type: "message" },
+		{ type: "message", message: null },
+		{ type: "custom", customType: "robot_task", data: { provider: "flash" } },
+		{ type: "model_change", provider: "flash", modelId: "replay" },
+	);
+	// drive() starts the session (a resumed one, say: the rule reads the branch, not the reason).
+	const out = await drive(p, (name) => ({ json: name === "look" ? { anchor: 10 } : { done: true, solved: true } }));
+	assert.deepEqual(out.sent, [
+		["look", {}],
+		["go", { x: 1 }],
+	]);
+	assert.equal(out.finish.status, "success");
+	assert.deepEqual(invalid, []);
+	// The next start of the same session: its branch now holds this replay's turns.
+	p.branch.push(turnOf("flash"));
+	await p.emit("session_start", { reason: "reload" });
+	assert.equal(textOf(await within<any>(MS, p.turn(), "after the reload")), AGAIN);
+	// A new session (/new) in the same process has an empty branch: it replays the plan again.
+	p.branch.length = 0;
+	p.session.id = "session-new";
+	const fresh = await drive(p, (name) => ({ json: name === "look" ? { anchor: 10 } : { done: true, solved: true } }));
+	assert.deepEqual(fresh.sent, [
+		["look", {}],
+		["go", { x: 1 }],
+	]);
+	assert.deepEqual(invalid, [AGAIN]);
 });
 
 test("the session's own abort while its turn waits for the plan ends that turn as aborted and ends the replay", async () => {
