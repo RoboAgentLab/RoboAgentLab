@@ -11,7 +11,11 @@
  * (with zero usage; an abort ends the replay). The robot's own tools execute them, so the session,
  * `finish` and the `robot_result` row are exactly those of a real run. After the last recorded turn
  * the replay ends; a recording without `finish` ends with a text turn, and the robot reports the
- * episode at shutdown.
+ * episode at shutdown. Without a UI (print mode), a replay that ends before the recording's end (it
+ * stops at a call whose outcome diverged, its "Replay stopped" turn, or pi ends the run first: an
+ * abort, or a refusal that ends the episode), or has no recording to replay (no `--replay`, or one
+ * that cannot be read), sets the process's exit code to 1; one that runs to the recording's end
+ * leaves the exit code as it is.
  *
  * pi sends the session's id with every request of the session's own loop, and marks its one-off
  * summaries as not to be cached. A recorded turn is given only to a request that carries that id
@@ -461,7 +465,8 @@ export default function replay(pi: ExtensionAPI) {
 	/** The session's id, which pi sends with every request of the session's own loop. */
 	let session: string | undefined;
 	/** The calls of the turn in flight, with what the recording says of each one's failure (Call.error, .unknown). */
-	let emitted: { id: string; name: string; recorded?: string; unknown?: true }[] = [];
+	/** The calls of the last turn given; `ended` once pi ended the call (it ran, or a hook blocked it). */
+	let emitted: { id: string; name: string; recorded?: string; unknown?: true; ended?: true }[] = [];
 	/** Why the replay stopped inside the current batch: its first call whose outcome diverged from the recording. */
 	let halt: string | undefined;
 	let ids = 0;
@@ -469,6 +474,28 @@ export default function replay(pi: ExtensionAPI) {
 	const warn = (ctx: ExtensionContext | undefined, s: string) => {
 		if (ctx?.hasUI) ctx.ui.notify(s, "warning");
 		else console.error(`[replay] ${s}`);
+	};
+	/**
+	 * The replay ends before the recording's end, or has no recording: without a UI, pi exits with 1 (it keeps an
+	 * extension's exit code when its own is 0).
+	 */
+	const endShort = () => {
+		over = true;
+		if (!hasUI) process.exitCode = 1;
+	};
+	/**
+	 * The run ends (agent_end, or an aborted request): the replay does not resume in this session. A run pi ends before
+	 * the replay's end (a refusal that ends the batch, such as a spent budget, or an abort) ends it short: a call of the
+	 * last batch diverged, or recorded calls are left unsent. An abort ends a batch at the call it lands in: pi runs
+	 * none of the batch's later calls, a recorded finish included.
+	 */
+	const runEnds = () => {
+		if (!started) return;
+		const left =
+			emitted.some((e) => !e.ended) ||
+			recording?.turns.slice(cursor).some((t) => t.calls.some((c) => !SKIP.has(c.name)));
+		if (!over && (halt !== undefined || left)) endShort();
+		over = true;
 	};
 
 	pi.on("session_start", (_event, ctx) => {
@@ -503,10 +530,8 @@ export default function replay(pi: ExtensionAPI) {
 		if (diff.length) warn(ctx, `this run's task differs from the recorded robot_task: ${diff.join("; ")}`);
 	});
 
-	// Whatever ended the run (finish, a terminating block, an abort), the replay does not resume in this session.
-	pi.on("agent_end", () => {
-		if (started) over = true;
-	});
+	// Whatever ended the run (finish, a terminating block, an abort).
+	pi.on("agent_end", runEnds);
 
 	/** How this run's outcome of an emitted call diverged from the recording's, if it did. */
 	const divergence = (e: (typeof emitted)[number], o: Outcome) => {
@@ -533,7 +558,9 @@ export default function replay(pi: ExtensionAPI) {
 	// handler blocked (the robot's gate, the operator), which gets no tool_result.
 	pi.on("tool_execution_end", (event) => {
 		const e = emitted.find((x) => x.id === event.toolCallId);
-		if (!e || halt !== undefined) return;
+		if (!e) return;
+		e.ended = true;
+		if (halt !== undefined) return;
 		// An untyped tool's result may come without content.
 		const content = event.result?.content ?? [];
 		halt = divergence(
@@ -598,11 +625,11 @@ export default function replay(pi: ExtensionAPI) {
 			}
 		}
 		if (!recording) {
-			over = true;
+			endShort();
 			return end(loadError ?? "no --replay session given; nothing to replay.");
 		}
 		if (failed.stop) {
-			over = true;
+			endShort();
 			return end(
 				`Replay stopped: a call's outcome diverged from the recording's; no further recorded motion is sent (${cursor} of ${recording.turns.length} turns replayed).`,
 			);
@@ -675,7 +702,7 @@ export default function replay(pi: ExtensionAPI) {
 			return stream;
 		}
 		if (options?.signal?.aborted) {
-			if (started) over = true;
+			runEnds();
 			message.stopReason = "aborted";
 			message.errorMessage = "Replay aborted";
 			stream.push({ type: "error", reason: "aborted", error: message });
