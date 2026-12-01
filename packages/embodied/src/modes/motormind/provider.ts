@@ -424,9 +424,10 @@ export function motormindProvider(
 			const was = run.answers.get(last.role === "toolResult" ? last.toolCallId : "");
 			return was ? say(was) : fail("motormind: no answer recorded for this context");
 		}
+		// The mission takes its task from the robot's handle when it starts: none starts before the robot published it.
+		if (!handle) return fail("motormind: the robot published no MotorMind handle (is --mm on and the robot up?)");
 		run ??= startRun();
 		const r = run as RunX;
-		if (!handle) return fail("motormind: the robot published no MotorMind handle (is --mm on and the robot up?)");
 		if (r.finished) {
 			message.content.push({ type: "text", text: STATIC_TEXT });
 			return say(message);
