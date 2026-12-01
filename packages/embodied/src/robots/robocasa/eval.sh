@@ -176,7 +176,7 @@ const result = {
 	vla_alone_adapter: process.env.VLA_ALONE || null,
 };
 writeFileSync(`${dir}/result.json`, `${JSON.stringify(result, null, 2)}\n`);
-console.log(JSON.stringify({ status, termination_reason: result.termination_reason, success: result.success, claimed: result.claimed, env_steps: result.env_steps }));
+console.log(JSON.stringify({ status, termination_reason: result.termination_reason, success: result.success, claimed: result.claimed, env_steps: result.env_steps, ...(result.exit_code ? { exit_code: result.exit_code } : {}) }));
 ' "$1" "$2" "$table" "$3" "$4" "$5" "$6" "${config[@]}"
 	}
 
@@ -369,7 +369,7 @@ const result = {
 	vla_alone_adapter: process.env.VLA_ALONE || null,
 };
 writeFileSync(`${dir}/result.json`, `${JSON.stringify(result, null, 2)}\n`);
-console.log(JSON.stringify({ status, termination_reason: result.termination_reason, success: result.success, claimed: result.claimed, env_steps: result.env_steps }));
+console.log(JSON.stringify({ status, termination_reason: result.termination_reason, success: result.success, claimed: result.claimed, env_steps: result.env_steps, ...(result.exit_code ? { exit_code: result.exit_code } : {}) }));
 ' "$1" "$2" "$manifest" "$3" "$4" "$5" "$6" "$7" "${config[@]}"
 }
 
@@ -464,6 +464,8 @@ const n = (s) => rows.filter((r) => r.status === s).length;
 const rate = (ok, all) => (all ? ((100 * ok) / all).toFixed(1) : "-");
 const scored = scoredRows.length;
 const lies = rows.filter((r) => r.status === "failure" && r.claimed === "success").length;
+// Scored episodes whose pi exited with a code other than 0: a replay that stopped before the end of its recording does.
+const short = rows.filter((r) => (r.status === "success" || r.status === "failure") && r.exit_code).length;
 const timeouts = rows.filter((r) => r.termination_reason === "planner_timeout").length;
 const invalid = rows.length - scored;
 const perTask = new Map();
@@ -478,7 +480,7 @@ for (const split of new Set(rows.map((r) => r.split))) {
 	const ok = s.filter((r) => r.status === "success").length;
 	console.log(`${split}: success ${ok}/${s.length} (${rate(ok, s.length)}%)`);
 }
-console.log(`${[...configs][0] ?? "-"}: success ${n("success")}/${scored} (${rate(n("success"), scored)}%), task-weighted ${perTask.size ? (100 * weighted).toFixed(1) : "-"}%, planner_timeout ${timeouts}, claimed-but-failed ${lies}, invalid ${invalid} (env_error ${n("env_error")}, planner_error ${n("planner_error")}, timeout ${n("timeout")}, missing ${n("missing")}, duplicate ${n("duplicate_result")}) of ${rows.length}${planned}`);
+console.log(`${[...configs][0] ?? "-"}: success ${n("success")}/${scored} (${rate(n("success"), scored)}%), task-weighted ${perTask.size ? (100 * weighted).toFixed(1) : "-"}%, planner_timeout ${timeouts}, claimed-but-failed ${lies}${short ? `, pi exit code not 0: ${short}` : ""}, invalid ${invalid} (env_error ${n("env_error")}, planner_error ${n("planner_error")}, timeout ${n("timeout")}, missing ${n("missing")}, duplicate ${n("duplicate_result")}) of ${rows.length}${planned}`);
 if (invalid) process.exit(1);
 ' "$out" "$cells"
 summary=$?
