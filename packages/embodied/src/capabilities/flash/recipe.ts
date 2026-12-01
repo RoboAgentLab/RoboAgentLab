@@ -13,7 +13,11 @@
  *   <name>_recipe.jsonl   the memory recipe exploration exports (`{action, ...arguments}` per line),
  *                         replayed as recorded: meaningful on the recorded seed
  *   <name>_units.json, <name>_program.py   a unit sequence or a program (../flash/kinds.ts), looked
- *                         for first and played without re-anchoring
+ *                         for first and played without re-anchoring (a program only from dirs.flash_plans,
+ *                         and a plan from the memory library sends no run_code: ./index.ts)
+ * A plan's recorded view (`view`) is used only as a `.png` file beside it (`recordedView`); any other
+ * name, a symbolic link, or a file that does not start with the PNG signature is not used (never sent to
+ * Molmo), and the anchors are re-localized from the live image alone.
  * Re-anchoring: after one observation, each anchor phrase is pointed at by Molmo in the robot's main
  * camera image and turned into a world point by the robot's own back-projection (a tool, or a
  * ray-plane intersection at the anchor's recorded height, ./plane.ts); with a fixed camera and the
@@ -26,7 +30,7 @@
  * stay where they were recorded.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { dir, service } from "../../infra/config.ts";
@@ -60,6 +64,8 @@ export type RecipeProgram = {
 	name: string;
 	plan: AnchoredEntry[];
 	anchors: Anchor[];
+	/** The file the plan was read from. */
+	file?: string;
 	view?: string;
 	viewSize?: [number, number];
 	/** Why a named view is unusable (the replay then re-localizes against the live image alone). */
@@ -71,6 +77,51 @@ export function pngSize(base64: string): [number, number] | undefined {
 	const head = Buffer.from(base64.slice(0, 44), "base64");
 	if (head.length < 24 || head.toString("latin1", 1, 4) !== "PNG") return undefined;
 	return [head.readUInt32BE(16), head.readUInt32BE(20)];
+}
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+/** The largest recorded view read, in bytes: a camera frame is far smaller. */
+export const MAX_VIEW_BYTES = 32 * 1024 * 1024;
+
+/**
+ * The plan's recorded view as base64, or why it is not used. The view goes to the Molmo service, and a plan
+ * comes from wherever the plan directory was filled from (the memory library is synced from a dataset), so only
+ * what ./generate.ts writes is read: a `.png` file name beside the plan (no directory part), opened without
+ * following a link, a regular file of at most MAX_VIEW_BYTES that starts with the PNG signature.
+ */
+export function recordedView(plan: string, view: unknown): { base64: string; file: string } | { error: string } {
+	if (typeof view !== "string" || view !== basename(view) || view.includes("\\") || !/^[^\0]+\.png$/i.test(view))
+		return { error: `recorded view ${JSON.stringify(view)} is not a .png file name beside the plan` };
+	const file = join(dirname(plan), view);
+	let fd: number;
+	try {
+		// O_NONBLOCK: a named pipe opens at once (and is refused below) instead of waiting for a writer.
+		fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") return { error: `recorded view ${file} is missing` };
+		if (code === "ELOOP" || code === "EMLINK")
+			return { error: `recorded view ${file} is a symbolic link, not a regular file` };
+		return { error: `recorded view ${file} cannot be read (${code ?? String(err)})` };
+	}
+	try {
+		const st = fstatSync(fd);
+		if (!st.isFile()) return { error: `recorded view ${file} is not a regular file` };
+		if (st.size > MAX_VIEW_BYTES) return { error: `recorded view ${file} is larger than ${MAX_VIEW_BYTES} bytes` };
+		const data = Buffer.alloc(st.size);
+		let got = 0;
+		while (got < data.length) {
+			const n = readSync(fd, data, got, data.length - got, got);
+			if (n === 0) break;
+			got += n;
+		}
+		const bytes = data.subarray(0, got);
+		if (!bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE))
+			return { error: `recorded view ${file} is not a PNG` };
+		return { base64: bytes.toString("base64"), file };
+	} finally {
+		closeSync(fd);
+	}
 }
 
 /**
@@ -145,13 +196,13 @@ export function loadProgram(path: string, name: string): RecipeProgram {
 			view_size?: number[];
 		};
 		if (!Array.isArray(doc.plan) || !doc.plan.length) throw new Error(`${path} has no plan`);
-		const program: RecipeProgram = { name, plan: doc.plan, anchors: doc.anchors ?? [] };
+		const program: RecipeProgram = { name, plan: doc.plan, anchors: doc.anchors ?? [], file: path };
 		if (!doc.view) return program;
-		const file = join(dirname(path), doc.view);
-		if (!existsSync(file)) return { ...program, viewError: `recorded view ${file} is missing` };
-		const view = readFileSync(file).toString("base64");
+		const recorded = recordedView(path, doc.view);
+		if ("error" in recorded) return { ...program, viewError: recorded.error };
+		const view = recorded.base64;
 		const size = isVec(doc.view_size, 2) ? ([doc.view_size[0], doc.view_size[1]] as [number, number]) : pngSize(view);
-		if (!size) return { ...program, viewError: `recorded view ${file} is not a PNG` };
+		if (!size) return { ...program, viewError: `recorded view ${recorded.file} is not a PNG` };
 		return { ...program, view, viewSize: size };
 	}
 	const plan = text
@@ -163,7 +214,7 @@ export function loadProgram(path: string, name: string): RecipeProgram {
 			return { action, arguments: args };
 		});
 	if (!plan.length) throw new Error(`${path} holds no calls`);
-	return { name, plan, anchors: [] };
+	return { name, plan, anchors: [], file: path };
 }
 
 /** The world target of a plan entry: its `xyz` / `xy` argument, or a relative target's end position `to`. */

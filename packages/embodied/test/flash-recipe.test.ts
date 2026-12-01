@@ -1,5 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	truncateSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -29,6 +40,7 @@ import {
 import {
 	type AnchoredEntry,
 	loadProgram,
+	MAX_VIEW_BYTES,
 	pngSize,
 	type RecipeProgram,
 	recipeFlash,
@@ -251,6 +263,141 @@ test("a failed Molmo call or an unreadable recorded view degrades with a warning
 		/warning: recorded view x_view\.png is missing; anchors are re-localized from the live image alone/,
 	);
 });
+
+test("a plan's recorded view is used only as a PNG file beside the plan; another name, a symbolic link, a pipe or a file without the PNG signature is not used", async () => {
+	const root = mkdtempSync(join(tmpdir(), "flash-view-"));
+	const plans = join(root, "flash");
+	mkdirSync(join(plans, "sub"), { recursive: true });
+	mkdirSync(join(root, "outside"));
+	const bytes = encodePng(Buffer.alloc(64 * 48 * 3), 64, 48);
+	const png = bytes.toString("base64");
+	const secret = join(root, "outside", "secret.png");
+	writeFileSync(secret, bytes);
+	const plan = join(plans, "cell_plan.json");
+	const load = (view: unknown, extra: Record<string, unknown> = {}) => {
+		writeFileSync(plan, JSON.stringify({ ...anchored, view, ...extra }));
+		return loadProgram(plan, "cell");
+	};
+	// What ./generate.ts writes loads: a PNG named beside the plan, its size from the plan or its header; a camera
+	// frame's size (640 x 480 of noise, about 0.9 MB), an upper-case extension, and a file of exactly the cap too.
+	writeFileSync(join(plans, "cell_view.png"), bytes);
+	const noise = Buffer.alloc(640 * 480 * 3);
+	let seed = 1;
+	for (let i = 0; i < noise.length; i++) {
+		seed = (seed * 48271) % 2147483647;
+		noise[i] = seed & 0xff;
+	}
+	writeFileSync(join(plans, "frame_view.png"), encodePng(noise, 640, 480));
+	writeFileSync(join(plans, "UPPER_VIEW.PNG"), bytes);
+	const cap = join(plans, "cap_view.png");
+	writeFileSync(cap, bytes);
+	truncateSync(cap, MAX_VIEW_BYTES);
+	assert.ok(statSync(join(plans, "frame_view.png")).size > 500_000);
+	for (const [view, size] of [
+		["frame_view.png", [640, 480]],
+		["UPPER_VIEW.PNG", [64, 48]],
+		["cap_view.png", [64, 48]],
+	] as const) {
+		const p = load(view);
+		assert.deepEqual([p.viewError, p.viewSize, typeof p.view], [undefined, size, "string"], view);
+	}
+	// A file with the signature and no image header names the view file when it is found not to be a PNG.
+	writeFileSync(join(plans, "short_view.png"), bytes.subarray(0, 20));
+	assert.equal(load("short_view.png").viewError, `recorded view ${join(plans, "short_view.png")} is not a PNG`);
+	assert.deepEqual(
+		[
+			load("cell_view.png").view,
+			load("cell_view.png").viewSize,
+			load("cell_view.png", { view_size: [9, 9] }).viewSize,
+		],
+		[png, [64, 48], [9, 9]],
+	);
+	// A PNG at each of these places, so only the name keeps it out.
+	writeFileSync(join(plans, "sub", "cell_view.png"), bytes);
+	writeFileSync(join(plans, "cell_view.txt"), bytes);
+	for (const view of ["../outside/secret.png", "sub/cell_view.png", secret, "cell_view.txt", "sub\\x.png", 42]) {
+		const p = load(view, { view_size: [64, 48] });
+		assert.equal(p.view, undefined, String(view));
+		assert.match(p.viewError ?? "", /is not a \.png file name beside the plan$/, String(view));
+	}
+	// A link is not followed, even to a PNG: one to a file outside would hand that file to Molmo.
+	symlinkSync(secret, join(plans, "link_view.png"));
+	symlinkSync(join(plans, "cell_view.png"), join(plans, "near_view.png"));
+	for (const view of ["link_view.png", "near_view.png"]) {
+		const p = load(view, { view_size: [64, 48] });
+		assert.deepEqual(
+			[p.view, p.viewError],
+			[undefined, `recorded view ${join(plans, view)} is a symbolic link, not a regular file`],
+		);
+	}
+	// A directory, a file that is not a PNG (read on the plan's view_size alone before), a file over the cap.
+	mkdirSync(join(plans, "dir_view.png"));
+	writeFileSync(join(plans, "text_view.png"), "OUTSIDE-THE-LIBRARY");
+	const big = join(plans, "big_view.png");
+	writeFileSync(big, bytes);
+	truncateSync(big, MAX_VIEW_BYTES + 1);
+	for (const [view, why] of [
+		["dir_view.png", "is not a regular file"],
+		["text_view.png", "is not a PNG"],
+		["big_view.png", `is larger than ${MAX_VIEW_BYTES} bytes`],
+	]) {
+		const p = load(view, { view_size: [64, 48] });
+		assert.deepEqual([p.view, p.viewError], [undefined, `recorded view ${join(plans, view)} ${why}`]);
+	}
+	// Every view opened is closed again, read or refused.
+	const open = () => readdirSync(process.platform === "linux" ? "/proc/self/fd" : "/dev/fd").length;
+	const before = open();
+	for (let i = 0; i < 20; i++) for (const view of ["cell_view.png", "text_view.png", "dir_view.png"]) load(view);
+	assert.equal(open(), before);
+	// A refused view never reaches the Molmo service: it is sent the live image alone.
+	const sent: string[] = [];
+	const molmo = {
+		call: async (_m: string, a: { image_base64: string }) => {
+			sent.push(a.image_base64);
+			return { point_xy: [10, 20] };
+		},
+	} as unknown as RpcClient;
+	const planeOf = async (_r: FlashRobot, [c, r]: [number, number]) => [c / 100, r / 100, 0.8];
+	const f = fakeRobot(undefined);
+	await startRecipe(
+		load("../outside/secret.png", { view_size: [64, 48] }),
+		f.robot,
+		{ observe: "view_env_state", targets: TARGETS, backProject: planeOf, fixedCamera: true },
+		molmo,
+	);
+	assert.deepEqual(sent, ["IMG"]);
+	assert.match(f.notes.join("\n"), /warning: recorded view "\.\.\/outside\/secret\.png" is not a \.png file name/);
+});
+
+test(
+	"a recorded view that is a named pipe is refused at once, without waiting for a writer",
+	{ skip: process.platform === "win32" },
+	() => {
+		const plans = mkdtempSync(join(tmpdir(), "flash-view-pipe-"));
+		execFileSync("mkfifo", [join(plans, "cell_view.png")]);
+		const plan = join(plans, "cell_plan.json");
+		writeFileSync(plan, JSON.stringify({ ...anchored, view: "cell_view.png", view_size: [64, 48] }));
+		// In a child process: a read that waits for a writer blocks its thread, which a test's own timeout cannot end.
+		const recipe = new URL("../src/capabilities/flash/recipe.ts", import.meta.url).href;
+		const child = spawnSync(
+			process.execPath,
+			[
+				"--experimental-strip-types",
+				"--no-warnings",
+				"--input-type=module",
+				"-e",
+				`const { loadProgram } = await import(${JSON.stringify(recipe)}); console.log(loadProgram(${JSON.stringify(plan)}, "cell").viewError);`,
+			],
+			{ encoding: "utf8", timeout: 60_000 },
+		);
+		assert.equal(child.signal, null, "loading the plan waited on the pipe");
+		assert.equal(
+			child.stdout.trim(),
+			`recorded view ${join(plans, "cell_view.png")} is not a regular file`,
+			child.stderr,
+		);
+	},
+);
 
 test("back-projection is told each pointed image's size: the live image's, and the recorded view's as recorded", async () => {
 	const sizes: (number[] | undefined)[] = [];

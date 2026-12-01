@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import { Type } from "typebox";
 import { generateKind, sessionPrograms, sessionUnits } from "../src/capabilities/flash/generate.ts";
 import { type FlashHook, type FlashProgram, flash } from "../src/capabilities/flash/index.ts";
 import { type KindProgram, kindFiles, readKind, replayUnits } from "../src/capabilities/flash/kinds.ts";
+import { recipeFlash } from "../src/capabilities/flash/recipe.ts";
 import { encodePng } from "../src/infra/png.ts";
 import finetuned, { STEP_ENTRY } from "../src/modes/finetuned/index.ts";
 import { codeSamples, convert, parseVars, toolSamples } from "../src/modes/finetuned/sessions_to_sft.ts";
@@ -768,8 +769,8 @@ test("readKind judges a plan by its content: a units JSON, an act JSONL, a .py o
 	assert.deepEqual(kindFiles("cell"), ["cell_units.json", "cell_program.py", "cell_program.json"]);
 });
 
-/** A stub pi for flash (as test/flash.test.ts) with `turn` asking the replay provider for a model turn. */
-function flashPi(flagValues: Record<string, unknown> = {}) {
+/** A stub pi for flash (as test/flash.test.ts) with `turn` asking the replay provider for a model turn; `cwd` is the session's. */
+function flashPi(flagValues: Record<string, unknown> = {}, cwd = "/", sessionDir?: string) {
 	flagValues = deployFlags(flagValues);
 	const handlers = new Map<string, Handler[]>();
 	const flags: Record<string, unknown> = {};
@@ -787,9 +788,9 @@ function flashPi(flagValues: Record<string, unknown> = {}) {
 	} as unknown as ExtensionAPI;
 	const ctx = {
 		hasUI: false,
-		cwd: "/",
+		cwd,
 		ui: { notify: () => {} },
-		sessionManager: { getBranch: () => [], getSessionId: () => "session-1" },
+		sessionManager: { getBranch: () => [], getSessionId: () => "session-1", getSessionDir: () => sessionDir ?? "" },
 	};
 	const emit = async (name: string) => {
 		for (const fn of handlers.get(name) ?? []) await fn({ type: name }, ctx);
@@ -894,8 +895,11 @@ test("replay x A1: a unit sequence is sent as act calls in order, untouched, unt
 
 test("replay x A3: a program runs once through run_code, then finish with the robot's success", async () => {
 	const code = "# tier: high\nr = move_to([0.1, 0.2, 0.3])\nRESULT = r\n";
-	const p = flashPi();
-	flash(p.pi, hookOver({ name: "cell", kind: "program", code, sha256: "abc123def4567" }));
+	// A program the hook found in the deployment's plan directory (dirs.flash_plans).
+	const own = mkdtempSync(join(tmpdir(), "flash-plans-"));
+	const file = join(own, "cell_program.py");
+	const p = flashPi({ "flash-plans": own });
+	flash(p.pi, hookOver({ name: "cell", kind: "program", code, sha256: "abc123def4567", file }));
 	const out = await driveFlash(p, (name, args) => {
 		assert.equal(name, "run_code");
 		assert.equal(args.code, code);
@@ -909,14 +913,261 @@ test("replay x A3: a program runs once through run_code, then finish with the ro
 	assert.equal(out.finish.status, "success");
 	assert.match(out.finish.summary, /^ran the cell program once through run_code \(ran\)/);
 	assert.match(out.notes, /sha256 abc123def456\)/);
-	const q = flashPi();
-	flash(q.pi, hookOver({ name: "cell", kind: "program", code, sha256: "0" }));
+	const q = flashPi({ "flash-plans": own });
+	flash(q.pi, hookOver({ name: "cell", kind: "program", code, sha256: "0", file }));
 	const failed = await driveFlash(q, () => ({
 		text: 'run_code: {"status": "error"}\n{"success": false}',
 		details: { status: "error" },
 	}));
 	assert.equal(failed.finish.status, "failure");
 	assert.match(failed.finish.summary, /through run_code \(error\)/);
+});
+
+test("replay x A3: a program runs only when --flash-plan names it or dirs.flash_plans holds it; one found in the memory library is not run and the episode is invalid", async () => {
+	const memory = mkdtempSync(join(tmpdir(), "flash-library-"));
+	for (const d of ["flash", "task_only"]) mkdirSync(join(memory, d));
+	const code = "RESULT = move_to([0.1, 0.2, 0.3])\n";
+	// run_code solves the toy task; any other call does not.
+	const ran = (name: string) =>
+		name === "run_code"
+			? { text: 'run_code: {"status": "ran"}\n{"success": true}', details: { status: "ran", success: true } }
+			: { text: "{}" };
+	const library = (pi: ExtensionAPI) =>
+		recipeFlash(pi, {
+			names: () => ["cell"],
+			memory: () => memory,
+			observe: "view_env_state",
+			targets: {},
+			over: (l) => l.json.success === true,
+			solved: (l) => l.json.success === true,
+		});
+	const replay = async (
+		flags: Record<string, unknown>,
+		hook: (pi: ExtensionAPI) => FlashHook = library,
+		cwd = "/",
+	) => {
+		const p = flashPi({ "flash-reanchor": "off", ...flags }, cwd);
+		const invalid: string[] = [];
+		flash(p.pi, hook(p.pi), { invalid: (why) => invalid.push(why) });
+		return { ...(await driveFlash(p, ran)), invalid };
+	};
+	const ONLY =
+		"code runs through run_code only from a plan that --flash-plan names or a dirs.flash_plans directory holds, outside the memory library and the memory's output directory; to replay it, copy it out (the memory sync rewrites the library) and name the copy";
+	const REFUSED = new RegExp(` holds a program, and ${ONLY.replace(/[.()]/g, "\\$&")}$`);
+	// Found in the library's tiers, whatever the file's name says: a .py file, a JSON program, a plan file holding code.
+	for (const [file, body] of [
+		["task_only/cell_program.py", code],
+		["flash/cell_program.json", JSON.stringify({ code })],
+		["flash/cell_plan.json", JSON.stringify({ code, source: "elsewhere" })],
+	]) {
+		writeFileSync(join(memory, file), body);
+		const out = await replay({});
+		assert.deepEqual(out.sent, [], file);
+		assert.equal(out.finish.status, "failure");
+		assert.ok(out.finish.summary.startsWith(`flash error: no program to replay: ${join(memory, file)} holds`), file);
+		assert.match(out.finish.summary, REFUSED);
+		assert.deepEqual(out.invalid, [out.finish.summary]);
+		rmSync(join(memory, file));
+	}
+	// Named with --flash-plan, the library's file runs.
+	const synced = join(memory, "task_only", "cell_program.py");
+	writeFileSync(synced, code);
+	const named = await replay({ "flash-plan": synced });
+	assert.deepEqual([named.sent, named.finish.status, named.invalid], [[["run_code", { code }]], "success", []]);
+	// In the deployment's dirs.flash_plans (the hook then searches there alone), it runs.
+	const own = mkdtempSync(join(tmpdir(), "flash-plans-"));
+	writeFileSync(join(own, "cell_program.py"), code);
+	const planned = await replay({ "flash-plans": own });
+	assert.deepEqual([planned.sent, planned.finish.status, planned.invalid], [[["run_code", { code }]], "success", []]);
+	// A relative dirs.flash_plans is the directory the hook searches from the session's cwd.
+	const cwd = mkdtempSync(join(tmpdir(), "flash-cwd-"));
+	mkdirSync(join(cwd, "plans"));
+	writeFileSync(join(cwd, "plans", "cell_program.py"), code);
+	const relative = await replay({ "flash-plans": "plans" }, library, cwd);
+	assert.deepEqual([relative.sent, relative.invalid], [[["run_code", { code }]], []]);
+	// What decides is where the program's file is, not that dirs.flash_plans is set: a hook that hands over the
+	// library's file (a JSON program that names a file in dirs.flash_plans as its source among them), or a program
+	// read from no file, is refused under it too.
+	const forged = join(memory, "flash", "cell_program.json");
+	writeFileSync(forged, JSON.stringify({ code, source: join(own, "cell_program.py") }));
+	for (const program of [
+		readKind(synced, "cell"),
+		readKind(forged, "cell"),
+		{ name: "cell", kind: "program" as const, code, sha256: "0" },
+	]) {
+		const elsewhere = await replay({ "flash-plans": own }, () => hookOver(program as KindProgram));
+		assert.deepEqual(elsewhere.sent, []);
+		assert.match(elsewhere.finish.summary, REFUSED);
+	}
+	rmSync(forged);
+	// A tool plan from the library that calls run_code (a recipe line, a plan entry) is refused before any call, and
+	// one from dirs.flash_plans sends it.
+	const recipe = join(memory, "task_only", "cell_recipe.jsonl");
+	const calling = [
+		{ action: "move_to", arguments: { xyz: [0, 0, 0.3] } },
+		{ action: "run_code", arguments: { code } },
+	];
+	rmSync(synced);
+	for (const [file, body] of [
+		[recipe, calling.map((e) => `${JSON.stringify({ action: e.action, ...e.arguments })}\n`).join("")],
+		[join(memory, "flash", "cell_plan.json"), JSON.stringify({ plan: calling })],
+	]) {
+		writeFileSync(file, body);
+		const out = await replay({});
+		assert.deepEqual(out.sent, [], file);
+		assert.equal(out.finish.summary, `flash error: no program to replay: the cell plan calls run_code, and ${ONLY}`);
+		assert.deepEqual(out.invalid, [out.finish.summary]);
+		rmSync(file);
+	}
+	writeFileSync(join(own, "cell_plan.json"), JSON.stringify({ plan: calling }));
+	rmSync(join(own, "cell_program.py"));
+	const tools = await replay({ "flash-plans": own });
+	assert.deepEqual(tools.sent, [
+		["move_to", { xyz: [0, 0, 0.3] }],
+		["run_code", { code }],
+	]);
+	assert.deepEqual(tools.invalid, []);
+	// A units plan found in the library still plays: the rule is about code.
+	writeFileSync(join(memory, "flash", "cell_units.json"), JSON.stringify({ units: ["MV_UP"] }));
+	const units = await replay({});
+	assert.deepEqual([units.sent, units.invalid], [[["act", { unit: "MV_UP" }]], []]);
+	// Whatever a hook rewrites a library plan's call into, the replay sends no run_code: it stops there, invalid.
+	const rewriting = (): FlashHook => ({
+		load: () => ({ name: "cell", plan: [{ action: "go", arguments: {} }] }),
+		start: async () => ({ localized: 0, rewrite: () => ({ name: "run_code", arguments: { code } }) }),
+		over: () => false,
+		solved: () => false,
+	});
+	const rewritten = await replay({}, rewriting);
+	assert.deepEqual(rewritten.sent, []);
+	assert.equal(rewritten.finish.summary, `flash error: the replay was to send run_code, and ${ONLY}`);
+	assert.deepEqual(rewritten.invalid, [rewritten.finish.summary]);
+	assert.deepEqual((await replay({ "flash-plans": own }, rewriting)).sent, [["run_code", { code }]]);
+	// A hook that sends run_code in a batch of several: nothing of the batch goes out.
+	const batching = (): FlashHook => ({
+		load: () => ({ name: "cell", plan: [] }),
+		start: async (_p, robot) => {
+			await robot.act([
+				{ name: "view_env_state", arguments: {} },
+				{ name: "run_code", arguments: { code } },
+			]);
+			return { localized: 0, rewrite: () => "skip" };
+		},
+		over: () => false,
+		solved: () => false,
+	});
+	const batched = await replay({}, batching);
+	assert.deepEqual([batched.sent, batched.invalid], [[], [batched.finish.summary]]);
+	assert.equal(batched.finish.summary, `flash error: the replay was to send run_code, and ${ONLY}`);
+	// A tool plan named with --flash-plan that calls run_code sends it.
+	const namedPlan = join(own, "named_plan.json");
+	writeFileSync(namedPlan, JSON.stringify({ plan: calling }));
+	const namedTools = await replay({ "flash-plan": namedPlan });
+	assert.deepEqual([namedTools.sent.map(([n]) => n), namedTools.invalid], [["move_to", "run_code"], []]);
+});
+
+test("replay x A3: dirs.flash_plans in the memory library, or a link into it, is the library: its code is refused; named with --flash-plan too", async (t) => {
+	const home = realpathSync(mkdtempSync(join(tmpdir(), "memory-home-")));
+	const was = process.env.PI_EMBODIED_MEMORY;
+	// The memory home as the operator names it: through a link.
+	const homeLink = `${home}.link`;
+	symlinkSync(home, homeLink);
+	process.env.PI_EMBODIED_MEMORY = homeLink;
+	t.after(() => {
+		if (was === undefined) delete process.env.PI_EMBODIED_MEMORY;
+		else process.env.PI_EMBODIED_MEMORY = was;
+	});
+	const code = "RESULT = move_to([0.1, 0.2, 0.3])\n";
+	const synced = join(home, "maniskill", "flash");
+	mkdirSync(synced, { recursive: true });
+	writeFileSync(join(synced, "cell_program.py"), code);
+	writeFileSync(
+		join(synced, "cell_plan.json"),
+		JSON.stringify({ plan: [{ action: "run_code", arguments: { code } }] }),
+	);
+	const ran = (name: string) =>
+		name === "run_code"
+			? { text: 'run_code: {"status": "ran"}\n{"success": true}', details: { status: "ran", success: true } }
+			: { text: "{}" };
+	const replay = async ({ session, ...flags }: Record<string, unknown>, kind = "cell") => {
+		const p = flashPi({ "flash-reanchor": "off", ...flags }, "/", session as string | undefined);
+		const invalid: string[] = [];
+		flash(
+			p.pi,
+			recipeFlash(p.pi, {
+				names: () => [kind],
+				memory: () => join(home, "maniskill"),
+				observe: "view_env_state",
+				targets: {},
+				over: (l) => l.json.success === true,
+				solved: (l) => l.json.success === true,
+			}),
+			{ invalid: (why) => invalid.push(why) },
+		);
+		return { ...(await driveFlash(p, ran)), invalid };
+	};
+	const outside = realpathSync(mkdtempSync(join(tmpdir(), "flash-plans-")));
+	// A link to the library's directory, and a directory of the operator's whose program is a link to the library's.
+	const linked = join(outside, "linked");
+	symlinkSync(synced, linked);
+	const own = join(outside, "own");
+	mkdirSync(own);
+	symlinkSync(join(synced, "cell_program.py"), join(own, "cell_program.py"));
+	// The deployment's memory directory (a local corpus) is the library too.
+	const corpus = join(outside, "corpus");
+	mkdirSync(join(corpus, "flash"), { recursive: true });
+	writeFileSync(join(corpus, "flash", "cell_program.py"), code);
+	for (const flags of [
+		{ "flash-plans": synced },
+		{ "flash-plans": linked },
+		{ "flash-plans": own },
+		{ "flash-plans": join(corpus, "flash"), "memory-dir": corpus },
+	]) {
+		const out = await replay(flags);
+		assert.deepEqual(out.sent, [], JSON.stringify(flags));
+		assert.ok(
+			out.finish.summary.endsWith(
+				" holds a program, and code runs through run_code only from a plan that --flash-plan names or a dirs.flash_plans directory holds, outside the memory library and the memory's output directory; to replay it, copy it out (the memory sync rewrites the library) and name the copy",
+			),
+			out.finish.summary,
+		);
+		assert.deepEqual(out.invalid, [out.finish.summary]);
+	}
+	// A tool plan there that calls run_code: the same.
+	rmSync(join(synced, "cell_program.py"));
+	const tool = await replay({ "flash-plans": synced });
+	assert.deepEqual(tool.sent, []);
+	assert.match(tool.finish.summary, /^flash error: no program to replay: the cell plan calls run_code, and code runs/);
+	writeFileSync(join(synced, "cell_program.py"), code);
+	// Named with --flash-plan, the library's program is refused as well; a real file in the operator's own directory runs.
+	const named = await replay({ "flash-plan": join(synced, "cell_program.py"), "flash-plans": synced });
+	assert.deepEqual(named.sent, []);
+	assert.match(
+		named.finish.summary,
+		/ holds a program, and code runs through run_code only from a plan that --flash-plan names/,
+	);
+	assert.deepEqual(named.invalid, [named.finish.summary]);
+	rmSync(join(own, "cell_program.py"));
+	writeFileSync(join(own, "cell_program.py"), code);
+	const real = await replay({ "flash-plans": own });
+	assert.deepEqual([real.sent, real.invalid], [[["run_code", { code }]], []]);
+	// A directory beside the memory home whose name only begins like it is not in it.
+	const beside = `${home}-plans`;
+	mkdirSync(beside);
+	writeFileSync(join(beside, "cell_program.py"), code);
+	const next = await replay({ "flash-plans": beside });
+	assert.deepEqual([next.sent, next.invalid], [[["run_code", { code }]], []]);
+	// The memory's output directory, where a planner writes (dirs.memory_out, else the session's directory): no code.
+	const output = join(outside, "output");
+	mkdirSync(output);
+	writeFileSync(join(output, "cell_program.py"), code);
+	for (const flags of [
+		{ "flash-plans": output, "output-dir": output },
+		{ "flash-plans": output, session: output },
+	]) {
+		const out = await replay(flags);
+		assert.deepEqual([out.sent, out.invalid.length], [[], 1], JSON.stringify(flags));
+	}
 });
 
 test("--flash-plan names any plan kind directly; a tool plan needs the hook's loadFile; the A2 path is untouched", async () => {

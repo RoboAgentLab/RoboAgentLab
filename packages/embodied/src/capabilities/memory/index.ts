@@ -132,7 +132,7 @@ const defaultHome = () => process.env.PI_EMBODIED_MEMORY || join(homedir(), ".pi
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 
 /** `input` as pi's tools read it (normalizePath, coding-agent/src/utils/paths.ts) against `cwd`: absolute, its links not looked at. */
-function written(input: string | undefined, cwd: string): string {
+export function written(input: string | undefined, cwd: string): string {
 	let p = (input || ".").replace(UNICODE_SPACES, " ");
 	if (p.startsWith("@")) p = p.slice(1);
 	if (p === "~") p = homedir();
