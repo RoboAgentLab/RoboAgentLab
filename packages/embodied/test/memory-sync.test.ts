@@ -389,7 +389,10 @@ test(
 		mkdirSync(join(root, "z_locked"), { recursive: true });
 		writeFileSync(join(root, "a_stale.md"), "left by another revision\n");
 		chmodSync(join(root, "z_locked"), 0);
-		t.after(() => chmodSync(join(root, "z_locked"), 0o755));
+		// Under node 22 the hub's own clean-up runs first and has removed the directory by then.
+		t.after(() => {
+			if (existsSync(join(root, "z_locked"))) chmodSync(join(root, "z_locked"), 0o755);
+		});
 		const logs = await sync(root);
 		assert.equal(logs.length, 1);
 		assert.match(
