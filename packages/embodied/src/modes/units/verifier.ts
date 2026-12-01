@@ -43,6 +43,12 @@ export type VerifierState = {
 	 * checked).
 	 */
 	finishVerified: boolean | undefined;
+	/**
+	 * What that verdict was (undefined: no verdict): complete or not, and the verifier's reason. A finish judged NOT
+	 * complete runs once the refusals are spent (MAX_REPLANS), so a checked finish is not one judged complete.
+	 */
+	finishComplete: boolean | undefined;
+	finishReason: string | undefined;
 	/** The latest camera images a robot tool returned (the verifier's view). */
 	images: ImageContent[];
 };
@@ -54,6 +60,8 @@ export const verifierState = (): VerifierState => ({
 	verifierErrors: 0,
 	verifierError: "",
 	finishVerified: undefined,
+	finishComplete: undefined,
+	finishReason: undefined,
 	images: [],
 });
 
@@ -168,14 +176,14 @@ export function registerVerifier(d: VerifierDeps) {
 		return log;
 	}
 
-	/** The finish the check last let through, with `finishVerified` as it was before, until that finish ends. */
-	let letThrough: { before: boolean | undefined } | undefined;
+	/** The finish the check last let through, with its verdict fields as they were before, until that finish ends. */
+	let letThrough: { before: Pick<VerifierState, "finishVerified" | "finishComplete" | "finishReason"> } | undefined;
 	// A later hook may refuse the finish the check let through (exploration's guard, a replay): then no finish ran,
 	// and `finishVerified` is what it was.
 	pi.on("tool_execution_end", (event) => {
 		if (event.toolName !== "finish" || !letThrough) return;
 		if (event.isError) {
-			check.finishVerified = letThrough.before;
+			Object.assign(check, letThrough.before);
 			d.save();
 		}
 		letThrough = undefined;
@@ -268,8 +276,16 @@ export function registerVerifier(d: VerifierDeps) {
 		}
 		if (!refuse) {
 			// The finish it lets through: until it runs, what it was is kept in case a later hook refuses it.
-			letThrough = { before: check.finishVerified };
+			letThrough = {
+				before: {
+					finishVerified: check.finishVerified,
+					finishComplete: check.finishComplete,
+					finishReason: check.finishReason,
+				},
+			};
 			check.finishVerified = entry.model !== undefined && entry.unavailable !== true;
+			check.finishComplete = check.finishVerified ? entry.complete === true : undefined;
+			check.finishReason = check.finishVerified ? String(entry.reason ?? "") : undefined;
 			d.save();
 			return undefined;
 		}

@@ -1064,6 +1064,10 @@ test("verifier: a failed VLM call is retried once, then refuses the finish; past
 	const result = f.entries.find((e) => e.customType === RESULT_ENTRY)?.data;
 	assert.equal(result.finish_verified, false);
 	assert.equal(result.verifier_error, "You have no credits remaining");
+	// No verdict was given: the row holds none.
+	assert.equal("verifier_complete" in result, false);
+	assert.equal("verifier_reason" in result, false);
+	assert.equal("verifier_refusals" in result, false);
 	// A verified finish says so.
 	const good = await toyRobot({ "units-verify": "true" }, { vlm: ['{"complete": true, "reason": "in"}'] });
 	await good.emit("tool_result", { toolName: "act", content: (await good.run("act", { unit: "STOP" })).content });
@@ -1074,6 +1078,63 @@ test("verifier: a failed VLM call is retried once, then refuses the finish; past
 	const verified = good.entries.find((e) => e.customType === RESULT_ENTRY)?.data;
 	assert.equal(verified.finish_verified, true);
 	assert.equal("verifier_error" in verified, false);
+	assert.equal(verified.verifier_complete, true);
+	assert.equal(verified.verifier_reason, "in");
+	assert.equal("verifier_refusals" in verified, false);
+});
+
+test("verifier: the row says what the verdict on the finish that ran was: a finish judged NOT complete twice runs checked, and not complete", async () => {
+	const no = (why: string) => JSON.stringify({ complete: false, reason: why });
+	const claim = { toolName: "finish", input: { status: "success", summary: "" } };
+	const f = await toyRobot({ "units-verify": "true" }, { vlm: [no("beside the basket"), no("still beside it")] });
+	await f.emit("tool_result", { toolName: "act", content: (await f.run("act", { unit: "STOP" })).content });
+	const state = () => f.entries.filter((e) => e.customType === STATE_ENTRY).pop()?.data;
+	// The first verdict refuses the finish: no finish ran, and the state holds no verdict of one.
+	assert.equal((await f.emit("tool_call", claim))?.block, true);
+	assert.equal(state().finishComplete, undefined);
+	assert.equal(state().finishReason, undefined);
+	// The second is NOT complete too, and the refusals are spent: the finish runs.
+	assert.equal(await f.emit("tool_call", claim), undefined);
+	assert.deepEqual(
+		[state().finishVerified, state().finishComplete, state().finishReason],
+		[true, false, "still beside it"],
+	);
+	// A later hook refuses it: what was before comes back, for the verdict too.
+	await f.emit("tool_execution_end", { toolName: "finish", isError: true, result: { content: [] } });
+	assert.deepEqual(
+		[state().finishVerified, state().finishComplete, state().finishReason],
+		[undefined, undefined, undefined],
+	);
+	// It runs.
+	const g = await toyRobot({ "units-verify": "true" }, { vlm: [no("beside the basket"), no("still beside it")] });
+	await g.emit("tool_result", { toolName: "act", content: (await g.run("act", { unit: "STOP" })).content });
+	assert.equal((await g.emit("tool_call", claim))?.block, true);
+	assert.equal(await g.emit("tool_call", claim), undefined);
+	await g.run("finish", { status: "success", summary: "" });
+	await g.emit("tool_execution_end", { toolName: "finish", isError: false, result: { content: [] } });
+	await g.emit("agent_start");
+	await g.emit("agent_end");
+	const row = g.entries.find((e) => e.customType === RESULT_ENTRY)?.data;
+	assert.equal(row.finish_verified, true);
+	assert.equal(row.verifier_complete, false);
+	assert.equal(row.verifier_reason, "still beside it");
+	assert.equal(row.verifier_refusals, 1);
+	// A finish the verifier refused once and then judged complete: complete, after one refusal.
+	const h = await toyRobot(
+		{ "units-verify": "true" },
+		{ vlm: [no("beside the basket"), '{"complete": true, "reason": "in"}'] },
+	);
+	await h.emit("tool_result", { toolName: "act", content: (await h.run("act", { unit: "STOP" })).content });
+	assert.equal((await h.emit("tool_call", claim))?.block, true);
+	assert.equal(await h.emit("tool_call", claim), undefined);
+	await h.run("finish", { status: "success", summary: "" });
+	await h.emit("agent_start");
+	await h.emit("agent_end");
+	const later = h.entries.find((e) => e.customType === RESULT_ENTRY)?.data;
+	assert.deepEqual(
+		[later.finish_verified, later.verifier_complete, later.verifier_reason, later.verifier_refusals],
+		[true, true, "in", 1],
+	);
 });
 
 test("verifier: an aborted run propagates, without a retry or a refusal", async () => {

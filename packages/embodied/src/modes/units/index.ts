@@ -76,7 +76,10 @@
  *   verdict refuses it with the verifier's reason and the agent replans (at most once per episode).
  *   A check whose VLM call fails twice (no credits, network) refuses the finish as unverifiable
  *   (not the replan), at most twice per episode; after that the finish ends the episode unverified
- *   (`finish_verified: false` and `verifier_error` in the robot result).
+ *   (`finish_verified: false` and `verifier_error` in the robot result). `finish_verified: true` says that the
+ *   finish that ran had a verdict, not that the verdict was complete: a finish judged NOT complete again after
+ *   the one refusal runs. The row holds the verdict too (`verifier_complete`, `verifier_reason`) and the count
+ *   of NOT complete refusals before it (`verifier_refusals`).
  *   Every check is a `units_verify` session entry.
  * - `--units-video-ref <mp4>`: `--units-video-ref-frames` frames sampled uniformly are distilled
  *   into an ordered demo brief (arm, grasp part, destination) that the prompt tells the agent to
@@ -491,6 +494,8 @@ export function units(
 			verifierErrors: check.verifierErrors,
 			verifierError: check.verifierError,
 			finishVerified: check.finishVerified,
+			finishComplete: check.finishComplete,
+			finishReason: check.finishReason,
 		});
 	let saved = snapshot();
 	/** Append the state entry when it changed (a record of the episode; a new session starts fresh). */
@@ -1561,12 +1566,20 @@ export function units(
 				return "mcq and action_ablation letters modes both set the answer alphabet: run one of them";
 			return undefined;
 		},
-		/** The robot result's verifier fields: whether the success finish was checked, and the call's latest error. */
+		/**
+		 * The robot result's verifier fields: whether the success finish was checked (`finish_verified`: a verdict
+		 * was given, complete or not), that verdict (`verifier_complete`, `verifier_reason`), how many finishes the
+		 * verifier refused as NOT complete before it (`verifier_refusals`), and the call's latest error.
+		 */
 		result: () => ({
 			// What ran: the plugins after the robot's wrist view, and that view (units mode only).
 			...(mode() ? { units_plugins: effective(), units_wrist_view: wristView } : {}),
 			...(ablation ? { units_ablation: ablation.record() } : {}),
 			...(check.finishVerified !== undefined ? { finish_verified: check.finishVerified } : {}),
+			...(check.finishComplete !== undefined
+				? { verifier_complete: check.finishComplete, verifier_reason: check.finishReason ?? "" }
+				: {}),
+			...(check.replans > 0 ? { verifier_refusals: check.replans } : {}),
 			...(check.verifierError ? { verifier_error: check.verifierError } : {}),
 		}),
 		/** A scene reset: the arm is back at its start heading with the gripper open, no plan. */
