@@ -451,6 +451,21 @@ def test_failures_only_on_request_and_invalid_episodes_never(tmp_path: Path) -> 
     write_session(runs / "raw_fail", outcome={"success": False})
     write_session(runs / "raw_env", outcome={"success": True, "env_error": True})
     write_session(runs / "unfinished", outcome=None)
+    # An episode that ended on a tool call left as text, and one that was sent back for one and went on.
+    write_session(
+        runs / "leaked", outcome={"success": True, "planner_unparsed_call": True}
+    )
+    note = {
+        "type": "custom_message",
+        "customType": "robot_unparsed_call",
+        "content": "Your last reply held a tool call as text.",
+    }
+    recovered = write_session(runs / "recovered", outcome={"success": False})
+    lines = recovered.read_text().splitlines()
+    last = json.loads(lines[-1])
+    entry = {**note, "id": "note", "parentId": last["parentId"]}
+    lines[-1:] = [json.dumps(entry), json.dumps({**last, "parentId": "note"})]
+    recovered.write_text("\n".join(lines) + "\n")
     summary = export_planner([runs], tmp_path / "a")
     assert summary["episodes"] == 2 and summary["failures"] == 0
     assert summary["skipped"] == {
@@ -458,6 +473,7 @@ def test_failures_only_on_request_and_invalid_episodes_never(tmp_path: Path) -> 
         "failure": 2,
         "missing": 1,
         "planner_error": 1,
+        "planner_unparsed_call": 2,
     }
     summary = export_planner([runs], tmp_path / "b", include_failures=True)
     assert (summary["successes"], summary["failures"]) == (2, 2)

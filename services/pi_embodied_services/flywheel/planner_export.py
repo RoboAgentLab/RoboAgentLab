@@ -221,6 +221,16 @@ def branch(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out[::-1]
 
 
+def unparsed_call(entries: list[dict[str, Any]], result: dict[str, Any]) -> bool:
+    """Whether the episode held a reply with a tool call left as text: the robot sent it back with a
+    ``robot_unparsed_call`` note, or its result says the episode ended on one."""
+    return bool(result.get("planner_unparsed_call")) or any(
+        e.get("type") == "custom_message"
+        and e.get("customType") == "robot_unparsed_call"
+        for e in entries
+    )
+
+
 def outcome(session: Path, entries: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
     """(status, robot_result) of the episode: result.json's status, else eval.sh's rule on the entry."""
     results = [
@@ -773,6 +783,9 @@ def export_planner(
     for session in sessions:
         entries = branch(_read_jsonl(session))
         status, result = outcome(session, entries)
+        # A reply that held a tool call as text (the robot's note, or its result's key) is no training target.
+        if status in ("success", "failure") and unparsed_call(entries, result):
+            status = "planner_unparsed_call"
         # RL rows are prompts: any validly finished episode's task is one, whatever its outcome.
         wanted = (
             status in ("success", "failure")
