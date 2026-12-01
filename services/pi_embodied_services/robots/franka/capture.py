@@ -21,7 +21,7 @@
 """Capture Franka calibration values from a running env server. Read-only: the arm never moves.
 
     # Z floor: rest the closed gripper ON the work surface, then
-    python -m pi_embodied_services.robots.franka.capture --env http://127.0.0.1:18100 z-floor
+    python -m pi_embodied_services.robots.franka.capture --env http://127.0.0.1:18100#token=HEX z-floor
         -> prints the TCP z (the value of pi's --z-floor for this robot) and the flag to pass
     python -m ... z-floor --name drawer --write floors.yaml    # also keep it as z_floors.drawer
 
@@ -80,7 +80,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument(
         "--env",
         required=True,
-        help="running Franka env server, e.g. http://127.0.0.1:18100",
+        help="running Franka env server with its token, e.g. http://127.0.0.1:18100#token=HEX",
     )
     p.add_argument(
         "--yes",
@@ -113,7 +113,11 @@ def main(argv: list[str] | None = None, client=None) -> int:
     if client is None:
         from pi_embodied_services.utils.rpc.client_utils import make_rpc_client
 
-        client = make_rpc_client(args.env)
+        try:
+            client = make_rpc_client(args.env)
+        except ValueError as exc:
+            print(json.dumps({"error": f"--env: {exc}"}))
+            return 2
     try:
         raw = raw_state(client)
         pose = tcp_pose(raw)

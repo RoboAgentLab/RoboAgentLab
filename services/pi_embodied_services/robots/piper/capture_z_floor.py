@@ -21,7 +21,7 @@
 
 Rest that arm's closed gripper on the tabletop (hand-guide or jog it), then::
 
-    python -m pi_embodied_services.robots.piper.capture_z_floor --env http://127.0.0.1:18120 [--arm left]
+    python -m pi_embodied_services.robots.piper.capture_z_floor --env http://127.0.0.1:18120#token=HEX [--arm left]
     python -m ... --env ... --arm left --write services/.../robots/piper/config/my_rig.yaml
 
 ``--write`` shows the old and the new value and asks first (``--yes`` skips the question; without a
@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None, client=None) -> int:
     p.add_argument(
         "--env",
         required=True,
-        help="running Piper env server, e.g. http://127.0.0.1:18120",
+        help="running Piper env server with its token, e.g. http://127.0.0.1:18120#token=HEX",
     )
     p.add_argument("--arm", choices=["left", "right"], help="which arm (two-arm rigs)")
     p.add_argument(
@@ -93,7 +93,11 @@ def main(argv: list[str] | None = None, client=None) -> int:
     if client is None:
         from pi_embodied_services.utils.rpc.client_utils import make_rpc_client
 
-        client = make_rpc_client(args.env)
+        try:
+            client = make_rpc_client(args.env)
+        except ValueError as exc:
+            print(json.dumps({"error": f"--env: {exc}"}))
+            return 2
     try:
         state = client.call(
             "env.get_robot_state",

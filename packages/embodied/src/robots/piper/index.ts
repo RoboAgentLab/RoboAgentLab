@@ -248,7 +248,8 @@ export function piperRobot(pi: ExtensionAPI, dual: boolean) {
 	});
 	pi.registerFlag("env-url", {
 		type: "string",
-		description: "Attach to a running Piper env server instead of starting one",
+		description:
+			"Attach to a running Piper env server instead of starting one: URL#token=HEX, as its 'RPC server listening' line gives them",
 	});
 	// --detections / --depth unidepth: the env server's SAM3 masks with ids and UniDepth depth for the webcams (../primitives/detections.ts).
 	registerDetectionFlags(pi);

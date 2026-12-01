@@ -126,7 +126,8 @@ def facade(arm=None, gripper=None, config=None, cams=None, **kw) -> UR5eEnvFacad
 
 
 def call(f: UR5eEnvFacade, method: str, *args, **kwargs):
-    return f._serve_dispatch(method, args, kwargs)
+    """One transport call with the server's token, as pi sends it."""
+    return f._serve_dispatch(method, args, kwargs, token=f._rpc_token)
 
 
 # -- the rpy / rotvec fix -----------------------------------------------------------

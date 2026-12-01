@@ -102,17 +102,29 @@ def run(f, program: str, **kw):
     return f._rpc["code.run"](program, timeout_s=30, **kw)
 
 
-def test_code_run_is_served_only_with_code_and_then_behind_the_token():
+def test_code_run_is_served_only_with_code():
     plain, _ = rlinf(code=False)
     assert "code.run" not in plain._rpc and "code.set_limits" not in plain._rpc
-    assert plain._rpc_token is None, "without --code the server answers as before"
     assert plain._rpc["code.api"]("high")["manifest_digest"], (
         "code.api answers without --code"
     )
     f, _ = rlinf()
-    assert f._rpc_token and "code.run" in f._rpc and "code.set_limits" not in f._rpc
-    with pytest.raises(PermissionError):
+    assert "code.run" in f._rpc and "code.set_limits" not in f._rpc
+
+
+@pytest.mark.parametrize("code", [False, True])
+def test_a_call_without_the_servers_token_is_refused_and_moves_nothing(code):
+    """With or without --code: the server moves hardware, so it answers its token's holder only."""
+    f, w = rlinf(code=code)
+    move = ("env.move_delta", ([0.0, 0.0, 0.01],), {})
+    for token in (None, "", "0" * 32):
+        with pytest.raises(PermissionError, match="requires its RPC token"):
+            f._serve_dispatch(*move, token=token)
+    with pytest.raises(PermissionError, match="requires its RPC token"):
         f._serve_dispatch("env.get_robot_state", (), {})
+    assert w.moves == []
+    assert f._serve_dispatch(*move, token=f._rpc_token)["ok"]
+    assert [m[0] for m in w.moves] == ["move"]
 
 
 def test_the_startup_self_check_passes_and_refuses_an_undeclared_method():
@@ -531,6 +543,24 @@ class FakeDualWorker(FakeWorker):
 
     def recover_joint_posture(self, reason="", return_to_start=True):
         raise AssertionError("never a program's call")
+
+
+def test_the_dual_server_refuses_a_call_without_its_token_without_code_too():
+    from pi_embodied_services.robots.dual_franka.env_server import DualFrankaEnvFacade
+
+    w = FakeDualWorker()
+    f = DualFrankaEnvFacade(
+        w, limits={**LIMITS, "workspace_xy": [0.1, 1.15, -0.35, 0.35]}
+    )
+    assert "code.run" not in f._rpc
+    move = ("env.move_delta", ("left",), {"delta_xyz": [0, 0.01, 0]})
+    with pytest.raises(PermissionError, match="requires its RPC token"):
+        f._serve_dispatch(*move)
+    with pytest.raises(PermissionError, match="requires its RPC token"):
+        f._serve_dispatch("env.recover_joint_posture", (), {})
+    assert w.moves == []
+    assert f._serve_dispatch(*move, token=f._rpc_token)["ok"]
+    assert [m[:2] for m in w.moves] == [("move", "left")]
 
 
 def test_dual_checks_the_arm_it_moves_and_the_posture_reset_is_no_primitive():

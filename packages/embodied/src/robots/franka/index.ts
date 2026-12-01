@@ -270,7 +270,8 @@ export default function franka(pi: ExtensionAPI) {
 	});
 	pi.registerFlag("env-url", {
 		type: "string",
-		description: "Attach to a running Franka env server instead of starting one",
+		description:
+			"Attach to a running Franka env server instead of starting one: URL#token=HEX, as its 'RPC server listening' line gives them",
 	});
 	pi.registerFlag("vla", {
 		type: "boolean",
