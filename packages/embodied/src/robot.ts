@@ -147,6 +147,13 @@ export const RESULT_ENTRY = "robot_result";
 export const SYSTEM_PROMPT_ENTRY = "robot_system_prompt";
 /** `pi.events` channel on which the robot publishes its `RobotStatus` (read by the dashboard). */
 export const STATUS_EVENT = "pi-embodied:robot";
+/**
+ * `pi.events` channel on which a replay (./capabilities/replay) hands over the check of the calls it withholds: a
+ * function of a call's id that gives the reason to withhold that call, or undefined. The robot base asks the latest one
+ * first, before the memory guard and every other tool_call hook of the robot's: its reason blocks the call, and none of
+ * those sees it (pi still reports the call's start and end to every extension, as for any call a hook blocks).
+ */
+export const WITHHOLD_EVENT = "pi-embodied:withhold";
 export type RobotStatus = {
 	robot: string;
 	/** The task flags in /robot-task order, and their values for this episode. */
@@ -358,6 +365,17 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	// What the base and its modules activate is what the planner may call (the tool_call gate below).
 	const toolSet = ownToolSet(pi);
 	registerConfig(pi);
+	// A replay, loaded after the robot, withholds the calls still to come in a turn once one of its calls diverged from
+	// the recording (./capabilities/replay). Its check is the robot's first tool_call handler: a withheld call is
+	// blocked before the memory guard, the operator, the units verifier, the budget gate and the approval gate see it.
+	let withholding: ((toolCallId: string) => string | undefined) | undefined;
+	pi.events.on(WITHHOLD_EVENT, (check) => {
+		withholding = check as typeof withholding;
+	});
+	pi.on("tool_call", (event) => {
+		const reason = withholding?.(event.toolCallId);
+		return reason === undefined ? undefined : { block: true, reason };
+	});
 	const manifest: Manifest | undefined = spec.manifest ? loadManifest(spec.manifest) : undefined;
 	// --tier / --preset (./infra/tiers.ts) read as the flags they expand to from here on.
 	const tr = tiers(pi, {

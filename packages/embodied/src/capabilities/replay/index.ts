@@ -83,7 +83,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { sessionFiles } from "../../infra/session-files.ts";
 import { NON_MOTION, unknownOutcome } from "../../planner/closed-loop.ts";
 import { STRAY_REFUSAL } from "../../primitives/arguments.ts";
-import { TASK_ENTRY } from "../../robot.ts";
+import { TASK_ENTRY, WITHHOLD_EVENT } from "../../robot.ts";
 
 type Json = Record<string, unknown>;
 /**
@@ -498,7 +498,13 @@ export default function replay(pi: ExtensionAPI) {
 		over = true;
 	};
 
+	/** The reason to withhold call `id`: a call of the turn in flight once one of its calls diverged. */
+	const withholds = (id: string) =>
+		halt !== undefined && emitted.some((x) => x.id === id) ? withheld(halt) : undefined;
 	pi.on("session_start", (_event, ctx) => {
+		// The robot base asks this first, before every other tool_call hook of the robot's
+		// (../../robot.ts WITHHOLD_EVENT).
+		pi.events.emit(WITHHOLD_EVENT, withholds);
 		hasUI = ctx.hasUI;
 		session = ctx.sessionManager.getSessionId();
 		cursor = ids = 0;
@@ -570,9 +576,10 @@ export default function replay(pi: ExtensionAPI) {
 			),
 		);
 	});
+	// The same refusal where no robot base asks first (a replay loaded before the robot, or without one).
 	pi.on("tool_call", (event) => {
-		if (halt === undefined || !emitted.some((x) => x.id === event.toolCallId)) return;
-		return { block: true, reason: withheld(halt) };
+		const reason = withholds(event.toolCallId);
+		return reason === undefined ? undefined : { block: true, reason };
 	});
 
 	/**
