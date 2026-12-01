@@ -1,5 +1,71 @@
 # RoboAgentLab releases
 
+## v1.1 — 1 December 2026
+
+v1.1 collects the changes on `main` since v1.0 (`git log v1.0..v1.1`) and closes a review of
+what a run may claim, read, write and move: real-robot authorisation, code mode and Flash,
+the memory and file guard, the planners, the episode's claim and the units verifier, and
+replay. Pull request numbers below are of this repository.
+
+### Upgrade notes: behaviour that changes
+
+Read these before running an existing setup on this release.
+
+- **Real-robot env servers always require their RPC token** (#56). Start the server and the client with the same
+  `URL#token=HEX`; a real robot's server without a token no longer starts.
+- **Code mode refuses programs it cannot isolate** (#66). On a host without the sandbox the run is refused unless
+  `PI_EMBODIED_CODE_ALLOW_UNISOLATED=1` is set on purpose. Result rows say `code_isolated`.
+- **Flash runs no library code** (#68): a program is run only from `--flash-plan` or the deployment's
+  `dirs.flash_plans`; a library program is refused even when named. Views are read beside the plan.
+- **MCP server on a real robot** (#80): the confirm file must lie where only the operator can write (outside the
+  workspace, temp directories and every directory the host lets the model write). Tickets must be written while the
+  server runs. Under Codex full access or auto review every ticket is refused until the server is started again:
+  use `PI_EMBODIED_MOTION_CONFIRMED=1` there. The server reads its deployment from the global file only, and
+  `--serve` starts only a python and a services tree outside the workspace.
+- **Replay** (#74–#77, #81, #82): a replay now stops, with exit code 1 without a UI, where it used to go on from
+  a state the recording never had: before a recorded `policy_goal`; at a call the recording does not say the end of
+  (no result, or cut by an abort) when recorded motion follows; at a refused finish the verifier lifted before when
+  this run's verifier does not lift or has no model. A branched session (`/tree`) with robot calls off the replayed
+  branch is refused. A recording with a cut last line now loads.
+- **The episode's claim is the first finish that runs** (#65); `finish_verified` describes that finish (#79). A
+  second finish in an episode is refused with "The episode is finished."
+- **Environment success is `terminated` only** (#71): RoboDojo and robosuite report it; a truncated episode is not a
+  success.
+- **Memory**: a cell's files are exact names, read-only directories only add, robot memory needs a cell (#70);
+  `/memory merge` checks the cell and a refused start writes nothing (#59); the sync and the runtime writers go
+  through no symbolic link (#57, #67); `ls` lists links by name (#73); names joined into paths must be one file name
+  (#58).
+- **Planners**: the ensemble refuses planner models as delegates (#55); stepwise planners and Flash's replay stop
+  after another planner's calls (#71, #72); the fallback planner counts its own turns only (#61); a HumanCLAW
+  session runs its rollout once (#62); a Flash plan replays once per branch (#69); an unparsed tool call is sent
+  back (twice at most), then scored (`planner_unparsed_call`), never rerun as a planner error (#64).
+- **Units**: the finish check's lift passes the robot's gates (#78).
+
+### Fixes by area
+
+| Area | PRs |
+|---|---|
+| Real robots, services | #56 |
+| MCP integration (Codex, Claude Code) | #80 |
+| Code mode, Flash | #66, #68, #69, #72 |
+| Memory and file guard | #57, #58, #59, #60, #67, #70, #73 |
+| Planners | #54, #55, #61, #62, #63, #64, #71 |
+| Episode claim and units verifier | #65, #78, #79 |
+| Replay | #74, #75, #76, #77, #81, #82 |
+| CI, tests | #53, #83 |
+
+### Validation
+
+- macOS: `npm run check` and the embodied suite on main `45bcab402` (#78): 1612 tests, 1564 pass, 0 fail, 48 skipped.
+- Linux (lab host, Ubuntu 22.04, node 22) on main `fd871d0df` (#82): services 1142 passed, 38 skipped; embodied suite
+  1650 tests, 1603 pass, 43 skipped, 4 fail. Three of the four are artifacts of the check script's temp directory
+  (they pass with a private temp directory outside the tree); the fourth is a test clean-up hook under node 22,
+  fixed in #83.
+- CI (`node`, `services`) passed on every merged pull request.
+
+The tests run scripted planners and recorded sessions. This release does not claim a completed
+cross-benchmark or real-robot evaluation.
+
 ## v1.0 — 20 October 2026
 
 RoboAgentLab makes robot tasks and robotics development accessible through a shared
