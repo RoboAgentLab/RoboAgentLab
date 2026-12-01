@@ -1,5 +1,26 @@
 # RoboAgentLab releases
 
+## v1.1.1 — 1 December 2026
+
+A fix found by the first runs of v1.1 with a hosted model.
+
+- **Claude Fable 5.2 with the default camera-frame history** (#85). The model signs its thinking together with
+  what came before it and refuses a request that sends the thinking back after different content. The robot base
+  replaces older camera frames by a stub in every request (`--keep-images`), so every episode ended at its fourth
+  request with `Invalid signature in thinking block`, recorded as a `planner_error`. A reply's thinking now goes
+  back only while the frames stubbed before it are those of its own request; `--stateless` sends the reply it
+  keeps without its thinking. The session keeps every block. On v1.1 the workaround is `--keep-images 100`.
+- The rule goes by the api (Anthropic, Bedrock), not by the model: a Claude model that does not bind its thinking
+  loses the replay of earlier thinking too. With the default cut that is every reply's thinking but the first's;
+  with `--image-trim-every` a reply keeps its thinking until the next cut.
+
+### Validation
+
+CI (`node`, `services`) passed. With the real endpoint on ManiSkill, default flags: `claude-fable-5-2` ran
+PickCube-v1 and StackCube-v1 (tools) and PickCube-v1 (units) to a success, and PickCube-v1 with
+`--image-trim-every 4`; `claude-opus-4-5`, which did not show the error, ran 34 turns without one. Bedrock and
+`--stateless` were not run against an endpoint. These are a handful of episodes, not a benchmark evaluation.
+
 ## v1.1 — 1 December 2026
 
 v1.1 collects the changes on `main` since v1.0 (`git log v1.0..v1.1`) and closes a review of
