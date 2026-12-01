@@ -103,6 +103,8 @@ function common(
 ): ManifestEntry {
 	const [file, name] = ref.split("/", 2);
 	if (!name) throw new Error(`manifest use "${ref}": expected "<file>/<name>"`);
+	// The file is one file name of common/, as a robot's name is one of the manifests' directory.
+	if (!oneFileName(file)) throw new Error(`manifest use "${ref}": "<file>" must be one file name of common/`);
 	if (!cache.has(file))
 		cache.set(
 			file,
@@ -133,8 +135,17 @@ export function checkEntry(e: ManifestEntry, where: string) {
 
 const loaded = new Map<string, Manifest>();
 
+/** One file name: ASCII letters, digits, `_`, `.` and `-`, and not dots only (no separator, no URL syntax). */
+const oneFileName = (name: string) => /^[A-Za-z0-9_.-]+$/.test(name) && !/^\.+$/.test(name);
+
 /** The robot's manifest, shared entries resolved and every entry checked (read once per process). */
 export function loadManifest(robot: string): Manifest {
+	// The name is resolved as a file name in the manifests' directory: one file name there, so that no name reaches
+	// a file elsewhere (no separator, no URL syntax, not `.` or `..`).
+	if (!oneFileName(robot))
+		throw new Error(
+			`invalid robot name for a manifest: ${JSON.stringify(robot)} (one file name: ASCII letters, digits, _, . and -, not dots only)`,
+		);
 	const key = `${dir().href}${robot}`;
 	const hit = loaded.get(key);
 	if (hit) return hit;

@@ -63,6 +63,7 @@ import type {
 	MessageUpdateEvent,
 } from "@earendil-works/pi-coding-agent";
 import { llmCheck } from "../../infra/check.ts";
+import { oneName } from "../../infra/path-segment.ts";
 import { encodePng } from "../../infra/png.ts";
 import type { NdArray } from "../../infra/rpc.ts";
 import { FRAME_EVENT, NOTE_EVENT, VIDEO_DIR_EVENT, type VideoNote } from "../../observation/video.ts";
@@ -642,7 +643,8 @@ function createHub(server: Server, url: string, page: string, liveFps: number) {
 						error: "Session export requires the pi-embodied fork. Use pi /export in this runtime.",
 					});
 				const dir = mkdtempSync(join(tmpdir(), "pi-dashboard-export-"));
-				const name = `session-${ctx.sessionManager.getSessionId()}.${format}`;
+				// The id as one file name: it is joined into the temporary path and sent as the download's name.
+				const name = `session-${oneName(ctx.sessionManager.getSessionId())}.${format}`;
 				try {
 					const path = await ctx.exportSession(format, join(dir, name));
 					res.writeHead(200, {

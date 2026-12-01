@@ -258,7 +258,7 @@ test("dual Franka has a wrist view only when an inline camera is a wrist camera 
 });
 
 /** A fake dual-Franka env server (`--env-url`) whose `code.run` made one motion. */
-async function fakeDualEnv() {
+async function fakeDualEnv(views = ["d455"]) {
 	const calls: { method: string; kwargs: Record<string, any> }[] = [];
 	const nd = (shape: number[]) => ({
 		__ndarray__: Buffer.alloc(shape.reduce((a, b) => a * b, 1)).toString("base64"),
@@ -285,7 +285,8 @@ async function fakeDualEnv() {
 					},
 				};
 			else if (method === "env.reset") result = { ok: true, states: [1] };
-			else if (method === "env.get_observation") result = { states: [1], d455_images: nd([2, 2, 3]) };
+			else if (method === "env.get_observation")
+				result = { states: [1], ...Object.fromEntries(views.map((v) => [`${v}_images`, nd([2, 2, 3])])) };
 			else if (method === "env.get_robot_state")
 				result = {
 					left_arm: { tcp_pose: [0.5, 0.3, 0.3, 1, 0, 0, 0] },
@@ -360,4 +361,54 @@ test("dual_franka --code: the server enforces pi's limits, the program is confir
 	assert.equal(r.details.status, "ran");
 	assert.equal(env.calls.filter((c) => c.method === "code.run").length, 1);
 	assert.match(r.content.map((c: any) => c.text ?? "").join("\n"), /"action": "run_code"/);
+});
+
+test("dual_franka --point reads only a view the latest step recorded: a camera named by a path opens no file", async (t) => {
+	const env = await fakeDualEnv(["d455", "left_wrist"]);
+	t.after(env.close);
+	const base = mkdtempSync(join(tmpdir(), "dual-names-"));
+	const py = join(base, "python");
+	const setup = {
+		task: {
+			name: "handover",
+			instruction: "hand the cup over",
+			success_criteria: "cup in the right gripper",
+			constraints: [],
+			setup: "cup on the left",
+			vla_instruction: null,
+		},
+	};
+	writeFileSync(py, `#!/usr/bin/env bash\necho '${JSON.stringify(setup)}'\n`);
+	chmodSync(py, 0o755);
+	const f = fakePi({
+		operator: true,
+		task: "3",
+		"z-floor": "0.02",
+		"env-url": env.url,
+		python: py,
+		out: join(base, "runs", "this"),
+		point: true,
+		molmo: env.url,
+	});
+	dualFranka(f.pi);
+	await f.emit("session_start");
+	assert.ok(f.active().includes("point"), f.active().join(","));
+	// Files beside this run's directory, where another run's would be (../../other from this run's step): a camera
+	// named by a path read them.
+	const other = join(base, "runs", "other");
+	mkdirSync(other, { recursive: true });
+	writeFileSync(join(other, "cam.json"), JSON.stringify({ width: 2, height: 2 }));
+	writeFileSync(join(other, "cam.rgb"), Buffer.alloc(12));
+	assert.deepEqual((await f.run("view_env_state")).details.available_camera_views, ["d455", "left_wrist"]);
+	// A read-only tool answers {error}.
+	for (const camera of ["../../other/cam", "../step_0000/d455", "constructor"])
+		assert.equal(
+			(await f.run("point", { query: "the cup", camera })).details.error,
+			`no image of camera '${camera}' at step 0 (views: d455, left_wrist)`,
+		);
+	assert.ok(!env.calls.some((c) => c.method.startsWith("molmo.")), "nothing went to Molmo");
+	// Each recorded view is read and sent (this stand-in finds nothing).
+	for (const camera of ["d455", "left_wrist"])
+		assert.equal((await f.run("point", { query: "the cup", camera })).details.found, false);
+	assert.equal(env.calls.filter((c) => c.method === "molmo.ground").length, 2);
 });
