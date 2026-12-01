@@ -19,11 +19,14 @@ import {
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { defineRobot } from "../src/robot.ts";
+import { defineRobot, type RobotSpec } from "../src/robot.ts";
 import { useDeployment } from "./helpers/deployment.ts";
 
-/** A toy robot with memory and a cell, alone or beside the SDK host's own tools, in a session whose model calls `steps`. */
-async function session(customTools?: ToolDefinition[]) {
+/**
+ * A toy robot with memory and a cell (or the memory options `mounted` gives), alone or beside the SDK host's own tools,
+ * in a session whose model calls `steps`.
+ */
+async function session(customTools?: ToolDefinition[], mounted?: (home: string) => RobotSpec["memory"]) {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "memory-session-")));
 	const home = join(base, "memory");
 	const run = join(base, "run");
@@ -46,7 +49,11 @@ async function session(customTools?: ToolDefinition[]) {
 				parameters: Type.Object({ status: Type.String(), summary: Type.String() }),
 				result: (p: { status: string }) => ({ content: [{ type: "text" as const, text: p.status }], details: p }),
 			},
-			memory: { home: () => home, cell: () => ({ tag: "toy_s0", reference: "toy_s0" }), published: false },
+			memory: mounted?.(home) ?? {
+				home: () => home,
+				cell: () => ({ tag: "toy_s0", reference: "toy_s0" }),
+				published: false,
+			},
 		});
 		r.tool("move", "move", Type.Object({}), async () => ({
 			content: [{ type: "text", text: "moved" }],
@@ -100,6 +107,7 @@ async function session(customTools?: ToolDefinition[]) {
 		console.error = log;
 	}
 	return {
+		base,
 		home,
 		session,
 		stderr,
@@ -166,4 +174,24 @@ test("in a real session the SDK host's own grep stops the robot's start", async 
 		"[toy] unavailable: this session's grep (<sdk:grep>) is not the memory guard's (pi's grep and find without ignore files, by their descriptions): load the robot first, and pass no grep or find as SDK customTools",
 	]);
 	assert.deepEqual(s.session.getActiveToolNames(), []);
+});
+
+test("in a real session a robot that mounts memory without a cell does not start, and the planner has no file tool", async (t) => {
+	// Memory without a cell has no guard (memory loaded on its own, for the /memory command): a robot's must have one.
+	const s = await session(undefined, (home) => ({ home: () => home, published: false }));
+	t.after(s.close);
+	assert.deepEqual(s.stderr, [
+		"[toy] unavailable: memory for robot toy has no cell: its file tools would have no guard",
+	]);
+	assert.deepEqual(s.session.getActiveToolNames(), []);
+	writeFileSync(join(s.base, "outside.md"), "OUTSIDE\n");
+	await s.run(
+		fauxAssistantMessage([fauxToolCall("read", { path: join(s.base, "outside.md") })], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxToolCall("write", { path: join(s.base, "planted.md"), content: "PLANTED\n" })], {
+			stopReason: "toolUse",
+		}),
+	);
+	// A start that failed shuts a run without a UI down: the planner's calls run nothing.
+	assert.deepEqual(s.results(), []);
+	assert.ok(!existsSync(join(s.base, "planted.md")));
 });

@@ -47,6 +47,7 @@ type Details = { terminated?: unknown; error?: unknown; result?: { error?: unkno
 /**
  * Canonical roots: the memory corpus, every robot's memory home, the run's output dir and the cell tag, plus read-only
  * dirs and, when exploring, the cell's inbox and its attempt archive (`<output>/attempts/<tag>`, see ../explore.ts).
+ * `audited`: the cell's audit is the runtime's, written with write_audit (MemoryOptions.audit).
  */
 export type Guard = {
 	root: string;
@@ -56,13 +57,18 @@ export type Guard = {
 	inbox?: string;
 	attempts?: string;
 	readable?: string[];
+	audited?: boolean;
 };
+
 export type MemoryOptions = {
 	/** Corpus name under the memory home, also the Hugging Face subdirectory (default "libero"). */
 	robot?: string;
 	/** Directory holding every robot's corpus (default $PI_EMBODIED_MEMORY, else ~/.pi/embodied/memory). */
 	home?: () => string;
-	/** The current cell; without it there is no guard, sync, recipe or prompt (maintenance only). */
+	/**
+	 * The current cell; without it there is no guard, sync, recipe or prompt: memory loaded on its own, for the /memory
+	 * command. A robot's memory (`robot` given) without one refuses the robot's start.
+	 */
 	cell?: () => { tag: string; reference: string } | undefined;
 	/** State-advancing tools that belong in a recipe (plus successful `segment` calls). */
 	primitives?: readonly string[];
@@ -217,34 +223,49 @@ export function canonicalPath(input: string | undefined, cwd: string): string {
 const PI_SESSION_NAME = new RegExp(SESSION_FILE_NAME.source, "iu");
 
 /**
- * Why `path` (canonical) may not be accessed, or undefined. Deny by default: only the published memory
- * (read), the cell's inbox and attempt archive (exploration) and the cell's files in the output dir (`<tag>*`) are reachable,
- * and the planner writes no `.jsonl` in the output dir or the attempt archive, nor a file named as pi names its sessions.
- * The reason names `shown`, the path as it was asked: a refusal does not tell where a link leads or how a name is stored.
+ * Why `path` (canonical) may not be accessed, or undefined. Deny by default: only the published memory (read), the
+ * cell's inbox and attempt archive (exploration), the cell's files in the output dir and the read-only dirs are
+ * reachable. The cell's files are its audit `<tag>.json`, which the planner writes unless the robot has it written
+ * with write_audit, and the recipe the runtime exports, `<tag>_recipe.jsonl` and `<tag>_recipe.meta.json`, which it
+ * reads; no other name there is the cell's (another cell's tag may begin with this one's). The memory home and the
+ * output dir are judged by their own rules, which a read-only dir does not override. The planner writes no `.jsonl`
+ * in the attempt archive, nor a file named as pi names its sessions. The reason names `shown`, the path as it was
+ * asked: a refusal does not tell where a link leads or how a name is stored.
  */
 export function denied(path: string, access: Access, g: Guard, shown = path): string | undefined {
 	const inside = (base: string) => path === base || path.startsWith(base + sep);
 	// A directory search takes a file named as pi names its sessions for one, wherever it is (../../infra/session-files.ts).
 	if (access === "write" && PI_SESSION_NAME.test(basename(path)))
 		return `the planner writes no file named as pi names its sessions (<time>_<id>.jsonl): ${shown}`;
-	// A .jsonl among the cell's files (the output dir is pi's session dir by default) is taken by pi's own --continue,
-	// --resume and --session when its first line is a session header, and the setup notice reads every .jsonl there;
-	// the attempt archive below it falls under the same rule (the SFT and flywheel walks would list a session-shaped
-	// one among the sessions they passed over). The episode readers take only pi's session files
+	// A .jsonl in the attempt archive, below the output dir (pi's session dir by default): the SFT and flywheel walks
+	// would list a session-shaped one among the sessions they passed over, and pi's own --continue, --resume and
+	// --session take one whose first line is a session header. The episode readers take only pi's session files
 	// (../../infra/session-files.ts).
 	const record = () =>
 		access === "write" && /\.jsonl$/iu.test(path)
-			? `the planner writes no .jsonl in the output dir (pi's session and the runtime's recipe are .jsonl there) or in its attempt archive; write notes as .md or .json: ${shown}`
+			? `the planner writes no .jsonl in its attempt archive (pi's sessions and the runtime's recipe are .jsonl in the output dir); write notes as .md or .json: ${shown}`
 			: undefined;
-	if (access !== "write" && g.readable?.some(inside)) return undefined;
+	const elsewhere = () =>
+		`only the memory and this cell's ${g.tag}.json and recipe in ${g.output} are accessible: ${shown}`;
 	if (g.attempts && inside(g.attempts)) return record();
 	if (!inside(g.root)) {
 		if (inside(g.home)) return `access to another robot's memory is denied: ${shown}`;
-		if (path === g.output && access === "read") return undefined;
-		const name = basename(path);
-		const own = name === g.tag || name.startsWith(`${g.tag}.`) || name.startsWith(`${g.tag}_`);
-		if (dirname(path) === g.output && own) return record();
-		return `only the memory and this cell's ${g.tag}.* / ${g.tag}_* files in ${g.output} are accessible: ${shown}`;
+		if (inside(g.output)) {
+			if (path === g.output) return access === "read" ? undefined : elsewhere();
+			const name = dirname(path) === g.output ? basename(path) : "";
+			if (name === `${g.tag}.json`)
+				return access === "write" && g.audited
+					? `this cell's audit is written with write_audit: ${shown}`
+					: undefined;
+			if (name === `${g.tag}_recipe.jsonl` || name === `${g.tag}_recipe.meta.json`)
+				return access === "write"
+					? `the runtime exports this cell's recipe once the run settles: ${shown}`
+					: undefined;
+			return elsewhere();
+		}
+		// A read-only dir opens what lies outside the memory home and the output dir (a robot's step artifacts).
+		if (access !== "write" && g.readable?.some(inside)) return undefined;
+		return elsewhere();
 	}
 	const parts = relative(g.root, path).split(sep).filter(Boolean);
 	const ownInbox = g.inbox !== undefined && parts[0] === "_internal" && parts[1] === "inbox" && parts[2] === g.inbox;
@@ -450,6 +471,10 @@ export function memory(pi: ExtensionAPI, opts: MemoryOptions = {}) {
 		} catch (e) {
 			unresolved = e as Error;
 		}
+		// Without a cell option there is no guard: that is memory loaded on its own (the default export, for the /memory
+		// command), never a robot's, whose start is refused (../../robot.ts) rather than its planner given pi's file tools.
+		if (opts.robot !== undefined && !opts.cell)
+			throw new Error(`memory for robot ${opts.robot} has no cell: its file tools would have no guard`);
 		if (!cell) return;
 		if (!validTag(cell.tag)) throw new Error(`invalid memory cell tag: ${cell.tag}`);
 		if (requested !== "hf" && requested !== "local" && requested !== "off")
@@ -494,6 +519,7 @@ export function memory(pi: ExtensionAPI, opts: MemoryOptions = {}) {
 			tag: cell.tag,
 			inbox: explore ? cell.tag : undefined,
 			attempts: explore && outputDir ? join(outputDir, "attempts", cell.tag) : undefined,
+			audited: opts.audit !== undefined,
 		};
 		if (explore) return;
 		if (profile === "hf") await syncMemory(corpusDir(), (m) => say(ctx, m, "warning"));
@@ -690,9 +716,12 @@ export function memory(pi: ExtensionAPI, opts: MemoryOptions = {}) {
 	});
 
 	return {
-		/** Built-in tools the agent uses on memory; add them to setActiveTools (none with --memory-profile off). */
+		/**
+		 * Built-in tools the agent uses on memory; add them to setActiveTools. None with --memory-profile off, and none
+		 * without a cell option: there is no guard then (memory loaded on its own, for the /memory command).
+		 */
 		get tools(): string[] {
-			return profile === "off"
+			return profile === "off" || !opts.cell
 				? []
 				: ["read", "ls", "grep", "find", "write", ...(opts.audit ? ["write_audit"] : [])];
 		},

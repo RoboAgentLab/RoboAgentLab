@@ -23,7 +23,7 @@ import { createServer } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { type ExtensionAPI, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -419,6 +419,82 @@ test("guard enforces the memory boundary", () => {
 	assert.match(denied("/tmp/run/attempts2/x.json", "write", g) ?? "", /only the memory/);
 });
 
+test("a cell's files in the output dir are its audit and the recipe the runtime exports, by their exact names", () => {
+	const g = { root: "/m/piper", home: "/m", output: "/run", tag: "piper_pick" };
+	const all = ["read", "search", "write"] as const;
+	// The audit: the planner's to write, unless the robot has it written with write_audit; the recipe: the runtime's.
+	for (const access of all) assert.equal(denied("/run/piper_pick.json", access, g), undefined, access);
+	for (const name of ["piper_pick_recipe.jsonl", "piper_pick_recipe.meta.json"]) {
+		assert.equal(denied(`/run/${name}`, "read", g), undefined, name);
+		assert.equal(denied(`/run/${name}`, "search", g), undefined, name);
+		assert.equal(
+			denied(`/run/${name}`, "write", g),
+			`the runtime exports this cell's recipe once the run settles: /run/${name}`,
+		);
+	}
+	const audited = { ...g, audited: true };
+	assert.equal(denied("/run/piper_pick.json", "read", audited), undefined);
+	assert.equal(denied("/run/piper_pick.json", "search", audited), undefined);
+	assert.equal(
+		denied("/run/piper_pick.json", "write", audited),
+		"this cell's audit is written with write_audit: /run/piper_pick.json",
+	);
+	// No other name is the cell's: another cell's whose tag begins with this one's, the runtime's records under
+	// the tag (a MotorMind truth log, LIBERO's step history), names the planner might choose.
+	for (const name of [
+		"piper_pick_place.json",
+		"piper_pick_place_recipe.jsonl",
+		"piper_pick_place_recipe.meta.json",
+		"piper_pick.v2.json",
+		"piper_pick_mm_truth.jsonl",
+		"piper_pick_steps",
+		"piper_pick_steps/segments/segment_00.json",
+		"piper_pick_notes.md",
+		"piper_pick.md",
+		"piper_pick",
+		"piper_pick.JSON",
+		"piper_pick_recipe.json",
+		"x/piper_pick.json",
+	])
+		for (const access of all)
+			assert.equal(
+				denied(`/run/${name}`, access, audited),
+				`only the memory and this cell's piper_pick.json and recipe in /run are accessible: /run/${name}`,
+				`${name} ${access}`,
+			);
+});
+
+test("a read-only dir adds what lies outside the memory home and the output dir, and opens nothing they refuse", () => {
+	const g = { root: "/b/m/piper", home: "/b/m", output: "/b/out/run", tag: "piper_pick" };
+	const refused: [string, RegExp][] = [
+		["/b/m/piper/_internal/inbox/other_cell/draft.md", /^reading this memory path is denied/],
+		["/b/m/piper/_internal", /^reading this memory path is denied/],
+		["/b/m/robotwin/global/secret.md", /^access to another robot's memory is denied/],
+		["/b/m/assets/libero/x/manifest.json", /^access to another robot's memory is denied/],
+		["/b/out/run/other_cell.json", /^only the memory/],
+		["/b/out/run/piper_pick_place.json", /^only the memory/],
+		["/b/out/run/2026-01-01T00-00-00-000Z_s.jsonl", /^only the memory/],
+		["/b/out/run/attempts/other_cell/attempt_1_failed.json", /^only the memory/],
+		["/b/out/run/step_0001/front.png", /^only the memory/],
+	];
+	// Read-only dirs at, above or below those places, as a deployment's dirs.artifacts may lie.
+	const dirs = ["/b", "/b/m", "/b/m/piper", "/b/m/piper/_internal", "/b/out", "/b/out/run", "/b/out/run/step_0001"];
+	for (const readable of dirs.map((d) => [d]))
+		for (const [path, rule] of refused)
+			for (const access of ["read", "search"] as const)
+				assert.match(denied(path, access, { ...g, readable }) ?? "", rule, `${path} ${access} ${readable}`);
+	// What lies outside both is theirs to open, for reading and searching only; the memory's rules stay.
+	for (const readable of [["/b"], ["/b/art"]]) {
+		assert.equal(denied("/b/art/step_0001/front.png", "read", { ...g, readable }), undefined);
+		assert.equal(denied("/b/art", "search", { ...g, readable }), undefined);
+		assert.match(denied("/b/art/x.md", "write", { ...g, readable }) ?? "", /^only the memory/);
+	}
+	assert.equal(denied("/b/m/piper/global/a.md", "read", { ...g, readable: ["/b"] }), undefined);
+	assert.equal(denied("/b/out/run/piper_pick.json", "read", { ...g, readable: ["/b/out/run"] }), undefined);
+	assert.equal(denied("/b/out/run", "read", { ...g, readable: ["/b/out"] }), undefined);
+	assert.match(denied("/b/out/run", "search", { ...g, readable: ["/b/out"] }) ?? "", /^only the memory/);
+});
+
 test("recipe keeps successful primitives and segments after the last reset", () => {
 	let id = 0;
 	const entries: unknown[] = [];
@@ -775,60 +851,65 @@ test("the guard judges the file the system opens, and hands every tool that path
 				`${tool}, decoy ${decoy}`,
 			);
 	}
-	// The same in the output dir, where the folded text is a file of the cell's own: a write or an edit through
-	// the link would land outside.
-	symlinkSync(join(base, "elsewhere", "deep"), join(run, "10_t2_s0_hop"));
-	symlinkSync("10_t2_s0_hop/../10_t2_s0_x.md", join(run, "10_t2_s0_leak.md"));
+	// The same in the output dir, at the cell's audit, where the folded text is the audit itself: a write or an edit
+	// through the link would land outside.
+	symlinkSync(join(base, "elsewhere", "deep"), join(run, "hop"));
+	symlinkSync("hop/../10_t2_s0.json", join(run, "10_t2_s0.json"));
 	for (const tool of FILE_TOOLS)
 		assert.equal(
-			call(tool, "10_t2_s0_leak.md")?.reason,
-			`only the memory and this cell's 10_t2_s0.* / 10_t2_s0_* files in ${run} are accessible: ${join(run, "10_t2_s0_leak.md")}`,
+			call(tool, "10_t2_s0.json")?.reason,
+			`only the memory and this cell's 10_t2_s0.json and recipe in ${run} are accessible: ${join(run, "10_t2_s0.json")}`,
 			tool,
 		);
+	rmSync(join(run, "10_t2_s0.json"));
 	// The other way round: folded as text the target leaves the library, the system stays in it.
 	// (The target is written out: join() would fold "back/.." away.)
 	symlinkSync(join(lib, "suite"), join(base, "elsewhere", "back"));
 	symlinkSync(`${join(base, "elsewhere", "back")}/../suite/real.md`, join(lib, "global", "alias.md"));
 	for (const tool of ["read", "ls", "grep", "find"])
 		assert.equal(handed(tool, join(lib, "global", "alias.md")), join(lib, "suite", "real.md"), tool);
-	// Every tool is handed the judged path: absolute, without links, however the planner wrote it.
+	// Every tool is handed the judged path: absolute, without links, however the planner wrote it. (Links in the
+	// cell's inbox, the allowed place where names are the planner's to choose.)
+	const inbox = join(lib, "_internal", "inbox", "10_t2_s0");
+	mkdirSync(inbox, { recursive: true });
 	writeFileSync(join(run, "10_t2_s0.json"), "{}");
-	symlinkSync("10_t2_s0.json", join(run, "10_t2_s0_same.json"));
+	symlinkSync(join(run, "10_t2_s0.json"), join(inbox, "same.json"));
 	for (const tool of FILE_TOOLS) {
-		assert.equal(handed(tool, "10_t2_s0_same.json"), join(run, "10_t2_s0.json"), tool);
+		assert.equal(handed(tool, join(inbox, "same.json")), join(run, "10_t2_s0.json"), tool);
 		assert.equal(handed(tool, `@${join(run, "10_t2_s0.json")}`), join(run, "10_t2_s0.json"), tool);
 	}
 	assert.equal(handed("ls"), run);
-	assert.equal(handed("write", "./10_t2_s0_new.md"), join(run, "10_t2_s0_new.md"));
+	assert.equal(handed("write", "./10_t2_s0.json"), join(run, "10_t2_s0.json"));
 	// A write through a dangling link is handed the place where it would land.
-	symlinkSync("10_t2_s0_target.md", join(run, "10_t2_s0_link.md"));
-	assert.equal(handed("write", "10_t2_s0_link.md"), join(run, "10_t2_s0_target.md"));
+	symlinkSync("target.md", join(inbox, "link.md"));
+	assert.equal(handed("write", join(inbox, "link.md")), join(inbox, "target.md"));
 	// Where the system opens nothing the call is refused: a ".." behind a name that does not exist, a name
 	// below a file (the text of both folds to a real file).
-	symlinkSync("10_t2_s0_missing/../10_t2_s0.json", join(run, "10_t2_s0_bad.md"));
-	symlinkSync("10_t2_s0_missing/deeper/../../10_t2_s0.json", join(run, "10_t2_s0_bad2.md"));
-	symlinkSync("10_t2_s0.json/../10_t2_s0.json", join(run, "10_t2_s0_below.md"));
-	symlinkSync("10_t2_s0.json/", join(run, "10_t2_s0_slash.md"));
-	symlinkSync("10_t2_s0.json/.", join(run, "10_t2_s0_dot.md"));
+	writeFileSync(join(inbox, "real.md"), "x");
+	symlinkSync("missing/../real.md", join(inbox, "bad.md"));
+	symlinkSync("missing/deeper/../../real.md", join(inbox, "bad2.md"));
+	symlinkSync("real.md/../real.md", join(inbox, "below.md"));
+	symlinkSync("real.md/", join(inbox, "slash.md"));
+	symlinkSync("real.md/.", join(inbox, "dot.md"));
 	for (const name of ["bad", "bad2", "below", "slash", "dot"])
 		for (const tool of FILE_TOOLS)
-			assert.match(call(tool, `10_t2_s0_${name}.md`)?.reason ?? "", /does not resolve/, `${tool} ${name}`);
-	assert.throws(() => canonicalPath("10_t2_s0_below.md", run), {
+			assert.match(call(tool, join(inbox, `${name}.md`))?.reason ?? "", /does not resolve/, `${tool} ${name}`);
+	assert.throws(() => canonicalPath("below.md", inbox), {
 		code: "ENOTDIR",
-		component: join(run, "10_t2_s0.json"),
+		component: join(inbox, "real.md"),
 	});
 	// A link to nothing at all (macOS makes one, Linux does not).
 	try {
-		symlinkSync("", join(run, "10_t2_s0_empty.md"));
+		symlinkSync("", join(inbox, "empty.md"));
 	} catch {}
-	if (lstatSync(join(run, "10_t2_s0_empty.md"), { throwIfNoEntry: false }))
-		assert.match(call("read", "10_t2_s0_empty.md")?.reason ?? "", /does not resolve/);
+	if (lstatSync(join(inbox, "empty.md"), { throwIfNoEntry: false }))
+		assert.match(call("read", join(inbox, "empty.md"))?.reason ?? "", /does not resolve/);
 	// The tools would turn a no-break space into a plain one and open another name.
-	symlinkSync("10_t2_s0_a\u00a0b.md", join(run, "10_t2_s0_nbsp.md"));
+	symlinkSync("a\u00a0b.md", join(inbox, "nbsp.md"));
 	for (const tool of FILE_TOOLS)
 		assert.equal(
-			call(tool, "10_t2_s0_nbsp.md")?.reason,
-			`file access denied: ${join(run, "10_t2_s0_nbsp.md")} cannot be named`,
+			call(tool, join(inbox, "nbsp.md"))?.reason,
+			`file access denied: ${join(inbox, "nbsp.md")} cannot be named`,
 			tool,
 		);
 	// The space can be in a directory's name: the tools would turn it there too, and open below a twin that
@@ -846,8 +927,8 @@ test("the guard judges the file the system opens, and hands every tool that path
 		);
 	// Where "/" separates names a backslash is a character of a name, in a link's target too.
 	if (sep === "/") {
-		symlinkSync("10_t2_s0_a\\..\\b.md", join(run, "10_t2_s0_bs.md"));
-		assert.equal(handed("write", "10_t2_s0_bs.md"), join(run, "10_t2_s0_a\\..\\b.md"));
+		symlinkSync("a\\..\\b.md", join(inbox, "bs.md"));
+		assert.equal(handed("write", join(inbox, "bs.md")), join(inbox, "a\\..\\b.md"));
 	}
 	// The argument is read as pi's tools read it: "~" and "~/" are the home directory, "~name" is a name, and
 	// a file:// URL is its path.
@@ -904,7 +985,10 @@ test("a refusal names the path as it was asked and does not tell what is there",
 	const { base, home, run, call, handed } = await guarded({ cell: "10_t2_s0", readable: () => readable });
 	const shared = join(base, "shared");
 	const lib = join(home, "libero");
+	// The cell's inbox: an allowed place whose names are the planner's to choose.
+	const inbox = join(lib, "_internal", "inbox", "10_t2_s0");
 	mkdirSync(shared);
+	mkdirSync(inbox, { recursive: true });
 	mkdirSync(join(lib, "_internal", "merged"), { recursive: true });
 	writeFileSync(join(lib, "_internal", "merged", "z.md"), "x");
 	writeFileSync(join(lib, "global", "leaf.md"), "x");
@@ -940,20 +1024,16 @@ test("a refusal names the path as it was asked and does not tell what is there",
 			join(lib, "_internal", "merged", "z.md"),
 			/^reading this memory path is denied/,
 		],
-		[
-			"write",
-			join(run, "10_t2_s0_w.md"),
-			join(lib, "global", "leaf.md"),
-			/^writing to memory is denied in this mode/,
-		],
-		["grep", join(run, "10_t2_s0_root"), lib, /^search global\/, suite\/ or task_only\//],
+		["write", join(inbox, "w.md"), join(lib, "global", "leaf.md"), /^writing to memory is denied in this mode/],
+		["grep", join(inbox, "root"), lib, /^search global\/, suite\/ or task_only\//],
 	];
 	for (const [tool, link, target, rule] of links) {
 		symlinkSync(target, link);
 		const reason = call(tool, link)?.reason ?? "";
 		assert.match(reason, rule);
 		assert.ok(reason.endsWith(`: ${link}`), reason);
-		assert.ok(!reason.includes(target), reason);
+		// (The link's own name may begin with the target's, as the inbox's begins with the library's.)
+		assert.ok(!reason.replace(link, "<link>").includes(target), reason);
 	}
 	// Behind a link too, what is at the refused place does not show: a file, a name below a file and a name
 	// that is not there give the same refusal.
@@ -984,15 +1064,15 @@ test("a refusal names the path as it was asked and does not tell what is there",
 	}
 	// Where the place as asked is allowed and the walk stops in a refused place, that place's rule answers, for
 	// the tool asked, under the name asked (here written relative to the cwd).
-	symlinkSync(join(lib, "global", "leaf.md", "below"), join(run, "10_t2_s0_below.md"));
+	symlinkSync(join(lib, "global", "leaf.md", "below"), join(inbox, "below.md"));
 	assert.equal(
-		call("write", "10_t2_s0_below.md")?.reason,
-		`writing to memory is denied in this mode: ${join(run, "10_t2_s0_below.md")}`,
+		call("write", relative(run, join(inbox, "below.md")))?.reason,
+		`writing to memory is denied in this mode: ${join(inbox, "below.md")}`,
 	);
-	symlinkSync(join(home, "robotwin", "held.json", "x"), join(run, "10_t2_s0_other"));
+	symlinkSync(join(home, "robotwin", "held.json", "x"), join(inbox, "other"));
 	assert.equal(
-		call("grep", "10_t2_s0_other")?.reason,
-		`access to another robot's memory is denied: ${join(run, "10_t2_s0_other")}`,
+		call("grep", relative(run, join(inbox, "other")))?.reason,
+		`access to another robot's memory is denied: ${join(inbox, "other")}`,
 	);
 	// A link that itself sits in a refused place is answered by that place's rule, wherever outside it leads
 	// (the guard judges what opens: one that leads into the library is read there).
@@ -1008,11 +1088,11 @@ test("a refusal names the path as it was asked and does not tell what is there",
 	assert.equal(handed("read", join(home, "robotwin", "home.md")), join(lib, "global", "leaf.md"));
 	// More links than are followed, in an allowed place: the answer says so, under the name asked (a row, not
 	// a loop: a resolver without a limit still returns).
-	writeFileSync(join(run, "10_t2_s0_c0"), "x");
-	for (let i = 1; i <= 41; i++) symlinkSync(`10_t2_s0_c${i - 1}`, join(run, `10_t2_s0_c${i}`));
+	writeFileSync(join(inbox, "c0"), "x");
+	for (let i = 1; i <= 41; i++) symlinkSync(`c${i - 1}`, join(inbox, `c${i}`));
 	assert.equal(
-		call("read", "10_t2_s0_c41")?.reason,
-		`file access denied: too many symbolic links: ${join(run, "10_t2_s0_c41")}`,
+		call("read", join(inbox, "c41"))?.reason,
+		`file access denied: too many symbolic links: ${join(inbox, "c41")}`,
 	);
 	// Nor does a refused place tell that it is a link to something inside that opens nothing.
 	symlinkSync(join(lib, "global", "leaf.md", "below"), join(base, "into"));
@@ -1037,7 +1117,9 @@ test("a refusal names the path as it was asked and does not tell what is there",
 test("what the system answers differently on a second look is refused without its own words", async () => {
 	// The walk found the file; the system's realpath of it then fails (a race with someone else's change). The
 	// answer is the walk's, not the system's message, which names where it looked.
-	const { run, call } = await guarded({ cell: "10_t2_s0" });
+	const { home, run, call } = await guarded({ cell: "10_t2_s0" });
+	const inbox = join(home, "libero", "_internal", "inbox", "10_t2_s0");
+	mkdirSync(inbox, { recursive: true });
 	writeFileSync(join(run, "10_t2_s0.json"), "{}");
 	const fs = realpathSync as unknown as { native: (path: PathLike) => string };
 	const native = fs.native;
@@ -1051,14 +1133,14 @@ test("what the system answers differently on a second look is refused without it
 		);
 		// The same where the walk ends at a name that is not there (the realpath of the directory before it).
 		assert.equal(
-			call("read", "10_t2_s0_new.json")?.reason,
-			`file access denied: path does not resolve: ${join(run, "10_t2_s0_new.json")}`,
+			call("read", join(inbox, "new.json"))?.reason,
+			`file access denied: path does not resolve: ${join(inbox, "new.json")}`,
 		);
 	} finally {
 		fs.native = native;
 	}
 	// A link that is gone when its target is read.
-	symlinkSync("10_t2_s0.json", join(run, "10_t2_s0_link.json"));
+	symlinkSync(join(run, "10_t2_s0.json"), join(inbox, "link.json"));
 	const readlink = fsModule.readlinkSync;
 	fsModule.readlinkSync = ((path: PathLike) => {
 		throw Object.assign(new Error(`ENOENT: no such file or directory, readlink '${path}'`), { code: "ENOENT" });
@@ -1066,8 +1148,8 @@ test("what the system answers differently on a second look is refused without it
 	syncBuiltinESMExports();
 	try {
 		assert.equal(
-			call("read", "10_t2_s0_link.json")?.reason,
-			`file access denied: path does not resolve: ${join(run, "10_t2_s0_link.json")}`,
+			call("read", join(inbox, "link.json"))?.reason,
+			`file access denied: path does not resolve: ${join(inbox, "link.json")}`,
 		);
 	} finally {
 		fsModule.readlinkSync = readlink;
@@ -1103,10 +1185,10 @@ test("what exists is named as the system stores it", async () => {
 	// volumes the other spelling is another name, and a missing one.
 	if (existsSync(join(lib, "GLOBAL", "LEAF.md"))) {
 		assert.equal(handed("read", join(lib, "GLOBAL", "LEAF.md")), join(lib, "global", "leaf.md"));
-		assert.equal(handed("write", join(base, "RUN", "10_t2_s0_new.md")), join(run, "10_t2_s0_new.md"));
+		assert.equal(handed("write", join(base, "RUN", "10_t2_s0.json")), join(run, "10_t2_s0.json"));
 	} else {
 		assert.match(call("read", join(lib, "GLOBAL", "LEAF.md"))?.reason ?? "", /reading this memory path is denied/);
-		assert.match(call("write", join(base, "RUN", "10_t2_s0_new.md"))?.reason ?? "", /only the memory/);
+		assert.match(call("write", join(base, "RUN", "10_t2_s0.json"))?.reason ?? "", /only the memory/);
 	}
 });
 
@@ -1127,7 +1209,7 @@ test("a component that cannot be looked at is no answer: the call is refused, no
 	try {
 		assert.equal(
 			call("read", join(lib, "global", "to-away.md"))?.reason,
-			`only the memory and this cell's 10_t2_s0.* / 10_t2_s0_* files in ${run} are accessible: ${join(lib, "global", "to-away.md")}`,
+			`only the memory and this cell's 10_t2_s0.json and recipe in ${run} are accessible: ${join(lib, "global", "to-away.md")}`,
 		);
 	} finally {
 		chmodSync(away, 0o700);
@@ -1469,16 +1551,19 @@ test("the published corpus is fetched by the name of the robot's directory, howe
 test("a pipe or a device is not a file: no tool is sent to wait on it", async (t) => {
 	const { home, run, call, handed } = await guarded({ cell: "10_t2_s0", readable: () => ["/dev"] });
 	const tier = join(home, "libero", "global");
-	const pipe = join(run, "10_t2_s0_pipe");
+	const inbox = join(home, "libero", "_internal", "inbox", "10_t2_s0");
+	mkdirSync(inbox, { recursive: true });
+	// A pipe under the cell's audit name.
+	const pipe = join(run, "10_t2_s0.json");
 	if (spawnSync("mkfifo", [pipe]).status !== 0 || spawnSync("mkfifo", [join(tier, "pipe.md")]).status !== 0)
 		return t.skip("no mkfifo here");
 	for (const tool of FILE_TOOLS)
 		assert.equal(call(tool, pipe)?.reason, `file access denied: ${pipe} is not a file or a directory`, tool);
 	// Through a link it is refused under the link's name.
-	symlinkSync("10_t2_s0_pipe", join(run, "10_t2_s0_to_pipe"));
+	symlinkSync(pipe, join(inbox, "to_pipe"));
 	assert.equal(
-		call("read", "10_t2_s0_to_pipe")?.reason,
-		`file access denied: ${join(run, "10_t2_s0_to_pipe")} is not a file or a directory`,
+		call("read", join(inbox, "to_pipe"))?.reason,
+		`file access denied: ${join(inbox, "to_pipe")} is not a file or a directory`,
 	);
 	assert.match(call("read", "/dev/null")?.reason ?? "", /is not a file or a directory$/);
 	// The directory that holds one is still listed and searched.
@@ -1515,22 +1600,25 @@ test("a missing file is the tool's to report, unless read would look for it unde
 	const twin = join(base, "bob\u2019s out");
 	mkdirSync(out);
 	mkdirSync(twin);
-	writeFileSync(join(twin, "10_t2_s0_notes.md"), "a file of the twin directory\n");
+	writeFileSync(join(twin, "10_t2_s0.json"), "a file of the twin directory\n");
 	const there = await guarded({ cell: "10_t2_s0", output: out });
-	assert.match(there.call("read", join(twin, "10_t2_s0_notes.md"))?.reason ?? "", /only the memory/);
-	assert.match(there.call("read", join(out, "10_t2_s0_notes.md"))?.reason ?? "", /^no such file: /);
-	assert.equal(there.handed("write", join(out, "10_t2_s0_notes.md")), join(out, "10_t2_s0_notes.md"));
+	assert.match(there.call("read", join(twin, "10_t2_s0.json"))?.reason ?? "", /only the memory/);
+	assert.match(there.call("read", join(out, "10_t2_s0.json"))?.reason ?? "", /^no such file: /);
+	assert.equal(there.handed("write", join(out, "10_t2_s0.json")), join(out, "10_t2_s0.json"));
 	// The rule looks at the judged path, which is what read is handed: through a plainly named link to that
 	// directory the argument has no apostrophe, and read would still try the twin.
 	symlinkSync(out, join(base, "plain"));
 	const via = await guarded({ cell: "10_t2_s0", output: join(base, "plain") });
-	assert.match(via.call("read", join(base, "plain", "10_t2_s0_notes.md"))?.reason ?? "", /^no such file: /);
+	assert.match(via.call("read", join(base, "plain", "10_t2_s0.json"))?.reason ?? "", /^no such file: /);
 });
 
 test("the spellings pi's read tries for a missing file are the ones the guard refuses", async (t) => {
 	// The guard knows them by a rule of its own. This compares the rule with pi's read itself: every path it
 	// probes is recorded, and a missing name is refused exactly when read would probe another spelling.
-	const { run, handed } = await guarded({ cell: "10_t2_s0" });
+	const { home, run, handed } = await guarded({ cell: "10_t2_s0" });
+	// The names are asked in the cell's inbox, where the planner chooses them.
+	const inbox = join(home, "libero", "_internal", "inbox", "10_t2_s0");
+	mkdirSync(inbox, { recursive: true });
 	const { resolveReadPathAsync } = await import(PI_PATH_UTILS.href);
 	const probed: string[] = [];
 	const access = fsPromises.access;
@@ -1594,7 +1682,7 @@ test("the spellings pi's read tries for a missing file are the ones the guard re
 	}
 	const seen = { refused: 0, passed: 0 };
 	for (const name of names) {
-		const asked = join(run, `10_t2_s0_${name}`);
+		const asked = join(inbox, name);
 		const answer = String(handed("read", asked));
 		const refused = answer.startsWith("no such file: ");
 		// What the tool would be given had the guard passed the call on: the judged path.
@@ -1603,12 +1691,12 @@ test("the spellings pi's read tries for a missing file are the ones the guard re
 		assert.equal(refused, new Set(probed).size > 1, JSON.stringify([name, answer, probed]));
 		seen[refused ? "refused" : "passed"]++;
 	}
-	assert.ok(seen.refused > 100 && (seen.passed > 20 || respelled(run)), JSON.stringify(seen));
+	assert.ok(seen.refused > 100 && (seen.passed > 20 || respelled(inbox)), JSON.stringify(seen));
 });
 
 test("the guard reads an argument as pi's tools do, and they leave the path it hands them as it is", async () => {
 	// written() and the unicode spaces are the guard's copies of what pi's tools do to a path. This asks pi.
-	const { base, run, handed } = await guarded({ cell: "10_t2_s0" });
+	const { base, home: memoryHome, run, handed } = await guarded({ cell: "10_t2_s0" });
 	const { resolveToCwd } = await import(PI_PATH_UTILS.href);
 	// The argument, in the forms pi knows and in some it does not: the guard resolves what the tool would open.
 	// A ".." written in the argument is folded as text, as the tools fold it, also behind a link.
@@ -1643,10 +1731,12 @@ test("the guard reads an argument as pi's tools do, and they leave the path it h
 	// would bite.
 	let asked = 0;
 	let passed = 0;
+	// In the cell's inbox, where the planner chooses the names.
+	const inbox = join(memoryHome, "libero", "_internal", "inbox", "10_t2_s0");
 	const check = (name: string) => {
 		asked++;
-		const got = String(handed("write", join(run, `10_t2_s0_${name}`)));
-		if (!got.startsWith(run)) return; // a refusal: nothing is handed on
+		const got = String(handed("write", join(inbox, name)));
+		if (!got.startsWith(inbox)) return; // a refusal: nothing is handed on
 		passed++;
 		assert.equal(resolveToCwd(got, run), got, JSON.stringify(name));
 	};
@@ -1904,6 +1994,58 @@ async function solvedCell(tag: string, flags: Record<string, unknown> = {}) {
 	};
 }
 
+test("through the hook a cell reaches its own files alone: those of a cell whose tag begins with its own, and the runtime's records, stay as they are", async (t) => {
+	const g = await guarded({ cell: "piper_pick", audit: { facts: () => ({ robot: "piper" }) } });
+	t.after(() => rmSync(g.base, { recursive: true, force: true }));
+	const others = [
+		"piper_pick_place.json",
+		"piper_pick_place_recipe.jsonl",
+		"piper_pick_place_recipe.meta.json",
+		"piper_pick_mm_truth.jsonl",
+	];
+	for (const name of others) writeFileSync(join(g.run, name), `${name}\n`);
+	for (const name of others)
+		for (const tool of FILE_TOOLS)
+			assert.match(g.call(tool, join(g.run, name))?.reason ?? "", /^only the memory/, `${tool} ${name}`);
+	// Through a link at the cell's own name too: the decision is the file's that opens.
+	symlinkSync("piper_pick_place.json", join(g.run, "piper_pick.json"));
+	assert.match(g.call("read", "piper_pick.json")?.reason ?? "", /^only the memory/);
+	rmSync(join(g.run, "piper_pick.json"));
+	// The audit is written with write_audit: a write or an edit of it is refused, a read is not.
+	await g.tools.get("write_audit").execute("a", { terminated: false, strategy_notes: "n", memory_files_read: [] });
+	for (const tool of ["write", "edit"])
+		assert.equal(
+			g.call(tool, "piper_pick.json")?.reason,
+			`this cell's audit is written with write_audit: ${join(g.run, "piper_pick.json")}`,
+		);
+	assert.equal(g.call("read", "piper_pick.json"), undefined);
+	for (const name of others) assert.equal(readFileSync(join(g.run, name), "utf8"), `${name}\n`);
+});
+
+test("through the hook a read-only dir above the memory home and the output dir opens only what lies outside both", async (t) => {
+	const readable: string[] = [];
+	const g = await guarded({ cell: "10_t2_s0", explore: false, profile: "local", readable: () => readable });
+	t.after(() => rmSync(g.base, { recursive: true, force: true }));
+	const lib = join(g.home, "libero");
+	mkdirSync(join(lib, "_internal", "inbox", "other_cell"), { recursive: true });
+	writeFileSync(join(lib, "_internal", "inbox", "other_cell", "draft.md"), "x\n");
+	writeFileSync(join(g.home, "robotwin", "secret.md"), "x\n");
+	writeFileSync(join(g.run, "other_cell.json"), "{}\n");
+	mkdirSync(join(g.base, "steps", "step_0001"), { recursive: true });
+	writeFileSync(join(g.base, "steps", "step_0001", "front.png"), "x");
+	// The deployment's dirs.artifacts above everything, and at the output dir.
+	for (const dir of [g.base, g.run]) {
+		readable.splice(0, readable.length, dir);
+		assert.match(g.call("read", join(lib, "_internal", "inbox", "other_cell", "draft.md"))?.reason ?? "", /^reading/);
+		assert.match(g.call("grep", join(lib, "_internal"))?.reason ?? "", /^reading/);
+		assert.match(g.call("read", join(g.home, "robotwin", "secret.md"))?.reason ?? "", /^access to another robot's/);
+		assert.match(g.call("read", join(g.run, "other_cell.json"))?.reason ?? "", /^only the memory/);
+	}
+	readable.splice(0, readable.length, g.base);
+	assert.equal(g.call("read", join(g.base, "steps", "step_0001", "front.png")), undefined);
+	assert.equal(g.call("grep", join(g.base, "steps")), undefined);
+});
+
 test("the audit and the recipe are files of the output dir: a link at their names is replaced, not written through", async (t) => {
 	const c = await solvedCell("goal_t3_s7");
 	t.after(() => rmSync(c.base, { recursive: true, force: true }));
@@ -2020,7 +2162,7 @@ test("a start refused after its guard was drawn up leaves the file tools closed"
 	assert.match(s.call("write", join(s.run, "10_t2_s0.json"))?.reason ?? "", /^file access is disabled/);
 });
 
-test("memory mounted without a cell option leaves the file tools to pi", async () => {
+test("memory mounted without a cell option leaves the file tools to pi and gives a robot none", async () => {
 	const hooks = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const registered: string[] = [];
 	const pi = {
@@ -2030,7 +2172,7 @@ test("memory mounted without a cell option leaves the file tools to pi", async (
 		registerTool: (t: { name: string }) => registered.push(t.name),
 		getFlag: () => undefined,
 	} as unknown as ExtensionAPI;
-	memory(pi, {});
+	const alone = memory(pi, {});
 	assert.deepEqual(registered, [], "pi's own grep and find stay: no guard, no search of memory's");
 	const ctx = { cwd: tmpdir(), hasUI: false, sessionManager: { getSessionDir: () => "", getBranch: () => [] } };
 	await hooks.get("session_start")?.({}, ctx);
@@ -2039,6 +2181,13 @@ test("memory mounted without a cell option leaves the file tools to pi", async (
 			hooks.get("tool_call")?.({ type: "tool_call", toolName: tool, toolCallId: "t", input: { path: "/" } }, ctx),
 			undefined,
 		);
+	// None of them is memory's to hand a planner, and a robot's memory without a cell refuses the robot's start.
+	assert.deepEqual(alone.tools, []);
+	assert.equal(alone.configError(), undefined);
+	const robots = memory(pi, { robot: "toy" });
+	await hooks.get("session_start")?.({}, ctx);
+	assert.equal(robots.configError(), "memory for robot toy has no cell: its file tools would have no guard");
+	assert.deepEqual(robots.tools, []);
 });
 
 /** The names ripgrep and fd read ignore rules from, in a searched directory, below it and above it. */
@@ -2331,19 +2480,18 @@ test("the planner writes no .jsonl in the output dir, where pi's session and the
 	mkdirSync(attempts, { recursive: true });
 	writeFileSync(own("goal_t3_s7_recipe.jsonl"), '{"action":"move"}\n');
 	const record = (path: string) =>
-		`the planner writes no .jsonl in the output dir (pi's session and the runtime's recipe are .jsonl there) or in its attempt archive; write notes as .md or .json: ${path}`;
+		`the planner writes no .jsonl in its attempt archive (pi's sessions and the runtime's recipe are .jsonl in the output dir); write notes as .md or .json: ${path}`;
 	const named = (path: string) =>
 		`the planner writes no file named as pi names its sessions (<time>_<id>.jsonl): ${path}`;
-	for (const path of [
-		own("goal_t3_s7_notes.jsonl"),
-		own("goal_t3_s7.jsonl"),
-		own("goal_t3_s7_recipe.jsonl"),
-		own("goal_t3_s7_x.JSONL"),
-		// A volume that folds case as Unicode does opens these as .jsonl too (ſ is s).
-		own("goal_t3_s7_x.jſonl"),
-		join(attempts, "notes.JsonL"),
-		join(attempts, "notes.jſonl"),
-	]) {
+	// In the output dir no such name is the cell's; the recipe is the runtime's.
+	for (const path of [own("goal_t3_s7_notes.jsonl"), own("goal_t3_s7.jsonl"), own("goal_t3_s7_x.JSONL")])
+		for (const tool of ["write", "edit"]) assert.match(g.call(tool, path)?.reason ?? "", /^only the memory/, path);
+	assert.match(
+		g.call("write", own("goal_t3_s7_recipe.jsonl"))?.reason ?? "",
+		/^the runtime exports this cell's recipe/,
+	);
+	// A volume that folds case as Unicode does opens these as .jsonl too (ſ is s).
+	for (const path of [join(attempts, "notes.JsonL"), join(attempts, "notes.jſonl")]) {
 		assert.equal(g.call("write", path)?.reason, record(path), path);
 		assert.equal(g.call("edit", path)?.reason, record(path), path);
 	}
@@ -2356,12 +2504,19 @@ test("the planner writes no .jsonl in the output dir, where pi's session and the
 		join(inbox, "2026-01-01T00-00-00-000Z_ſ.jſonl"),
 	])
 		assert.equal(g.call("write", path)?.reason, named(path), path);
-	// Reading the recipe, the cell's other files and the attempt archive, and the inbox's .jsonl, stay as they were.
+	// Reading the recipe, writing the audit and the attempt archive, and the inbox's .jsonl, stay as they were.
 	assert.equal(g.call("read", own("goal_t3_s7_recipe.jsonl")), undefined);
-	assert.equal(g.call("write", own("goal_t3_s7_notes.md")), undefined);
+	assert.equal(g.call("write", own("goal_t3_s7.json")), undefined);
 	assert.equal(g.call("write", join(attempts, "attempt_1_failed.json")), undefined);
 	assert.equal(g.call("write", join(inbox, "corroborations.jsonl")), undefined);
-	// Through a link the decision is the target's: a .md named link to a .jsonl among the cell's files is refused.
-	symlinkSync(own("goal_t3_s7_recipe.jsonl"), own("goal_t3_s7_alias.md"));
-	assert.equal(g.call("write", own("goal_t3_s7_alias.md"))?.reason, record(own("goal_t3_s7_alias.md")));
+	// Through a link the decision is the target's: a .md named link to a .jsonl of the archive is refused, and one
+	// to the recipe.
+	symlinkSync("notes.jsonl", join(attempts, "alias.md"));
+	assert.equal(g.call("write", join(attempts, "alias.md"))?.reason, record(join(attempts, "alias.md")));
+	mkdirSync(inbox, { recursive: true });
+	symlinkSync(own("goal_t3_s7_recipe.jsonl"), join(inbox, "alias.md"));
+	assert.equal(
+		g.call("write", join(inbox, "alias.md"))?.reason,
+		`the runtime exports this cell's recipe once the run settles: ${join(inbox, "alias.md")}`,
+	);
 });

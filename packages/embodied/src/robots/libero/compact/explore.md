@@ -35,4 +35,4 @@ Then `reset` and try again with a plan that differs in a named lever.
 
 ## Finish
 - Solved (`terminated: true`): follow the DISTIL instructions you will receive, then `finish`.
-- Unsolved, budget spent: close out the last attempt, write `{{output_dir}}/{{recipe_tag}}.json` with suite, task_id, seed, regime, `libero_terminated: false`, total attempts, final state, where each attempt stalled and the classes tried and untried (claim no trajectory), then `finish`. Nothing is promoted from `wip/`.
+- Unsolved, budget spent: close out the last attempt, call `write_audit` with `terminated: false`, `attempts` (the total) and `strategy_notes` saying where each attempt stalled and the classes tried and untried (claim no trajectory; the runtime adds the suite, task, seed, regime and final state), then `finish`. Nothing is promoted from `wip/`.
