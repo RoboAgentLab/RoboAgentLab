@@ -441,15 +441,6 @@ def test_the_timeout_stops_the_robot_inside_a_running_primitive():
 LINUX = os.path.isdir("/proc/self") and hasattr(os, "getresuid")
 
 
-@pytest.fixture(autouse=True)
-def _allow_unisolated(monkeypatch):
-    """Most tests exercise a program actually running; a non-root Linux session would
-    otherwise refuse code mode (code_isolation_error). Opt out for the suite; the refusal
-    tests below clear this and force the gate themselves."""
-    monkeypatch.setenv(code_exec.ALLOW_UNISOLATED_ENV, "1")
-    monkeypatch.delenv(code_exec.SANDBOX_UID_ENV, raising=False)
-
-
 def _pipe_of(name: str) -> str:
     """Program text that digs the stub's pipe out of its closure (a tampering program)."""
     return (
@@ -656,15 +647,29 @@ def test_a_setsid_double_forked_grandchild_dies_with_the_run():
         raise AssertionError("the grandchild outlived the run")
 
 
-def test_code_isolation_error_only_when_it_cannot_isolate(monkeypatch):
-    monkeypatch.setattr(code_exec, "_proc_isolation_relevant", lambda: False)
-    assert code_exec.code_isolation_error() is None  # off Linux: nothing to leak
-    monkeypatch.setattr(code_exec, "_proc_isolation_relevant", lambda: True)
+@pytest.mark.parametrize(
+    "linux,uid",
+    [(True, 1000), (False, 501), (False, 0)],
+    ids=["linux", "off-linux", "root-off-linux"],
+)
+def test_code_isolation_error_unless_the_program_has_a_uid_of_its_own_or_the_operator_opts_out(
+    monkeypatch, linux, uid
+):
+    # Without the sandbox uid the program shares the server's: its files (pi's stored keys among
+    # them) and its other processes' environment everywhere, on Linux their memory too.
+    monkeypatch.setattr(code_exec, "_proc_isolation_relevant", lambda: linux)
     monkeypatch.setattr(code_exec, "sandbox_uid", lambda: None)
+    monkeypatch.setattr(code_exec.os, "getuid", lambda: uid)
     monkeypatch.delenv(code_exec.ALLOW_UNISOLATED_ENV, raising=False)
     monkeypatch.delenv(code_exec.SANDBOX_UID_ENV, raising=False)
     msg = code_exec.code_isolation_error()
-    assert msg and "run_code refused" in msg
+    assert msg and msg.startswith("run_code refused"), msg
+    assert f"runs as uid {uid}" in msg and "open every file that uid can" in msg
+    assert "read the environment" in msg and "other processes" in msg, msg
+    assert ("/proc" in msg) is linux, msg
+    # A switch that is not truthy is no opt-out.
+    monkeypatch.setenv(code_exec.ALLOW_UNISOLATED_ENV, "0")
+    assert code_exec.code_isolation_error() == msg
     # A uid of the program's own closes it.
     monkeypatch.setattr(code_exec, "sandbox_uid", lambda: 61000)
     assert code_exec.code_isolation_error() is None
@@ -677,16 +682,120 @@ def test_code_isolation_error_only_when_it_cannot_isolate(monkeypatch):
     assert code_exec.code_isolation_error() is None
 
 
-def test_run_refuses_when_it_cannot_isolate(monkeypatch):
+@pytest.mark.parametrize("fixed", ["0", "-1", "abc", "61000x", ""])
+def test_a_fixed_sandbox_uid_that_names_no_uid_of_the_programs_own_is_none(
+    monkeypatch, fixed
+):
+    # A root server on Linux, simulated: PI_EMBODIED_CODE_UID must name a uid above 0.
+    monkeypatch.setattr(code_exec, "_sandbox_uid", None)
+    monkeypatch.setattr(code_exec.os, "getuid", lambda: 0)
+    monkeypatch.setattr(code_exec.os.path, "isdir", lambda p: True)
+    monkeypatch.setenv(code_exec.SANDBOX_UID_ENV, fixed or "0")
+    assert code_exec.sandbox_uid() is None
+    monkeypatch.setenv(code_exec.SANDBOX_UID_ENV, "61234")
+    assert code_exec.sandbox_uid() == 61234
+    monkeypatch.setattr(code_exec, "_sandbox_uid", None)
+
+
+def test_a_root_linux_server_with_no_free_sandbox_uid_says_so(monkeypatch):
+    monkeypatch.setattr(code_exec, "_proc_isolation_relevant", lambda: True)
+    monkeypatch.setattr(code_exec, "sandbox_uid", lambda: None)
+    monkeypatch.setattr(code_exec.os, "getuid", lambda: 0)
+    monkeypatch.delenv(code_exec.ALLOW_UNISOLATED_ENV, raising=False)
+    monkeypatch.delenv(code_exec.SANDBOX_UID_ENV, raising=False)
+    msg = code_exec.code_isolation_error()
+    assert msg.startswith("run_code refused: no sandbox uid is free on this host"), msg
+    assert "would run as root" in msg and code_exec.SANDBOX_UID_ENV in msg
+    assert "Run the server as root" not in msg
+
+
+@pytest.mark.parametrize("linux", [True, False], ids=["linux", "off-linux"])
+def test_run_refuses_when_it_cannot_isolate(monkeypatch, linux):
     toy = Toy()
     r = runner(toy)
-    monkeypatch.setattr(code_exec, "_proc_isolation_relevant", lambda: True)
+    monkeypatch.setattr(code_exec, "_proc_isolation_relevant", lambda: linux)
     monkeypatch.setattr(code_exec, "sandbox_uid", lambda: None)
     monkeypatch.delenv(code_exec.ALLOW_UNISOLATED_ENV, raising=False)
     monkeypatch.delenv(code_exec.SANDBOX_UID_ENV, raising=False)
     with pytest.raises(code_exec.CodeIsolationError, match="run_code refused"):
         r.run("move([0.1, 0, 0])\nRESULT = 1\n")
     assert toy.calls == [], "the program never ran"
+
+
+@pytest.mark.parametrize("linux", [True, False], ids=["linux", "off-linux"])
+def test_preflight_says_isolated_only_for_a_uid_of_the_programs_own_and_names_an_opt_out(
+    monkeypatch, linux
+):
+    monkeypatch.setattr(code_exec, "_proc_isolation_relevant", lambda: linux)
+    monkeypatch.setattr(code_exec, "sandbox_uid", lambda: None)
+    monkeypatch.delenv(code_exec.ALLOW_UNISOLATED_ENV, raising=False)
+    monkeypatch.delenv(code_exec.SANDBOX_UID_ENV, raising=False)
+    r = runner(Toy())
+    refused = r.preflight()
+    assert refused == {"isolated": False, "error": code_exec.code_isolation_error()}
+    assert refused["error"].startswith("run_code refused")
+    # An opt-out lets programs run, and the answer still says they are not isolated, and why.
+    own = os.getuid()
+    monkeypatch.setenv(code_exec.ALLOW_UNISOLATED_ENV, " Yes ")
+    assert r.preflight() == {
+        "isolated": False,
+        "error": None,
+        "unisolated": f"{code_exec.ALLOW_UNISOLATED_ENV}=yes: programs run as this server's uid {own}",
+    }
+    monkeypatch.delenv(code_exec.ALLOW_UNISOLATED_ENV)
+    monkeypatch.setenv(code_exec.SANDBOX_UID_ENV, "none")
+    assert r.preflight() == {
+        "isolated": False,
+        "error": None,
+        "unisolated": f"{code_exec.SANDBOX_UID_ENV}=none: programs run as this server's uid {own}",
+    }
+    # The sandbox uid is isolation, whatever else is set, and the answer names it.
+    monkeypatch.delenv(code_exec.SANDBOX_UID_ENV)
+    monkeypatch.setenv(code_exec.ALLOW_UNISOLATED_ENV, "1")
+    monkeypatch.setattr(code_exec, "sandbox_uid", lambda: 61000)
+    assert r.preflight() == {"isolated": True, "error": None, "uid": 61000}
+
+
+@pytest.mark.skipif(
+    not (LINUX and os.getuid() == 0),
+    reason="what a root server on Linux does, unpatched (CI runs the suite as root)",
+)
+def test_a_root_server_isolates_with_the_opt_out_set():
+    # conftest.py sets PI_EMBODIED_CODE_ALLOW_UNISOLATED for the whole suite: on a root server the
+    # program still runs under the sandbox uid, and the preflight says so.
+    assert os.environ.get(code_exec.ALLOW_UNISOLATED_ENV) == "1"
+    r = runner(Toy())
+    uid = code_exec.sandbox_uid()
+    assert uid is not None and uid >= code_exec.SANDBOX_UID_BASE
+    assert r.preflight() == {"isolated": True, "error": None, "uid": uid}
+    out = r.run("import os\nRESULT = [os.getuid(), os.getgid()]\n")
+    assert out["status"] == "ran", out
+    assert out["result"] == [uid, uid]
+
+
+@pytest.mark.skipif(LINUX, reason="what a server off Linux does, unpatched")
+def test_off_linux_a_server_refuses_code_mode_by_default_and_runs_unisolated_only_when_opted_out(
+    monkeypatch, tmp_path
+):
+    # Nothing patched: this host cannot give the program a uid of its own.
+    monkeypatch.delenv(code_exec.ALLOW_UNISOLATED_ENV, raising=False)
+    monkeypatch.delenv(code_exec.SANDBOX_UID_ENV, raising=False)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("the server's user's file")
+    toy = Toy()
+    r = runner(toy)
+    pre = r.preflight()
+    assert pre["isolated"] is False and pre["error"].startswith("run_code refused"), pre
+    program = f"RESULT = open({str(secret)!r}).read()\n"
+    with pytest.raises(code_exec.CodeIsolationError):
+        r.run(program)
+    monkeypatch.setenv(code_exec.ALLOW_UNISOLATED_ENV, "1")
+    assert r.preflight() == {
+        "isolated": False,
+        "error": None,
+        "unisolated": f"{code_exec.ALLOW_UNISOLATED_ENV}=1: programs run as this server's uid {os.getuid()}",
+    }
+    assert r.run(program)["result"] == "the server's user's file"
 
 
 @pytest.mark.skipif(not LINUX, reason="/proc is Linux-only")
@@ -893,14 +1002,16 @@ def test_an_abandoned_primitive_is_stopped_and_refused_when_it_wakes_to_move(
     )
 
 
+@pytest.mark.parametrize("linux", [True, False], ids=["linux", "off-linux"])
 def test_preflight_reports_the_refusal_up_front_and_the_server_decides_who_is_remote(
-    monkeypatch,
+    monkeypatch, linux
 ):
     """Audit a2c880c #12: the refusal came only inside code.run, after the robot's reset and
     the operator's confirmation. Audit 92245e3 CM-3 / S1 / S3: the waiver trusted the caller's
     `remote` flag and was latched for the server's lifetime; now the server decides per call
-    from the transport's peer address, and only with PI_EMBODIED_CODE_REMOTE_OK set."""
-    monkeypatch.setattr(code_exec, "_proc_isolation_relevant", lambda: True)
+    from the transport's peer address, and only with PI_EMBODIED_CODE_REMOTE_OK set. Off Linux
+    too, where a server refuses as well."""
+    monkeypatch.setattr(code_exec, "_proc_isolation_relevant", lambda: linux)
     monkeypatch.setattr(code_exec, "sandbox_uid", lambda: None)
     monkeypatch.delenv(code_exec.ALLOW_UNISOLATED_ENV, raising=False)
     monkeypatch.delenv(code_exec.SANDBOX_UID_ENV, raising=False)
@@ -922,6 +1033,11 @@ def test_preflight_reports_the_refusal_up_front_and_the_server_decides_who_is_re
     monkeypatch.delenv(code_exec.REMOTE_OK_ENV)
     refused = r.preflight()
     assert refused["error"] is not None and code_exec.REMOTE_OK_ENV in refused["error"]
+    # What the waiver exposes, everywhere: the uid's files and the environment of its other processes.
+    assert (
+        "every file of this server's uid on this host, and the environment of its other processes"
+        in (refused["error"])
+    )
     with pytest.raises(code_exec.CodeIsolationError, match=code_exec.REMOTE_OK_ENV):
         r.run("RESULT = 1\n")
     monkeypatch.setenv(code_exec.REMOTE_OK_ENV, "1")

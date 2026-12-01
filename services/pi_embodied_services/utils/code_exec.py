@@ -36,10 +36,13 @@ is non-dumpable (``prctl(PR_SET_DUMPABLE, 0)``, set when a runner is built and b
 run), so no process of its uid can read its /proc/<pid>/environ or memory or ptrace it. That
 floor protects the server's own process, but not the pi process that launched it: on Linux a
 same-uid program can still read *its* ``/proc/<pid>/environ`` (the API keys), and that
-process's dumpable flag is not something this server can set. So the real isolation is a uid
-of the program's own, which only a root server can give; a non-root server therefore refuses
-code mode (:func:`code_isolation_error`) unless the operator opts out for a deployment
-isolated another way (a container or VM). A root server runs the program under an unprivileged
+process's dumpable flag is not something this server can set; off Linux a same-uid program can
+read the environment of that uid's other processes too, and on any platform it opens every file
+of that uid (pi's stored keys among them). So the real isolation is a uid of the program's own,
+which only a root server on Linux can give; any other server (not root, or not Linux) therefore
+refuses code mode (:func:`code_isolation_error`) unless the operator opts out for a deployment
+isolated another way (a container or VM), and ``code.preflight`` says which it is. A root server
+on Linux runs the program under an unprivileged
 uid of its own (:func:`sandbox_uid`, ``PI_EMBODIED_CODE_UID`` overrides): the child imports what it needs
 (:data:`PRELOAD`), sets its rlimits, then drops to that uid and gid for good before the
 program runs, in a temporary directory it owns. ``RLIMIT_NPROC`` (then binding: the uid
@@ -600,15 +603,16 @@ SANDBOX_UID_COUNT = 256
 #: ``PI_EMBODIED_CODE_UID``: a fixed uid for the programs, or ``none`` to keep the server's
 #: uid (an explicit opt-out: run the program unisolated, see :func:`code_isolation_error`).
 SANDBOX_UID_ENV = "PI_EMBODIED_CODE_UID"
-#: Set truthy to allow code mode when the program cannot be given a uid of its own (e.g. a
-#: non-root server that is isolated another way -- a container or VM). See
+#: Set truthy to allow code mode when the program cannot be given a uid of its own (a non-root
+#: server, or one off Linux, that is isolated another way -- a container or VM). See
 #: :func:`code_isolation_error`.
 ALLOW_UNISOLATED_ENV = "PI_EMBODIED_CODE_ALLOW_UNISOLATED"
 #: Set truthy to let a caller on *another host* run programs unisolated here when
-#: :func:`code_isolation_error` refuses (its pi's keys are not in this host's /proc, but every
-#: other process of this server's uid on this host -- the shell that started it, a bridge
-#: started from it -- stays readable to its programs). Decided per call from the transport's
-#: peer address (:meth:`CodeRunner.remote_waiver`); a same-host caller is never waived.
+#: :func:`code_isolation_error` refuses (its pi's keys are not in this host's processes, but every
+#: file of this server's uid on this host, and the environment of every other process of that uid
+#: -- the shell that started it, a bridge started from it; on Linux their memory too -- stays
+#: readable to its programs). Decided per call from the transport's peer address
+#: (:meth:`CodeRunner.remote_waiver`); a same-host caller is never waived.
 REMOTE_OK_ENV = "PI_EMBODIED_CODE_REMOTE_OK"
 #: Modules imported before the child drops its uid: afterwards a root server's interpreter
 #: (e.g. under /root, mode 0700) may be unreadable, so later imports can fail.
@@ -637,8 +641,9 @@ def _prctl_dumpable_off() -> bool:
 
 
 def _proc_isolation_relevant() -> bool:
-    """Whether a same-uid process here can read another's ``/proc/<pid>/environ`` or memory
-    (Linux with ``/proc``); false off Linux, where it cannot."""
+    """Whether a same-uid process here can also read another's memory through ``/proc`` (Linux
+    with ``/proc``). Off Linux it can still read another's environment (macOS: the process
+    arguments sysctl), not its memory."""
     return sys.platform.startswith("linux") and os.path.isdir("/proc")
 
 
@@ -668,34 +673,62 @@ def is_local_address(addr: str | None) -> bool:
         return False
 
 
-def code_isolation_error() -> str | None:
-    """Why ``code.run`` must refuse to run a program here, or ``None`` when it is safe.
-
-    On Linux a process can read another same-uid process's ``/proc/<pid>/environ`` (the
-    launching pi's API keys) whenever that process is dumpable, and the dumpable flag is a
-    property of *that* process, not something this server can set on its parent. The only
-    reliable isolation this server controls is running the program under a uid of its own
-    (:func:`sandbox_uid`, root only). So on Linux, unless the program gets its own uid, code
-    mode is refused -- except when the operator has explicitly opted out (``PI_EMBODIED_CODE_UID
-    =none`` or ``PI_EMBODIED_CODE_ALLOW_UNISOLATED=1``), for a server isolated another way (a
-    container or VM). Off Linux there is no ``/proc`` and a same-uid process cannot read another's
-    environment or memory, so nothing is refused."""
-    if not _proc_isolation_relevant():
-        return None
+def unisolated_allowed() -> str | None:
+    """The operator's opt-out from isolation (``PI_EMBODIED_CODE_UID=none`` or a truthy
+    ``PI_EMBODIED_CODE_ALLOW_UNISOLATED``) as ``NAME=value`` (the value trimmed and lowercased),
+    else None."""
     if os.environ.get(SANDBOX_UID_ENV, "").strip().lower() == "none":
-        return None
+        return f"{SANDBOX_UID_ENV}=none"
     allow = os.environ.get(ALLOW_UNISOLATED_ENV, "").strip().lower()
     if allow in ("1", "true", "yes", "on"):
-        return None
+        return f"{ALLOW_UNISOLATED_ENV}={allow}"
+    return None
+
+
+def code_isolation_error() -> str | None:
+    """Why ``code.run`` must refuse to run a program here, or ``None`` when it may.
+
+    A program is isolated when it runs under the sandbox uid (:func:`sandbox_uid`: one a root
+    server on Linux found unused, or the one ``PI_EMBODIED_CODE_UID`` names, which the operator
+    keeps for the programs alone). Without one it runs as this server's uid: it can open every
+    file that uid can (pi's stored API keys among them) and read the environment of that uid's
+    other processes (the launching pi's API keys); on Linux, through ``/proc``, their memory too
+    whenever such a process is dumpable, a flag of *that* process this server cannot set. So code
+    mode is refused on every platform unless the program gets the sandbox uid -- except when the
+    operator has explicitly opted out (``PI_EMBODIED_CODE_UID=none`` or
+    ``PI_EMBODIED_CODE_ALLOW_UNISOLATED=1``, :func:`unisolated_allowed`), for a server isolated
+    another way (a container or VM)."""
     if sandbox_uid() is not None:
         return None
+    if unisolated_allowed() is not None:
+        return None
+    uid = os.getuid() if hasattr(os, "getuid") else "?"
+    if uid == 0 and _proc_isolation_relevant():
+        return (
+            "run_code refused: no sandbox uid is free on this host (the uids "
+            f"{SANDBOX_UID_BASE}-{SANDBOX_UID_BASE + SANDBOX_UID_COUNT - 1} are held by other "
+            "servers), so the program would run as root. Stop a server, or name an unused uid with "
+            f"{SANDBOX_UID_ENV}=<uid>."
+        )
     return (
-        "run_code refused: on Linux this env server must run as root so it can run the "
-        "program under a separate unprivileged uid; running as uid "
-        f"{os.getuid()} it shares this server's uid, so the program could read the launching "
-        "process's environment (its API keys) and memory through /proc. Run the server as "
-        f"root, or -- only if it is isolated another way (a container or VM) -- set "
-        f"{ALLOW_UNISOLATED_ENV}=1 (or {SANDBOX_UID_ENV}=none) to allow it unisolated."
+        "run_code refused: only a root env server on Linux can run the program under a uid of "
+        f"its own; this one runs as uid {uid}, so the program would share it and could "
+        f"{_exposure()}. Run the server as root on Linux, or -- only if it is isolated another "
+        f"way (a container or VM) -- set {ALLOW_UNISOLATED_ENV}=1 (or {SANDBOX_UID_ENV}=none) to "
+        "allow it unisolated."
+    )
+
+
+def _exposure() -> str:
+    """What a program that shares the server's uid can reach on this host."""
+    if _proc_isolation_relevant():
+        return (
+            "open every file that uid can and read the environment (the launching pi's API keys "
+            "among them) and the memory of that uid's other processes through /proc"
+        )
+    return (
+        "open every file that uid can and read the environment of that uid's other processes "
+        "(the launching pi's API keys among them)"
     )
 
 
@@ -710,7 +743,11 @@ def sandbox_uid() -> int | None:
     if not hasattr(os, "getuid") or os.getuid() != 0 or not os.path.isdir("/proc"):
         return None
     if fixed:
-        _sandbox_uid = int(fixed)
+        # A uid of the programs' own: a number above 0 (0 is root's, and nothing else names a uid).
+        uid = int(fixed) if fixed.isdecimal() else 0
+        if uid <= 0:
+            return None
+        _sandbox_uid = uid
         return _sandbox_uid
     import fcntl
 
@@ -1185,7 +1222,8 @@ class CodeRunner:
         None: the call comes from another host (the transport's peer address is neither loopback
         nor one of this host's own, :func:`is_local_address`; what the caller says about itself
         is not consulted) *and* the operator set ``PI_EMBODIED_CODE_REMOTE_OK`` on this server,
-        accepting that the program can still read every other process of the server's uid here.
+        accepting that the program can still open every file of the server's uid here and read
+        that uid's other processes (their environment; on Linux their memory too).
         Decided per call, never remembered: a later same-host caller is refused as usual."""
         peer = self._peer() if self._peer is not None else None
         if is_local_address(peer):
@@ -1209,20 +1247,32 @@ class CodeRunner:
         if not is_local_address(peer):
             error += (
                 f" This caller is on another host ({peer}): set {REMOTE_OK_ENV}=1 on the server "
-                "to let its programs run unisolated here (every process of this server's uid on "
-                "this host stays readable to them)."
+                "to let its programs run unisolated here (every file of this server's uid on this "
+                "host, and the environment of its other processes, stays readable to them)."
             )
         return error
 
     def preflight(self, remote: bool | None = None) -> dict:
         """Code mode's start check (``code.preflight``), before the robot resets or an operator
-        confirms anything: ``{"isolated", "error"}``. ``error`` says why every program would be
-        refused (:func:`code_isolation_error`), ``waived`` why a refusal does not apply to this
-        caller (:meth:`remote_waiver`). ``remote`` is what older pi said about itself; it is
-        ignored -- the server decides from the call's peer address."""
-        error = code_isolation_error()
-        if error is None:
-            return {"isolated": True, "error": None}
+        confirms anything: ``{"isolated", "error"}``. ``isolated`` is whether a program runs under
+        the sandbox uid (:func:`sandbox_uid`), which the answer then names (``uid``; servers
+        before it answered ``isolated`` true whenever nothing was refused, so pi reads true only
+        with ``uid``); ``error`` says why every program would be refused
+        (:func:`code_isolation_error`); ``unisolated`` names the operator's opt-out a program runs
+        under without it (:func:`unisolated_allowed`) and the uid it then runs as, ``waived`` why a
+        refusal does not apply to this caller (:meth:`remote_waiver`). ``remote`` is what older pi
+        said about itself; it is ignored -- the server decides from the call's peer address."""
+        uid = sandbox_uid()
+        if uid is not None:
+            return {"isolated": True, "error": None, "uid": uid}
+        allowed = unisolated_allowed()
+        if allowed is not None:
+            own = os.getuid() if hasattr(os, "getuid") else "?"
+            return {
+                "isolated": False,
+                "error": None,
+                "unisolated": f"{allowed}: programs run as this server's uid {own}",
+            }
         waived = self.remote_waiver()
         if waived is not None:
             return {"isolated": False, "error": None, "waived": waived}
@@ -1837,4 +1887,5 @@ __all__ = [
     "sandbox_uid",
     "scrub_env",
     "strip_examples",
+    "unisolated_allowed",
 ]

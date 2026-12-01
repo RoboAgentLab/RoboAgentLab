@@ -72,6 +72,10 @@ A2 are a robot's defaults:
 A robot without a level has no cell in that row or column: RoboCasa and RoboTwin have no A1 Code (their
 tools are a VLA), HumanCLAW is A1 Model only (its units are run by its motion model), real arms have no
 O3, only LIBERO and the Frankas have a VLA for A1 Model. `--units` and `--code` are mutually exclusive.
+A3 runs each program under a uid of its own, which only an env server running as root on Linux gives;
+any other server refuses code mode at the start unless `PI_EMBODIED_CODE_ALLOW_UNISOLATED=1` is set in
+the server's environment (pi passes its own to the servers it starts), for a host isolated another way
+(a container or VM): the program then reads and writes what the server's user can.
 A1 Model and A2 share the same tools: the cell says what the planner is asked to do (one behavior
 request at a time to the VLA, or composing tools); the result row records what it did.
 

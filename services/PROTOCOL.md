@@ -322,26 +322,36 @@ it runs in its own session with stdin/stdout on /dev/null, and the server is non
 (`prctl(PR_SET_DUMPABLE, 0)`), so no process of the server's uid can read its
 `/proc/<pid>/environ` or memory. That protects the server process, but not the pi process that
 launched it: a same-uid program can read *its* `/proc/<pid>/environ` (the API keys), and its
-dumpable flag is not something the server can set. So the real isolation is a uid of the
-program's own, which only a root server can give; **on Linux a non-root server refuses code
-mode** (`code.run` returns `run_code refused: ...`) unless the operator opts out with
+dumpable flag is not something the server can set; off Linux a same-uid program can read the
+environment of that uid's other processes too, and on any platform it opens every file of that uid
+(pi's stored keys among them). So the real isolation is a uid of the program's own, which only a
+root server on Linux can give; **any other server (not root, or not Linux) refuses code mode**
+(`code.run` returns `run_code refused: ...`) unless the operator opts out with
 `PI_EMBODIED_CODE_ALLOW_UNISOLATED=1` (or `PI_EMBODIED_CODE_UID=none`) for a deployment isolated
-another way (a container or VM). Off Linux there is no `/proc` and a same-uid process cannot read
-another's environment or memory, so nothing is refused. The refusal is known before the episode: pi's
-code mode calls `code.preflight` (no arguments; a `remote` kw from older pi is ignored) when it
-starts -- a real robot the moment its server answers, before the operator confirms anything and the
-arm resets -- and does not start when it answers `{"error": "run_code refused: ..."}`. A caller on
-another host may be waived: the server decides it per call, from the connection's peer address
-(loopback, or an address one of the server host's interfaces holds, is local -- a pi on the same
-host reaching the server by its FQDN, LAN or tailnet address is not remote; what the caller says
-about itself is never consulted), and only when the operator set `PI_EMBODIED_CODE_REMOTE_OK=1` on
-the server: a remote pi's keys are not in this host's `/proc`, but every other process of the
-server's uid on this host (the shell that started it, a bridge started from it) stays readable to
-its programs. Then `code.preflight` answers `{"error": null, "waived": "remote caller <ip> (...)"}`
-and `code.run` runs; without the variable both name it in the refusal. Nothing is remembered
-between calls: a same-host caller is refused as usual. Real robots: run the env server as root (programs
-then run under the dedicated uid), or on the robot's own computer attached from pi's by
-`URL#token` with `PI_EMBODIED_CODE_REMOTE_OK=1`; a server that shares pi's host and uid serves no code mode. A root server runs the program as an
+another way (a container or VM). The refusal is known before the episode: pi's code mode calls
+`code.preflight` (no arguments; a `remote` kw from older pi is ignored) when it starts -- a real
+robot the moment its server answers, before the operator confirms anything and the arm resets --
+and does not start when it answers `{"error": "run_code refused: ..."}`. The answer is
+`{"isolated": true, "error": null, "uid": <uid>}` when the programs run under the sandbox uid (one
+the server found unused, or the one `PI_EMBODIED_CODE_UID` names, which the operator keeps for the
+programs alone); an opt-out answers `{"isolated": false, "error": null, "unisolated":
+"<NAME>=<value, trimmed and lowercased>: programs run as this server's uid <uid>"}`. pi records the
+answer in the episode's result as `code_isolated`: true only with the sandbox uid named (a server
+before that answered `isolated` true whenever it refused nothing), false, or null when the server
+does not say. A caller on another host may be waived: the server decides it per call, from the
+connection's peer address (loopback, or an address one of the server host's interfaces holds, is
+local -- a pi on the same host reaching the server by its FQDN, LAN or tailnet address is not
+remote; what the caller says about itself is never consulted), and only when the operator set
+`PI_EMBODIED_CODE_REMOTE_OK=1` on the server: a remote pi's keys are not in this host's processes,
+but every file of the server's uid on this host, and the environment of every other process of
+that uid (the shell that started it, a bridge started from it; on Linux their memory too), stays
+readable to its programs. Then `code.preflight` answers `{"isolated": false, "error": null,
+"waived": "remote caller <ip> (...)"}` and `code.run` runs; without the variable both name it in
+the refusal. Nothing is remembered between calls: a same-host caller is refused as usual. Real
+robots: run the env server as root on Linux (programs then run under the dedicated uid), or on the
+robot's own computer attached from pi's by `URL#token` with `PI_EMBODIED_CODE_REMOTE_OK=1`; a
+server that shares pi's host and uid serves no code mode unless its operator opts out. A root server
+on Linux runs the program as an
 unprivileged uid of its own (61000 + n, one per server, held by an flock in /run/lock;
 `PI_EMBODIED_CODE_UID=<uid>` or `none` overrides): the child preloads common stdlib modules, `numpy.linalg/random/fft` and
 `scipy.spatial.transform`, sets its limits and drops to that uid and gid for good before the
