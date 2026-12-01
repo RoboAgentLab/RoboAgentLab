@@ -1648,6 +1648,125 @@ test("a failure after which the robot's state is unknown is an outcome of its ow
 	}
 });
 
+test("a recorded policy_goal that ran is not sent: the replay stops before its turn, and sends nothing of that turn or after it", async () => {
+	const goal = { goal_id: "reach-001", goal: "Complete the current MetaWorld reach task", event_id: "start" };
+	const dir = sessionOf([
+		{ content: [call("move", { xyz: [1, 0, 0] })] },
+		{ content: [call("move", { xyz: [2, 0, 0] }), call("policy_goal", goal)] },
+		{ content: [call("finish", { status: "success", summary: "ok" })] },
+	]);
+	const p = fakePi({ replay: dir }, {});
+	try {
+		await p.emit("session_start");
+		const t1 = await p.turn();
+		assert.deepEqual(
+			calls(t1).map((c: any) => c.name),
+			["move"],
+		);
+		const { results } = await runBatch(p, t1);
+		const t2 = await p.turn([t1, ...results]);
+		assert.equal(calls(t2).length, 0);
+		assert.equal(t2.stopReason, "stop");
+		assert.deepEqual(text(t2).split("\n"), [
+			"Replay stopped at the recording's policy_goal: its policy chooses each move with the session's model while it runs, and a replay runs none; no further recorded motion is sent (1 of 3 turns replayed).",
+		]);
+		assert.deepEqual(text(await p.turn([t1, ...results, t2])).split("\n"), [
+			"The replay already ran in this session.",
+		]);
+	} finally {
+		p.restore();
+	}
+	// One that ran and failed may have moved the robot before it failed (the policy moves while the call runs): the
+	// replay stops before it too. One that never ran is skipped as any such call is, and the replay goes on.
+	const failed = sessionWith([
+		{ content: [call("policy_goal", goal)], outcomes: [{ error: "policy cancelled", ms: 3 }], ms: 900 },
+		{ content: [call("finish", { status: "success", summary: "ok" })], outcomes: [{ ms: 5 }], ms: 900 },
+	]);
+	const never = sessionWith([
+		{
+			content: [call("policy_goal", goal)],
+			outcomes: [{ error: "Planner turns budget exhausted; the episode is over." }],
+			ms: 900,
+		},
+		{ content: [call("finish", { status: "success", summary: "ok" })], outcomes: [{ ms: 5 }], ms: 900 },
+	]);
+	for (const [dir, first] of [
+		[failed, []],
+		[never, ["finish"]],
+	] as const) {
+		const q = fakePi({ replay: dir }, {});
+		try {
+			await q.emit("session_start");
+			const t1 = await q.turn();
+			assert.deepEqual(
+				calls(t1).map((c: any) => c.name),
+				first,
+			);
+			if (!first.length) assert.match(text(t1), /^Replay stopped at the recording's policy_goal: /m);
+			else
+				assert.match(
+					text(t1),
+					/^replay: skipped policy_goal \(it never ran in the recording: Planner turns budget/m,
+				);
+		} finally {
+			q.restore();
+		}
+	}
+});
+
+test("the closing text at a recorded policy_goal holds the earlier notes and the notes of its turn's calls that never ran, also for a policy_goal first in a turn with text and with no finish after it", async () => {
+	const goal = { goal_id: "reach-001", goal: "Complete the current MetaWorld reach task", event_id: "start" };
+	const refused = "move was not approved by the operator: no. It did not run.";
+	const dir = sessionWith([
+		{ content: [call("grip", { v: 1 })], outcomes: [{ error: "gripper jammed", ms: 4 }], ms: 900 },
+		{
+			content: [
+				{ type: "text", text: "Handing the task to the policy." },
+				call("policy_goal", goal),
+				call("write", { path: "notes.txt", content: "x" }),
+				call("move", { xyz: [1, 0, 0] }),
+			],
+			outcomes: [{ ms: 7 }, { ms: 1 }, { error: refused }],
+			ms: 900,
+		},
+	]);
+	const p = fakePi({ replay: dir }, {});
+	try {
+		await p.emit("session_start");
+		const t1 = await p.turn();
+		const { results } = await runBatch(p, t1, { grip: "gripper jammed" });
+		const t2 = await p.turn([t1, ...results]);
+		assert.equal(calls(t2).length, 0);
+		assert.deepEqual(text(t2).split("\n"), [
+			"replay: grip failed, as in the recording: gripper jammed; continuing",
+			`replay: skipped move (it never ran in the recording: ${refused})`,
+			"Replay stopped at the recording's policy_goal: its policy chooses each move with the session's model while it runs, and a replay runs none; no further recorded motion is sent (1 of 2 turns replayed).",
+		]);
+	} finally {
+		p.restore();
+	}
+});
+
+test("a recorded policy_goal the recording holds no result for stops the replay too: it may have moved the robot before the run was cut", async () => {
+	const goal = { goal_id: "reach-001", goal: "Complete the current MetaWorld reach task", event_id: "start" };
+	const dir = sessionWith([
+		{ content: [call("policy_goal", goal)], outcomes: [{ none: true }], ms: 900 },
+		{ content: [call("finish", { status: "success", summary: "ok" })], outcomes: [{ ms: 5 }], ms: 900 },
+	]);
+	const p = fakePi({ replay: dir }, {});
+	try {
+		await p.emit("session_start");
+		const t1 = await p.turn();
+		assert.equal(calls(t1).length, 0);
+		assert.deepEqual(text(t1).split("\n").slice(1), [
+			"replay: skipped policy_goal (the recording holds no result for it)",
+			"Replay stopped at the recording's policy_goal: its policy chooses each move with the session's model while it runs, and a replay runs none; no further recorded motion is sent (0 of 2 turns replayed).",
+		]);
+	} finally {
+		p.restore();
+	}
+});
+
 /** What a request gets that is not a turn of the session's own loop. */
 const NOT_A_TURN =
 	"replay/session replays recorded turns and answers no other request; --aux-model names a model for the checks that take one";

@@ -36,6 +36,9 @@
  * recording holds no result for is skipped too: after an abort, a kill or a quit the recording does
  * not say whether such a call started, or how far it ran. Calls to pi's workspace-writing tools
  * (write, edit, bash) are skipped too: replayed, they would rewrite the recorded run's files. A
+ * recorded policy_goal (../policy) that ran, or that the recording holds no result for, is not sent
+ * either: its policy chooses each move with the session's model while it runs, and a replay runs
+ * none; the replay stops before its turn. A
  * replayed call whose outcome diverges from the recording's ends the replay at that call, even
  * inside a multi-call turn (the rest of the turn is blocked unsent; every turn with a robot tool or
  * finish runs one call at a time): one that fails where the recorded one did not (the robot erred,
@@ -99,6 +102,13 @@ export type Recording = { path: string; turns: Turn[]; task?: Json; finished: bo
 
 /** pi's tools that change the workstation, not the robot. */
 const SKIP = new Set(["write", "edit", "bash"]);
+/**
+ * Tools whose recorded call a replay cannot send: policy_goal (../policy) hands the goal to a policy that chooses each
+ * move with the session's model while the call runs. A replay runs no model; and given the recorded run's store, the
+ * policy answers the recorded goal from it, with no move. The replay stops before the turn of such a call that ran, or
+ * that the recording holds no result for; one that never ran is skipped.
+ */
+const UNREPLAYABLE = new Set(["policy_goal"]);
 /** The replay's own refusal of the calls it withholds after a divergence, and the pattern that reads it back. */
 const withheld = (why: string) => `replay stopped (${why}); this recorded call was not sent`;
 const WITHHELD = /^replay stopped \([\s\S]*\); this recorded call was not sent$/;
@@ -601,6 +611,16 @@ export default function replay(pi: ExtensionAPI) {
 			const turn = recording.turns[cursor++];
 			for (const b of turn.blocked)
 				notes.push(`skipped ${b.name} (${b.unfinished ? b.reason : `it never ran in the recording: ${b.reason}`})`);
+			// One the recording holds no result for may have run, and moved the robot, before the run was cut.
+			if (
+				turn.calls.some((c) => UNREPLAYABLE.has(c.name)) ||
+				turn.blocked.some((b) => b.unfinished && UNREPLAYABLE.has(b.name))
+			) {
+				over = true;
+				return end(
+					`Replay stopped at the recording's policy_goal: its policy chooses each move with the session's model while it runs, and a replay runs none; no further recorded motion is sent (${cursor - 1} of ${recording.turns.length} turns replayed).`,
+				);
+			}
 			for (const c of turn.calls)
 				if (SKIP.has(c.name)) notes.push(`skipped ${c.name} (it would rewrite the recorded run's files)`);
 			const calls = turn.calls
