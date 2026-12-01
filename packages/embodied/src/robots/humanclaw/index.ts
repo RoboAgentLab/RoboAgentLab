@@ -19,12 +19,20 @@
  *
  * --humanclaw-mode paper: the planner is the `humanclaw-psv/<base>` model (./provider.ts), HumanCLAW's
  * prompt v4 + verifier v3 byte for byte; the robot's SYSTEM.md, VDM, memory and verifier plug-ins are
- * refused. pi: the model plans with our SYSTEM.md and gives `target_visible` with every `act`, which
- * is FindSR's subjective acknowledgement. --privileged adds ground_truth_poses (target centres and
+ * refused (--vdm, --vdm-video, --units-verify). pi: the model plans with our SYSTEM.md and gives
+ * `target_visible` with every `act`, which is FindSR's subjective acknowledgement. --privileged adds ground_truth_poses (target centres and
  * the humanoid root pose), recorded as `humanclaw+privileged`. The observation is the ego image and
  * the step counters, as the paper's; --humanclaw-proprioception (measured self-motion) and
  * --humanclaw-collision-feedback (the metric tracker's contact verdict for the step) are pi-mode
  * experiments, off by default, recorded in `robot_result` and keyed by eval.sh.
+ *
+ * A session runs its rollout once. The env server clears a rollout's earlier artifacts (metrics.json, the
+ * step records, the videos) when it resets it, and every start of a session resets the episode with the
+ * session's task (its `robot_task` entry), so a start is refused once the session's entries (every branch)
+ * hold a planner's call or its result after that entry, or a `humanclaw_reset` entry another session wrote (a fork or clone
+ * copies the entries of the session it came from; a fork from the first prompt, that entry alone). A start
+ * after a reset with no call since (pi announcing a start twice, a reload before the first prompt) resets
+ * again: nothing ran to be cleared. A new session runs the rollout again; --rollout names another index.
  *
  * Copyright 2026 The HumanCLAW Authors (github.com/Human-CLAW/HumanCLAW @c4f9351).
  * Licensed under the Apache License, Version 2.0.
@@ -33,14 +41,14 @@
 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { cudaDevice, python, servicesDir } from "../../infra/config.ts";
 import { trackFlags } from "../../infra/params.ts";
 import { encodePng } from "../../infra/png.ts";
 import type { NdArray, RpcClient } from "../../infra/rpc.ts";
 import { template } from "../../planner/context-version.ts";
-import { attach, defineRobot } from "../../robot.ts";
+import { attach, defineRobot, TASK_ENTRY } from "../../robot.ts";
 import { StringEnum } from "../../string-enum.ts";
 import { KEYS, skillCall, toJson, UNITS } from "./actions.ts";
 import { DECISION_EVENT, mountPsv, psvBase } from "./provider.ts";
@@ -69,6 +77,35 @@ type Obs = {
 	collision?: Record<string, unknown>;
 	proprioception?: Record<string, number>;
 };
+/** The custom entry each reset writes: the episode and rollout the env server started, and the session's id. */
+export const RESET_ENTRY = "humanclaw_reset";
+
+/**
+ * Why a session cannot start its rollout again, from its entries (every branch), else undefined: "ran" when they hold
+ * a planner's tool call or its result after the session became HumanCLAW's (its `robot_task` entry or a reset entry;
+ * calls before that were another robot's or none's), "forked" when they hold a reset entry written by another
+ * session (or by none). Total over entries of any shape: one it cannot read counts for nothing.
+ */
+export function rerun(entries: readonly unknown[], session: string): "ran" | "forked" | undefined {
+	let forked = false;
+	let ours = false;
+	for (const e of entries) {
+		const entry = (e ?? {}) as { type?: unknown; customType?: unknown; data?: unknown; message?: unknown };
+		if (entry.type === "custom" && entry.customType === RESET_ENTRY) {
+			ours = true;
+			forked ||= ((entry.data ?? {}) as { session?: unknown }).session !== session;
+		}
+		if (entry.type === "custom" && entry.customType === TASK_ENTRY)
+			ours ||= ((entry.data ?? {}) as { robot?: unknown }).robot === "humanclaw";
+		if (entry.type !== "message" || !ours) continue;
+		const m = (entry.message ?? {}) as { role?: unknown; content?: unknown };
+		if (m.role === "toolResult") return "ran";
+		if (m.role === "assistant" && Array.isArray(m.content))
+			if (m.content.some((c) => ((c ?? {}) as { type?: unknown }).type === "toolCall")) return "ran";
+	}
+	return forked ? "forked" : undefined;
+}
+
 type Summary = {
 	metrics: Record<string, unknown> | null;
 	steps: number;
@@ -176,7 +213,7 @@ export default function humanclaw(pi: ExtensionAPI) {
 		vdm: { views: 1 },
 		codeApi: () => env,
 		groundTruth: () => env.call("env.ground_truth_poses", {}, 60_000, [], robot.signal),
-		start: startEpisode,
+		start: (ctx) => startEpisode(ctx),
 		prompt: () =>
 			mode() === "pi"
 				? SYSTEM.replaceAll("{{task}}", obs?.instruction ?? "") +
@@ -193,7 +230,8 @@ export default function humanclaw(pi: ExtensionAPI) {
 			humanclaw_collision_feedback: collisionFeedback(),
 			preset: pi.getFlag("privileged") === true ? "humanclaw+privileged" : "humanclaw",
 			episode: obs?.episode ?? null,
-			rollout: Number(flag("rollout", "0")),
+			// The rollout that ran: the session's task (its robot_task entry wins over --rollout).
+			rollout: Number(robot.task.rollout),
 			instruction: obs?.instruction ?? null,
 			steps: obs?.step ?? 0,
 			active_stop: obs?.stopped ?? false,
@@ -321,7 +359,7 @@ export default function humanclaw(pi: ExtensionAPI) {
 
 	robot.tool("look", "The current head-view (ego) image, without acting.", Type.Object({}), async () => observe({}));
 
-	async function startEpisode() {
+	async function startEpisode(ctx: ExtensionContext) {
 		summary = undefined;
 		decision = undefined;
 		usage = [];
@@ -343,9 +381,16 @@ export default function humanclaw(pi: ExtensionAPI) {
 			if (!base) throw new Error("--humanclaw-mode paper needs --model humanclaw-psv/<base>");
 			// auto is off on one body; only an explicit true turns the finish check on.
 			const on = (f: string) => pi.getFlag(f) === true || pi.getFlag(f) === "true";
-			for (const f of ["vdm", "units-verify", "explore"])
+			for (const f of ["vdm", "vdm-video", "units-verify", "explore"])
 				if (on(f)) throw new Error(`--${f} is a pi-mode module; paper mode runs HumanCLAW's planner as published`);
 		} else if (base) throw new Error("--humanclaw-mode pi plans with the model's own tools, not humanclaw-psv");
+		const { episode, rollout } = robot.task;
+		const session = ctx.sessionManager.getSessionId();
+		const again = rerun(ctx.sessionManager.getEntries(), session);
+		if (again)
+			throw new Error(
+				`${again === "ran" ? "this session, or the one it was forked from, already ran" : "this session was forked from one that started"} rollout ${rollout} of episode ${episode}, and the env server clears a rollout's earlier artifacts (metrics, step records, videos) when it resets it: start a new session, with --rollout <another index> to keep them`,
+			);
 		const endpoint = pi.getFlag("env-url") as string | undefined;
 		if (endpoint) env = await attach(endpoint);
 		else {
@@ -370,9 +415,16 @@ export default function humanclaw(pi: ExtensionAPI) {
 		}
 		obs = await env.call<Obs>(
 			"env.reset",
-			{ episode: robot.task.episode, rollout: Number(robot.task.rollout), proprioception: proprioception() },
+			{ episode, rollout: Number(rollout), proprioception: proprioception() },
 			900_000,
 		);
+		pi.appendEntry(RESET_ENTRY, {
+			episode,
+			rollout: Number(rollout),
+			key: obs.episode?.key ?? null,
+			output_dir: obs.episode?.output_dir ?? null,
+			session,
+		});
 		return ["look", "finish"];
 	}
 }

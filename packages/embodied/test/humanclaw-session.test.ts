@@ -10,8 +10,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import type { ExtensionAPI, ExtensionContext, FileEntry } from "@earendil-works/pi-coding-agent";
-import { RESULT_ENTRY } from "../src/robot.ts";
-import humanclaw from "../src/robots/humanclaw/index.ts";
+import { RESULT_ENTRY, TASK_ENTRY } from "../src/robot.ts";
+import humanclaw, { RESET_ENTRY } from "../src/robots/humanclaw/index.ts";
 import { PSV_ENTRY } from "../src/robots/humanclaw/provider.ts";
 import { at, llm, type Session, vlm, within, withSession } from "./helpers/pi-session.ts";
 import { fakeEnv, nd } from "./sim-stub.ts";
@@ -74,7 +74,8 @@ const texts = (m: { content: { type: string; text?: string }[] }) =>
  * `aux`. `before` runs before the prompt and `after` after it, with the context pi gives an extension. Returns the
  * env's steps and calls, the loop's replies, each call's result, the planner's entries, how often the base model was
  * asked as the planner, the ego image each planner and verifier request carried, the other questions it got, the
- * robot's result row (written at pi's quit when the episode did not finish) and the session's file.
+ * robot's result row (written at pi's quit when the episode did not finish) and every row, the session's file, what
+ * each env.reset was asked, and the session's stderr lines.
  */
 async function paper(
 	o: {
@@ -98,7 +99,7 @@ async function paper(
 		return await withSession(
 			base,
 			[humanclaw, ...(o.more ?? [])],
-			async ({ session, faux, runtime, ctx }) => {
+			async ({ session, faux, runtime, ctx, stderr }) => {
 				const answer = (context: { messages: { content: unknown }[] }) => {
 					const last = context.messages.at(-1)?.content;
 					const prompt = Array.isArray(last)
@@ -157,7 +158,10 @@ async function paper(
 					prompts,
 					questions,
 					row: entries(RESULT_ENTRY).at(-1) as Record<string, unknown> | undefined,
+					rows: entries(RESULT_ENTRY) as Record<string, unknown>[],
 					file: [session.sessionManager.getHeader(), ...session.sessionManager.getEntries()] as FileEntry[],
+					resets: env.calls.filter((c) => c.method === "env.reset").map((c) => c.kwargs),
+					stderr,
 				};
 			},
 			{
@@ -247,28 +251,98 @@ test("a real session in paper mode: a reviewed approval's question, with no mode
 	}
 });
 
-test("a real session in paper mode over the file of an earlier one, under its id (--continue, --session, /resume) or a new one (a fork or clone): the planner's next episode goes on from the earlier one's last call id, starts afresh and plans from its own ego images: its planner and verifier are sent what a new session's are, it records the decisions a new session records, and it is whole", async () => {
+/** The robot's lines saying it is unavailable (it also prints its result rows there, as a run without a UI does). */
+const unavailable = (out: { stderr: string[] }) => out.stderr.filter((l) => l.startsWith("[humanclaw] unavailable:"));
+/** What the robot prints when a later start of a session would run its rollout again. */
+const RERUN = (how: string) =>
+	`[humanclaw] unavailable: ${how} rollout 0 of episode one, and the env server clears a rollout's earlier artifacts (metrics, step records, videos) when it resets it: start a new session, with --rollout <another index> to keep them`;
+
+test("a real session in paper mode over the file of an earlier one that ran its rollout, under its id (--continue, --session, /resume) or a new one (a fork or clone): its start is refused before the env server is asked, and its prompt reaches no planner", async () => {
 	const first = await paper();
-	assert.deepEqual(
-		first.results.map((r) => r.slice(0, r.indexOf(":"))),
-		["psv_1 look", "psv_2 act", "psv_3 act", "psv_4 act", "psv_5 finish"],
-	);
-	// A new session over an env whose ego images are another grey: what its planner and verifier are sent.
-	const alone = await paper({ shade: 200 });
-	assert.notDeepEqual(alone.images, first.images);
+	assert.deepEqual(first.robot, ["Turn<left><45>", "Walk<forward><slow>", "Stop/Stand"]);
 	const [header, ...entries] = first.file as [Record<string, unknown>, ...FileEntry[]];
 	for (const id of [header.id, "0193e1c0-0000-7000-8000-00000000f02c"]) {
 		const what = id === header.id ? "the same id" : "a new id";
-		const out = await paper({ shade: 200, entries: [{ ...header, id } as FileEntry, ...entries] });
-		assert.deepEqual(out.robot, ["Turn<left><45>", "Walk<forward><slow>", "Stop/Stand"], what);
-		assert.deepEqual(
-			out.replies.slice(first.replies.length).map((r) => (r[2] as unknown[][]).map((c) => c.slice(0, 2))),
-			[[["psv_6", "look"]], [["psv_7", "act"]], [["psv_8", "act"]], [["psv_9", "act"]], [["psv_10", "finish"]]],
-			what,
-		);
-		assert.deepEqual(out.images, alone.images, what);
-		assert.deepEqual(out.prompts, alone.prompts, what);
-		assert.deepEqual(out.decided.slice(first.decided.length), alone.decided, what);
-		assert.equal(out.row?.claimed, "success", what);
+		const out = await paper({ entries: [{ ...header, id } as FileEntry, ...entries] });
+		assert.deepEqual(unavailable(out), [RERUN("this session, or the one it was forked from, already ran")], what);
+		assert.deepEqual(out.resets, [], `${what}: the env server was not asked to reset`);
+		assert.deepEqual(out.robot, [], what);
+		assert.equal(out.planned, 0, `${what}: no planner was asked`);
 	}
+});
+
+test("a real session in paper mode over a fork from the first prompt of an earlier one, which holds only the entries before that prompt (the earlier session's reset among them): its start is refused before the env server is asked", async () => {
+	const first = await paper();
+	const [header, ...entries] = first.file as [Record<string, unknown>, ...FileEntry[]];
+	const prompt = entries.findIndex((e) => e.type === "message" && e.message.role === "user");
+	assert.ok(prompt > 0, "entries precede the first prompt");
+	const before = entries.slice(0, prompt);
+	assert.deepEqual(
+		before.flatMap((e) => (e.type === "custom" && e.customType === RESET_ENTRY ? [e.data] : [])),
+		[{ episode: "one", rollout: 0, key: "s_ep0_bed", output_dir: "/x", session: header.id }],
+	);
+	const out = await paper({
+		entries: [{ ...header, id: "0193e1c0-0000-7000-8000-00000000f02d" } as FileEntry, ...before],
+	});
+	assert.deepEqual(unavailable(out), [RERUN("this session was forked from one that started")]);
+	assert.deepEqual(out.resets, []);
+	assert.deepEqual(out.robot, []);
+	assert.equal(out.planned, 0);
+});
+
+test("a real session in paper mode whose file holds only a robot_task entry (as /robot-task's new session does) naming rollout 3 over --rollout 0: the env server runs rollout 3, the result row records it, and the episode is whole", async () => {
+	const alone = await paper();
+	const [header] = alone.file as [Record<string, unknown>, ...FileEntry[]];
+	const task = {
+		type: "custom",
+		customType: TASK_ENTRY,
+		data: { robot: "humanclaw", episode: "one", rollout: "3" },
+		id: "a1b2c3d4",
+		parentId: null,
+		timestamp: new Date(0).toISOString(),
+	};
+	const out = await paper({
+		flags: { rollout: "0" },
+		entries: [{ ...header, id: "0193e1c0-0000-7000-8000-00000000f02e" } as FileEntry, task as FileEntry],
+	});
+	assert.deepEqual(out.resets, [{ episode: "one", rollout: 3, proprioception: false }]);
+	assert.equal(out.row?.rollout, 3);
+	assert.deepEqual(whole(out), whole(alone));
+});
+
+test("a real session in paper mode: a second start before the first prompt (pi announcing a start twice, as RPC does for a replacement) resets again, and the episode is whole", async () => {
+	const alone = await paper();
+	const out = await paper({
+		before: async (_ctx, session) => {
+			await session.extensionRunner.emit({ type: "session_start", reason: "startup" });
+		},
+	});
+	assert.deepEqual(out.resets, [
+		{ episode: "one", rollout: 0, proprioception: false },
+		{ episode: "one", rollout: 0, proprioception: false },
+	]);
+	assert.deepEqual(unavailable(out), []);
+	assert.deepEqual(out.env, ["healthz", "env.reset", ...alone.env]);
+	assert.deepEqual(whole({ ...out, env: alone.env }), whole(alone));
+});
+
+test("a real session in paper mode: once it ran its rollout, a reload does not start it again: the start is refused before the env server is asked, and the next prompt reaches no planner", async () => {
+	const alone = await paper();
+	const out = await paper({
+		after: async (_ctx, session) => {
+			await session.reload();
+			await within(20_000, session.prompt("Go on."), "the prompt after the reload");
+		},
+	});
+	assert.deepEqual(unavailable(out), [RERUN("this session, or the one it was forked from, already ran")]);
+	assert.equal(out.resets.length, 1);
+	// The episode is the one before the reload, its row first; the refused start's row records why.
+	assert.deepEqual(whole({ ...out, row: out.rows[0] }), whole(alone));
+	assert.deepEqual(
+		out.rows.map((r) => r.error ?? null),
+		[
+			null,
+			RERUN("this session, or the one it was forked from, already ran").slice("[humanclaw] unavailable: ".length),
+		],
+	);
 });

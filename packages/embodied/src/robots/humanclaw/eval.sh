@@ -7,7 +7,7 @@
 # One pi process (and one env server: Habitat and the motion model are rebuilt per episode, as the
 # release's dispatcher runs one process per episode) per episode, in <out>/<scene>_ep<id>_<category>/,
 # ending with a result.json from the session's `robot_result` plus the configuration: mode, preset
-# (`humanclaw`, `humanclaw+privileged`), model, --units-verify / --vdm / --stateless /
+# (`humanclaw`, `humanclaw+privileged`), model, --units-verify / --vdm / --vdm-video / --stateless /
 # --humanclaw-proprioception, --metrics, --video, paper mode's request parameters
 # (--humanclaw-reasoning, --humanclaw-max-tokens) and, when set, pi mode's planner flags (--thinking,
 # --max-turns, --time-limit, --units-plugins and the units knobs, --anchor-image, --aux-model,
@@ -88,8 +88,8 @@ if [ "$mode" = paper ] && [[ $model != humanclaw-psv/* ]]; then
 	echo "--mode paper runs HumanCLAW's planner: --model humanclaw-psv/<base>" >&2
 	exit 2
 fi
-if [ "$mode" = paper ] && { $verify || $vdm || $stateless || $proprioception || $collision; }; then
-	echo "--mode paper runs HumanCLAW's planner as published: no --units-verify, --vdm, --stateless, --humanclaw-proprioception or --humanclaw-collision-feedback" >&2
+if [ "$mode" = paper ] && { $verify || $vdm || [ -n "$vdm_video" ] || $stateless || $proprioception || $collision; }; then
+	echo "--mode paper runs HumanCLAW's planner as published: no --units-verify, --vdm, --vdm-video, --stateless, --humanclaw-proprioception or --humanclaw-collision-feedback" >&2
 	exit 2
 fi
 if [ "$mode" = pi ] && { [ -n "$reasoning" ] || [ "$request_tokens" != 4096 ]; }; then
@@ -119,6 +119,8 @@ extra=""
 [ "$units" != both ] && extra+="/units=$units"
 $anchor && extra+="/anchor"
 [ -n "$vdm_model" ] && extra+="/aux_model=$vdm_model"
+# --vdm-video, as its frame count (eval-options.sh's normalization).
+[ -n "$vdm_video" ] && extra+="/vdm_video=$vdm_video"
 [ -n "$fallback_model" ] && extra+="/fallback=$fallback_model:$fallback_after:$fallback_retry"
 $collision && extra+="/collision_feedback=true"
 [ -n "$max_steps" ] && extra+="/max_steps=$max_steps"
