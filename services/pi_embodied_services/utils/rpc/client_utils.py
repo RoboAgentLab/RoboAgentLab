@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -45,13 +46,44 @@ def parse_endpoint(endpoint: str) -> tuple[str, str, int]:
     return protocol, host, int(port)
 
 
+def split_token(endpoint: str) -> tuple[str, str | None]:
+    """Split ``URL#token=HEX``, an endpoint of a server that requires its RPC token
+    (services/PROTOCOL.md), into ``(URL, HEX)``; ``(endpoint, None)`` when it has no fragment.
+
+    Any other fragment is an error, named without repeating it (it may hold a token).
+    """
+    url, sep, fragment = endpoint.partition("#")
+    if not sep:
+        return endpoint, None
+    match = re.fullmatch(r"token=([0-9a-f]+)", fragment)
+    if match is None:
+        raise ValueError(
+            "the endpoint's fragment must be '#token=' and the hex token of the server's "
+            "'RPC server listening' line"
+        )
+    return url, match.group(1)
+
+
 def make_rpc_client(endpoint: str, *, enable_sessions: bool = False) -> "RpcClient":
-    """Build an HTTP client for ``endpoint``."""
+    """Build an HTTP client for ``endpoint``: ``[http://]host:port``, or that with ``#token=HEX``
+    for a server that requires its RPC token (the client then sends it on every call)."""
     from pi_embodied_services.utils.rpc.http_rpc import HttpRpcClient
 
-    protocol, host, port = parse_endpoint(endpoint)
+    url, token = split_token(endpoint)
+    try:
+        protocol, host, port = parse_endpoint(url)
+    except ValueError:
+        if token is None and "token" not in url:
+            raise
+        # Never repeat an endpoint that holds a token.
+        raise ValueError(
+            "the endpoint must be [http://]host:port#token=HEX (the URL and the hex token of "
+            "the server's 'RPC server listening' line)"
+        ) from None
     if protocol == "http":
-        return HttpRpcClient(f"http://{host}:{port}", enable_sessions=enable_sessions)
+        return HttpRpcClient(
+            f"http://{host}:{port}", enable_sessions=enable_sessions, token=token
+        )
     raise ValueError(f"endpoint protocol must be http, got {protocol!r}")
 
 

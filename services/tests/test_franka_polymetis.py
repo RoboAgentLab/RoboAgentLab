@@ -20,6 +20,7 @@ import copy
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -56,6 +57,7 @@ from pi_embodied_services.robots.franka_polymetis.mock import (
     MockPolymetisRobot,
     MockRGBD,
 )
+from pi_embodied_services.utils.rpc import RpcError, make_rpc_client
 from pi_embodied_services.utils.rpc.http_rpc import HttpRpcClient
 from pi_embodied_services.utils.rpc.main_thread_serve import MainThreadServeMixin
 
@@ -106,7 +108,26 @@ def facade(robot=None, config=None, sleep=lambda s: None) -> FrankaPolymetisFaca
 
 
 def call(f: FrankaPolymetisFacade, method: str, *args, **kwargs):
-    return f._serve_dispatch(method, args, kwargs)
+    """One transport call with the server's token, as pi sends it."""
+    return f._serve_dispatch(method, args, kwargs, token=f._rpc_token)
+
+
+def test_a_call_without_the_servers_token_is_refused_and_moves_nothing():
+    """Started without --code as well: the server moves hardware, so it answers its token's
+    holder only (pi reads the token from the listening line)."""
+    robot = MockPolymetisRobot((0.5, 0.0, 0.3, *DOWN))
+    f = facade(robot)
+    assert "code.run" not in f._rpc
+    start = robot.pose.copy()
+    move = ("env.move_delta", ([0.0, 0.0, 0.02],), {})
+    for token in (None, "", "0" * 32):
+        with pytest.raises(PermissionError, match="requires its RPC token"):
+            f._serve_dispatch(*move, token=token)
+    with pytest.raises(PermissionError, match="requires its RPC token"):
+        f._serve_dispatch("env.reset", (), {})
+    np.testing.assert_array_equal(robot.pose, start)
+    assert f._serve_dispatch(*move, token=f._rpc_token)["ok"]
+    assert robot.pose[2] == pytest.approx(start[2] + 0.02)
 
 
 class WallRobot(MockPolymetisRobot):
@@ -1147,21 +1168,45 @@ def test_mock_server_over_http_with_parent_watch(tmp_path):
         text=True,
     )
     try:
-        url = None
+        listening = None
         deadline = time.time() + 30
-        while url is None and time.time() < deadline:
+        while listening is None and time.time() < deadline:
             line = proc.stdout.readline()
             if not line:
                 break
             if line.startswith("RPC server listening on "):
-                url = line.split()[-1]
-        assert url, "server did not start"
-        client = HttpRpcClient(url)
-        assert client.call("healthz", timeout_s=5)["service"] == "franka-polymetis-env"
+                listening = line.strip()
+        assert listening, "server did not start"
+        # The line of a real robot's server ends with its token, started without --code as well.
+        announced = re.fullmatch(
+            r"RPC server listening on (\S+) \(token ([0-9a-f]{32})\)", listening
+        )
+        assert announced, listening
+        url, token = announced.groups()
+        client = make_rpc_client(f"{url}#token={token}")
+        bare = HttpRpcClient(url)
+        assert bare.call("healthz", timeout_s=5)["service"] == "franka-polymetis-env"
         meta = client.call("env.get_env_meta", timeout_s=5)
         assert meta["capabilities"]["has_vla"] is False
         assert meta["motion_limits"]["max_move_m"] == 0.5
         assert client.call("env.reset", timeout_s=10)["ok"] is True
+
+        # Without the token only healthz and stop are answered, and the arm stays where it is.
+        def tcp():
+            state = client.call("env.get_robot_state", timeout_s=5)
+            return state["raw_base_state"]["tcp_pose"]
+
+        start = tcp()
+        for method, args in (
+            ("env.move_delta", ([0.0, 0.0, 0.02],)),
+            ("env.reset", ()),
+            ("env.get_robot_state", ()),
+            ("shutdown", ()),
+        ):
+            with pytest.raises(RpcError, match="requires its RPC token"):
+                bare.call(method, args, timeout_s=10)
+        np.testing.assert_array_equal(tcp(), start)
+        assert bare.call("stop", timeout_s=5)["ok"] is True
         r = client.call("env.move_delta", ([0.0, 0.0, 0.02],), timeout_s=10)
         assert r["ok"] is True
         refused = None

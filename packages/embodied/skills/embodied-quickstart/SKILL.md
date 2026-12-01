@@ -302,7 +302,8 @@ model) unless trust was saved or `-a` / `--approve` is given. The dashboard URL 
 Boolean flags take the next word: write `--flag=true`. Without the experiment settings:
 `pi -e packages/embodied/src/robots/<robot> ...`. Task flags: `--task` (and `--seed`) everywhere;
 LIBERO `--suite`, `--libero-type standard|pro|plus`; HumanCLAW `--units=both --episode`; real arms
-`--robot-config`, `--env-url`, UR5e `--arm <serial>`.
+`--robot-config`, `--env-url` (`URL#token=HEX`, from the server's `RPC server listening` line),
+UR5e `--arm <serial>`.
 
 Optional, per launch (each registers nothing when off): `--web-tools` keeps web search and page
 fetch for the robot, from pi packages installed once in the experiment directory

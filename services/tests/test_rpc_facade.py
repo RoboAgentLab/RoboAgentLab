@@ -23,7 +23,8 @@ import time
 import pytest
 
 from pi_embodied_services import __version__
-from pi_embodied_services.utils.rpc import RpcError, RpcFacade
+from pi_embodied_services.utils.rpc import RpcError, RpcFacade, make_rpc_client
+from pi_embodied_services.utils.rpc.client_utils import parse_endpoint, split_token
 from pi_embodied_services.utils.rpc.http_rpc import HttpRpcClient
 from pi_embodied_services.utils.rpc.main_thread_serve import MainThreadServeMixin
 
@@ -288,6 +289,52 @@ def test_a_token_server_refuses_calls_without_its_token_but_answers_healthz_and_
     assert good.call("stop")["ok"] is True
     facade.busy = False
     good.call("shutdown", timeout_s=10)
+
+
+def test_make_rpc_client_sends_the_token_its_endpoint_names():
+    facade = Guarded()
+    client, _ = _serve(facade)
+    url = client._base_url
+    with pytest.raises(RpcError, match="requires its RPC token"):
+        make_rpc_client(url).call("read")
+    good = make_rpc_client(f"{url}#token={facade._rpc_token}")
+    assert good._base_url == url, "the token is no part of the URL that is dialled"
+    assert good.call("read") == "read"
+    # host:port without a scheme, as parse_endpoint takes it.
+    short = make_rpc_client(f"{url.removeprefix('http://')}#token={facade._rpc_token}")
+    assert short.call("read") == "read"
+    good.call("shutdown", timeout_s=10)
+
+
+def test_an_endpoint_without_a_token_parses_as_before():
+    assert parse_endpoint("http://127.0.0.1:18100") == ("http", "127.0.0.1", 18100)
+    assert parse_endpoint("robot-nuc:18100") == ("http", "robot-nuc", 18100)
+    assert split_token("http://127.0.0.1:18100") == ("http://127.0.0.1:18100", None)
+    assert split_token("h:1#token=0a1b") == ("h:1", "0a1b")
+    assert make_rpc_client("http://127.0.0.1:18100")._token is None
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    ["", "token=", "token=0A1B", "token=xyz", "tok=0a1b", "token=0a1b&x=1", "0a1b"],
+)
+def test_another_fragment_is_refused_without_repeating_it(fragment):
+    with pytest.raises(ValueError, match="fragment must be '#token='") as refused:
+        make_rpc_client(f"http://127.0.0.1:18100#{fragment}")
+    value = fragment.removeprefix("token=")
+    assert not value or value not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["http://h:1?token=5ec2e7", "http://h:1/#token=5ec2e7", "h#token=5ec2e7"],
+)
+def test_an_endpoint_that_holds_a_token_and_does_not_parse_is_not_repeated(endpoint):
+    with pytest.raises(ValueError, match="host:port#token=HEX") as refused:
+        make_rpc_client(endpoint)
+    assert "5ec2e7" not in str(refused.value)
+    with pytest.raises(ValueError, match="got 'nonsense'"):
+        make_rpc_client("nonsense")
 
 
 def test_servers_without_the_opt_in_need_no_token(capsys):

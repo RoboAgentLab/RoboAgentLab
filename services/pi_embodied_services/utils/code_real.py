@@ -22,8 +22,10 @@ What every real-robot server needs:
   applies them on top of its own config limits and reports what it enforces as
   ``motion_limits`` in ``env.get_env_meta`` (pi refuses an attached server whose limits are looser
   than its flags). A robot's motion methods call :meth:`RealCodeMode._limit`.
-- ``--code`` (:func:`add_code_argument`): only then does the server serve ``code.run`` and
-  require its RPC token (pi reads it from the listening line, or takes ``URL#token=HEX``); without
+- Its RPC token on every business call, with or without ``--code``: the server moves hardware
+  for whoever its port answers (pi reads the token from the listening line, or takes
+  ``URL#token=HEX``).
+- ``--code`` (:func:`add_code_argument`): only then does the server serve ``code.run``; without
   it ``code.api`` still answers (pi records the API an episode ran with) but no program runs.
 - The primitive manifest (packages/embodied/src/primitives/manifests/<robot>.json): ``code.api``,
   the programs' whitelist and the startup self-check come from it
@@ -69,7 +71,7 @@ def add_code_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--code",
         action="store_true",
-        help="Serve code.run (pi's run_code with --code-real) and require the RPC token",
+        help="Serve code.run (pi's run_code with --code-real)",
     )
 
 
@@ -186,8 +188,8 @@ class RealCodeMode(CodeRunMixin):
     its base ``__init__`` registers the RPC, and :meth:`_install_real` at the end of
     ``_register_rpc``."""
 
-    #: Without --code the server serves no code.run and needs no token.
-    REQUIRE_TOKEN = False
+    #: With or without --code: a real robot's server moves hardware for whoever its port answers.
+    REQUIRE_TOKEN = True
     #: pi's limits this robot takes, name -> default (None: off). The server's own config limits
     #: apply as well; these are pi's flags.
     _LIMIT_DEFAULTS: dict[str, Any] = {}
@@ -196,7 +198,6 @@ class RealCodeMode(CodeRunMixin):
 
     def _enable_code(self, on: bool) -> None:
         self._code_on = bool(on)
-        self.REQUIRE_TOKEN = self._code_on
 
     def _set_limits(self, limits: dict[str, Any] | None) -> None:
         """pi's limits (its flags at spawn); names left out keep their defaults."""

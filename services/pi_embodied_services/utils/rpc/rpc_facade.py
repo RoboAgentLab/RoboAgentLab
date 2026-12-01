@@ -116,8 +116,8 @@ class RpcFacade:
     #: Service name reported by ``healthz``; defaults to the class name.
     SERVICE_NAME: str | None = None
     #: Require this server's random token on every business call and ``shutdown`` (see the
-    #: module docstring). Opt-in: servers pi attaches to by URL, and the model servers the env
-    #: servers call, have no way to learn a token.
+    #: module docstring). Opt-in: the model servers the env servers call have no way to learn
+    #: a token.
     REQUIRE_TOKEN: bool = False
 
     def __init__(

@@ -24,7 +24,7 @@
 Connects to a running dual-Franka env server (``env_server.py``, e.g. the one pi's
 ``--env-url`` points at) and calls one of its facade methods, bypassing the planner::
 
-    python -m pi_embodied_services.robots.dual_franka.manual_call --env http://127.0.0.1:18100 \\
+    python -m pi_embodied_services.robots.dual_franka.manual_call --env http://127.0.0.1:18100#token=HEX \\
         --z-floor 0.14 move_delta --arm right --delta 0 0 0.02            # dry run: prints the checked call
     python -m ... --env ... --z-floor 0.14 --execute move_delta --arm right --delta 0 0 0.02
     python -m ... --env ... get_robot_state                               # read-only calls always run
@@ -178,7 +178,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--env",
         required=True,
-        help="running dual-Franka env server, e.g. http://127.0.0.1:18100",
+        help="running dual-Franka env server with its token, e.g. http://127.0.0.1:18100#token=HEX",
     )
     p.add_argument(
         "--execute",
@@ -265,7 +265,11 @@ def main(argv: list[str] | None = None, client=None) -> int:
     if client is None:
         from pi_embodied_services.utils.rpc.client_utils import make_rpc_client
 
-        client = make_rpc_client(args.env)
+        try:
+            client = make_rpc_client(args.env)
+        except ValueError as exc:
+            print(json.dumps({"error": f"--env: {exc}"}))
+            return 2
 
     def call(method: str, kwargs: dict[str, Any]) -> Any:
         return client.call(

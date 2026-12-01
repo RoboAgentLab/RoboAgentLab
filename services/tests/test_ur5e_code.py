@@ -182,14 +182,27 @@ def test_the_configs_caps_still_apply_under_looser_pi_limits():
 # -- code mode ------------------------------------------------------------------------------
 
 
-def test_code_mode_needs_code_and_then_the_token():
+def test_code_mode_needs_code():
     plain = facade()
-    assert "code.run" not in plain._rpc and plain._rpc_token is None
-    assert "code.set_limits" not in plain._rpc
+    assert "code.run" not in plain._rpc and "code.set_limits" not in plain._rpc
     f = coded()
-    assert f._rpc_token and "code.run" in f._rpc and "code.set_limits" not in f._rpc
-    with pytest.raises(PermissionError):
+    assert "code.run" in f._rpc and "code.set_limits" not in f._rpc
+
+
+@pytest.mark.parametrize("code", [False, True])
+def test_a_call_without_the_servers_token_is_refused_and_moves_nothing(code):
+    """With or without --code: the server moves hardware, so it answers its token's holder only."""
+    arm = MockUrArm((0.45, 0.0, 0.30, *DOWN))
+    f = coded(arm=arm) if code else facade(arm, limits=PI)
+    move = ("env.move_delta", ([0.04, 0, 0],), {})
+    for token in (None, "", "0" * 32):
+        with pytest.raises(PermissionError, match="requires its RPC token"):
+            f._serve_dispatch(*move, token=token)
+    with pytest.raises(PermissionError, match="requires its RPC token"):
         f._serve_dispatch("env.get_robot_state", (), {})
+    assert arm.moves == [] and f.controller.commands == 0
+    assert f._serve_dispatch(*move, token=f._rpc_token)["ok"]
+    assert len(arm.moves) == 1
 
 
 def test_a_program_moves_through_the_facade_and_the_run_reports_it():

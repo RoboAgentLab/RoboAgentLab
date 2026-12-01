@@ -124,7 +124,8 @@ export default function dualFranka(pi: ExtensionAPI) {
 	});
 	pi.registerFlag("env-url", {
 		type: "string",
-		description: "Attach to a running dual-Franka env server instead of starting one",
+		description:
+			"Attach to a running dual-Franka env server instead of starting one: URL#token=HEX, as its 'RPC server listening' line gives them",
 	});
 	pi.registerFlag("vla", {
 		type: "boolean",

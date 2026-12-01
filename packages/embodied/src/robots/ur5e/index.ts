@@ -176,7 +176,8 @@ export default function ur5e(pi: ExtensionAPI) {
 	});
 	pi.registerFlag("env-url", {
 		type: "string",
-		description: "Attach to a running UR5e env server instead of starting one",
+		description:
+			"Attach to a running UR5e env server instead of starting one: URL#token=HEX, as its 'RPC server listening' line gives them",
 	});
 	pi.registerFlag("cameras", {
 		type: "string",

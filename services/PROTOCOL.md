@@ -18,15 +18,16 @@ Every service except the LingBot-VLA launcher speaks the same JSON-over-HTTP RPC
   rules below) makes the server drop the connection instead of answering.
 - The server binds `--host` (default `127.0.0.1`) and `--port` (default `0` = any free
   port) and prints `RPC server listening on http://HOST:PORT` to stdout once bound.
-- **Token (opt-in per server; every env server serving `code.run`, `utils/code_exec.py` `CodeRunMixin`:
-  the simulators always, the real-robot servers only when started with `--code`).** The
+- **Token (opt-in per server; every env server built on `utils/code_exec.py` `CodeRunMixin`: the
+  simulators that serve `code.run`, and the real-robot servers, with or without `--code`).** The
   server draws a random 32-hex-digit token at start and prints it on that line only:
   `RPC server listening on http://HOST:PORT (token HEX)` (stdout, i.e. the pipe of the process
   that spawned it; never the log). Every business call and `shutdown` must carry it as
   `"token"`, or it fails with `requires its RPC token`; `healthz`, `stop` and `cancel` need
   none. pi (`robot.serve`) reads it from the line, sends it on every call and writes the line
-  to its log file with the token redacted; to attach to such a server by URL (`--env`), pass
-  `URL#token=HEX`. The `--viser` view (`components/viser_view.py`) gets it from pi in its
+  to its log file with the token redacted; to attach to such a server by URL (pi's `--env-url`, the
+  MCP server's `--env`, a bring-up tool's `--env`), pass `URL#token=HEX`: with a bare URL
+  `healthz` answers and the first business call is refused. The `--viser` view (`components/viser_view.py`) gets it from pi in its
   environment (`PI_EMBODIED_ENV_TOKEN`, never argv). The other servers do not require it: the env
   servers call the model servers, which have no way to learn a token.
 - Only HTTP exists. The pickle-framed `socket` transport was removed (unpickling a

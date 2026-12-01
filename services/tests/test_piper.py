@@ -374,10 +374,17 @@ def facade(arm, tmp_path, **cfg_limits):
     return PiperEnvFacade(cfg, arm, {"front": FakeCamera(), "wrist": FakeCamera()})
 
 
+def dispatch(f):
+    """The transport's entry point with the server's token, as pi sends it."""
+    return lambda method, args, kwargs: f._serve_dispatch(
+        method, args, kwargs, token=f._rpc_token
+    )
+
+
 def test_facade_step_observation_and_lock_free_stop(tmp_path):
     arm = FakeArm()
     f = facade(arm, tmp_path)
-    call = f._serve_dispatch
+    call = dispatch(f)
     assert call("env.get_env_meta", (), {})["limits"]["max_step_m"] == 0.05
     obs = call("env.get_observation", (), {})
     assert obs["images"]["front"].shape == (32, 32, 3)
@@ -483,7 +490,7 @@ def test_dual_example_config_fails_closed_per_arm(tmp_path):
 
 def test_dual_facade_meta_observation_and_per_arm_state():
     f = dual_facade(FakeArm(), FakeArm())
-    call = f._serve_dispatch
+    call = dispatch(f)
     meta = call("env.get_env_meta", (), {})
     assert meta["arms"] == ["left", "right"] and meta["arm"] == "dual"
     assert meta["cameras"] == ["front", "wrist_left", "wrist_right"]
@@ -504,7 +511,7 @@ def test_dual_step_moves_only_the_named_arm_within_its_own_limits():
     floor = float(right.pose[2]) - 0.01
     cal = {"z_floor_m": floor, "begin_joints": HOME.tolist(), "arm_id": "usb-right"}
     f = dual_facade(left, right, {"right": {"calibration": cal}})
-    call = f._serve_dispatch
+    call = dispatch(f)
     l0 = left.pose.copy()
     out = call("env.step", (), {"delta_xyz": [0.0, 0.0, -0.03], "arm": "right"})
     assert out["arm"] == "right"
@@ -522,7 +529,7 @@ def test_dual_step_moves_only_the_named_arm_within_its_own_limits():
 def test_dual_step_pair_moves_both_arms_at_once_and_joins_a_fault():
     left, right = FakeArm(), FakeArm()
     f = dual_facade(left, right)
-    call = f._serve_dispatch
+    call = dispatch(f)
     l0, r0 = left.pose.copy(), right.pose.copy()
     out = call(
         "env.step_pair",

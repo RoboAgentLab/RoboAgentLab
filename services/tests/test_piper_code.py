@@ -59,15 +59,49 @@ def run(f, program, **kw):
     return f._rpc["code.run"](program, timeout_s=30, **{"tier": "low", **kw})
 
 
-def test_code_mode_needs_code_and_then_the_token():
+def test_code_mode_needs_code():
     plain, _ = facade(code=False)
-    assert "code.run" not in plain._rpc and plain._rpc_token is None
+    assert "code.run" not in plain._rpc
     # Without --code the API an episode ran with is still answered.
     assert "step" in plain._rpc["code.api"]("raw")["available"]
     f, _ = facade()
-    assert f._rpc_token and "code.run" in f._rpc and "code.set_limits" not in f._rpc
-    with pytest.raises(PermissionError):
+    assert "code.run" in f._rpc and "code.set_limits" not in f._rpc
+
+
+@pytest.mark.parametrize("code", [False, True])
+def test_a_call_without_the_servers_token_is_refused_and_moves_nothing(code):
+    """With or without --code: the server moves hardware, so it answers its token's holder only."""
+    f, arm = facade(code=code)
+    start = arm.pose.copy()
+    move = ("env.move_delta", (), {"delta_xyz": [0.02, 0, 0]})
+    for token in (None, "", "0" * 32):
+        with pytest.raises(PermissionError, match="requires its RPC token"):
+            f._serve_dispatch(*move, token=token)
+    with pytest.raises(PermissionError, match="requires its RPC token"):
         f._serve_dispatch("env.get_robot_state", (), {})
+    np.testing.assert_array_equal(arm.pose, start)
+    assert f._serve_dispatch(*move, token=f._rpc_token)["ok"]
+    assert arm.pose[0] == pytest.approx(start[0] + 0.02, abs=2e-3)
+
+
+def test_the_two_arm_server_refuses_a_call_without_its_token_too():
+    left, right = FakeArm(), FakeArm()
+    f = dual_facade(left, right)
+    assert "code.run" not in f._rpc
+    start = left.pose.copy(), right.pose.copy()
+    step = ("env.step", (), {"delta_xyz": [0.0, 0.0, -0.02], "arm": "right"})
+    pair = {
+        "steps": [{"arm": a, "delta_xyz": [0.0, 0.0, -0.02]} for a in ("left", "right")]
+    }
+    with pytest.raises(PermissionError, match="requires its RPC token"):
+        f._serve_dispatch(*step)
+    with pytest.raises(PermissionError, match="requires its RPC token"):
+        f._serve_dispatch("env.step_pair", (), pair)
+    np.testing.assert_array_equal(left.pose, start[0])
+    np.testing.assert_array_equal(right.pose, start[1])
+    f._serve_dispatch(*step, token=f._rpc_token)
+    assert right.pose[2] == pytest.approx(start[1][2] - 0.02, abs=2e-3)
+    np.testing.assert_array_equal(left.pose, start[0])
 
 
 def test_the_server_checks_itself_against_its_manifest():

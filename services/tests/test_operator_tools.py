@@ -40,6 +40,77 @@ def out_json(capsys):
     return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
 
 
+# -- the tools against a real robot's server, which requires its token ------------------
+
+
+def served(facade):
+    """``facade`` behind the real HTTP server: its URL, and a function that shuts it down."""
+    from test_rpc_facade import _serve
+
+    from pi_embodied_services.utils.rpc import make_rpc_client
+
+    client, _ = _serve(facade)
+    url = client._base_url
+    owner = make_rpc_client(f"{url}#token={facade._rpc_token}")
+    return url, lambda: owner.call("shutdown", timeout_s=10)
+
+
+def test_the_tools_reach_a_real_robots_server_only_with_its_token(capsys):
+    # The robots' fakes need omegaconf; without it only this test is skipped.
+    pytest.importorskip("omegaconf")
+    from test_franka_code import LIMITS, FakeDualWorker, rlinf
+    from test_piper_code import facade as piper_facade
+
+    from pi_embodied_services.robots.dual_franka.env_server import DualFrankaEnvFacade
+
+    worker = FakeDualWorker()
+    dual = DualFrankaEnvFacade(
+        worker, limits={**LIMITS, "workspace_xy": [0.1, 1.15, -0.85, 0.85]}
+    )
+    franka, _ = rlinf(code=False)
+    piper, _ = piper_facade(code=False)
+    for facade, tool, argv in (
+        (dual, manual_call, ["get_robot_state"]),
+        (franka, franka_capture, ["z-floor"]),
+        (piper, piper_capture, []),
+    ):
+        url, stop = served(facade)
+        try:
+            capsys.readouterr()
+            # A bare URL: the server refuses the tool's first call.
+            try:
+                code = tool.main(["--env", url, *argv])
+            except Exception as exc:  # manual_call lets the RPC error through
+                code, text = 1, str(exc)
+            else:
+                text = capsys.readouterr().out
+            assert code != 0 and "requires its RPC token" in text
+            # An endpoint that does not parse: one line, and nothing of it repeated.
+            assert tool.main(["--env", f"{url}#token=SECRET", *argv]) == 2
+            said = capsys.readouterr().out
+            assert "--env" in said and "SECRET" not in said
+            assert tool.main(["--env", f"{url}#token={facade._rpc_token}", *argv]) == 0
+            out = out_json(capsys)
+            assert "error" not in out and out.get("ok", True) is True, out
+            if tool is manual_call:
+                # A motion with --execute and the token: the worker hears it.
+                assert worker.moves == []
+                move = [
+                    "--z-floor",
+                    "0.14",
+                    "--execute",
+                    "move_delta",
+                    "--arm",
+                    "right",
+                ]
+                move += ["--delta", "0", "0", "0.02"]
+                endpoint = f"{url}#token={facade._rpc_token}"
+                assert tool.main(["--env", endpoint, *move]) == 0
+                assert [m[:2] for m in worker.moves] == [("move", "right")]
+        finally:
+            stop()
+
+
 # -- dual Franka manual calls ------------------------------------------------------------
 
 
