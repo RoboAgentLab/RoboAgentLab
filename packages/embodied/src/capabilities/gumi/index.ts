@@ -36,6 +36,7 @@ import { join } from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isRt, UNITS_EVENT, type UnitsHandle } from "../../modes/units/index.ts";
+import { HELD_EVENT } from "../../modes/units/types.ts";
 import { type RobotStatus, STATUS_EVENT } from "../../robot.ts";
 
 export { UNITS_EVENT, type UnitsHandle };
@@ -847,6 +848,10 @@ export function gumi(
 		ctx = c;
 		latest = undefined;
 		takeover.release();
+		// The robot asks this before a motion of its own that no tool call carries (the finish check's lift).
+		pi.events.emit(HELD_EVENT, () =>
+			takeover.mode !== "agent" || takeover.operating ? "an operator has taken the robot over" : undefined,
+		);
 	});
 	pi.on("session_shutdown", () => {
 		// A rollout still open when the episode ends is kept, marked unfinished (GUMI saves on shutdown too).

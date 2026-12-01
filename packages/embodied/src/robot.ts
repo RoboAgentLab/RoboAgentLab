@@ -33,6 +33,7 @@ import { type CodeSpec, code } from "./modes/code/index.ts";
 import { type MotorMindSpec, motormind } from "./modes/motormind/index.ts";
 import { motormindProvider } from "./modes/motormind/provider.ts";
 import { type UnitsSpec, units } from "./modes/units/index.ts";
+import { HELD_EVENT } from "./modes/units/types.ts";
 import { VLM_COST_EVENT } from "./modes/units/vlm.ts";
 import { type VdmSpec, vdm } from "./observation/vdm.ts";
 import { episodeVideo } from "./observation/video.ts";
@@ -774,12 +775,30 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			? { block: true, reason: "The episode is finished.", terminate: true }
 			: undefined,
 	);
+	/** Why someone else holds the robot now (HELD_EVENT), when anyone can. */
+	let held: (() => string | undefined) | undefined;
+	pi.events.on(HELD_EVENT, (f) => {
+		held = f as () => string | undefined;
+	});
 	// An operator's unit (../gumi) passes the gates an `act` call passes, without counting as a planner turn.
 	const un = spec.units
 		? units(pi, spec.units, tool, () => task, {
 				// Exploration's `reset` and the operator's `request_scene_reset` move the robot too.
 				tools: () => [...robotTools, "reset", "request_scene_reset"],
 				refuse: () => refusal("act") ?? op.refuse("act"),
+				moves: (t) => moves(t),
+				// The finish check's lift is a motion like an `act` call: the same gates, asked of the lift (no
+				// budget: the planner asked for none).
+				lift: async (lift, ctx) => {
+					const now = () =>
+						(!ready ? `${name} is not available.` : undefined) ??
+						(broken !== undefined ? `The robot failed: ${broken}.` : undefined) ??
+						op.refuse("act") ??
+						held?.() ??
+						loop.pending();
+					// Asked again once the approval is in: a prompt takes an operator's time, and things change meanwhile.
+					return now() ?? (await ap.review("act", lift, ctx, "the finish check's lift (act MV_UP)")) ?? now();
+				},
 				// The observation's images and its wrist views (../finetuned checks --ft-cameras against them).
 				views: () => (typeof spec.vdm === "function" ? spec.vdm() : spec.vdm),
 			})

@@ -537,13 +537,23 @@ export function approval(pi: ExtensionAPI, robot: ApprovalRobot) {
 		return any;
 	}
 
-	async function decide(event: { toolName: string; input: Record<string, unknown> }, ctx: ExtensionContext) {
+	/** `what`: the motion as the operator is asked about it, when no planner's call carries it. */
+	async function decide(
+		event: { toolName: string; input: Record<string, unknown> },
+		ctx: ExtensionContext,
+		what?: string,
+	) {
 		const m = mode();
 		if (m === "off" || !robot.moves(event.toolName)) return undefined;
 		if (m === "standard" && !asksOperator(event.toolName, event.input)) return undefined;
 		counts.requests++;
 		const started = Date.now();
-		const entry: Record<string, unknown> = { mode: m, tool: event.toolName, input: event.input };
+		const entry: Record<string, unknown> = {
+			mode: m,
+			tool: event.toolName,
+			input: event.input,
+			...(what ? { what } : {}),
+		};
 		let allowed = false;
 		let reason: string;
 		if (m === "human" || m === "standard") {
@@ -551,7 +561,11 @@ export function approval(pi: ExtensionAPI, robot: ApprovalRobot) {
 			const code = event.toolName === "run_code" ? event.input?.code : undefined;
 			const go = ctx.hasUI
 				? await ctx.ui.confirm(
-						event.toolName === "run_code" ? "Run this program on the robot?" : `Approve ${event.toolName}?`,
+						what
+							? `Approve ${what}?`
+							: event.toolName === "run_code"
+								? "Run this program on the robot?"
+								: `Approve ${event.toolName}?`,
 						typeof code === "string" ? code : `${event.toolName} ${JSON.stringify(event.input ?? {}, null, 1)}`,
 						{ signal: ctx.signal },
 					)
@@ -640,6 +654,12 @@ export function approval(pi: ExtensionAPI, robot: ApprovalRobot) {
 	}
 
 	return {
+		/**
+		 * The gate's decision for a motion of the robot's own (the finish check's lift), asked as `what`: why it was
+		 * not approved, else undefined. Counted and recorded like a planner's call.
+		 */
+		review: async (tool: string, input: Record<string, unknown>, ctx: ExtensionContext, what: string) =>
+			(await decide({ toolName: tool, input }, ctx, what))?.reason,
 		/** Why the robot must not start with this --approval, else undefined. */
 		configError: (hasUI: boolean): string | undefined => {
 			const m = mode();
