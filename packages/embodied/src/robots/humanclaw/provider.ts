@@ -14,8 +14,11 @@
  * the verifier where its route asks for one, and the final action as one `act` call (unit + param,
  * which the robot maps back through HumanCLAW's own `_chooser_action`). The decision record goes to
  * the robot on DECISION_EVENT so the env server's metric recorder and step JSON get the planner's
- * raw JSON. The first turn is `look`; a done episode ends with `finish`. Like ../../planner/ensemble.ts
- * it reads --model from argv and registers nothing unless it is `humanclaw-psv/<base>`.
+ * raw JSON. The first turn is `look`; a done episode ends with `finish`. Each decision reads the result
+ * of the planner's own pending call; when results of other calls follow it (another planner acted, after a
+ * switch of model away and back), the robot is no longer where that result shows it, and the episode ends
+ * instead. Like ../../planner/ensemble.ts it reads --model from argv and registers nothing unless it is
+ * `humanclaw-psv/<base>`.
  *
  * pi sends the session's id with every request of the session's own loop, and marks its one-off
  * summaries as not to be cached. A decision is made only for a request that carries that id and not
@@ -167,10 +170,20 @@ export function mountPsv(pi: ExtensionAPI, base: string, ask?: (m: Json[]) => Pr
 		}
 		// At the bound the turn fails here, before the base model is asked or a decision is written.
 		callId(CALL_ID, ids + 1);
-		const result = messages.find((m) => m.role === "toolResult" && m.toolCallId === pending);
+		const at = messages.findLastIndex((m) => m.role === "toolResult" && m.toolCallId === pending);
+		const result = messages[at];
 		if (!result || result.role !== "toolResult") {
 			over = true;
 			return { text: `no result for ${pending}; the planner stops.`, calls: [] };
+		}
+		// Results after the planner's own are another planner's calls: the robot is no longer where this result shows it.
+		const others = messages.slice(at + 1).flatMap((m) => (m.role === "toolResult" ? [m.toolName] : []));
+		if (others.length) {
+			over = true;
+			return {
+				text: `another planner's calls (${others.join(", ")}) ran after ${pending}: the robot is no longer where its result shows it; the planner stops.`,
+				calls: [],
+			};
 		}
 		const details = (result.details ?? {}) as Json;
 		if (result.isError) {

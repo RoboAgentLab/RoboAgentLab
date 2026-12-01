@@ -58,6 +58,13 @@
  * teacher sessions into training pairs rendered with the same functions. No released adapter speaks
  * these surfaces yet: they run with `finetuned/local --ft-model <adapter>`.
  *
+ * The policy plays the session's model, or a `fallback/...` planner's primary or backup
+ * (../../planner/fallback.ts): either way it reads the robot's task and refuses at the session's start
+ * what it cannot run. Each step reads the result of the policy's own pending call; when results of
+ * other calls follow it (another planner acted in the middle of the episode: a model switched in and
+ * back, the fallback planner's backup before the primary is tried again), the robot is no longer where
+ * that result shows it, and the episode ends instead.
+ *
  * pi sends the session's id with every request of the session's own loop, and marks its one-off
  * summaries as not to be cached. A step is taken only for a request that carries that id and not that
  * mark; any other request to this model gets an error and leaves the episode where it is. The policy
@@ -94,6 +101,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { service } from "../../infra/config.ts";
 import { encodePng } from "../../infra/png.ts";
 import { callId, highestCallNumber } from "../../planner/call-ids.ts";
+import { fallbackArgs } from "../../planner/fallback.ts";
 import { type CodeApiTier, codePrimitives } from "../../primitives/registry.ts";
 import { PRIMITIVES_EVENT, type PrimitivesHandle, TASK_ENTRY } from "../../robot.ts";
 import { codeTier, renderPrimitives } from "../code/index.ts";
@@ -833,9 +841,18 @@ export default function finetuned(pi: ExtensionAPI) {
 		if (!codeApi()) return "--ft-surface code: the robot has no primitive manifest to render the code API from";
 		return undefined;
 	}
+	/**
+	 * Whether the policy plays this session: its model is a `finetuned/...` one, or a `fallback/...` planner whose
+	 * primary or backup is. The backup is the command line's --fallback-model, read as ../../planner/fallback.ts reads
+	 * it (pi gives a flag only to the extension that registered it).
+	 */
+	const plays = (ctx: ExtensionContext) =>
+		ctx.model?.provider === "finetuned" ||
+		(ctx.model?.provider === "fallback" &&
+			[String(ctx.model.id), fallbackArgs(process.argv).fallback ?? ""].some((ref) => ref.startsWith("finetuned/")));
 	/** Refuse the episode before the first step: the model never runs an unknown version or sees the wrong images. */
 	function refuse(ctx: ExtensionContext) {
-		if (ctx.model?.provider !== "finetuned" || refused) return;
+		if (!plays(ctx) || refused) return;
 		refused = surfaceRefusal() ?? (surface() === "units" ? (versionRefusal() ?? imageRefusal()) : undefined);
 		if (!refused) return;
 		over = true;
@@ -869,7 +886,7 @@ export default function finetuned(pi: ExtensionAPI) {
 		refuse(ctx);
 	});
 	pi.on("before_agent_start", (_event, ctx) => {
-		if (ctx.model?.provider !== "finetuned") return;
+		if (!plays(ctx)) return;
 		refuse(ctx);
 		const task = ctx.sessionManager
 			.getBranch()
@@ -1064,14 +1081,23 @@ export default function finetuned(pi: ExtensionAPI) {
 		if (!pending) return opening();
 		// At the bound the turn fails here, before the service is asked or a step is written (../../planner/call-ids.ts).
 		callId(CALL_ID, ids + 1);
-		const result = messages.find((m) => m.role === "toolResult" && m.toolCallId === pending);
+		const at = messages.findLastIndex((m) => m.role === "toolResult" && m.toolCallId === pending);
+		const result = messages[at];
 		if (!result || result.role !== "toolResult") return end(`no result for ${pending}; the policy stops.`);
+		// Results after the policy's own are another planner's calls: the robot is no longer where this result shows it.
+		const others = messages.slice(at + 1).flatMap((m) => (m.role === "toolResult" ? [m.toolName] : []));
+		if (others.length)
+			return end(
+				`another planner's calls (${others.join(", ")}) ran after ${pending}: the robot is no longer where its result shows it; the policy stops.`,
+			);
 		const texts = result.content.flatMap((c) => (c.type === "text" ? [c.text] : []));
 		// A failed tool call is an observation to the tools and code surfaces (the student reads the error).
 		if (result.isError && surface() === "units")
 			return end(`act failed: ${texts.join(" ").slice(0, 300)}; the policy stops.`);
 		const details = (result.details ?? {}) as Json;
-		if (details.terminated === true || details.success === true)
+		// The environment's success is what a robot reports as `terminated`; a tool's own `success` (a query that ran)
+		// is not it.
+		if (details.terminated === true)
 			return finish("success", `the environment reports success after ${steps} policy steps`, "env success");
 		const r = rules();
 		const max = r.maxSteps;

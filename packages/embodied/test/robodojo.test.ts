@@ -315,7 +315,10 @@ test("the episode ends on RoboDojo's success: motions are answered without a cal
 	const env = await fakeEnv({ solveAfter: 1 });
 	t.after(env.close);
 	const s = await start({}, env);
-	await s.run("go_home", {});
+	const solved = await s.run("go_home", {});
+	// The env's success is `terminated` in the details, as on every robot (what the planners read).
+	assert.deepEqual([solved.details.success, solved.details.terminated], [true, true]);
+	assert.doesNotMatch(solved.content[0].text, /terminated/);
 	const n = env.motion().length;
 	const r = await s.run("set_gripper", { arm: "left", value: 1 });
 	assert.equal(env.motion().length, n);

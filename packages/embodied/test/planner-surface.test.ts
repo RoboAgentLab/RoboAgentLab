@@ -433,10 +433,18 @@ test("student x tools: env success and max steps end the episode; a failed tool 
 		await q.emit("session_start");
 		await q.emit("before_agent_start");
 		const s0 = await q.turn([]);
-		const done = await q.turn([s0, ...observation(s0, "{}", { success: true })]);
+		const done = await q.turn([s0, ...observation(s0, "{}", { terminated: true })]);
 		assert.equal(calls(done)[0].arguments.status, "success");
 		// One request in all: max steps and env success end the episode without asking the model.
 		assert.equal(ep.bodies.length, 1);
+		// A tool's own `success` (a query that ran) is not the environment's: the policy is asked for its next step.
+		const r = fakePi({ "ft-endpoint": ep.url, "ft-model": "s", "ft-surface": "tools" }, ["view_env_state", "finish"]);
+		await r.emit("session_start");
+		await r.emit("before_agent_start");
+		const r0 = await r.turn([]);
+		const queried = await r.turn([r0, ...observation(r0, "{}", { success: true })]);
+		assert.equal(ep.bodies.length, 2);
+		assert.doesNotMatch(JSON.stringify(calls(queried)), /the environment reports success/);
 	} finally {
 		await ep.close();
 	}
@@ -520,7 +528,7 @@ test("student x tools and x code: a later session over a file that holds an earl
 			await first.emit("session_start");
 			await first.emit("before_agent_start");
 			const earlier: any[] = [];
-			for (const details of [{}, { success: true }, {}]) {
+			for (const details of [{}, { terminated: true }, {}]) {
 				const m = await first.turn([...earlier]);
 				earlier.push(m, ...observation(m, "the earlier episode's report", details));
 			}

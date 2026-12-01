@@ -1446,6 +1446,140 @@ test("a session whose model at its start is another one (the fallback planner ov
 	);
 });
 
+/** Another planner's turn in the session (a model switched in, the fallback planner's backup): a call of its own. */
+const otherPlanner = (args: Record<string, unknown>) => ({
+	role: "assistant",
+	content: [{ type: "toolCall", id: "other_1", name: "act", arguments: args }],
+	api: "openai-completions",
+	provider: "selfhost",
+	model: "q",
+	usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } },
+	stopReason: "toolUse",
+	timestamp: 3,
+});
+/** The same planner's reply without a call, and a prompt after it: nothing ran. */
+const spoke = [
+	{
+		role: "assistant",
+		content: [{ type: "text", text: "I would lift the gripper." }],
+		api: "openai-completions",
+		provider: "selfhost",
+		model: "q",
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } },
+		stopReason: "stop",
+		timestamp: 3,
+	},
+	{ role: "user", content: "Go on.", timestamp: 4 },
+];
+
+test("a step whose own call's result is followed by results of another planner's calls ends the episode and asks the endpoint nothing: the robot is no longer where that result shows it (one arm and two); another planner's reply without a call changes nothing", async () => {
+	const runs: [string, ReturnType<typeof fakePi>, (m: any) => unknown[], Record<string, unknown>][] = [];
+	const ep = await endpoint(["MV_DOWN", "MV_LEFT", "MV_UP MV_FWD", "STILL GRASP"]);
+	try {
+		runs.push(["one arm", fakePi({ "ft-endpoint": ep.url }), observation, { unit: "MV_UP" }]);
+		runs.push([
+			"two arms",
+			fakePi({ "ft-endpoint": ep.url, "ft-prompt": "v4-dual-once" }, "piper_dual", ["act", "finish"], DUAL_UNITS),
+			dualObservation,
+			{ unit: "MV_UP", arm: "left" },
+		]);
+		for (const [what, p, observed, args] of runs) {
+			const asked = ep.bodies.length;
+			await p.emit("session_start");
+			await p.emit("before_agent_start");
+			const t0 = await p.turn([]);
+			const t1 = await p.turn([t0, ...observed(t0)]);
+			// Another planner spoke without a call, and the session was prompted again: the policy goes on.
+			const before = [t0, ...observed(t0), t1, ...observed(t1), ...spoke];
+			const t2 = await p.turn(before);
+			assert.deepEqual(
+				calls(t2).map((c: any) => [c.id, c.name]),
+				[["ft_3", "act"]],
+				what,
+			);
+			assert.equal(ep.bodies.length, asked + 2, what);
+			// Another planner's act ran after the policy's ft_3, whose own result even reports the env solved: the
+			// stop comes first, whatever that result says.
+			const other = otherPlanner(args);
+			const own = (observed(t2) as any[]).map((m) =>
+				m.role === "toolResult" ? { ...m, details: { ...m.details, terminated: true } } : m,
+			);
+			const after = [...before, t2, ...own, other, ...observed(other)];
+			const t3 = await p.turn(after);
+			assert.deepEqual(calls(t3), [], what);
+			assert.equal(
+				t3.content.map((c: any) => c.text).join(""),
+				"another planner's calls (act) ran after ft_3: the robot is no longer where its result shows it; the policy stops.",
+				what,
+			);
+			assert.equal(ep.bodies.length, asked + 2, `${what}: the endpoint was not asked`);
+			// The episode has ended: the session's next turn says so and asks nothing either.
+			assert.equal(
+				(await p.turn(after)).content.map((c: any) => c.text).join(""),
+				"The fine-tuned policy already ended this episode.",
+				what,
+			);
+			assert.equal(ep.bodies.length, asked + 2, what);
+		}
+	} finally {
+		await ep.close();
+	}
+});
+
+test("behind the fallback planner, as its primary or its backup, the policy reads the robot's task (its camera calibration) and refuses at the start what it cannot run, as it does as the session's model; behind one over two other models it refuses nothing", async (t) => {
+	const argv = process.argv;
+	t.after(() => {
+		process.argv = argv;
+	});
+	// The model at the session's start, and the command line pi was given (the fallback planner reads its own).
+	const places: [string, { provider: string; id: string }, string[]][] = [
+		["the session's model", { provider: "finetuned", id: "local" }, ["--model", "finetuned/local"]],
+		[
+			"the fallback planner's primary",
+			{ provider: "fallback", id: "finetuned/local" },
+			["--model", "fallback/finetuned/local", "--fallback-model", "relay/x"],
+		],
+		[
+			"the fallback planner's backup",
+			{ provider: "fallback", id: "relay/x" },
+			["--model", "fallback/relay/x", "--fallback-model", "finetuned/local"],
+		],
+	];
+	const ep = await endpoint(["MV_DOWN", "MV_DOWN", "MV_DOWN"]);
+	try {
+		const sent: unknown[] = [];
+		for (const [where, model, line] of places) {
+			process.argv = ["node", "pi", ...line];
+			// LIBERO's task: the policy transforms its cameras by LIBERO's own calibration.
+			const p = fakePi({ "ft-endpoint": ep.url, "ft-model": "student" }, "libero");
+			p.ctx.model = model;
+			await p.emit("session_start");
+			await p.emit("before_agent_start");
+			assert.deepEqual(p.warnings, [], where);
+			const t0 = await p.turn([], "local");
+			await p.turn([t0, ...observation(t0)], "local");
+			const body = fingerprinted(ep.bodies.at(-1).body);
+			sent.push(body.messages[0].content.filter((c: any) => c.type === "image_url"));
+			// An --ft-prompt that names nothing is refused at the start.
+			const q = fakePi({ "ft-endpoint": ep.url, "ft-prompt": "v5-lite" }, "libero");
+			q.ctx.model = model;
+			await q.emit("session_start");
+			assert.match(q.warnings.join("\n"), /^finetuned: --ft-prompt v5-lite: not a prompt version/, where);
+		}
+		assert.deepEqual(sent[1], sent[0], "the primary sees the session's model's images");
+		assert.deepEqual(sent[2], sent[0], "the backup sees the session's model's images");
+		// The fallback planner over two other models: the policy does not play, and refuses nothing.
+		process.argv = ["node", "pi", "--model", "fallback/relay/x", "--fallback-model", "relay/y"];
+		const q = fakePi({ "ft-endpoint": ep.url, "ft-prompt": "v5-lite" }, "libero");
+		Object.assign(q.ctx, { model: { provider: "fallback", id: "relay/x" } });
+		await q.emit("session_start");
+		await q.emit("before_agent_start");
+		assert.deepEqual(q.warnings, []);
+	} finally {
+		await ep.close();
+	}
+});
+
 test("the answer to a request that is not the session's turn reaches its asker as one error event, stamped with the model it asked", async () => {
 	const p = fakePi({ "ft-endpoint": "http://127.0.0.1:9/v1" });
 	await p.emit("session_start");
@@ -1554,7 +1688,7 @@ test("a later session over a file that holds an earlier episode (a fork or clone
 	try {
 		const first = fakePi({ "ft-endpoint": ep.url });
 		await first.emit("session_start");
-		for (const details of [{}, { success: true }, {}]) {
+		for (const details of [{}, { terminated: true }, {}]) {
 			const m = await first.turn([...earlier]);
 			earlier.push(m, ...seenIn(m, "stack the red cube", VIEWS, details));
 		}

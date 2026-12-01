@@ -953,6 +953,64 @@ test("humanclaw-psv: a later session over a file whose earlier episode stopped i
 	);
 });
 
+test("humanclaw-psv: a decision whose own call's result is followed by results of another planner's calls ends the episode and asks the base model nothing: the robot is no longer where that result shows it; another planner's reply without a call changes nothing", async () => {
+	const p = psvPi([TURN, TURN, TURN]);
+	await p.emit("session_start");
+	const reply = (content: unknown[], stopReason: string) => ({
+		role: "assistant",
+		content,
+		api: "openai-completions",
+		provider: "selfhost",
+		model: "q",
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } },
+		stopReason,
+		timestamp: 3,
+	});
+	const m0 = await p.turn([]);
+	const m1 = await p.turn([m0, ...observed(m0, 1, 9)]);
+	// Another planner spoke without a call, and the session was prompted again: the planner goes on.
+	const before = [
+		m0,
+		...observed(m0, 1, 9),
+		m1,
+		...observed(m1, 2, 9),
+		reply([{ type: "text", text: "I would walk on." }], "stop"),
+		{ role: "user", content: "Go on.", timestamp: 4 },
+	];
+	const m2 = (await p.turn(before)) as any;
+	assert.deepEqual(
+		m2.content.filter((c: any) => c.type === "toolCall").map((c: any) => [c.id, c.name]),
+		[["psv_3", "act"]],
+	);
+	assert.equal(p.asked.length, 2);
+	// Another planner's act ran after the planner's psv_3.
+	const other = reply(
+		[{ type: "toolCall", id: "other_1", name: "act", arguments: { unit: "WALK", param: "slow" } }],
+		"toolUse",
+	);
+	// The planner's own result even reports the episode done: the stop comes first, whatever that result says.
+	const own = (observed(m2, 3, 9) as any[]).map((m) =>
+		m.role === "toolResult" ? { ...m, details: { ...m.details, done: true, stopped: true } } : m,
+	);
+	const after = [...before, m2, ...own, other, ...observed(other, 4, 9)];
+	const m3 = (await p.turn(after)) as any;
+	assert.deepEqual(
+		m3.content.filter((c: any) => c.type === "toolCall"),
+		[],
+	);
+	assert.equal(
+		m3.content.map((c: any) => c.text ?? "").join(""),
+		"another planner's calls (act) ran after psv_3: the robot is no longer where its result shows it; the planner stops.",
+	);
+	assert.equal(p.asked.length, 2, "the base model was not asked");
+	// The episode has ended: the session's next turn says so and asks nothing either.
+	assert.equal(
+		((await p.turn(after)) as any).content.map((c: any) => c.text ?? "").join(""),
+		"The HumanCLAW planner already ended this episode.",
+	);
+	assert.equal(p.asked.length, 2);
+});
+
 test("humanclaw-psv: a later session over a file whose earlier episode ended right after a turn toward a sit that its verifier accepted starts afresh: its first such turn is asked of the verifier again, as in a new session", async () => {
 	const first = psvPi([SIT_TURN, ACCEPT]);
 	await first.emit("session_start");
