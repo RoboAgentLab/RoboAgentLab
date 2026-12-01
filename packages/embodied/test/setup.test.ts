@@ -56,6 +56,7 @@ import setup, {
 	runDeps,
 	runFlags,
 	SETUP_NOW,
+	samePlanner,
 	setupDeps,
 	sshHosts,
 } from "../src/infra/setup/index.ts";
@@ -2269,6 +2270,15 @@ async function runLine(cwd: string, request = "", typed?: string) {
 	await p.commands.get(RUN)?.handler(request, p.ctx);
 	return p.notes.at(-1)?.match(/ && pi (.*) --max-turns /)?.[1];
 }
+/** The line /embodied-run prints for `request` in `cwd`, and the summary it asked to confirm first. */
+async function runConfirmed(cwd: string, request = "") {
+	runDeps.gpus = () => [];
+	runDeps.freePort = async () => 8765;
+	runDeps.env = {};
+	const p = fakePi({ cwd, answers: { select: ["", "", RUN_HOW.print], confirm: [true], keys: [["\r"]] } });
+	await p.commands.get(RUN)?.handler(request, p.ctx);
+	return { line: p.notes.at(-1)?.match(/ && pi (.*) --max-turns /)?.[1], confirmed: p.confirms.at(-1) ?? "" };
+}
 /** An experiment of `robot` set up with `record` (none: one made by hand) under `settings`, in a directory of its own. */
 function runExperiment(
 	record: Partial<SetupRecordLike> | undefined,
@@ -2288,6 +2298,36 @@ function runExperiment(
 }
 const FLASH_RECORD = { flags: "--units=true --model flash/replay", planner: "flash/replay" };
 const REGISTRY = { defaultProvider: "openai", defaultModel: "gpt-6" };
+
+test("/embodied-run under settings whose default model the setting's own --model overrides: a request for that default model puts it on the line, a request for the setting's planner adds nothing, and the confirmation names the planner the line runs", async () => {
+	const restore = withConfig({});
+	try {
+		// The record runs Flash (its setting's --model); the experiment's settings still name openai/gpt-6.
+		const asked = await runConfirmed(runExperiment(FLASH_RECORD, REGISTRY).cwd, "with openai/gpt-6");
+		assert.equal(asked.line, "--task x --seed 0 --units=true --model flash/replay --model openai/gpt-6");
+		assert.match(asked.confirmed, /; planner openai\/gpt-6\n/);
+		const plain = await runConfirmed(runExperiment(FLASH_RECORD, REGISTRY).cwd);
+		assert.equal(plain.line, "--task x --seed 0 --units=true --model flash/replay --units-verify=false");
+		assert.match(plain.confirmed, /; planner flash\/replay\n/);
+		const same = await runConfirmed(runExperiment(FLASH_RECORD, REGISTRY).cwd, "with flash/replay");
+		assert.equal(same.line, plain.line);
+		assert.match(same.confirmed, /; planner flash\/replay\n/);
+		// A setting that names no --model runs the settings' default: a request for it adds nothing either.
+		const record = { flags: "--units=true", planner: "openai/gpt-6" };
+		const byDefault = await runConfirmed(runExperiment(record, REGISTRY).cwd, "with openai/gpt-6");
+		assert.equal(byDefault.line, "--task x --seed 0 --units=true");
+		assert.match(byDefault.confirmed, /; planner openai\/gpt-6\n/);
+		// The same planner under another spelling, or with a thinking level, is on the line already.
+		const level = { flags: "--units=true --model openai/gpt-6:high", planner: "openai/gpt-6" };
+		const spelled = await runConfirmed(runExperiment(level, REGISTRY).cwd, "with OpenAI/GPT-6");
+		assert.equal(spelled.line, "--task x --seed 0 --units=true --model openai/gpt-6:high");
+		assert.equal(samePlanner("finetuned", "finetuned/qwen3_5_2b_showharness_sim"), true);
+		assert.equal(samePlanner("finetuned", "openai/gpt-6"), false);
+		assert.equal(samePlanner("openai/gpt-6", undefined), false);
+	} finally {
+		restore();
+	}
+});
 
 test("/embodied-run: the line of the planner that runs it: Flash's in units mode on two arms switches the units verifier off; another planner's, one arm's and one whose record names --units-verify do not", async () => {
 	const restore = withConfig({});

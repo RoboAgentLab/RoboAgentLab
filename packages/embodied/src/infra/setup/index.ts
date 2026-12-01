@@ -547,15 +547,7 @@ export type Line = {
 export function runFlags(flags: string, o: Line = {}): string {
 	const words = flags.split(/\s+/).filter(Boolean);
 	const line = [...(o.before ?? "").split(/\s+/), ...words, ...(o.after ?? "").split(/\s+/)].filter(Boolean);
-	let runs = o.planner;
-	let named = false;
-	let provider: string | undefined;
-	for (let i = 0; i < line.length - 1; i++)
-		if (line[i] === "--model") {
-			runs = line[++i];
-			named = true;
-		} else if (line[i] === "--provider") provider = line[++i];
-	if (provider && runs && !runs.includes("/")) runs = `${provider}/${runs}`;
+	const { model: runs, named, provider } = lineModel(line, o.planner);
 	// A model named for the verifier as pi's robot reads one (../config.ts auxModel): the deployment's aux.verify, else
 	// --aux-model.
 	const verify = () => {
@@ -577,6 +569,31 @@ export function runFlags(flags: string, o: Line = {}): string {
 		!String(flagOf(line, "aux-model") ?? "").trim() &&
 		!verify();
 	return [...words, ...(off ? [VERIFY_OFF] : [])].join(" ");
+}
+/**
+ * The model a line runs, as pi reads its words: the last --model, joined to the last --provider when it names no
+ * provider, else `fallback` (what pi runs without one); `named` says whether the line names a model.
+ */
+export function lineModel(line: readonly string[], fallback?: string) {
+	let model = fallback;
+	let named = false;
+	let provider: string | undefined;
+	for (let i = 0; i < line.length - 1; i++)
+		if (line[i] === "--model") {
+			model = line[++i];
+			named = true;
+		} else if (line[i] === "--provider") provider = line[++i];
+	if (provider && model && !model.includes("/")) model = `${provider}/${model}`;
+	return { model, named, provider };
+}
+/**
+ * Whether a request's planner is the one a line already runs: the same reference whatever its letter case or thinking
+ * level, or the fine-tuned student asked for by name while the line runs an adapter of it.
+ */
+export function samePlanner(asked: string, runs?: string): boolean {
+	const plain = (m: string) => m.toLowerCase().replace(THINKING_SUFFIX, "");
+	if (!runs) return false;
+	return plain(asked) === plain(runs) || (asked === FINETUNED_REF && plain(runs).startsWith(`${FINETUNED_REF}/`));
 }
 /** The flags of a choice's launch line: the setting's, as they run on that line (`runFlags`). */
 export const lineFlags = (c: Choice) =>
@@ -1335,9 +1352,10 @@ async function run(pi: ExtensionAPI, ctx: ExtensionCommandContext, args = ""): P
 		settingName = `${cellName(cell)}${paper ? `, ${paper.id}` : ""}`;
 		settingPaper = paper;
 	}
-	// A planner the request names replaces the experiment's for this episode.
-	const recorded = exp.planner ?? exp.record?.planner;
-	if (req.model && req.model !== recorded) setting = `${setting} --model ${req.model}`.trim();
+	// A planner the request names replaces, for this episode, the one the setting runs: its last --model, else the
+	// experiment's settings' default (which a --model on the line overrides), else the planner its record names.
+	const recorded = lineModel(setting.split(/\s+/).filter(Boolean)).model ?? exp.planner ?? exp.record?.planner;
+	if (req.model && !samePlanner(req.model, recorded)) setting = `${setting} --model ${req.model}`.trim();
 	if (plan?.thinking) setting = `${setting} --thinking ${plan.thinking}`.trim();
 	// The task: the request's task, seed and suite on the recorded flags; else asked.
 	const recordedTask = exp.record?.task ?? exp.robot.task;
@@ -1408,7 +1426,7 @@ async function run(pi: ExtensionAPI, ctx: ExtensionCommandContext, args = ""): P
 	const how = howPicked?.replace(RECOMMENDED, "");
 	if (!how) return;
 	// A self-hosted planner must answer before an episode is worth starting.
-	const plannerId = req.model ?? exp.planner ?? exp.record?.planner;
+	const plannerId = req.model ?? recorded;
 	const hostedPlanner = selfhostOf(plannerId);
 	const hostedDeploy = hostedPlanner ? deployment(pi).selfhost?.[hostedPlanner.id] : undefined;
 	const hostedLine = !hostedPlanner
