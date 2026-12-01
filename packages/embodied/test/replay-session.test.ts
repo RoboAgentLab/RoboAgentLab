@@ -953,3 +953,122 @@ test("a real session: with a reviewer that approves every motion, the motions a 
 	assert.equal(out.row?.tool_calls, 1);
 	assert.equal(out.said.at(-1), stopped(1, 2));
 });
+
+test("a real session: a finish that did not run after the units verifier lifted the gripper is sent again, so that the replay lifts as the recording did; a replay whose verifier lifts nothing, or has no model of its own, stops there", async () => {
+	const base = realpathSync(mkdtempSync(join(tmpdir(), "replay-session-")));
+	const notComplete = '{"complete": false, "reason": "the cube is beside the bowl"}';
+	const complete = '{"complete": true, "reason": "the cube is in the bowl"}';
+	const turn = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
+		fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+	const UP = [0, 0, 0.02];
+	try {
+		// The recording: act, finish (the verifier lifts, then judges it NOT complete), act, finish (let through).
+		const recorded: number[][] = [];
+		const file = await withSession(
+			base,
+			[unitsToy({ moves: recorded })()],
+			async ({ session, faux }) => {
+				faux.setResponses([
+					turn("act", { unit: "MV_LEFT" }),
+					turn("finish", { status: "success", summary: "done" }),
+					fauxAssistantMessage(notComplete),
+					turn("act", { unit: "MV_RIGHT" }),
+					turn("finish", { status: "success", summary: "done" }),
+					fauxAssistantMessage(complete),
+				]);
+				await session.prompt("Solve.");
+				const path = join(base, "recorded.jsonl");
+				const lines = [session.sessionManager.getHeader(), ...session.sessionManager.getEntries()];
+				writeFileSync(path, `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+				return path;
+			},
+			{ flags: { ...VERIFIED, "aux-model": "faux/faux-1" } },
+		);
+		const lift = Array.from({ length: 5 }, () => UP);
+		assert.deepEqual(recorded, [[0, -0.02, 0], ...lift, [0, 0.02, 0], ...lift]);
+		// The loader reads the refused finish as one to send, and the recording's finish as the last one.
+		assert.deepEqual(
+			loadRecording(file).turns.map((t) => t.calls.map((c) => [c.name, c.lifted])),
+			[[["act", undefined]], [["finish", [""]]], [["act", undefined]], [["finish", undefined]]],
+		);
+		/** Replay the recording with `flags` and the verifier's answers: the units applied, the row, what was said. */
+		const replayed = async (flags: Record<string, string>, answers: string[]) => {
+			const moves: number[][] = [];
+			const out = await withSession(
+				base,
+				[unitsToy({ moves })(), replay],
+				async ({ session, faux, runtime }) => {
+					faux.setResponses(answers.map((a) => fauxAssistantMessage(a)));
+					await session.setModel(runtime.getModel("replay", "session") as never);
+					await session.prompt("Replay the session.");
+					const code = process.exitCode;
+					await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+					const entries = session.sessionManager.getEntries() as {
+						type: string;
+						customType?: string;
+						data?: any;
+						message?: { role: string; content: { type: string; text?: string }[] };
+					}[];
+					const row = entries
+						.filter((e) => e.type === "custom" && e.customType === RESULT_ENTRY)
+						.map((e) => e.data)
+						.at(-1);
+					const texts = entries.flatMap((e) =>
+						e.type === "message" && e.message?.role === "assistant"
+							? e.message.content.flatMap((c) => (c.type === "text" && c.text ? c.text.split("\n") : []))
+							: [],
+					);
+					const results = entries.flatMap((e) =>
+						e.type === "message" && e.message?.role === "toolResult"
+							? [e.message.content.map((c) => c.text ?? "").join(" ")]
+							: [],
+					);
+					return { row, texts, results, code };
+				},
+				{ flags: { ...flags, replay: file } },
+			);
+			return { moves, ...out };
+		};
+		// With a model named for the verifier: both lifts, as recorded, and the recorded claim.
+		const named = await replayed({ ...VERIFIED, "aux-model": "faux/faux-1" }, [notComplete, complete]);
+		assert.deepEqual(named.moves, recorded);
+		assert.equal(named.row?.claimed, "success");
+		assert.equal(named.row?.finish_verified, true);
+		assert.match(
+			named.texts.join("\n"),
+			/^replay: finish failed, as in the recording: finish refused: the verifier judged the task NOT complete/m,
+		);
+		// The verifier lets the first finish through at the replay: it lifted, and the replay refuses the finish
+		// itself, so that it does not run where the recording's did not. The claim is the recording's last finish's.
+		const through = await replayed({ ...VERIFIED, "aux-model": "faux/faux-1" }, [complete, complete]);
+		assert.deepEqual(through.moves, recorded);
+		assert.ok(
+			through.results.some((r) =>
+				/^replay refused this call, as the recording's did not run \(finish refused: the verifier judged the task NOT complete/.test(
+					r,
+				),
+			),
+			through.results.join("\n"),
+		);
+		assert.equal(through.row?.claimed, "success");
+		// With the verifier off no gripper is lifted: the replay stops at that finish, and nothing is claimed.
+		const off = await replayed({ ...VERIFIED, "units-verify": "false" }, []);
+		assert.deepEqual(off.moves, [[0, -0.02, 0]]);
+		assert.equal(off.row?.claimed, null);
+		assert.deepEqual(off.texts.slice(-2), [
+			"replay: finish was refused as in the recording, but before it this run's units verifier lifted no gripper where the recording's lifted the gripper (the verifier is off, its lift did not run, or the finish was refused before the verifier saw it: replay with the units verifier on as the recorded run had it, and the replay loaded after the robot)",
+			stopped(2, 4),
+		]);
+		// Without a model named for the verifier it lifts, and asks the replay's model, which answers no such request:
+		// the replay stops there too, instead of going on until the verifier lets a finish through unchecked.
+		const unnamed = await replayed(VERIFIED, []);
+		assert.deepEqual(unnamed.moves, [[0, -0.02, 0], ...lift]);
+		assert.equal(unnamed.row?.claimed, null);
+		assert.deepEqual(unnamed.texts.slice(-2), [
+			"replay: finish was refused as in the recording, but the units verifier had no model of its own to judge it (name one: --aux-model, or the deployment's aux.verify)",
+			stopped(2, 4),
+		]);
+	} finally {
+		rmSync(base, { recursive: true, force: true });
+	}
+});

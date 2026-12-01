@@ -118,6 +118,8 @@ function fakePi(flags: Record<string, unknown>, task: Record<string, string>, ga
 	const entries: { type: string; data: any }[] = [];
 	const published = new Map<string, unknown>();
 	const stderr: string[] = [];
+	/** Entries of this session's branch after its task entry: a test adds what a robot's hook would write. */
+	const branch: unknown[] = [];
 	/** The id of the session the stub is in: a test moves it on for a new session. */
 	const session = { id: SESSION };
 	let provider: any;
@@ -138,7 +140,7 @@ function fakePi(flags: Record<string, unknown>, task: Record<string, string>, ga
 		model: { provider: "replay", id: "session" },
 		ui: { notify: () => {} },
 		sessionManager: {
-			getBranch: () => [{ type: "custom", customType: "robot_task", data: task }],
+			getBranch: () => [{ type: "custom", customType: "robot_task", data: task }, ...branch],
 			getSessionId: () => session.id,
 		},
 	};
@@ -180,6 +182,7 @@ function fakePi(flags: Record<string, unknown>, task: Record<string, string>, ga
 		bare,
 		session,
 		entries,
+		branch,
 		published,
 		stderr,
 		model,
@@ -463,6 +466,7 @@ async function runBatch(
 	const out: any[] = [];
 	const sent: string[] = [];
 	for (const c of calls(m)) {
+		await p.emit("tool_execution_start", { toolCallId: c.id, toolName: c.name, args: c.arguments });
 		const blocked = await p.emit("tool_call", { toolCallId: c.id, toolName: c.name, input: c.arguments });
 		const failed = blocked?.block ? (blocked.reason ?? "blocked") : errors[c.name];
 		if (!blocked?.block) sent.push(c.name);
@@ -3541,4 +3545,375 @@ test("a session that branches (pi's /tree) with a call off the replayed branch t
 	} finally {
 		p.restore();
 	}
+});
+
+test("a finish that never ran after the units verifier's lift is sent again and refused again; the replay stops there when this run lifted nothing, or its verifier had no model of its own", async () => {
+	const NOT_COMPLETE =
+		"finish refused: the verifier judged the task NOT complete (the cube is beside the bowl). Replan and continue.";
+	/** A units_verify entry as the verifier writes one after its retreat lifted the arm. */
+	const LIFTED = {
+		status: "success",
+		replans: 0,
+		retreat: [{ arm: "arm", ran: "MV_UP x5" }],
+		cameras: 1,
+		refused: true,
+	};
+	const done = call("finish", { status: "success", summary: "done" });
+	/** A timed recording [move] [finishes, each refused with `refusals[i]` after entry `checks[i]`] [move] [finish]. */
+	const verified = (checks: (object | undefined)[], refusals: string[], claim: object = done, ends = true) => {
+		const dir = folder();
+		const lines: any[] = [
+			{ type: "session", version: 3, id: "s", cwd: dir },
+			{ type: "message", id: "u", parentId: null, message: { role: "user", content: "Solve." } },
+		];
+		let leaf = "u";
+		const add = (entry: object) => {
+			const id = `e${lines.length}`;
+			lines.push({ id, parentId: leaf, ...entry });
+			leaf = id;
+		};
+		const reply = (content: any[]) => {
+			const a = assistant(`r${lines.length}`, leaf, content);
+			Object.assign(a.message, { durationMs: 900 });
+			lines.push(a);
+			leaf = a.id;
+		};
+		const result = (c: { id: string; name: string }, error?: string) =>
+			add({
+				type: "message",
+				message: {
+					role: "toolResult",
+					toolCallId: c.id,
+					toolName: c.name,
+					content: [{ type: "text", text: error ?? "{}" }],
+					isError: error !== undefined,
+					...(error === undefined ? { durationMs: 30 } : {}),
+				},
+			});
+		const first = call("move", { xyz: [1, 0, 0] });
+		reply([first]);
+		result(first);
+		const finishes = refusals.map(() => ({ ...(claim as { id: string; name: string }), id: `f${Math.random()}` }));
+		reply(finishes);
+		finishes.forEach((f, i) => {
+			if (checks[i]) add({ type: "custom", customType: "units_verify", data: checks[i] });
+			result(f, refusals[i]);
+		});
+		const second = call("move", { xyz: [2, 0, 0] });
+		reply([second]);
+		result(second);
+		const last = call("finish", { status: "success", summary: "done" });
+		if (ends) {
+			reply([last]);
+			result(last);
+		}
+		writeFileSync(
+			join(dir, "2026-01-01T00-00-00-000Z_s.jsonl"),
+			`${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
+		);
+		return dir;
+	};
+	const dir = verified([LIFTED], [NOT_COMPLETE]);
+	const rec = loadRecording(dir);
+	assert.deepEqual(rec.turns[1].calls, [
+		{ name: "finish", arguments: { status: "success", summary: "done" }, error: NOT_COMPLETE, lifted: ["arm"] },
+	]);
+	assert.deepEqual(rec.turns[1].blocked, []);
+	assert.equal(rec.finished, true);
+	// A recording whose only finish is such a one has no finish.
+	assert.equal(loadRecording(verified([LIFTED], [NOT_COMPLETE], done, false)).finished, false);
+	// A finish without a status makes the success claim too; the arms are those whose lift ran, sorted.
+	assert.deepEqual(
+		loadRecording(
+			verified(
+				[
+					{
+						...LIFTED,
+						retreat: [
+							{ arm: "right", ran: "MV_UP x5" },
+							{ arm: "mid", refused: "gate" },
+							{ arm: "left", ran: "MV_UP x5" },
+						],
+					},
+				],
+				[NOT_COMPLETE],
+				call("finish", { summary: "done" }),
+			),
+		).turns[1].calls.map((c) => c.lifted),
+		[["left", "right"]],
+	);
+	// Whoever refused it after the lift: a later hook's refusal (the verifier let it through), a replay's own.
+	const LATER = "finish refused: the exploration guard holds the episode open.";
+	for (const [check, refusal] of [
+		[{ ...LIFTED, refused: false }, LATER],
+		[{ ...LIFTED, refused: false }, `replay refused this call, as the recording's did not run (${NOT_COMPLETE})`],
+	] as const)
+		assert.deepEqual(
+			loadRecording(verified([check], [refusal])).turns[1].calls.map((c) => c.lifted),
+			[["arm"]],
+			refusal,
+		);
+	// No lift that ran: a hold refusal, a retreat that lifted nothing (a closed gripper) or whose lift was refused, no
+	// entry at all (the verifier off; the refusal another hook's). The finish moved nothing: skipped, as any call
+	// that never ran.
+	const HOLD = "finish refused: the gripper is still closed on the object.";
+	for (const [check, refusal] of [
+		[{ status: "success", replans: 0, holding: ["arm"], refused: "holding" }, HOLD],
+		[
+			{ ...LIFTED, retreat: [{ arm: "arm", skipped: "gripper closed: a held object stays where it is" }] },
+			NOT_COMPLETE,
+		],
+		[{ ...LIFTED, retreat: [{ arm: "arm", refused: "the operator's gate" }] }, NOT_COMPLETE],
+		[{ ...LIFTED, retreat: [] }, NOT_COMPLETE],
+		[{ ...LIFTED, retreat: "MV_UP" }, NOT_COMPLETE],
+		[undefined, LATER],
+	] as const) {
+		const turns = loadRecording(verified([check], [refusal])).turns;
+		assert.deepEqual(turns[1].calls, [], JSON.stringify(check));
+		assert.deepEqual(turns[1].blocked, [{ name: "finish", reason: refusal }], JSON.stringify(check));
+	}
+	// A finish's entry is the one written right before its result. Of two refused finishes of one reply, the first
+	// held (no lift) and the second lifted, the second is the one to send; so it is when the first was refused
+	// before the verifier saw it and has no entry.
+	const two = loadRecording(
+		verified([{ status: "success", replans: 0, holding: ["arm"], refused: "holding" }, LIFTED], [HOLD, NOT_COMPLETE]),
+	).turns[1];
+	assert.deepEqual(two.blocked, [{ name: "finish", reason: HOLD }]);
+	assert.deepEqual(
+		two.calls.map((c) => [c.error, c.lifted]),
+		[[NOT_COMPLETE, ["arm"]]],
+	);
+	const STRAY = 'finish has no argument "extra"; it takes status, summary.';
+	const unseen = loadRecording(verified([undefined, LIFTED], [STRAY, NOT_COMPLETE])).turns[1];
+	assert.deepEqual(unseen.blocked, [{ name: "finish", reason: STRAY }]);
+	assert.deepEqual(
+		unseen.calls.map((c) => [c.error, c.lifted]),
+		[[NOT_COMPLETE, ["arm"]]],
+	);
+	// And an entry is no later finish's: the last finish here ran, and has none.
+	assert.equal(loadRecording(verified([LIFTED], [NOT_COMPLETE])).turns[3].calls[0].lifted, undefined);
+	// Off the replayed branch such a finish moved the robot too: the session is refused.
+	const forked = folder();
+	const [dead, live] = [call("finish", { status: "success", summary: "done" }), call("move", { xyz: [1, 0, 0] })];
+	writeFileSync(
+		join(forked, "2026-01-01T00-00-00-000Z_s.jsonl"),
+		`${[
+			{ type: "session", version: 3, id: "s", cwd: forked },
+			{ type: "message", id: "u", parentId: null, message: { role: "user", content: "Solve." } },
+			assistant("d", "u", [dead]),
+			{ type: "custom", id: "v", parentId: "d", customType: "units_verify", data: LIFTED },
+			{ type: "custom", id: "st", parentId: "v", customType: "units_state", data: {} },
+			{
+				type: "message",
+				id: "dr",
+				parentId: "st",
+				message: {
+					role: "toolResult",
+					toolCallId: dead.id,
+					toolName: "finish",
+					content: [{ type: "text", text: NOT_COMPLETE }],
+					isError: true,
+				},
+			},
+			...turnWithResults("a", "u", [live]).entries,
+		]
+			.map((l) => JSON.stringify(l))
+			.join("\n")}\n`,
+	);
+	assert.throws(
+		() => loadRecording(forked),
+		/1 call off the branch ending at its last entry ran, or may have \(the first: finish\)/,
+	);
+	/** Replay `dir`; at the recorded refused finish the robot's hook does `robot` (the verifier), then the replay's. */
+	const replayed = async (robot: (p: ReturnType<typeof fakePi>) => { block: true; reason: string } | undefined) => {
+		let p: ReturnType<typeof fakePi>;
+		let finishes = 0;
+		const gate: Handler = (event: any) => (event.toolName === "finish" && finishes++ === 0 ? robot(p) : undefined);
+		p = fakePi({ replay: dir }, {}, gate);
+		try {
+			await p.emit("session_start");
+			const said: string[] = [];
+			const sent: string[] = [];
+			const messages: unknown[] = [];
+			for (let i = 0; i < 6; i++) {
+				const t = await p.turn(messages);
+				said.push(...text(t).split("\n"));
+				if (!calls(t).length) break;
+				const b = await runBatch(p, t);
+				sent.push(...b.sent);
+				messages.push(t, ...b.results);
+			}
+			return {
+				said,
+				sent,
+				results: messages.filter((m: any) => m.role === "toolResult") as any[],
+				code: process.exitCode,
+			};
+		} finally {
+			p.restore();
+		}
+	};
+	const lift = (p: ReturnType<typeof fakePi>) =>
+		p.branch.push({ type: "custom", customType: "units_verify", data: LIFTED });
+	// This run's verifier lifts and refuses, as recorded: the replay goes on to the recording's end.
+	const same = await replayed((p) => {
+		lift(p);
+		return { block: true, reason: NOT_COMPLETE };
+	});
+	assert.deepEqual(same.sent, ["move", "move", "finish"]);
+	assert.ok(
+		same.said.includes(`replay: finish failed, as in the recording: ${NOT_COMPLETE}; continuing`),
+		same.said.join("\n"),
+	);
+	assert.equal(same.said.at(-1), "Replay complete: all recorded turns were replayed.");
+	assert.equal(same.code ?? 0, 0);
+	// It lifts and lets the finish through: the replay refuses it itself, and goes on.
+	const through = await replayed((p) => {
+		lift(p);
+		return undefined;
+	});
+	assert.deepEqual(through.sent, ["move", "move", "finish"]);
+	assert.equal(
+		through.results[1].content[0].text,
+		`replay refused this call, as the recording's did not run (${NOT_COMPLETE})`,
+	);
+	assert.equal(through.said.at(-1), "Replay complete: all recorded turns were replayed.");
+	// No lift in this run (the verifier is off; one that refused without lifting; a lift of an earlier call only):
+	// the replay stops at that finish.
+	const UNLIFTED =
+		"replay: finish was refused as in the recording, but before it this run's units verifier lifted no gripper where the recording's lifted the arm gripper (the verifier is off, its lift did not run, or the finish was refused before the verifier saw it: replay with the units verifier on as the recorded run had it, and the replay loaded after the robot)";
+	const STOPPED =
+		"Replay stopped: a call's outcome diverged from the recording's; no further recorded motion is sent (2 of 4 turns replayed).";
+	for (const robot of [
+		() => undefined,
+		() => ({ block: true as const, reason: NOT_COMPLETE }),
+		(p: ReturnType<typeof fakePi>) => {
+			p.branch.push({
+				type: "custom",
+				customType: "units_verify",
+				data: { ...LIFTED, retreat: [{ skipped: "closed" }] },
+			});
+			return { block: true as const, reason: NOT_COMPLETE };
+		},
+	]) {
+		const off = await replayed(robot);
+		assert.deepEqual(off.sent, ["move"]);
+		assert.deepEqual(off.said.slice(-2), [UNLIFTED, STOPPED]);
+		assert.equal(off.code, 1);
+	}
+	let p: ReturnType<typeof fakePi>;
+	let seen = 0;
+	p = fakePi({ replay: dir }, {}, (event: any) =>
+		event.toolName === "finish" && seen++ === 0 ? { block: true, reason: NOT_COMPLETE } : undefined,
+	);
+	try {
+		// A lift this session's verifier made before the call started is not this call's.
+		p.branch.push({ type: "custom", customType: "units_verify", data: LIFTED });
+		await p.emit("session_start");
+		const t1 = await p.turn();
+		const b1 = await runBatch(p, t1);
+		const t2 = await p.turn([t1, ...b1.results]);
+		const b2 = await runBatch(p, t2);
+		const t3 = await p.turn([t1, ...b1.results, t2, ...b2.results]);
+		assert.deepEqual(text(t3).split("\n"), [UNLIFTED, STOPPED]);
+	} finally {
+		p.restore();
+	}
+	// The verifier lifted, and had no model of its own: it asked the replay's, which answers no such request.
+	const asked = `finish refused: the verifier is unavailable (${NOT_A_TURN}), so the task could not be checked. Call \`finish\` again to retry the check.`;
+	const unnamed = await replayed((p) => {
+		lift(p);
+		return { block: true, reason: asked };
+	});
+	assert.deepEqual(unnamed.sent, ["move"]);
+	assert.deepEqual(unnamed.said.slice(-2), [
+		"replay: finish was refused as in the recording, but the units verifier had no model of its own to judge it (name one: --aux-model, or the deployment's aux.verify)",
+		STOPPED,
+	]);
+	assert.equal(unnamed.code, 1);
+});
+
+test("a replayed finish after the verifier's lift: the arms lifted are the recording's, and the replay's own refusal is not read for what it quotes", async () => {
+	const NOT_COMPLETE =
+		"finish refused: the verifier judged the task NOT complete (beside the bowl). Replan and continue.";
+	const asked = `finish refused: the verifier is unavailable (${NOT_A_TURN}), so the task could not be checked.`;
+	const both = [
+		{ arm: "left", ran: "MV_UP x5" },
+		{ arm: "right", ran: "MV_UP x5" },
+	];
+	/** A recording [finish refused with \`refusal\` after a lift of both arms] [move], and its replay against \`robot\`. */
+	const run = async (
+		refusal: string,
+		robot: (p: ReturnType<typeof fakePi>) => { block: true; reason: string } | undefined,
+	) => {
+		const dir = folder();
+		const f = call("finish", { status: "success", summary: "done" });
+		const lines = [
+			{ type: "session", version: 3, id: "s", cwd: dir },
+			{ type: "message", id: "u", parentId: null, message: { role: "user", content: "Solve." } },
+			assistant("a", "u", [f]),
+			{
+				type: "custom",
+				id: "v",
+				parentId: "a",
+				customType: "units_verify",
+				data: { status: "success", retreat: both },
+			},
+			{
+				type: "message",
+				id: "r",
+				parentId: "v",
+				message: {
+					role: "toolResult",
+					toolCallId: f.id,
+					toolName: "finish",
+					content: [{ type: "text", text: refusal }],
+					isError: true,
+				},
+			},
+			...turnWithResults("b", "r", [call("move", { xyz: [1, 0, 0] })]).entries,
+		];
+		writeFileSync(
+			join(dir, "2026-01-01T00-00-00-000Z_s.jsonl"),
+			`${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
+		);
+		let p: ReturnType<typeof fakePi>;
+		p = fakePi({ replay: dir }, {}, (event: any) => (event.toolName === "finish" ? robot(p) : undefined));
+		try {
+			await p.emit("session_start");
+			const t1 = await p.turn();
+			const b1 = await runBatch(p, t1);
+			const t2 = await p.turn([t1, ...b1.results]);
+			return { text: text(t2), next: calls(t2).map((c: any) => c.name), code: process.exitCode };
+		} finally {
+			p.restore();
+		}
+	};
+	const lift = (p: ReturnType<typeof fakePi>, retreat: object[]) =>
+		p.branch.push({ type: "custom", customType: "units_verify", data: { status: "success", retreat } });
+	// Both arms lifted, as recorded: the replay goes on.
+	const same = await run(NOT_COMPLETE, (p) => {
+		lift(p, [...both].reverse());
+		return { block: true, reason: NOT_COMPLETE };
+	});
+	assert.deepEqual(same.next, ["move"]);
+	// The right arm's lift was refused in this run: the right arm is not where the recording's was.
+	const one = await run(NOT_COMPLETE, (p) => {
+		lift(p, [both[0], { arm: "right", refused: "the approval gate" }]);
+		return { block: true, reason: NOT_COMPLETE };
+	});
+	assert.deepEqual(one.next, []);
+	assert.match(
+		one.text,
+		/this run's units verifier lifted the left gripper where the recording's lifted the left and right grippers \(/,
+	);
+	assert.equal(one.code, 1);
+	// The recorded refusal was the verifier's without a model. In this run the verifier has one and lets the finish
+	// through: the replay's own refusal quotes the recorded text, and is not read as this run's verifier's.
+	const quoted = await run(asked, (p) => {
+		lift(p, both);
+		return undefined;
+	});
+	assert.deepEqual(quoted.next, ["move"]);
+	assert.equal(quoted.code ?? 0, 0);
 });

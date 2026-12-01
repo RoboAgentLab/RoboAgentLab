@@ -243,7 +243,11 @@ export function registerVerifier(d: VerifierDeps) {
 				if (!v.available) entry.unavailable = true;
 				refuse = !v.complete && check.replans < MAX_REPLANS;
 			} catch (err) {
-				if (ctx.signal?.aborted) throw err;
+				if (ctx.signal?.aborted) {
+					// The retreat ran: the entry says so, also for a check an abort ended.
+					pi.appendEntry(VERIFY_ENTRY, { ...entry, aborted: true });
+					throw err;
+				}
 				// Fail closed: an unchecked finish is refused (not the replan) until the error budget is spent.
 				check.verifierError = err instanceof Error ? err.message : String(err);
 				entry.verifier_error = check.verifierError;
