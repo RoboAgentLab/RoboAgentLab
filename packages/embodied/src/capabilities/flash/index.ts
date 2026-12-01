@@ -17,6 +17,13 @@
  * `aux.attach`, or `--approval-model`. The dashboard's model check and pi's own summaries always ask
  * the session's model: under Flash they get that error.
  *
+ * A branch of a session replays its plan once. The robot starts a new episode at every session
+ * start, but when the branch already holds a call Flash sent (a reload, a resume or a fork after the
+ * replay began), the start's first turn replays nothing: it marks the episode invalid and says so. A
+ * new session, or a branch from before the replay, replays the plan; a Flash turn that sent no call
+ * (a plan that could not be loaded, an abort before the first call) does not count. The replay's call
+ * ids go on from the highest `flash_<n>` the session holds, so none names an earlier call.
+ *
  * What a plan holds, where it lives, and how it meets the live scene are the robot's (its
  * `FlashHook`). Flash loads the robot's program, lets the robot re-localize it (`start`), then walks
  * the plan in order: the robot rewrites each planned call against what it localized (or skips it,
@@ -58,6 +65,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { dir } from "../../infra/config.ts";
+import { callId, highestCallNumber } from "../../planner/call-ids.ts";
 import { written } from "../memory/index.ts";
 import { type CodeProgram, type KindProgram, readKind, replayProgram, replayUnits } from "./kinds.ts";
 
@@ -243,6 +251,16 @@ function realOrAsIs(path: string): string {
 	}
 }
 
+/** Whether `entries` (a branch) hold a call the replay sent: a Flash turn with a tool call other than `finish`. */
+function replayed(entries: readonly unknown[]): boolean {
+	return entries.some((e) => {
+		const entry = e as { type?: unknown; message?: { role?: unknown; provider?: unknown; content?: unknown } | null };
+		const m = entry.type === "message" ? entry.message : undefined;
+		if (m?.role !== "assistant" || m.provider !== MODEL.provider || !Array.isArray(m.content)) return false;
+		return m.content.some((c) => c?.type === "toolCall" && c.name !== "finish");
+	});
+}
+
 /** The first of `candidates` that parses as a JSON object. */
 function jsonIn(candidates: string[]): Json | undefined {
 	for (const c of candidates) {
@@ -261,6 +279,8 @@ const ONLY = `code runs through ${CODE_TOOL} only from a plan that --flash-plan 
 /** A call of run_code the replay refused to send: the episode is invalid, as for a plan refused at load. */
 class CodeRefused extends Error {}
 
+/** The prefix of the replay's call ids (`flash_<n>`, ../../planner/call-ids.ts). */
+const CALL_ID = "flash_";
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 /** Flash runs no model, so every turn reports zero usage. */
 const USAGE: Usage = { ...ZERO_COST, totalTokens: 0, cost: { ...ZERO_COST, total: 0 } };
@@ -271,6 +291,9 @@ const USAGE: Usage = { ...ZERO_COST, totalTokens: 0, cost: { ...ZERO_COST, total
  */
 const NOT_A_TURN =
 	"flash/replay replays a recorded plan and answers no other request; --aux-model names a model for the checks that take one";
+/** The first turn of a later start whose branch already holds the replay: the episode is invalid, nothing is replayed. */
+const AGAIN =
+	"flash error: this branch of the session already holds a replay of the plan; start a new session (/new, or a new pi run) to replay it again";
 const MODEL: Model<"flash"> = {
 	id: "replay",
 	name: "Flash replay",
@@ -317,6 +340,10 @@ export function flash<P extends FlashProgram>(
 	let sessionDir = "";
 	/** This replay may send run_code: the operator named its plan (`--flash-plan`, or `operatorPlans`). */
 	let code = false;
+	/** The session's branch as it is when asked (read at the first turn: the branch can move after the start). */
+	let branch: () => readonly unknown[] = () => [];
+	/** This start's first turn found the branch's replay: every later turn says so too. */
+	let again = false;
 
 	const say = (turn: Turn) => {
 		const f = toModel;
@@ -330,7 +357,7 @@ export function flash<P extends FlashProgram>(
 	};
 	const toolCall = (c: FlashCall): ToolCall => ({
 		type: "toolCall",
-		id: `flash_${++calls}`,
+		id: callId(CALL_ID, ++calls),
 		name: c.name,
 		arguments: c.arguments as ToolCall["arguments"],
 	});
@@ -437,7 +464,7 @@ export function flash<P extends FlashProgram>(
 			summary = `flash error: no program to replay: ${err instanceof Error ? err.message : String(err)}`;
 			o.invalid?.(summary);
 			over = true;
-			say({ text: flush(), calls: [toolCall({ name: "finish", arguments: { status, summary } })] });
+			finish(status, summary);
 			return;
 		}
 		try {
@@ -464,13 +491,34 @@ export function flash<P extends FlashProgram>(
 			if (err instanceof CodeRefused) o.invalid?.(summary);
 		}
 		over = true;
-		say({ text: flush(), calls: [toolCall({ name: "finish", arguments: { status, summary } })] });
+		finish(status, summary);
+	}
+
+	/** The replay's last turn: `finish`, or, when no call id can be made any more, the turn fails with why. */
+	function finish(status: "success" | "failure", summary: string) {
+		let call: ToolCall;
+		try {
+			call = toolCall({ name: "finish", arguments: { status, summary } });
+		} catch (err) {
+			const f = toModel;
+			toModel = undefined;
+			f?.reject(err instanceof Error ? err : new Error(String(err)));
+			return;
+		}
+		say({ text: flush(), calls: [call] });
 	}
 
 	/** The next turn of the replay: the plan's next tool calls, or `finish` once it is done. */
 	function next(messages: Message[], signal?: AbortSignal): Promise<Turn> {
 		if (signal?.aborted) stop();
-		if (over) return Promise.resolve({ text: "Flash replay already ran in this session.", calls: [] });
+		if (over)
+			return Promise.resolve({ text: again ? AGAIN : "Flash replay already ran in this session.", calls: [] });
+		// One replay per branch: the robot started a new episode, but this branch's plan was replayed before it.
+		if (!started && replayed(branch())) {
+			over = again = true;
+			o.invalid?.(AGAIN);
+			return Promise.resolve({ text: AGAIN, calls: [] });
+		}
 		const turn = new Promise<Turn>((resolve, reject) => {
 			toModel = { resolve, reject };
 		});
@@ -550,7 +598,11 @@ export function flash<P extends FlashProgram>(
 		cwd = ctx.cwd;
 		session = ctx.sessionManager.getSessionId();
 		sessionDir = ctx.sessionManager.getSessionDir?.() ?? "";
-		started = over = code = false;
+
+		// Call ids go on from the session's highest, so no call of the replay names an earlier one (of any branch).
+		calls = highestCallNumber({ getEntries: () => ctx.sessionManager.getEntries?.() ?? [] }, CALL_ID);
+		branch = () => ctx.sessionManager.getBranch();
+		started = over = code = again = false;
 		stopped = toModel = toReplay = undefined;
 		pending = [];
 		notes = [];
