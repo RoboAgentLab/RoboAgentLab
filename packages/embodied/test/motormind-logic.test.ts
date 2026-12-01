@@ -1485,6 +1485,8 @@ function fakeProvider(o: {
 	};
 	const counts = { plan: 0, replan: 0, verify: 0, other: 0 };
 	const roleCalls: string[] = [];
+	/** The user text of each first-plan request (system prompt "You plan ..."); replans are not kept. */
+	const planned: string[] = [];
 	const self = () => providers.find((p) => p.id === "motormind")!;
 	const registry = {
 		find: (provider: string, id: string) =>
@@ -1493,7 +1495,11 @@ function fakeProvider(o: {
 				: o.selfRef && `${provider}/${id}` === `motormind/${BASE}`
 					? self().getModels()[0]
 					: undefined,
-		streamSimple: (m: Model<"openai-completions">, c: { systemPrompt?: string }, opt?: { signal?: AbortSignal }) => {
+		streamSimple: (
+			m: Model<"openai-completions">,
+			c: { systemPrompt?: string; messages?: Message[] },
+			opt?: { signal?: AbortSignal },
+		) => {
 			if (m.provider === "motormind") return self().streamSimple(m, c, opt);
 			const role = /^You plan/.test(c.systemPrompt ?? "")
 				? "plan"
@@ -1503,6 +1509,16 @@ function fakeProvider(o: {
 						? "verify"
 						: "other";
 			roleCalls.push(role);
+			if (role === "plan")
+				planned.push(
+					(c.messages ?? [])
+						.flatMap((msg) =>
+							msg.role === "user" && Array.isArray(msg.content)
+								? msg.content.flatMap((p) => (p.type === "text" ? [p.text] : []))
+								: [],
+						)
+						.join("\n"),
+				);
 			const n = counts[role]++;
 			const value = o.replies(role, n);
 			const held = o.hold?.(role, n);
@@ -1632,6 +1648,7 @@ function fakeProvider(o: {
 		entries,
 		notices,
 		roleCalls,
+		planned,
 		handleCalls,
 		active: () => active,
 		shutdowns: () => shutdowns,
@@ -2299,6 +2316,50 @@ test("provider: a request that is not the session's turn while the robot is star
 	const m1 = await f.turn([USER]);
 	assert.equal(lineOf(m1), COURSE[0]);
 	assert.equal(lineOf(await f.turn([USER, m1, f.resultFor(m1, { obs_id: 1 })])), COURSE[2]);
+});
+
+test("provider: the session's own turn before the robot published its handle fails and starts no mission: once the robot is up, the session's next turn (the same request again, or the prompt given again) opens the mission with the robot's task; before the handle, a turn that is no step of the mission still gets the static text, and a session that failed closed still says why", async () => {
+	for (const next of [[USER], [USER, AGAIN]]) {
+		const f = fakeProvider({ replies: missionReplies(), starting: true });
+		await f.emit("session_start");
+		const before = stateOf(f);
+		assert.equal(
+			lineOf(await f.turn([USER])),
+			"error | motormind: the robot published no MotorMind handle (is --mm on and the robot up?)",
+		);
+		// pi ends the run after a failed turn; the prompt given again before the robot is up fails the same way.
+		await f.emit("agent_end", { messages: [] });
+		const failed = (await f.turn([USER])) as Message;
+		assert.equal(
+			lineOf(await f.turn([USER, failed, AGAIN])),
+			"error | motormind: the robot published no MotorMind handle (is --mm on and the robot up?)",
+		);
+		await f.emit("agent_end", { messages: [] });
+		// A turn of the session's own loop that is no step of the mission (a result of no pending call).
+		const stray: Message = {
+			role: "toolResult",
+			toolCallId: "elsewhere-1",
+			toolName: "look",
+			content: [{ type: "text", text: "{}" }],
+			isError: false,
+			timestamp: 2,
+		};
+		assert.equal(lineOf(await f.turn([USER, stray])), `stop |  | ${STATIC_TEXT}`);
+		assert.equal(stateOf(f), before);
+		f.publish();
+		const m1 = await f.turn(next);
+		assert.equal(lineOf(m1), COURSE[0]);
+		assert.equal(lineOf(await f.turn([...next, m1, f.resultFor(m1, { obs_id: 1 })])), COURSE[2]);
+		assert.ok(f.planned.length > 0, "the planner was asked");
+		for (const text of f.planned) assert.match(text, /TASK: put the black bowl on the plate/);
+	}
+	// A session that failed closed at its start (here --mm off), its handle never published: its own turn gets why.
+	const g = fakeProvider({ flags: { mm: "false" }, replies: () => ({}), starting: true });
+	await g.emit("session_start");
+	assert.equal(
+		(await g.turn([USER])).errorMessage,
+		"--model motormind/selfhost/q plays the MotorMind mission, which needs --mm=true (or --preset motormind)",
+	);
 });
 
 test("provider: in a session that fails closed at its start, a request that is not the session's turn gets the error and starts nothing, and the session's own turn after each gets the reason it failed; a new session that does not fail then starts its mission", async () => {
