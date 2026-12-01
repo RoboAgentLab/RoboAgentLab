@@ -9,6 +9,7 @@ import replay, { loadRecording, REPLAY_ENTRY, taskDiff } from "../src/capabiliti
 import { NON_MOTION } from "../src/planner/closed-loop.ts";
 import { RELAY_ERRORS } from "../src/planner/fallback.ts";
 import { strayArguments, strayRefusal } from "../src/primitives/arguments.ts";
+import { WITHHOLD_EVENT } from "../src/robot.ts";
 import { deployFlags } from "./helpers/deployment.ts";
 
 type Handler = (event: any, ctx: any) => unknown;
@@ -113,6 +114,7 @@ function fakePi(flags: Record<string, unknown>, task: Record<string, string>, ga
 	flags = deployFlags(flags);
 	const handlers = new Map<string, Handler[]>();
 	const entries: { type: string; data: any }[] = [];
+	const published = new Map<string, unknown>();
 	const stderr: string[] = [];
 	/** The id of the session the stub is in: a test moves it on for a new session. */
 	const session = { id: SESSION };
@@ -125,6 +127,8 @@ function fakePi(flags: Record<string, unknown>, task: Record<string, string>, ga
 			provider = p;
 		},
 		appendEntry: (type: string, data: any) => entries.push({ type, data }),
+		// What the replay hands over on pi's event bus, by channel: the robot base's first tool_call handler asks it.
+		events: { emit: (channel: string, data: unknown) => published.set(channel, data), on: () => () => {} },
 	} as unknown as ExtensionAPI;
 	const ctx = {
 		hasUI,
@@ -174,6 +178,7 @@ function fakePi(flags: Record<string, unknown>, task: Record<string, string>, ga
 		bare,
 		session,
 		entries,
+		published,
 		stderr,
 		model,
 		restore: () => {
@@ -1933,6 +1938,50 @@ test("without a UI, a replay that ends before the recording's end (it stops at a
 		}),
 		1,
 	);
+});
+
+test("the replay hands the robot base its check at every session start: it withholds nothing before a call diverged, then the rest of the turn in flight, and never a call it did not send", async () => {
+	// The grip failed in the recording: the rest of the turn is withheld all the same.
+	const dir = sessionOf([
+		{
+			content: [call("move", { xyz: [1, 0, 0] }), call("grip", { v: 1 }), call("move", { xyz: [2, 0, 0] })],
+			errors: { grip: "gripper jammed" },
+		},
+		{ content: [call("finish", { status: "success", summary: "ok" })] },
+	]);
+	const p = fakePi({ replay: dir }, {});
+	try {
+		await p.emit("session_start");
+		const check = p.published.get(WITHHOLD_EVENT) as (id: string) => string | undefined;
+		assert.equal(typeof check, "function");
+		const t1 = await p.turn();
+		const [move, grip, again] = calls(t1).map((c: any) => c.id);
+		// Before an outcome diverged it withholds nothing, the calls in flight included.
+		assert.deepEqual([check(move), check(grip), check(again)], [undefined, undefined, undefined]);
+		await p.emit("tool_execution_end", {
+			toolCallId: move,
+			toolName: "move",
+			result: { content: [{ type: "text", text: "robot error: IK failed" }] },
+			isError: true,
+		});
+		const reason =
+			"replay stopped (move failed: robot error: IK failed; it succeeded in the recording); this recorded call was not sent";
+		assert.deepEqual([check(grip), check(again)], [reason, reason]);
+		// Never a call the replay did not send: an id it never gave, a recorded one.
+		assert.deepEqual([check("replay_9"), check("rec_move_1")], [undefined, undefined]);
+		// The robot's own handler and the replay's give the same refusal.
+		assert.deepEqual(await p.emit("tool_call", { toolCallId: grip, toolName: "grip", input: { v: 1 } }), {
+			block: true,
+			reason,
+		});
+		// A new session: handed over again.
+		p.published.clear();
+		p.session.id = "session-2";
+		await p.emit("session_start");
+		assert.equal(typeof p.published.get(WITHHOLD_EVENT), "function");
+	} finally {
+		p.restore();
+	}
 });
 
 /** What a request gets that is not a turn of the session's own loop. */

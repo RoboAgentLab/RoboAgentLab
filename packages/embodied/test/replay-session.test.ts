@@ -597,9 +597,12 @@ const VERIFIED = {
 	"units-plugins": "recovery,auto_release,proprioception,plan,mem_text",
 	"units-verify": "true",
 };
-/** A toy arm in the real units mode with its real finish verifier; with `blocked` a forward move fails. */
+/**
+ * A toy arm in the real units mode with its real finish verifier; with `blocked` a forward move fails. `moves` gets the
+ * delta of every unit it applied.
+ */
 const unitsToy =
-	(o: { blocked?: boolean } = {}) =>
+	(o: { blocked?: boolean; moves?: number[][] } = {}) =>
 	() =>
 	(pi: ExtensionAPI) => {
 		const pos = [0.5, 0, 0.2];
@@ -616,6 +619,7 @@ const unitsToy =
 				stepM: 0.02,
 				apply: async (m) => {
 					if (m.delta[0] > 0 && o.blocked) throw new Error("robot error: blocked");
+					o.moves?.push([...m.delta]);
 					for (let i = 0; i < 3; i++) pos[i] += m.delta[i];
 					if (m.gripper === "open") width = 0.08;
 					if (m.gripper === "close") width = 0.03;
@@ -682,13 +686,41 @@ test("a real session: the units verifier's question at a recorded finish is not 
 	assert.deepEqual(off.entries("units_verify"), []);
 });
 
-test("a real session: with the units verifier on and no model named for it, a turn [act, finish] whose act diverges does not end as a claimed success", async () => {
-	const out = await replaying([[act("MV_FWD"), finish]], { robot: unitsToy({ blocked: true }), flags: VERIFIED });
+test("a real session: with the units verifier on and no model named for it, a turn [act, finish] whose act diverges does not end as a claimed success, and the finish the replay withholds is refused before the robot's other tool_call hooks: no lift, no question", async () => {
+	const moves: number[][] = [];
+	const out = await replaying([[act("MV_FWD"), finish]], {
+		robot: unitsToy({ blocked: true, moves }),
+		flags: VERIFIED,
+	});
 	assert.deepEqual(
 		out.results.map((r) => r.split(":")[0]),
 		["act ERROR", "finish ERROR"],
 	);
+	// The replay's own refusal: the verifier neither lifted the arm nor asked about a finish that was not sent.
+	assert.equal(
+		out.results[1],
+		"finish ERROR: replay stopped (act failed: robot error: blocked; it succeeded in the recording); this recorded call was not sent",
+	);
+	assert.deepEqual(moves, []);
+	assert.deepEqual(out.entries("units_verify"), []);
 	assert.equal(out.said.at(-1), stopped(1, 1));
+	assert.equal(out.row?.claimed, null);
+});
+
+test("a real session: with the units verifier on and a model named for it, the finish a replay withholds after a divergence is neither lifted for nor asked about", async () => {
+	const moves: number[][] = [];
+	const out = await replaying([[act("MV_FWD"), finish]], {
+		robot: unitsToy({ blocked: true, moves }),
+		flags: { ...VERIFIED, "aux-model": "faux/faux-1" },
+		aux: ['{"complete": true, "reason": "the cube is in the bowl"}'],
+	});
+	assert.equal(
+		out.results[1],
+		"finish ERROR: replay stopped (act failed: robot error: blocked; it succeeded in the recording); this recorded call was not sent",
+	);
+	assert.deepEqual(moves, []);
+	assert.deepEqual(out.entries("units_verify"), []);
+	assert.equal(out.row?.finish_verified, undefined);
 	assert.equal(out.row?.claimed, null);
 });
 
@@ -904,4 +936,20 @@ test("a real session without a UI: a replay that stops at a diverging call, or t
 	assert.deepEqual(spent.reached, [0.5]);
 	assert.equal(spent.row?.planner_budget_exhausted, "tool_calls");
 	assert.equal(spent.exit, 1);
+});
+
+test("a real session: with a reviewer that approves every motion, the motions a replay withholds after a divergence are not reviewed and not counted", async () => {
+	const approve = '{"decision": "approve", "reason": "the move is safe"}';
+	const out = await replaying([[move(9), move(0.6), move(0.7)], [finish]], {
+		flags: { approval: "reviewed", "aux-model": "faux/faux-1" },
+		aux: [approve, approve, approve],
+	});
+	assert.deepEqual(out.reached, [9]);
+	assert.deepEqual(
+		out.entries("approval").map((e) => [e.tool, e.input?.xyz?.[0], e.decision]),
+		[["move_to", 9, "approve"]],
+	);
+	assert.equal(out.row?.approval_requests, 1);
+	assert.equal(out.row?.tool_calls, 1);
+	assert.equal(out.said.at(-1), stopped(1, 2));
 });

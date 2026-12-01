@@ -25,6 +25,7 @@ import {
 	toolSections,
 	UNPARSED_CALL_ENTRY,
 	UNPARSED_RETRIES,
+	WITHHOLD_EVENT,
 } from "../src/robot.ts";
 import { deployFlags } from "./helpers/deployment.ts";
 
@@ -306,6 +307,57 @@ test("memory's session_start sees the resolved task", async (t) => {
 	assert.deepEqual(f.active(), ["move", "finish", "read", "ls", "grep", "find", "write"]);
 	assert.equal(await f.emit("tool_call", { toolName: "write", input: { path: "cell_flag-suite.json" } }), undefined);
 	assert.ok((await f.emit("tool_call", { toolName: "read", input: { path: "/etc/passwd" } }))?.block);
+});
+
+test("a call a replay withholds is refused before the memory guard and every other tool_call hook of the robot's, and spends no budget; another call, or any with nothing handed over, goes to those hooks", async (t) => {
+	const f = fakePi({ "memory-profile": "local", "max-tool-calls": "1" });
+	t.after(f.restore);
+	// pi's event bus delivers what is emitted to the listeners (this stub's discards it).
+	const listeners = new Map<string, ((data: unknown) => void)[]>();
+	(f.pi as { events: unknown }).events = {
+		emit: (channel: string, data: unknown) => {
+			for (const fn of listeners.get(channel) ?? []) fn(data);
+		},
+		on: (channel: string, fn: (data: unknown) => void) => {
+			listeners.set(channel, [...(listeners.get(channel) ?? []), fn]);
+			return () => {};
+		},
+	};
+	const memoryDir = join(f.dir, "memory", "toy");
+	mkdirSync(memoryDir, { recursive: true });
+	writeFileSync(join(memoryDir, "MEMORY.md"), "# memory\n");
+	const robot = toy(f.pi, async () => ["move", "finish"], {
+		memory: {
+			home: () => join(f.dir, "memory"),
+			cell: () => ({ tag: `cell_${robot.task.suite}`, reference: "" }),
+			primitives: ["move"],
+		},
+	});
+	await f.emit("session_start");
+	await f.emit("before_agent_start", { prompt: "go", systemPrompt: "" });
+	await f.emit("agent_start");
+	const read = (toolCallId: string) => ({ toolCallId, toolName: "read", input: { path: "/etc/passwd" } });
+	// Nothing handed over: the memory guard refuses the read, in its own words.
+	const guarded = await f.emit("tool_call", read("w"));
+	assert.equal(guarded?.block, true);
+	assert.match(guarded?.reason, /\/etc\/passwd/);
+	// A replay hands over its check; it withholds the call "w" alone.
+	const reason =
+		"replay stopped (move failed: robot error; it succeeded in the recording); this recorded call was not sent";
+	f.pi.events.emit(WITHHOLD_EVENT, (id: string) => (id === "w" ? reason : undefined));
+	assert.deepEqual(await f.emit("tool_call", read("w")), { block: true, reason });
+	assert.deepEqual(await f.emit("tool_call", read("r")), guarded);
+	// A withheld move spends no tool-call budget: the one call the budget allows still runs, and the next is refused.
+	assert.deepEqual(await f.emit("tool_call", { toolCallId: "w", toolName: "move", input: { n: 1 } }), {
+		block: true,
+		reason,
+	});
+	assert.equal(await f.emit("tool_call", { toolCallId: "m1", toolName: "move", input: { n: 1 } }), undefined);
+	assert.deepEqual(await f.emit("tool_call", { toolCallId: "m2", toolName: "move", input: { n: 1 } }), {
+		block: true,
+		reason: "Planner tool_calls budget exhausted; the episode is over.",
+		terminate: true,
+	});
 });
 
 /**
