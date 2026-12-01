@@ -4,7 +4,8 @@
  * and are not recorded in `params` (result.json records a hash of the deployment for provenance).
  *
  * Files: `~/.pi/agent/embodied.json` (global; `$PI_EMBODIED_CONFIG` replaces its path) and
- * `<cwd>/.pi/embodied.json` (project; wins key by key). `--deployment <name>` picks one of
+ * `<cwd>/.pi/embodied.json` (project; wins key by key; left out for a reader that says `globalConfigOnly`, the
+ * MCP server's, whose working directory may be the model's workspace). `--deployment <name>` picks one of
  * `deployments` (default: `default`, else the only one). Built-in defaults and the environment
  * (`PI_EMBODIED_SERVICES`, `PI_EMBODIED_PYTHON`, ...) sit below the file:
  * built-in < environment < deployment for services and python; per-worker facts the eval scripts set
@@ -103,6 +104,10 @@ export const projectConfigPath = (cwd = process.cwd()) => join(cwd, ".pi", "embo
 
 type Loaded = { file: ConfigFile; problem?: string };
 
+/** A config reader that reads the global file only: no `<cwd>/.pi/embodied.json` (the MCP server's, ../integrations/mcp). */
+export type GlobalConfigOnly = { globalConfigOnly: true };
+const globalOnly = (pi: ExtensionAPI) => (pi as Partial<GlobalConfigOnly>).globalConfigOnly === true;
+
 function readOne(path: string): Loaded {
 	if (!existsSync(path)) return { file: {} };
 	try {
@@ -130,8 +135,9 @@ const merge = <T extends object>(a: T | undefined, b: T | undefined): T => {
  * Both files, project over global, as a pi started in `cwd` reads them (a relative global path is read from there),
  * read on every call: sync, small, and a test may swap them.
  */
-export function loadConfig(cwd = process.cwd()): Loaded {
+export function loadConfig(cwd = process.cwd(), project = true): Loaded {
 	const g = readOne(resolve(cwd, globalConfigPath()));
+	if (!project) return g;
 	const p = readOne(projectConfigPath(cwd));
 	return { file: merge(g.file, p.file), problem: g.problem ?? p.problem };
 }
@@ -141,8 +147,11 @@ const name = (pi: ExtensionAPI) => String(pi.getFlag("deployment") ?? "").trim()
 /** The selected deployment's name, or a problem (unknown name, ambiguous default, malformed file). */
 function select(pi: ExtensionAPI): { name: string; deployment: Deployment; problem?: string } {
 	// The flag is read only for files without a problem (an extension's flags can no longer be read once it is stale).
-	const loaded = loadConfig();
-	return loaded.problem ? { name: "", deployment: {}, problem: loaded.problem } : choose(loaded, name(pi));
+	const project = !globalOnly(pi);
+	const loaded = loadConfig(process.cwd(), project);
+	return loaded.problem
+		? { name: "", deployment: {}, problem: loaded.problem }
+		: choose(loaded, name(pi), process.cwd(), project);
 }
 
 /** The deployment `asked` for (else `default`, else the only one) in the files read from `cwd` (`loadConfig`). */
@@ -150,6 +159,7 @@ function choose(
 	{ file, problem }: Loaded,
 	asked: string,
 	cwd = process.cwd(),
+	project = true,
 ): { name: string; deployment: Deployment; problem?: string } {
 	const all = file.deployments ?? {};
 	if (problem) return { name: "", deployment: {}, problem };
@@ -158,7 +168,7 @@ function choose(
 			return {
 				name: asked,
 				deployment: {},
-				problem: `--deployment ${asked} is not in ${globalConfigPath()} or ${projectConfigPath(cwd)} (known: ${Object.keys(all).join(", ") || "none"})`,
+				problem: `--deployment ${asked} is not in ${globalConfigPath()}${project ? ` or ${projectConfigPath(cwd)}` : ""} (known: ${Object.keys(all).join(", ") || "none"})`,
 			};
 		return { name: asked, deployment: all[asked] };
 	}

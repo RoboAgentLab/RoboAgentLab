@@ -10,12 +10,19 @@ description: The safety and approval rules for pi-embodied robot tools - which m
 The env server enforces the robot's limits for every caller (per-call move and rotation caps,
 workspace box, z floor, reach and collision checks where IK is on); a refusal is final for that
 call. On a real robot (Franka, dual Franka, Piper, UR5e) the MCP server itself refuses every motion
-tool and `reset` unless the operator authorised it outside this session: either the server was
+tool and `reset` unless one of two channels outside this session authorises it: either the server was
 started with `PI_EMBODIED_MOTION_CONFIRMED=1` (the whole session), or the operator wrote the tool's
 name into the server's confirm file (`--confirm-file` / `PI_EMBODIED_CONFIRM_FILE`) right before
-the call, which that one call consumes. The refusal names both channels; you cannot satisfy either:
+the call, which that one call consumes. A refusal says what the operator does about it; you cannot do it for them:
 tell the operator which tool you want to call and why, then wait. Never write to the confirm file
 yourself, and never ask for the variable to be set to get past one refusal.
+
+The server refuses a ticket it finds where it knows you can write (your workspace, the temp
+directories, the directories your host tells it you can write, or behind a link there), every
+ticket once a call came under Codex's danger-full-access or auto review (until the server is
+started again), and a ticket that was there when the server started. When a refusal says the confirm file cannot
+carry the operator's tickets, it says why: pass that on to the operator, who fixes it outside this
+session, and do not move, link or create anything to get around it.
 
 On top of that the plugin's PreToolUse hook asks the operator before high-risk motions, with the
 same risk classes as pi's `--approval standard`:

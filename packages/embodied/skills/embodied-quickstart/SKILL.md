@@ -373,5 +373,6 @@ the same out dir is refused. `src/scripts/eval-parallel.sh [-j N --gpus LIST] [-
 - Molmo and SAM3 on one GPU: start Molmo with `--offload-blocks 20`.
 - Real robots: an operator at the e-stop (`--operator=true`; motions need approval, `--approval`);
   Franka needs Ray on the controller node. From Codex / Claude Code (README, "Using the robots from
-  Codex or Claude Code") a real arm moves only with `PI_EMBODIED_CONFIRM_FILE` tickets or
-  `PI_EMBODIED_MOTION_CONFIRMED=1`.
+  Codex or Claude Code") the MCP server moves a real arm only with `PI_EMBODIED_CONFIRM_FILE` tickets
+  (an absolute or `~/` path in a directory only the operator can write, outside the model's workspace
+  and the temp directories, e.g. `~/.pi/agent/confirm-<robot>`) or `PI_EMBODIED_MOTION_CONFIRMED=1`.
