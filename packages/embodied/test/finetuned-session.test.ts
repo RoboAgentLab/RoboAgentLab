@@ -10,7 +10,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ExtensionAPI, ExtensionContext, FileEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Deployment } from "../src/infra/config.ts";
@@ -113,18 +114,24 @@ const oneArm = unitsToy();
 const twoArms = unitsToy(["left", "right"]);
 
 /**
- * The policy's service (vLLM's chat completions): `replies` in turn, then DONE; `asked` gets each request's body. The
- * service answers the n-th request once `during(n)` has run.
+ * The policy's service (vLLM's chat completions): `replies` in turn (a text, or an HTTP status and body), then DONE;
+ * `asked` gets each request's body. The service answers the n-th request once `during(n)` has run.
  */
-async function service(replies: string[], during?: (n: number) => Promise<void>) {
+async function service(replies: Reply[], during?: (n: number) => Promise<void>) {
 	const asked: any[] = [];
 	const server = createServer(async (req: IncomingMessage, res) => {
 		let data = "";
 		for await (const chunk of req) data += chunk;
 		asked.push(JSON.parse(data));
 		await during?.(asked.length).catch(() => {});
+		const reply = replies.shift() ?? "DONE";
+		if (typeof reply !== "string") {
+			res.writeHead(reply.status, { "content-type": "application/json" });
+			res.end(reply.body);
+			return;
+		}
 		res.writeHead(200, { "content-type": "application/json" });
-		res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: replies.shift() ?? "DONE" } }] }));
+		res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: reply } }] }));
 	});
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	return {
@@ -138,6 +145,8 @@ async function service(replies: string[], during?: (n: number) => Promise<void>)
 	};
 }
 
+/** What the service answers a request with: the reply's text, or an HTTP status and body. */
+type Reply = string | { status: number; body: string };
 const GO = (x: number) => JSON.stringify({ name: "go", arguments: { x } });
 const DONE = JSON.stringify({ name: "finish", arguments: { status: "success", summary: "done" } });
 /** The tools surface: the toy's look opens the episode and runs in place of an unparsable reply. */
@@ -154,16 +163,17 @@ const texts = (m: { content: { type: string; text?: string }[] }) =>
  * once the session has started, and `flags`, the service answering `replies` (default: go 1, go 2, finish), in a new
  * session or one whose file is `entries`. `before` runs before the prompt, `waiting` while the loop's request for the
  * second step waits for the service, and `after` after the prompt, with the context pi gives an extension; `aux` are
- * the answers of the scripted model, which is asked only when a flag or the deployment names it. Returns what reached
+ * the answers of the scripted model (a text, or a whole reply), which is asked only when a flag, the deployment or a
+ * switch of model names it. Returns what reached
  * the robot, the loop's replies, each call's result, what the service was asked, the session's entries of a type, the
  * robot's result row (written at pi's quit when the episode did not finish) and the session's file.
  */
 async function run(
 	o: {
 		robot?: (log: string[]) => (pi: ExtensionAPI) => void;
-		replies?: string[];
+		replies?: Reply[];
 		flags?: Record<string, string | boolean>;
-		aux?: string[];
+		aux?: (string | AssistantMessage)[];
 		deployment?: Deployment;
 		before?: (ctx: ExtensionContext, session: Session) => Promise<void>;
 		waiting?: (ctx: ExtensionContext) => Promise<void>;
@@ -186,7 +196,7 @@ async function run(
 			base,
 			[(o.robot ?? ((l) => toolsToy(l)))(log), finetuned, ...(o.more ?? [])],
 			async ({ session, faux, runtime, stderr, ctx }) => {
-				faux.setResponses((o.aux ?? []).map((text) => fauxAssistantMessage(text)));
+				faux.setResponses((o.aux ?? []).map((m) => (typeof m === "string" ? fauxAssistantMessage(m) : m)));
 				const [provider, ...id] = (o.model ?? "finetuned/local").split("/");
 				const planner = runtime.getModel(provider, id.join("/"));
 				assert.ok(planner, `${o.model ?? "finetuned/local"} is registered`);
@@ -497,5 +507,77 @@ test("a real session reloaded after an episode (/reload), with the robot's frame
 			what,
 		);
 		assert.equal(out.row?.claimed, "success", what);
+	}
+});
+
+/** The scripted model's turn that moves the toy robot to 9. */
+const GO_NINE = fauxAssistantMessage([fauxToolCall("go", { x: 9 })], { stopReason: "toolUse" });
+/** What the policy says when another planner's calls ran after its own (here go, after its call ft_2). */
+const OTHERS =
+	"another planner's calls (go) ran after ft_2: the robot is no longer where its result shows it; the policy stops.";
+/** The service's answer that fails the policy's second step. */
+const BAD = { status: 400, body: '{"error":"bad request"}' };
+
+test("a real session: when another planner acts in the middle of the policy's episode (a switch of model and back), the policy's next step ends the episode instead of asking the service on its own older observation", async () => {
+	const out = await run({
+		// The second step fails: the turn ends with the service's error, and the policy's ft_2 (go 1) is its last call.
+		replies: [GO(1), BAD, GO(2), DONE],
+		aux: [GO_NINE, "at 9"],
+		after: async (ctx, session) => {
+			const scripted = ctx.modelRegistry.find("faux", "faux-1");
+			const policy = ctx.modelRegistry.find("finetuned", "local");
+			assert.ok(scripted && policy);
+			await session.setModel(scripted);
+			await within(20_000, session.prompt("Go on."), "the other planner's prompt");
+			await session.setModel(policy);
+			await within(20_000, session.prompt("Go on."), "the policy's prompt");
+		},
+	});
+	assert.deepEqual(out.robot, ["look", "go 1", "go 9"]);
+	assert.equal(out.asked.length, 2, "the service was asked the two steps before the switch, and nothing after it");
+	assert.deepEqual(out.replies.at(-1), ["stop", OTHERS, []]);
+	assert.equal(out.row?.claimed, null);
+});
+
+test("a real session behind the fallback planner with --fallback-retry-primary: once the backup has moved the robot and the policy is tried again, the policy's next step ends the episode instead of asking the service on its own older observation", async () => {
+	const model = "fallback/finetuned/local";
+	const out = await run({
+		model,
+		argv: ["--model", model, "--fallback-model", "faux/faux-1"],
+		flags: { "fallback-after": "1", "fallback-retry-primary": "1", "fallback-on": "bad request" },
+		replies: [GO(1), BAD, GO(2), DONE],
+		aux: [GO_NINE],
+	});
+	assert.deepEqual(out.robot, ["look", "go 1", "go 9"]);
+	assert.equal(out.asked.length, 2, "the service was asked the two steps before the switch, and nothing after it");
+	assert.deepEqual(
+		out.entries("planner_fallback").map((e: Record<string, unknown>) => [e.from, e.to]),
+		[
+			["finetuned/local", "faux/faux-1"],
+			["faux/faux-1", "finetuned/local"],
+		],
+	);
+	assert.deepEqual(out.replies.at(-1), ["stop", OTHERS, []]);
+	assert.equal(out.row?.claimed, null);
+});
+
+test("a real session behind the fallback planner, with the policy as its primary or its backup: a surface the policy cannot speak is refused at the session's start, as under finetuned/local", async () => {
+	const places: [string, string[]][] = [
+		["finetuned/local", []],
+		["fallback/finetuned/local", ["--fallback-model", "faux/faux-1"]],
+		["fallback/faux/faux-1", ["--fallback-model", "finetuned/local"]],
+	];
+	for (const [model, more] of places) {
+		const out = await run({
+			model,
+			argv: ["--model", model, ...more],
+			flags: { "ft-surface": "speech" },
+			aux: ["I would not move."],
+		});
+		assert.deepEqual(
+			out.stderr.filter((l) => l.startsWith("[finetuned] --ft-surface")),
+			["[finetuned] --ft-surface speech: not one of units, tools, code"],
+			model,
+		);
 	}
 });

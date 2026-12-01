@@ -509,8 +509,9 @@ export default function robodojo(pi: ExtensionAPI) {
 				...images.map((png) => ({ type: "image" as const, data: png.toString("base64"), mimeType: "image/png" })),
 			],
 			// RoboDojo's partial-credit score is the evaluator's: it goes to the session (details, robot_result),
-			// never into the planner's context.
-			details: { ...details, score: obs.score },
+			// never into the planner's context. `terminated` is the env's success, as every robot's details name it
+			// (the text keeps RoboDojo's own `success`).
+			details: { ...details, terminated: obs.success, score: obs.score },
 		};
 	}
 

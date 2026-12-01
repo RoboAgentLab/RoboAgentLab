@@ -750,7 +750,7 @@ export default function robosuite(pi: ExtensionAPI) {
 		if (success && !finishMove(move))
 			return {
 				content: [{ type: "text" as const, text: `Episode already ended (success=${success}).` }],
-				details: { success },
+				details: { success, terminated: success },
 			};
 		let steps = 0;
 		let info: Record<string, unknown> = {};
