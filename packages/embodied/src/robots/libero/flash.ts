@@ -43,7 +43,14 @@ import type { PlanEntry } from "./flash-generate.ts";
 
 type Json = Record<string, unknown>;
 type XY = [number, number];
-type Program = { name: string; plan: PlanEntry[]; reference: Map<string, XY>; locatorOf: Map<string, string> };
+type Program = {
+	name: string;
+	plan: PlanEntry[];
+	reference: Map<string, XY>;
+	locatorOf: Map<string, string>;
+	/** The plan's file, which the replay looks at before it sends code (../../capabilities/flash). */
+	file: string;
+};
 
 /** A close reading further than this from the coarse one has found something else. */
 const REFINE_ACCEPT = 0.05;
@@ -114,6 +121,7 @@ function load(dir: string, name: string): Program {
 	return {
 		name,
 		plan,
+		file: join(dir, `${name}_plan.json`),
 		reference: new Map(anchors.map((a) => [a.phrase, a.median_xy])),
 		locatorOf: new Map(anchors.map((a) => [a.phrase, a.locator])),
 	};

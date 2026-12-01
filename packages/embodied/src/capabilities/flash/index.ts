@@ -33,9 +33,17 @@
  * as recorded, nothing to re-anchor) or a program (A3: run once through `run_code`); ./kinds.ts
  * reads the latter two by content, the robot's hook finds them next to its own plans
  * (`<name>_units.json`, `<name>_program.py`), and `--flash-plan <file>` names any kind directly.
- * ./generate.ts writes all three from a solved session.
+ * ./generate.ts writes all three from a solved session. Code runs only from a plan the operator
+ * named: `--flash-plan`, or the deployment's `dirs.flash_plans` directory when that is not in the
+ * memory library (links followed). A program from the robot's memory library (which the memory sync
+ * fills from a dataset), or a tool plan from there that calls `run_code`, is not replayed: the episode
+ * is invalid, as when no plan is found; and no replay of such a plan sends `run_code`, whatever its
+ * hook rewrites a call into.
  */
 
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
 import {
 	type Api,
 	type AssistantMessage,
@@ -49,7 +57,9 @@ import {
 	type Usage,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type KindProgram, readKind, replayProgram, replayUnits } from "./kinds.ts";
+import { dir } from "../../infra/config.ts";
+import { written } from "../memory/index.ts";
+import { type CodeProgram, type KindProgram, readKind, replayProgram, replayUnits } from "./kinds.ts";
 
 type Json = Record<string, unknown>;
 export type FlashCall = { name: string; arguments: Json };
@@ -61,7 +71,8 @@ export type FlashCall = { name: string; arguments: Json };
 export type FlashReply = { json: Json; images: string[]; details?: Json; error?: string };
 /** One planned call; a robot's plans may carry more per entry (e.g. the anchor a waypoint was written against). */
 export type FlashEntry = { action: string; arguments: Json };
-export type FlashProgram<E extends FlashEntry = FlashEntry> = { name: string; plan: E[] };
+/** `file`: the file the plan was read from, when the hook says (where it may send run_code from: ./index.ts). */
+export type FlashProgram<E extends FlashEntry = FlashEntry> = { name: string; plan: E[]; file?: string };
 
 /** The robot as the replay sees it: tool calls go out as model turns and resolve with their results. */
 export type FlashRobot = {
@@ -113,9 +124,12 @@ export type FlashReplay<E extends FlashEntry = FlashEntry> = {
  */
 export type FlashHook<P extends FlashProgram = FlashProgram> = {
 	/**
-	 * This episode's program; `cwd` resolves relative plan directories. Throws when there is none. A
-	 * units or program plan found next to the robot's own (./kinds.ts `kindFiles`) is returned as is:
-	 * the replay plays it without the hook's `start`.
+	 * This episode's program; `cwd` resolves relative plan directories (the deployment's `dirs.flash_plans`,
+	 * else the robot's memory library). Throws when there is none. A units or program plan found next to
+	 * the robot's own (./kinds.ts `kindFiles`) is returned as is: the replay plays it without the hook's
+	 * `start`, a program only when its file is in `dirs.flash_plans` outside the library, and a tool plan
+	 * from the library that calls `run_code` not at all. A plan from `dirs.flash_plans` is named
+	 * `resolve(cwd, dirs.flash_plans)/<file>` (where the replay looks for it: `operatorPlans`).
 	 */
 	load: (cwd: string) => P | KindProgram | Promise<P | KindProgram>;
 	/** The robot's own plan read from one file (`--flash-plan`); without it only units and program files may be named. */
@@ -220,6 +234,15 @@ function repliesFor(messages: Message[], ids: string[], textResult?: (text: stri
 	});
 }
 
+/** `path` as the system resolves it (links followed), else as written when it does not resolve. */
+function realOrAsIs(path: string): string {
+	try {
+		return realpathSync.native(path);
+	} catch {
+		return path;
+	}
+}
+
 /** The first of `candidates` that parses as a JSON object. */
 function jsonIn(candidates: string[]): Json | undefined {
 	for (const c of candidates) {
@@ -230,6 +253,13 @@ function jsonIn(candidates: string[]): Json | undefined {
 	}
 	return undefined;
 }
+
+/** The tool that runs a program on the env server (code mode). */
+const CODE_TOOL = "run_code";
+/** Why a plan from elsewhere sends no code. */
+const ONLY = `code runs through ${CODE_TOOL} only from a plan that --flash-plan names or a dirs.flash_plans directory holds, outside the memory library and the memory's output directory; to replay it, copy it out (the memory sync rewrites the library) and name the copy`;
+/** A call of run_code the replay refused to send: the episode is invalid, as for a plan refused at load. */
+class CodeRefused extends Error {}
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 /** Flash runs no model, so every turn reports zero usage. */
@@ -283,6 +313,10 @@ export function flash<P extends FlashProgram>(
 	let cwd = process.cwd();
 	/** The session's id, which pi sends with every request of the session's own loop. */
 	let session: string | undefined;
+	/** The session's directory: the memory's output directory unless dirs.memory_out names another. */
+	let sessionDir = "";
+	/** This replay may send run_code: the operator named its plan (`--flash-plan`, or `operatorPlans`). */
+	let code = false;
 
 	const say = (turn: Turn) => {
 		const f = toModel;
@@ -312,6 +346,9 @@ export function flash<P extends FlashProgram>(
 
 	async function act(batch: FlashCall[]): Promise<FlashReply[]> {
 		if (stopped) throw stopped;
+		// Whatever the hook rewrote a plan into: no code from a plan the operator did not name.
+		const sent = batch.find((c) => c.name === CODE_TOOL);
+		if (sent && !code) throw new CodeRefused(`the replay was to send ${CODE_TOOL}, and ${ONLY}`);
 		const toolCalls = batch.map(toolCall);
 		pending = toolCalls.map((c) => c.id);
 		const results = new Promise<Message[]>((resolve, reject) => {
@@ -333,6 +370,38 @@ export function flash<P extends FlashProgram>(
 		note: (line) => notes.push(line),
 	};
 
+	/**
+	 * Whether a plan the hook found may send run_code: the deployment names dirs.flash_plans (the hook then searches
+	 * there alone, and names its files `resolve(cwd, dirs.flash_plans)/<file>`), the plan's file is in that directory (a
+	 * hook that names no file: the directory), and that file, as the system resolves it (links followed), is not in a
+	 * place filled by others: the memory library, which the memory sync fills (the memory home, the deployment's memory
+	 * directory), or the memory's output directory, which a planner writes (dirs.memory_out, else the session's
+	 * directory); wherever dirs.flash_plans points.
+	 */
+	function operatorPlans(file: string | undefined): boolean {
+		const own = dir(pi, "flash_plans");
+		if (own === "") return false;
+		const place = resolve(cwd, own);
+		if (file !== undefined && resolve(dirname(file)) !== place) return false;
+		return !filledByOthers(file ?? place);
+	}
+	/**
+	 * Whether `path`, as the system resolves it (links followed), is in a place filled by others: the memory library
+	 * (the memory home, the deployment's memory directory, each read as the memory reads it) or the memory's output
+	 * directory. A plan --flash-plan names there is what the sync or a planner last wrote, so its code is refused too.
+	 */
+	function filledByOthers(path: string): boolean {
+		const real = realOrAsIs(path);
+		const library = [
+			process.env.PI_EMBODIED_MEMORY || join(homedir(), ".pi", "embodied", "memory"),
+			dir(pi, "memory"),
+			dir(pi, "memory_out") || sessionDir,
+		]
+			.filter((d) => d !== "")
+			.map((d) => realOrAsIs(written(d, cwd)));
+		return library.some((root) => real === root || real.startsWith(root.endsWith(sep) ? root : root + sep));
+	}
+
 	/** `--flash-plan`: the named file as the kind its content says, else as the robot's own plan. */
 	async function loadNamed(file: string): Promise<P | KindProgram> {
 		const name = file.replace(/^.*[\\/]/, "").replace(/\.(json|jsonl|py)$/, "");
@@ -353,6 +422,16 @@ export function flash<P extends FlashProgram>(
 		try {
 			const named = String(pi.getFlag("flash-plan") ?? "").trim();
 			program = named ? await loadNamed(named) : await hook.load(cwd);
+			// Code runs only from a place the operator named: the memory library is filled by its sync. A hook searches
+			// dirs.flash_plans when the deployment names it, else the library; a program's own file must be there too.
+			const isProgram = "kind" in program && program.kind === "program";
+			const file = isProgram ? (program as CodeProgram).file : (program as FlashProgram).file;
+			code =
+				named !== "" ? !filledByOthers(resolve(named)) : (!isProgram || file !== undefined) && operatorPlans(file);
+			if (!code && isProgram)
+				throw new Error(`${(program as CodeProgram).file ?? program.name} holds a program, and ${ONLY}`);
+			if (!code && !("kind" in program) && program.plan.some((e) => e.action === CODE_TOOL))
+				throw new Error(`the ${program.name} plan calls ${CODE_TOOL}, and ${ONLY}`);
 		} catch (err) {
 			if (stopped) return;
 			summary = `flash error: no program to replay: ${err instanceof Error ? err.message : String(err)}`;
@@ -382,6 +461,7 @@ export function flash<P extends FlashProgram>(
 		} catch (err) {
 			if (stopped) return;
 			summary = `flash error: ${err instanceof Error ? err.message : String(err)}`;
+			if (err instanceof CodeRefused) o.invalid?.(summary);
 		}
 		over = true;
 		say({ text: flush(), calls: [toolCall({ name: "finish", arguments: { status, summary } })] });
@@ -469,7 +549,8 @@ export function flash<P extends FlashProgram>(
 	pi.on("session_start", (_event, ctx) => {
 		cwd = ctx.cwd;
 		session = ctx.sessionManager.getSessionId();
-		started = over = false;
+		sessionDir = ctx.sessionManager.getSessionDir?.() ?? "";
+		started = over = code = false;
 		stopped = toModel = toReplay = undefined;
 		pending = [];
 		notes = [];

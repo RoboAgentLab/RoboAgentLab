@@ -45,7 +45,7 @@ so a session, its `robot_result` row and the eval scripts never notice which pla
 | Frontier API model (`--model anthropic/...`) | implemented | implemented | implemented |
 | Self-hosted model (`--model selfhost/...`) | implemented | implemented | implemented |
 | Distilled student (`--model finetuned/<adapter>`) | implemented, released adapters (`--ft-surface units`, default) | implemented, no trained adapter yet (`--ft-surface tools`) | implemented, no trained adapter yet (`--ft-surface code`) |
-| No-model replay (`--model flash/replay`) | implemented: `<name>_units.json`, a pure replay (nothing to re-anchor) | implemented: `<name>_plan.json` / `_recipe.jsonl`, re-anchored by the robot's Flash hook | implemented: `<name>_program.py`, run once through `run_code` |
+| No-model replay (`--model flash/replay`) | implemented: `<name>_units.json`, a pure replay (nothing to re-anchor) | implemented: `<name>_plan.json` / `_recipe.jsonl`, re-anchored by the robot's Flash hook | implemented: `<name>_program.py` named with `--flash-plan` or in `dirs.flash_plans`, run once through `run_code` |
 
 - The student (`src/modes/finetuned`) sends one stateless request per step on every surface: the observation's
   images, then the surface's prompt. `tools` lists the active tools from the robot's manifest schemas and parses one
@@ -56,9 +56,13 @@ so a session, its `robot_result` row and the eval scripts never notice which pla
   which renders the prompts with the same functions.
 - The replay (`src/capabilities/flash`) plays whatever kind the plan file holds (`src/capabilities/flash/kinds.ts`
   reads units and program plans by content; a tool plan stays the robot's hook's). `--flash-plan <file>` names a plan
-  directly; `src/capabilities/flash/generate.ts --kind units|program --session <s>.jsonl` writes the two new kinds
-  from a solved session, `--kind tools` (the default) the anchored tool plan as before. Robots with Flash: the
-  "Flash" entries of the table below.
+  directly. Code runs only from a plan that `--flash-plan` names or the deployment's `dirs.flash_plans` holds, outside the
+  memory library and the memory's output directory: a program from the memory library, which the memory sync fills,
+  or a tool plan from there that calls `run_code`, is not replayed (the episode is invalid), named with
+  `--flash-plan` or not, so copy such a plan out before naming it. A tool plan's
+  recorded view is used only as a PNG file beside the plan. `src/capabilities/flash/generate.ts --kind units|program
+  --session <s>.jsonl` writes the two new kinds from a solved session, `--kind tools` (the default) the anchored tool
+  plan as before. Robots with Flash: the "Flash" entries of the table below.
 
 ## Guides
 

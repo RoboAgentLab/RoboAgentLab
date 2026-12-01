@@ -36,6 +36,9 @@
  *   --kind program --session <s>.jsonl --name <cell> --destination <dir>   <cell>_program.py: the session's successful
  *                         `run_code` programs (status ran, no error) in order, one file (a code episode, A3); a
  *                         session of several programs is concatenated, each ran top-level and they run so again
+ * A program replays only from a `<dir>` that is the deployment's `dirs.flash_plans` outside the memory library and the
+ * memory's output directory, or named with `--flash-plan <file>` (./index.ts); one written into the memory's flash/
+ * is not run.
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

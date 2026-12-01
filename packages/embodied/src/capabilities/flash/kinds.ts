@@ -12,7 +12,8 @@
  * - `program` (A3): a Python file (`<name>_program.py`, header comments `# key: value` kept as the
  *   oracles' are) or `{"kind": "program", "code": "..."}`. Replay = the saved program executed once
  *   through `run_code` (code mode's tier, whitelist and limits, `--code=true`), then `finish` with
- *   the robot's success.
+ *   the robot's success. A program runs only when `--flash-plan` names it or it is in the deployment's
+ *   `dirs.flash_plans` directory outside the memory library (./index.ts); one from the library is not run.
  *
  * `readKind` judges a file by its content, not its name: a JSON object with `units`, a JSON object
  * with `code`, a `.py` file, or a JSONL of `act` lines. Anything else is the robot's own plan
@@ -27,7 +28,15 @@ type Json = Record<string, unknown>;
 /** One recorded `act` call. */
 export type UnitStep = { unit: string; n?: number; arm?: string; other?: string; param?: string | number };
 export type UnitsProgram = { name: string; kind: "units"; units: UnitStep[]; source?: string };
-export type CodeProgram = { name: string; kind: "program"; code: string; sha256: string; source?: string };
+export type CodeProgram = {
+	name: string;
+	kind: "program";
+	code: string;
+	sha256: string;
+	source?: string;
+	/** The file `readKind` read it from (`source` may be what the file says of itself). */
+	file?: string;
+};
 export type KindProgram = UnitsProgram | CodeProgram;
 
 /** The file names a robot's plan directories are searched for, per kind, before its own plan. */
@@ -48,12 +57,13 @@ function unitStep(v: unknown, where: string): UnitStep {
 	return step;
 }
 
-const program = (name: string, code: string, source?: string): CodeProgram => ({
+const program = (name: string, code: string, file: string, source?: string): CodeProgram => ({
 	name,
 	kind: "program",
 	code,
 	sha256: createHash("sha256").update(code).digest("hex"),
 	...(source ? { source } : {}),
+	file,
 });
 
 /**
@@ -62,7 +72,7 @@ const program = (name: string, code: string, source?: string): CodeProgram => ({
  */
 export function readKind(path: string, name: string): KindProgram | undefined {
 	const text = readFileSync(path, "utf8");
-	if (path.endsWith(".py")) return program(name, text, path);
+	if (path.endsWith(".py")) return program(name, text, path, path);
 	const trimmed = text.trim();
 	if (!trimmed) return undefined;
 	// One JSON object: a units plan, a program, or (a tool plan) none of ours. A JSONL starts with "{" too
@@ -82,7 +92,8 @@ export function readKind(path: string, name: string): KindProgram | undefined {
 				units: o.units.map((u, i) => unitStep(u, `${path} units[${i}]`)),
 				...(typeof o.source === "string" ? { source: o.source } : {}),
 			};
-		if (typeof o.code === "string") return program(name, o.code, typeof o.source === "string" ? o.source : path);
+		if (typeof o.code === "string")
+			return program(name, o.code, path, typeof o.source === "string" ? o.source : path);
 		return undefined;
 	}
 	// A JSONL whose every line is an `act` call (what memory records of a units episode).

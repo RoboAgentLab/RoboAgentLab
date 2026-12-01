@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -1062,6 +1062,49 @@ test("LIBERO with --molmo-set surveys the agentview and wrist images in one Molm
 		["the center of the bowl directly below the gripper", "the body of the bowl held in the gripper"],
 	);
 	assert.equal(out.finish.status, "success");
+});
+
+test("LIBERO Flash runs no program found in the memory library (task_card/ comes from the dataset), named with --flash-plan or not; one in dirs.flash_plans or named outside the library runs", async () => {
+	const memory = mkdtempSync(join(tmpdir(), "flash-libero-memory-"));
+	mkdirSync(join(memory, "task_card"));
+	const code = "RESULT = 1\n";
+	const synced = join(memory, "task_card", "goal_swap_t3_program.py");
+	writeFileSync(synced, code);
+	const exec = () => ({ text: 'run_code: {"status": "ran"}\n{"terminated": true}' });
+	const refused = await drive(libero({ molmo: "off", "memory-dir": memory }), exec);
+	assert.deepEqual(refused.sent, []);
+	assert.equal(
+		refused.finish.summary,
+		`flash error: no program to replay: ${synced} holds a program, and code runs through run_code only from a plan that --flash-plan names or a dirs.flash_plans directory holds, outside the memory library and the memory's output directory; to replay it, copy it out (the memory sync rewrites the library) and name the copy`,
+	);
+	// A LIBERO plan from task_card/ that calls run_code is refused the same way, before any call.
+	const plans = liberoPlans();
+	const plan = JSON.parse(readFileSync(join(plans, "goal_swap_t3_plan.json"), "utf8"));
+	plan.plan.splice(1, 0, { action: "run_code", arguments: { code } });
+	writeFileSync(join(memory, "task_card", "goal_swap_t3_plan.json"), JSON.stringify(plan));
+	writeFileSync(
+		join(memory, "task_card", "goal_swap_t3_anchors.json"),
+		readFileSync(join(plans, "goal_swap_t3_anchors.json")),
+	);
+	rmSync(synced);
+	const calling = await drive(libero({ molmo: "off", "memory-dir": memory }), exec);
+	assert.deepEqual(calling.sent, []);
+	assert.match(
+		calling.finish.summary,
+		/^flash error: no program to replay: the goal_swap_t3 plan calls run_code, and code runs/,
+	);
+	writeFileSync(synced, code);
+	const own = mkdtempSync(join(tmpdir(), "flash-plans-"));
+	writeFileSync(join(own, "goal_swap_t3_program.py"), code);
+	const named = join(own, "goal_swap_t3_program.py");
+	for (const flags of [{ "flash-plans": own }, { "memory-dir": memory, "flash-plan": named }]) {
+		const ran = await drive(libero({ molmo: "off", ...flags }), exec);
+		assert.deepEqual([ran.sent, ran.finish.status], [[["run_code", { code }]], "success"], JSON.stringify(flags));
+	}
+	// The library's own program named with --flash-plan is refused like one found there.
+	const inLibrary = await drive(libero({ molmo: "off", "memory-dir": memory, "flash-plan": synced }), exec);
+	assert.deepEqual(inLibrary.sent, []);
+	assert.match(inLibrary.finish.summary, / holds a program, and code runs through run_code only from a plan that/);
 });
 
 test("LIBERO Flash refuses a LIBERO-plus episode: plan task indices are pro ones", () => {
