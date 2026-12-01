@@ -2,7 +2,7 @@
 
 Robotics extensions for the pi agent harness. Robots and algorithms connect through callable services; skills explain their workflows, and shared primitive declarations also expose capabilities to generated Python programs.
 
-[Website](https://roboagentlab.github.io/) · [Get started](https://roboagentlab.github.io/docs/quickstart.html) · [Documentation](https://roboagentlab.github.io/docs/)
+[Paper (arXiv)](https://arxiv.org/abs/2611.39431) · [Website](https://roboagentlab.github.io/) · [Get started](https://roboagentlab.github.io/docs/quickstart.html) · [Documentation](https://roboagentlab.github.io/docs/)
 
 ## Quickstart
 

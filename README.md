@@ -10,6 +10,10 @@
 
 > New issues and PRs from new contributors are auto-closed by default. Maintainers review auto-closed issues daily. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## RoboAgentLab research platform
+
+This fork adds the [RoboAgentLab robotics extensions](packages/embodied/README.md) to Pi. See the [project site](https://roboagentlab.github.io/) and the [paper](https://arxiv.org/abs/2611.39431).
+
 # Pi
 
 Pi is a minimal, extensible agent harness that you can make your own.
