@@ -1923,10 +1923,10 @@ test("the audit is a write_audit call: the model's fields plus the runtime's fac
 	const written = JSON.parse(readFileSync(path, "utf8"));
 	assert.deepEqual(written, { ...params, ...facts });
 	assert.equal(written.seed, 7);
-	// Without the audit option memory registers only pi's grep and find again (ignore files off), and the
-	// tool list is the file tools.
+	// Without the audit option memory registers only pi's grep and find again (ignore files off) and pi's ls
+	// (following no links), and the tool list is the file tools.
 	const plain = await guarded({ cell: "goal_t3_s7" });
-	assert.deepEqual([...plain.tools.keys()], ["grep", "find"]);
+	assert.deepEqual([...plain.tools.keys()], ["grep", "find", "ls"]);
 	assert.deepEqual(plain.mem.tools, ["read", "ls", "grep", "find", "write"]);
 });
 
@@ -2190,6 +2190,32 @@ test("memory mounted without a cell option leaves the file tools to pi and gives
 	assert.deepEqual(robots.tools, []);
 });
 
+test("ls lists a link by its name, whatever it leads to: nothing tells a directory, a file or nothing at the far end", async (t) => {
+	const g = await guarded({ cell: "goal_t3_s7" });
+	t.after(() => rmSync(g.base, { recursive: true, force: true }));
+	const tier = join(g.home, "libero", "global");
+	const elsewhere = join(g.base, "elsewhere");
+	mkdirSync(join(elsewhere, "dir"), { recursive: true });
+	writeFileSync(join(elsewhere, "file.md"), "x\n");
+	mkdirSync(join(tier, "sub"));
+	writeFileSync(join(tier, "leaf.md"), "a leaf\n");
+	symlinkSync(join(elsewhere, "dir"), join(tier, "to-dir"));
+	symlinkSync(join(elsewhere, "file.md"), join(tier, "to-file"));
+	symlinkSync(join(elsewhere, "missing"), join(tier, "to-nothing"));
+	symlinkSync("sub", join(tier, "to-sub"));
+	const ls = async () => {
+		const input = { path: tier };
+		assert.equal(g.call("ls", tier, input), undefined);
+		const r = await g.tools.get("ls").execute("l", input, undefined, undefined, { cwd: g.run });
+		return (r.content as { text: string }[])[0].text.split("\n");
+	};
+	const listing = ["leaf.md", "sub/", "to-dir", "to-file", "to-nothing", "to-sub"];
+	assert.deepEqual(await ls(), listing);
+	// What appears at a link's far end since changes nothing.
+	mkdirSync(join(elsewhere, "missing"));
+	assert.deepEqual(await ls(), listing);
+});
+
 /** The names ripgrep and fd read ignore rules from, in a searched directory, below it and above it. */
 const IGNORE_NAMES = [".gitignore", ".ignore", ".rgignore", ".fdignore"];
 /** Whether pi can run one of `names` without downloading it: in its bin dir or on PATH, where pi looks. */
@@ -2315,23 +2341,30 @@ for (const s of SEARCHES)
 		},
 	);
 
-test("a session whose grep or find carries another description than memory's does not start; one put under the name since is refused, a call replay skips", async (t) => {
+test("a session whose ls, grep or find carries another description than memory's does not start; one put under the name since is refused, a call replay skips", async (t) => {
 	const g = await guarded({ cell: "goal_t3_s7", start: false });
 	t.after(() => rmSync(g.base, { recursive: true, force: true }));
-	// memory's: pi's tools with ignore files off, inactive until a robot activates them.
+	// memory's: pi's searches with ignore files off and pi's ls following no links, inactive until a robot activates them.
 	assert.deepEqual(
-		[...g.tools.values()].map((d) => [d.name, d.defaultActive, d.description.includes("gitignore")]),
+		[...g.tools.values()].map((d) => [
+			d.name,
+			d.defaultActive,
+			d.description.includes("gitignore"),
+			d.description.includes("not followed"),
+		]),
 		[
-			["grep", false, false],
-			["find", false, false],
+			["grep", false, false, false],
+			["find", false, false, false],
+			["ls", false, false, true],
 		],
 	);
-	// The SDK host's grep, or the find of an extension loaded before the robot (its session_start ran first).
+	// The SDK host's grep, or the find or ls of an extension loaded before the robot (its session_start ran first).
 	const problem = (name: string, source: string) =>
-		`this session's ${name} (${source}) is not the memory guard's (pi's grep and find without ignore files, by their descriptions): load the robot first, and pass no grep or find as SDK customTools`;
+		`this session's ${name} (${source}) is not the memory guard's (pi's grep and find without ignore files, its ls following no links, by their descriptions): load the robot first, and pass no ls, grep or find as SDK customTools`;
 	for (const [name, source] of [
 		["grep", "<sdk:grep>"],
 		["find", "/ext/earlier.ts"],
+		["ls", "<sdk:ls>"],
 	]) {
 		g.replaced.clear();
 		g.replaced.set(name, source);
@@ -2340,22 +2373,25 @@ test("a session whose grep or find carries another description than memory's doe
 	}
 	g.replaced.set("grep", "<sdk:grep>");
 	await g.again(g.home);
+	assert.match(g.mem.configError() ?? "", /^this session's grep \(<sdk:grep>\) and ls \(<sdk:ls>\) are not /);
+	g.replaced.set("find", "/ext/earlier.ts");
+	await g.again(g.home);
 	assert.match(
 		g.mem.configError() ?? "",
-		/^this session's grep \(<sdk:grep>\) and find \(\/ext\/earlier\.ts\) are not /,
+		/^this session's grep \(<sdk:grep>\), find \(\/ext\/earlier\.ts\) and ls \(<sdk:ls>\) are not /,
 	);
 	g.replaced.clear();
 	await g.again(g.home);
 	assert.equal(g.mem.configError(), undefined);
 	const tier = join(g.home, "libero", "global");
-	for (const name of ["grep", "find"]) {
+	for (const name of ["grep", "find", "ls"]) {
 		assert.equal(g.call(name, tier), undefined);
 		// Put under the name since the start (an earlier extension's, which pi runs over memory's): refused per call.
 		g.replaced.set(name, "/ext/earlier.ts");
 		const reason = g.call(name, tier)?.reason;
 		assert.equal(
 			reason,
-			`file access is disabled: the session's ${name} is not the memory guard's, which reads no ignore files`,
+			`file access is disabled: the session's ${name} is not the memory guard's, which ${name === "ls" ? "follows no links" : "reads no ignore files"}`,
 		);
 		g.replaced.clear();
 		// --replay reads it as a call that never ran (replay's NOT_RUN), so it sends the next recorded call on.
@@ -2387,11 +2423,12 @@ test("a session whose grep or find carries another description than memory's doe
 	}
 });
 
-test("a session without memory starts beside another grep and find: none of memory's is active there", async (t) => {
+test("a session without memory starts beside another grep, find and ls: none of memory's is active there", async (t) => {
 	const g = await guarded({ cell: "goal_t3_s7", start: false, profile: "off", optional: true, explore: false });
 	t.after(() => rmSync(g.base, { recursive: true, force: true }));
 	g.replaced.set("grep", "<sdk:grep>");
 	g.replaced.set("find", "<sdk:find>");
+	g.replaced.set("ls", "<sdk:ls>");
 	await g.again(g.home);
 	assert.equal(g.mem.configError(), undefined);
 	assert.deepEqual(g.mem.tools, []);

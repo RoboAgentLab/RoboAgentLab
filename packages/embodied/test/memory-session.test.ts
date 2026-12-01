@@ -2,7 +2,7 @@
 // tool pipeline, which the guard's checks of the session's searches rely on.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -166,12 +166,26 @@ test(
 	},
 );
 
+test("in a real session the planner's ls is memory's: a link in the library is listed by its name, not followed", async (t) => {
+	const s = await session();
+	t.after(s.close);
+	assert.deepEqual(s.stderr, []);
+	mkdirSync(join(s.base, "elsewhere"));
+	symlinkSync(join(s.base, "elsewhere"), join(s.home, "toy", "global", "to-dir"));
+	symlinkSync(join(s.base, "missing"), join(s.home, "toy", "global", "to-nothing"));
+	assert.ok(s.session.getActiveToolNames().includes("ls"));
+	await s.run(
+		fauxAssistantMessage([fauxToolCall("ls", { path: join(s.home, "toy", "global") })], { stopReason: "toolUse" }),
+	);
+	assert.deepEqual(s.results(), ["ls: .ignore\nleaf.md\nto-dir\nto-nothing"]);
+});
+
 test("in a real session the SDK host's own grep stops the robot's start", async (t) => {
 	// customTools take ToolDefinition's default type arguments; pi's own tests pass a typed tool so.
 	const s = await session([createGrepToolDefinition(tmpdir()) as unknown as ToolDefinition]);
 	t.after(s.close);
 	assert.deepEqual(s.stderr, [
-		"[toy] unavailable: this session's grep (<sdk:grep>) is not the memory guard's (pi's grep and find without ignore files, by their descriptions): load the robot first, and pass no grep or find as SDK customTools",
+		"[toy] unavailable: this session's grep (<sdk:grep>) is not the memory guard's (pi's grep and find without ignore files, its ls following no links, by their descriptions): load the robot first, and pass no ls, grep or find as SDK customTools",
 	]);
 	assert.deepEqual(s.session.getActiveToolNames(), []);
 });
