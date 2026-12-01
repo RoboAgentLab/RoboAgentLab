@@ -9,7 +9,7 @@
  */
 
 import type { ImageContent } from "@earendil-works/pi-ai";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { auxModel } from "../../infra/config.ts";
 import { type Result, VERIFY_ENTRY } from "./types.ts";
 import { askVlm, parseVerdict, VLM_COST_EVENT, verifyPrompt } from "./vlm.ts";
@@ -74,6 +74,16 @@ export type VerifierDeps = {
 	/** Whether the arm's gripper was commanded closed ("" = the single arm). */
 	isClosed: (arm: string) => boolean | undefined;
 	/**
+	 * Whether that state is known: false once a tool of the robot's own moved it after the arm's last GRASP or
+	 * RELEASE through `act` (the robot's gripper tools do not pass here). Default: known.
+	 */
+	known?: (arm: string) => boolean;
+	/**
+	 * The robot's gates for the lift, asked before each arm's: why it must not run (the robot is not up, the
+	 * operator declined or aborted, someone else holds the robot), else undefined. Default: none.
+	 */
+	gate?: (lift: Record<string, unknown>, ctx: ExtensionContext) => Promise<string | undefined> | string | undefined;
+	/**
 	 * The plan has a PLACE, RELEASE or RETREAT stage of this arm, or of no named arm: a placement for the arm
 	 * ("" = the single arm).
 	 */
@@ -111,14 +121,20 @@ export function registerVerifier(d: VerifierDeps) {
 	/**
 	 * Lift every open gripper RETREAT_M with MV_UP through `act` (the robot's apply path and limits),
 	 * one arm after the other; the last result's images become the verifier's view. A refused or
-	 * blocked lift is recorded and the check runs on the images at hand.
+	 * blocked lift is recorded and the check runs on the images at hand. A lift is a motion like any `act`: the
+	 * robot's gates are asked first (`gate`), and an arm whose gripper state is not known is not lifted.
 	 */
-	async function retreat(signal: AbortSignal | undefined, armNames: readonly string[]) {
+	async function retreat(ctx: ExtensionContext, armNames: readonly string[]) {
+		const signal = ctx.signal;
 		const log: Record<string, unknown>[] = [];
 		if (d.retreats?.() === false) return [{ skipped: "the robot's own vocabulary: no gripper to lift" }];
 		for (const arm of armNames.length ? armNames : [undefined]) {
 			const rec: Record<string, unknown> = arm ? { arm } : {};
 			log.push(rec);
+			if (d.known?.(arm ?? "") === false) {
+				rec.skipped = "gripper state unknown after the robot's own tools: not lifted";
+				continue;
+			}
 			if (d.isClosed(arm ?? "")) {
 				rec.skipped = "gripper closed: a held object stays where it is";
 				continue;
@@ -126,6 +142,11 @@ export function registerVerifier(d: VerifierDeps) {
 			const step = d.liftStep();
 			const n = Math.min(MAX_REPEAT, Math.ceil(RETREAT_M / step - 1e-9));
 			try {
+				const why = await d.gate?.({ unit: "MV_UP", n, ...(arm ? { arm } : {}) }, ctx);
+				if (why !== undefined) {
+					rec.refused = why;
+					continue;
+				}
 				const r = await d.act({ unit: "MV_UP", n, retreat: true, ...(arm ? { arm } : {}) }, signal);
 				const shown = r.content.filter((c): c is ImageContent => c.type === "image");
 				const said = r.content
@@ -155,7 +176,9 @@ export function registerVerifier(d: VerifierDeps) {
 		// Stage discipline (Show-Harness subgoal): a placement is done only after PLACE -> RELEASE ->
 		// RETREAT, so a success claim while the arm that places still holds is refused (not the verifier's
 		// replan). An arm may hold when every placement stage names another arm: a hand-over's receiver does.
-		const holding = (armNames.length ? armNames : [""]).filter((a) => d.isClosed(a) && d.placement(a));
+		const holding = (armNames.length ? armNames : [""]).filter(
+			(a) => d.isClosed(a) && d.known?.(a) !== false && d.placement(a),
+		);
 		if (holding.length && check.holdRefusals < MAX_HOLD_REFUSALS) {
 			check.holdRefusals++;
 			pi.appendEntry(VERIFY_ENTRY, {
@@ -172,7 +195,7 @@ export function registerVerifier(d: VerifierDeps) {
 			};
 		}
 		const entry: Record<string, unknown> = { status, replans: check.replans };
-		entry.retreat = await retreat(ctx.signal, armNames);
+		entry.retreat = await retreat(ctx, armNames);
 		entry.cameras = check.images.length;
 		let refuse = false;
 		let failed = false;

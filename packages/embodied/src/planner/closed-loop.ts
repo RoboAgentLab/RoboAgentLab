@@ -140,6 +140,14 @@ export function closedLoop(pi: ExtensionAPI, moves: (tool: string) => boolean) {
 		};
 	}
 	return {
+		/**
+		 * Why a motion would be refused now (the last one's outcome is unknown and nothing re-observed since), else
+		 * undefined: read without counting a refusal, for a motion no planner asked for.
+		 */
+		pending: () =>
+			pending && observers().length
+				? `the last motion (${pending.tool}) has an unknown outcome (${pending.why})`
+				: undefined,
 		/** The robot result's closed-loop counts (none while the gate was never mounted). */
 		result: () => (hooked ? { unknown_outcomes: unknown, reobserve_refusals: refused } : {}),
 	};

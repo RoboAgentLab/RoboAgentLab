@@ -24,6 +24,7 @@ import {
 	VERIFY_ENTRY,
 	VIDEO_REF_ENTRY,
 } from "../src/modes/units/index.ts";
+import { HELD_EVENT } from "../src/modes/units/types.ts";
 import { registerVerifier, verifierState } from "../src/modes/units/verifier.ts";
 import { parseVerdict, renderBrief, validateBrief } from "../src/modes/units/vlm.ts";
 import { defineRobot, RESULT_ENTRY } from "../src/robot.ts";
@@ -193,6 +194,8 @@ async function toyRobot(
 		aborted?: boolean;
 		/** UnitsSpec.point. */
 		point?: UnitsSpec["point"];
+		/** The robot has a motion tool of its own (`move_to`) beside `act`. */
+		ownMove?: boolean;
 	} = {},
 ) {
 	// The Show-Harness step rules: fixed 2 cm steps unless a test turns variable_step on.
@@ -237,7 +240,7 @@ async function toyRobot(
 		instruction: () => o.instruction ?? "put the cube in the bowl",
 		emptyWidthM: 0.005,
 	};
-	defineRobot(f.pi, {
+	const robot = defineRobot(f.pi, {
 		name: "toy",
 		task: [],
 		keepImages: 2,
@@ -255,6 +258,11 @@ async function toyRobot(
 		},
 		units: spec,
 	});
+	if (o.ownMove)
+		robot.tool("move_to", "move", Type.Object({}), async () => ({
+			content: [{ type: "text" as const, text: "moved" }],
+			details: {},
+		}));
 	await f.emit("session_start");
 	const setWidth = (w: number) => {
 		width = w;
@@ -2373,4 +2381,114 @@ test("the finetuned mode sees the session's arms: a dual prompt opens both of le
 		assert.match(bare.notices.join("\n"), /this robot configuration has no wrist camera/);
 		assert.deepEqual(bare.calls, []);
 	}
+});
+
+/** The latest finish check's lifts, as its entry records them. */
+const lastRetreat = (f: { entries: { customType: string; data: any }[] }) =>
+	f.entries.filter((e) => e.customType === VERIFY_ENTRY).at(-1)?.data.retreat as Record<string, string>[];
+const claim = (f: { emit: (name: string, event: Record<string, unknown>) => Promise<any> }) =>
+	f.emit("tool_call", { toolName: "finish", input: { status: "success", summary: "" } });
+
+test("the finish check's lift passes the robot's gates like an act call: declined by the operator, while someone else holds the robot, or on a robot that is not up, the arm stays where it is and the entry says why; an approved lift is asked by its name and runs", async () => {
+	const no = '{"complete": false, "reason": "x"}';
+	const lifted = (f: { moves: Move[] }) => f.moves.filter((m) => m.retreat).length;
+	// --approval human: the operator is asked about the lift, by its name, and declines.
+	const asked: string[] = [];
+	const declined = await toyRobot({ "units-verify": "true", approval: "human" }, { vlm: [no] });
+	(declined.ctx.ui as any).confirm = async (title: string) => {
+		asked.push(title);
+		return false;
+	};
+	await claim(declined);
+	assert.equal(lifted(declined), 0);
+	assert.deepEqual(asked, ["Approve the finish check's lift (act MV_UP)?"]);
+	assert.match(
+		lastRetreat(declined)[0].refused,
+		/^act was not approved by the operator: the operator declined this motion/,
+	);
+	// Approved: the lift runs as before.
+	const approved = await toyRobot({ "units-verify": "true", approval: "human" }, { vlm: [no] });
+	(approved.ctx.ui as any).confirm = async () => true;
+	await claim(approved);
+	assert.equal(lifted(approved), 5);
+	assert.equal(lastRetreat(approved)[0].ran, "units: MV_UP x5");
+	// Someone else holds the robot (an operator's takeover): no lift; handed back, the lift runs.
+	const taken = await toyRobot({ "units-verify": "true" }, { vlm: [no, no] });
+	let holder: string | undefined = "an operator has taken the robot over";
+	taken.pi.events.emit(HELD_EVENT, () => holder);
+	await claim(taken);
+	assert.equal(lifted(taken), 0);
+	assert.equal(lastRetreat(taken)[0].refused, "an operator has taken the robot over");
+	holder = undefined;
+	await claim(taken);
+	assert.equal(lifted(taken), 5);
+	// A robot that did not come up: nothing is lifted.
+	const down = await toyRobot(
+		{ "units-verify": "true" },
+		{
+			vlm: [no],
+			onStart: () => {
+				throw new Error("the env server did not answer");
+			},
+		},
+	);
+	await claim(down);
+	assert.equal(lifted(down), 0);
+	assert.equal(lastRetreat(down)[0].refused, "toy is not available.");
+	// Someone takes the robot over while the operator is asked: the approval comes too late.
+	const late = await toyRobot({ "units-verify": "true", approval: "human" }, { vlm: [no] });
+	let lateHolder: string | undefined;
+	late.pi.events.emit(HELD_EVENT, () => lateHolder);
+	(late.ctx.ui as any).confirm = async () => {
+		lateHolder = "an operator has taken the robot over";
+		return true;
+	};
+	await claim(late);
+	assert.equal(lifted(late), 0);
+	assert.equal(lastRetreat(late)[0].refused, "an operator has taken the robot over");
+	// With no gate in the way the lift is as it was.
+	const plain = await toyRobot({ "units-verify": "true" }, { vlm: [no] });
+	await claim(plain);
+	assert.equal(lifted(plain), 5);
+});
+
+test("after a tool of the robot's own moved it, a gripper's state is unknown to the finish check until act commands that gripper again: the arm is not lifted, and the entry says so", async () => {
+	const no = '{"complete": false, "reason": "x"}';
+	const f = await toyRobot({ "units-verify": "true" }, { vlm: [no, no, no, no], ownMove: true });
+	const lifted = () => f.moves.filter((m) => m.retreat).length;
+	// A look-only tool of the robot's changes nothing: the open gripper is lifted.
+	await f.emit("tool_result", { toolName: "segment", content: [{ type: "text", text: "seen" }] });
+	await claim(f);
+	assert.equal(lifted(), 5);
+	// The robot's own motion tool ran (it may have closed the gripper on an object): no lift.
+	await f.emit("tool_result", { toolName: "move_to", content: [{ type: "text", text: "moved" }] });
+	await claim(f);
+	assert.equal(lifted(), 5);
+	assert.equal(lastRetreat(f)[0].skipped, "gripper state unknown after the robot's own tools: not lifted");
+	// A unit that commands no gripper leaves it unknown; RELEASE through act makes it known again.
+	await f.run("act", { unit: "MV_LEFT" });
+	await claim(f);
+	assert.equal(lifted(), 5);
+	await f.run("act", { unit: "RELEASE" });
+	await claim(f);
+	assert.equal(lifted(), 10);
+});
+
+test("a scene reset leaves every gripper open and known to the finish check: the lift runs after it", async () => {
+	const no = '{"complete": false, "reason": "x"}';
+	const f = await toyRobot(
+		{ "units-verify": "true", operator: true },
+		{ vlm: [no, no], ownMove: true, reset: async () => ({}) },
+	);
+	const lifted = () => f.moves.filter((m) => m.retreat).length;
+	await f.emit("tool_call", { toolName: "move_to", input: {} });
+	await f.emit("tool_result", { toolName: "move_to", content: [{ type: "text", text: "moved" }] });
+	await claim(f);
+	assert.equal(lifted(), 0);
+	// The operator's scene reset, as pi runs a call: its hook, its body, its result.
+	await f.emit("tool_call", { toolName: "request_scene_reset", input: {} });
+	const done = await f.run("request_scene_reset", { reason: "the cube fell" });
+	await f.emit("tool_result", { toolName: "request_scene_reset", content: done.content });
+	await claim(f);
+	assert.equal(lifted(), 5, JSON.stringify(lastRetreat(f)));
 });

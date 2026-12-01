@@ -70,7 +70,8 @@
  *
  * Side VLM calls (./vlm.ts, `--aux-model`, default the session's model):
  * - `--units-verify=true|false|auto` (auto: on for dual-arm robots, as Show-Harness's dual runner): a `finish`
- *   claiming success first lifts every open gripper 10 cm (MV_UP through `act`, `Move.retreat`), then
+ *   claiming success first lifts every open gripper 10 cm (MV_UP through `act`, `Move.retreat`; a lift the
+ *   robot's gates refuse, or of an arm whose gripper state is not known, is skipped: ./verifier.ts), then
  *   is checked once against the task on the retreated camera images; a NOT complete
  *   verdict refuses it with the verifier's reason and the agent replans (at most once per episode).
  *   A check whose VLM call fails twice (no credits, network) refuses the finish as unverifiable
@@ -250,7 +251,12 @@ export function units(
 	given: UnitsSpec,
 	tool: ToolRegistrar,
 	task: () => Record<string, string> = () => ({}),
-	base: Pick<UnitsHandle, "tools" | "refuse" | "views"> = { tools: () => ["act"], refuse: () => undefined },
+	base: Pick<UnitsHandle, "tools" | "refuse" | "views"> & {
+		/** Whether a tool moves the robot (the robot's own tools beside `act`). */
+		moves?: (tool: string) => boolean;
+		/** The robot's gates for the finish check's lift (./verifier.ts `gate`). */
+		lift?: (lift: Record<string, unknown>, ctx: ExtensionContext) => Promise<string | undefined> | string | undefined;
+	} = { tools: () => ["act"], refuse: () => undefined },
 ) {
 	/** The robot's own vocabulary (a humanoid's WALK / TURN ...), else undefined: the arm's MV_* units. */
 	const custom = given.vocabulary;
@@ -393,6 +399,15 @@ export function units(
 
 	/** Per-arm episode state ("" = the single arm). */
 	let closed = new Map<string, boolean>();
+	/**
+	 * A tool of the robot's own moved it (`touched`): an arm's gripper state is then known only once `act` commanded
+	 * it again (`commanded`). The robot's gripper tools do not pass through `closed`.
+	 */
+	let touched = false;
+	const commanded = new Set<string>();
+	/** Counts the resets below, and what it was when the call in flight began: a call that reset the scene left it known. */
+	let resets = 0;
+	let resetsAtCall = 0;
 	let yaw = new Map<string, number>();
 	/** RT_*: accumulated roll and pitch (rad, signed as RT_ROLL_LEFT / RT_PITCH_FWD); RT_YAW_* add to `yaw`. */
 	let roll = new Map<string, number>();
@@ -431,6 +446,9 @@ export function units(
 	/** A new episode or scene reset: the arm is back at its start heading with the gripper open, no plan. */
 	const reset = () => {
 		closed = new Map();
+		touched = false;
+		commanded.clear();
+		resets++;
 		yaw = new Map();
 		roll = new Map();
 		pitch = new Map();
@@ -523,6 +541,7 @@ export function units(
 	};
 	const reopen = async (arm: string | undefined, signal: AbortSignal | undefined) => {
 		closed.set(arm ?? "", false);
+		commanded.add(arm ?? "");
 		return spec.apply({ delta: [0, 0, 0], yaw: 0, gripper: "open", ...(arm ? { arm } : {}) }, signal);
 	};
 
@@ -1039,7 +1058,10 @@ export function units(
 				travelled.set(q.key, (travelled.get(q.key) ?? 0) + q.dist);
 				// mem_text records moves, turns and grasps (not STOP / RELEASE), as core/runners/real.py.
 				if (isMove(u) || isRt(u) || u === "GRASP" || u === "ROTATE_CW" || u === "ROTATE_CCW") remember(tag(q.slot));
-				if (q.move.gripper) closed.set(q.key, q.move.gripper === "close");
+				if (q.move.gripper) {
+					closed.set(q.key, q.move.gripper === "close");
+					commanded.add(q.key);
+				}
 			}
 			if (last && planned.some((q) => halted(last as Result, q.move))) break;
 			for (const q of planned) {
@@ -1390,6 +1412,21 @@ export function units(
 		},
 	);
 
+	// A motion tool of the robot's own (not `act`) leaves every gripper's state unknown to the finish check.
+	pi.on("tool_call", () => {
+		resetsAtCall = resets;
+		return undefined;
+	});
+	pi.on("tool_result", (event) => {
+		// A call that reset the scene (exploration's reset, the operator's scene reset, a robot's own) left every
+		// gripper open and known.
+		if (resets !== resetsAtCall) return undefined;
+		if (mode() !== undefined && event.toolName !== "act" && base.moves?.(event.toolName)) {
+			touched = true;
+			commanded.clear();
+		}
+		return undefined;
+	});
 	// The verifier: the latest camera images and the finish check (./verifier.ts).
 	registerVerifier({
 		pi,
@@ -1400,6 +1437,8 @@ export function units(
 		verifying,
 		instruction,
 		isClosed: (arm) => closed.get(arm),
+		known: (arm) => !touched || commanded.has(arm),
+		gate: base.lift,
 		placement: (arm) => stages.some((s) => PLACEMENT.includes(s.motion.toUpperCase()) && (!s.arm || s.arm === arm)),
 		liftStep: () => (plugin("variable_step") ? coarse() : spec.stepM),
 		act: actAndSave,

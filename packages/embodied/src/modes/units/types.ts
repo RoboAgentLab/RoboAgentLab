@@ -12,6 +12,12 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 import type { Move, MoveUnit, Plugin, RtAxis, State, Vec3 } from "./vocabulary.ts";
 
+/**
+ * `pi.events` channel on which whoever can hold the robot (../../capabilities/gumi: an operator's takeover or batch)
+ * publishes a function that says why it holds it now, else undefined. The robot asks it before a motion of its own
+ * that no tool call carries (the finish check's lift).
+ */
+export const HELD_EVENT = "pi-embodied:robot-held";
 /** `pi.events` channel on which this module publishes the robot's `UnitsHandle` at every session start. */
 export const UNITS_EVENT = "pi-embodied:units";
 export type UnitsHandle = {
