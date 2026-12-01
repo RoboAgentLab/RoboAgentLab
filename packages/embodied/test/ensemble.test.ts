@@ -6,11 +6,24 @@ import { test } from "node:test";
 import { type AssistantMessage, createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { type FlashHook, flash } from "../src/capabilities/flash/index.ts";
+import replay from "../src/capabilities/replay/index.ts";
+import finetuned from "../src/modes/finetuned/index.ts";
+import { motormindProvider } from "../src/modes/motormind/provider.ts";
 import { API_GATE_EVENT } from "../src/planner/api-gate.ts";
-import { candidates, ENSEMBLE_ENTRY, ensemble, ensembleArgs } from "../src/planner/ensemble.ts";
-import { FALLBACK_ENTRY, fallback } from "../src/planner/fallback.ts";
+import ensembleExtension, {
+	candidates,
+	DEFAULT_TEMPS,
+	ENSEMBLE_ENTRY,
+	ensemble,
+	ensembleArgs,
+	PLAYS_TURNS,
+} from "../src/planner/ensemble.ts";
+import fallbackExtension, { FALLBACK_ENTRY, fallback } from "../src/planner/fallback.ts";
 import { defineRobot, RESULT_ENTRY } from "../src/robot.ts";
+import { mountPsv } from "../src/robots/humanclaw/provider.ts";
 import { deployFlags } from "./helpers/deployment.ts";
+import { within, withSession } from "./helpers/pi-session.ts";
 
 type Handler = (event: any, ctx: any) => unknown;
 /** One scripted delegate reply: a tool call (and text), an error, or silence until aborted. */
@@ -41,8 +54,11 @@ const model = (ref: string): Model<any> => {
 	};
 };
 
-/** A stub pi and registry. Replies are scripted per call key `<ref>@<temperature>` (or `<ref>` without one); `synth` scripts the call whose last message is the ensemble note. */
-function fakePi(flagValues: Record<string, unknown> = {}) {
+/**
+ * A stub pi and registry. Replies are scripted per call key `<ref>@<temperature>` (or `<ref>` without one); `synth`
+ * scripts the call whose last message is the ensemble note. `known` adds chat models to the registry.
+ */
+function fakePi(flagValues: Record<string, unknown> = {}, known: string[] = []) {
 	flagValues = deployFlags(flagValues);
 	const handlers = new Map<string, Handler[]>();
 	const flags: Record<string, unknown> = {};
@@ -82,7 +98,7 @@ function fakePi(flagValues: Record<string, unknown> = {}) {
 			// A registered wrapper (fallback/...) resolves to its own model, like pi's registry.
 			const wrapper = providers.find((p) => p.id === provider && p.id !== "ensemble");
 			if (wrapper) return wrapper.getModels().find((m: Model<any>) => m.id === id);
-			return [BASE, OTHER, CLAUDE].includes(ref) ? model(ref) : undefined;
+			return [BASE, OTHER, CLAUDE, ...known].includes(ref) ? model(ref) : undefined;
 		},
 		streamSimple(m: Model<any>, context: { messages: any[] }, options: any) {
 			const wrapper = providers.find((p) => p.id === m.provider && p.id !== "ensemble");
@@ -486,4 +502,218 @@ test("ensemble/fallback/<primary> plans every candidate and the synthesis throug
 	assert.equal(m.model, "muse-glimmer-30b");
 	assert.equal(f.entries.filter((e) => e.type === FALLBACK_ENTRY).length, 1);
 	assert.deepEqual(fb.result(), { planner_models: { primary: 0, fallback: 2 } });
+});
+
+/** The providers of the package's planner models, which take every request of the session for a turn of their episode. */
+const PLAYERS = ["flash", "finetuned", "humanclaw-psv", "motormind", "replay"];
+/** The configuration error a turn gets when a delegate it would ask is one of them. */
+const refusal = (provider: string) =>
+	`ensemble: a ${provider} model plays the session's own episode and takes each request of the session for a turn of it, so it can be neither an ensemble candidate nor the synthesis model`;
+
+test("a model that plays the session's own episode is refused as the base, a candidate, the synthesis model, and a fallback delegate's primary or backup, before any delegate is asked or the ensemble counts a turn; a model that only resembles one, and a --fallback-model that no fallback delegate uses, leave the turn as before", async () => {
+	for (const provider of PLAYERS)
+		for (const ref of [`${provider}/x`, `${provider}/selfhost/muse-glimmer-30b`]) {
+			const placements: [string, string[], Record<string, unknown>][] = [
+				["the base", ["--model", `ensemble/${ref}`], {}],
+				[
+					"a candidate",
+					["--model", `ensemble/${BASE}`],
+					{ "ensemble-models": `${OTHER},${ref}`, "ensemble-synth-model": OTHER },
+				],
+				["the synthesis model", ["--model", `ensemble/${BASE}`], { "ensemble-synth-model": ref }],
+				["the base at one temperature", ["--model", `ensemble/${ref}`], { "ensemble-temps": "0.5" }],
+				[
+					"the synthesis model beside one candidate",
+					["--model", `ensemble/${BASE}`],
+					{ "ensemble-temps": "0.5", "ensemble-synth-model": ref },
+				],
+				[
+					"the synthesis model by default (the base, beside --ensemble-models)",
+					["--model", `ensemble/${ref}`],
+					{ "ensemble-models": OTHER },
+				],
+				["a fallback delegate's primary", ["--model", `ensemble/fallback/${ref}`, "--fallback-model", BASE], {}],
+				["a fallback delegate's backup", ["--model", `ensemble/fallback/${OTHER}`, "--fallback-model", ref], {}],
+				[
+					"a fallback delegate's backup (--fallback-model=)",
+					["--model", `ensemble/fallback/${OTHER}`, `--fallback-model=${ref}`],
+					{},
+				],
+				[
+					"a fallback delegate's backup (the last of two --fallback-model)",
+					["--fallback-model", BASE, "--model", `ensemble/fallback/${OTHER}`, "--fallback-model", ref],
+					{},
+				],
+			];
+			for (const [where, args, flags] of placements) {
+				const what = `${ref} as ${where}`;
+				const argv = ["node", "pi", ...args];
+				const fb = args.some((a) => a.startsWith("--fallback-model"));
+				// The planner model is in the registry, and the fallback delegate's primary fails: a turn that asked
+				// a delegate would show it in f.calls.
+				const f = fakePi({ ...flags, ...(fb ? { "fallback-after": "1" } : {}) }, [ref]);
+				for (const t of DEFAULT_TEMPS) f.scripts[`${OTHER}@${t}`] = { error: "503 Service Unavailable" };
+				if (fb) fallback(f.pi, argv);
+				const en = ensemble(f.pi, argv)!;
+				await f.emit("session_start");
+				for (const n of [1, 2]) {
+					const m = await f.turn();
+					assert.equal(m.stopReason, "error", `${what}, turn ${n}`);
+					assert.equal(m.errorMessage, refusal(provider), `${what}, turn ${n}`);
+				}
+				assert.deepEqual(f.calls, [], `${what}: no delegate was asked`);
+				assert.deepEqual(f.turns(), [], `${what}: no ensemble turn was recorded`);
+				const { turns, candidate_calls, candidate_failures, synth_failures, cost_usd } = en.result().ensemble;
+				assert.deepEqual(
+					{ turns, candidate_calls, candidate_failures, synth_failures, cost_usd },
+					{ turns: 0, candidate_calls: 0, candidate_failures: 0, synth_failures: 0, cost_usd: 0 },
+					what,
+				);
+			}
+		}
+	// Models that only resemble them: a provider whose name begins with one, or the name as or inside the id.
+	for (const ref of ["selfhost/flash", "finetuned-lab/qwen", "relay/replay", "motormind-x/q", "selfhost/fallback/q"]) {
+		const argv = [...ARGV, "--fallback-model", "finetuned/x"];
+		const f = fakePi({ "ensemble-models": ref, "ensemble-synth-model": ref, "fallback-model": "finetuned/x" }, [ref]);
+		fallback(f.pi, argv);
+		ensemble(f.pi, argv);
+		await f.emit("session_start");
+		const m = await f.turn();
+		assert.equal(m.stopReason, "toolUse", ref);
+		assert.deepEqual(
+			f.calls.map((c) => c.key),
+			[ref, "synth"],
+			ref,
+		);
+	}
+	// A planner model given first and a chat model last: the backup is the last, as pi and the fallback planner read it.
+	{
+		const argv = ["node", "pi", "--model", `ensemble/fallback/${OTHER}`, "--fallback-model", "finetuned/x"];
+		argv.push("--fallback-model", BASE);
+		const f = fakePi({ "fallback-after": "1", "ensemble-temps": "0.5" }, ["finetuned/x"]);
+		f.scripts[`${OTHER}@0.5`] = { error: "503 Service Unavailable" };
+		fallback(f.pi, argv);
+		ensemble(f.pi, argv);
+		await f.emit("session_start");
+		assert.equal((await f.turn()).stopReason, "toolUse");
+		assert.deepEqual(
+			f.calls.map((c) => c.key),
+			[`${OTHER}@0.5`, `${BASE}@0.5`, "synth"],
+		);
+	}
+	// A planner model named as --fallback-model while no delegate is fallback/...: the ensemble never asks it.
+	const argv = [...ARGV, "--fallback-model", "finetuned/x"];
+	const f = fakePi({ "fallback-model": "finetuned/x", "ensemble-temps": "0.5" });
+	fallback(f.pi, argv);
+	ensemble(f.pi, argv);
+	await f.emit("session_start");
+	assert.equal((await f.turn()).stopReason, "toolUse");
+	assert.deepEqual(
+		f.calls.map((c) => c.key),
+		[`${BASE}@0.5`, "synth"],
+	);
+});
+
+test("PLAYS_TURNS names the providers the package's planner models register", () => {
+	const f = fakePi();
+	const hook: FlashHook = {
+		load: () => ({ name: "toy", plan: [] }),
+		start: async () => ({ localized: 0, rewrite: async () => ({ name: "look", arguments: {} }) }),
+		over: () => false,
+		solved: () => false,
+	};
+	flash(f.pi, hook);
+	finetuned(f.pi);
+	mountPsv(f.pi, BASE);
+	motormindProvider(f.pi, ["node", "pi", "--model", `motormind/${BASE}`]);
+	replay(f.pi);
+	assert.deepEqual(f.providers.map((p) => p.id).sort(), [...PLAYERS].sort());
+	assert.deepEqual([...PLAYS_TURNS].sort(), [...PLAYERS].sort());
+});
+
+/** A toy robot whose Flash replay moves it with `go`; `reached` lists what reached it. */
+const flashToy = (reached: string[]) => (pi: ExtensionAPI) => {
+	const hook: FlashHook = {
+		load: () => ({ name: "toy", plan: [1, 2].map((x) => ({ action: "go", arguments: { x } })) }),
+		start: async () => ({
+			localized: 0,
+			rewrite: async (e) => ({ name: e.action, arguments: { x: Number(e.arguments.x) } }),
+		}),
+		over: (l) => (l.json as { solved?: boolean }).solved === true,
+		solved: (l) => (l.json as { solved?: boolean }).solved === true,
+	};
+	const r = defineRobot(pi, {
+		name: "toy",
+		task: [],
+		keepImages: 1,
+		start: async () => ["go", "finish"],
+		result: () => ({}),
+		status: () => ({ step: 0 }),
+		finish: {
+			description: "finish",
+			parameters: Type.Object({ status: Type.String(), summary: Type.String() }),
+			result: (p: { status: string }) => ({ content: [{ type: "text" as const, text: p.status }], details: p }),
+		},
+		flash: hook,
+	});
+	r.tool("go", "go", Type.Object({ x: Type.Number() }), async (p: { x: number }) => {
+		reached.push(`go ${p.x}`);
+		return { content: [{ type: "text", text: JSON.stringify({ x: p.x, solved: p.x === 2 }) }], details: {} };
+	});
+};
+
+test("a real session under ensemble/flash/replay or ensemble/finetuned/local over a robot: its first turn ends at once with the configuration error, and the robot's row records the error as the planner's", async () => {
+	for (const planner of ["flash/replay", "finetuned/local"]) {
+		const reached: string[] = [];
+		const base = mkdtempSync(join(tmpdir(), "ens-plays-"));
+		await withSession(
+			base,
+			[flashToy(reached), finetuned],
+			async ({ session }) => {
+				await within(10_000, session.prompt("Solve the task."), `the prompt under ensemble/${planner}`);
+				const sentence = refusal(planner.slice(0, planner.indexOf("/")));
+				const replies = session.messages.filter((m) => m.role === "assistant") as AssistantMessage[];
+				assert.deepEqual(
+					replies.map((m) => [m.stopReason, m.errorMessage]),
+					[["error", sentence]],
+					planner,
+				);
+				assert.deepEqual(reached, [], planner);
+				await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+				const entries = session.sessionManager.getEntries() as { type: string; customType?: string; data?: any }[];
+				assert.deepEqual(
+					entries.filter((e) => e.type === "custom" && e.customType === ENSEMBLE_ENTRY),
+					[],
+					planner,
+				);
+				const row = entries.filter((e) => e.type === "custom" && e.customType === RESULT_ENTRY).at(-1)?.data;
+				assert.equal(row?.planner_error, sentence, planner);
+				assert.equal(row?.ensemble?.turns, 0, planner);
+			},
+			{ argv: ["--model", `ensemble/${planner}`], model: `ensemble/${planner}` },
+		);
+	}
+});
+
+test("a real session with the ensemble and the fallback planner mounted as extensions of their own (-e planner/ensemble.ts -e planner/fallback.ts): a planner model as the fallback delegate's backup is refused too", async () => {
+	const base = mkdtempSync(join(tmpdir(), "ens-plays-"));
+	const model = "ensemble/fallback/faux/faux-1";
+	await withSession(
+		base,
+		[finetuned, ensembleExtension, fallbackExtension],
+		async ({ session }) => {
+			await within(10_000, session.prompt("Solve the task."), "the prompt");
+			const replies = session.messages.filter((m) => m.role === "assistant") as AssistantMessage[];
+			assert.deepEqual(
+				replies.map((m) => [m.stopReason, m.errorMessage]),
+				[["error", refusal("finetuned")]],
+			);
+			const entries = session.sessionManager.getEntries() as { type: string; customType?: string }[];
+			assert.deepEqual(
+				entries.filter((e) => e.customType === ENSEMBLE_ENTRY || e.customType === FALLBACK_ENTRY),
+				[],
+			);
+		},
+		{ argv: ["--model", model, "--fallback-model", "finetuned/local"], model },
+	);
 });

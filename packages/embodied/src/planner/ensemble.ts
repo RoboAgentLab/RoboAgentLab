@@ -34,6 +34,14 @@
  * A delegate may be another wrapper: `--model ensemble/fallback/<primary> --fallback-model <backup>`
  * runs every candidate and the synthesis through ./fallback.ts's `fallback/<primary>`.
  *
+ * A model that plays the session's own episode (Flash's replay, the fine-tuned policy, HumanCLAW's planner,
+ * MotorMind, a recorded session's replay: `PLAYS_TURNS`) takes each request of the session's own loop for a turn
+ * of that episode, and every candidate and the synthesis is such a request. As a candidate it is asked beside
+ * the others in one turn, and its step is not the one that runs; as the synthesis model it answers from its own
+ * episode, whatever the candidates propose. So it is no delegate: a turn whose candidates or synthesis model name one,
+ * directly or as the primary or backup (--fallback-model, read from the command line as ./fallback.ts reads it) of
+ * a `fallback/...` delegate, fails with a configuration error before any delegate is asked.
+ *
  * `--max-api-concurrency` (./api-gate.ts): the gate holds one slot for the turn; the first candidate
  * lane and the synthesis use it, and each further parallel lane takes a slot of its own through
  * `acquire`, so with n = 1 the candidates run one after another.
@@ -59,10 +67,28 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { API_GATE_EVENT, acquire, release } from "./api-gate.ts";
+import { fallbackArgs } from "./fallback.ts";
 
 /** The custom entry written for each ensemble turn. */
 export const ENSEMBLE_ENTRY = "planner_ensemble";
 export const DEFAULT_TEMPS = [0.3, 0.7, 1.0];
+/**
+ * The providers whose model plays the session's own episode and takes each request of the session's own loop for a
+ * turn of it:
+ * Flash's replay (../capabilities/flash), the fine-tuned policy (../modes/finetuned), HumanCLAW's planner
+ * (../robots/humanclaw/provider.ts), MotorMind (../modes/motormind/provider.ts) and a recorded session's replay
+ * (../capabilities/replay).
+ */
+export const PLAYS_TURNS: readonly string[] = ["flash", "finetuned", "humanclaw-psv", "motormind", "replay"];
+
+/**
+ * The provider of PLAYS_TURNS a delegate `provider/id` would ask, else undefined: its own, or for a
+ * `fallback/<primary>` delegate (./fallback.ts) its primary's or its backup's (`backup`, the --fallback-model).
+ */
+export function playsTurns(ref: string, backup = ""): string | undefined {
+	const asked = ref.startsWith("fallback/") ? [ref.slice("fallback/".length), backup] : [ref];
+	return asked.map((r) => r.slice(0, Math.max(0, r.indexOf("/")))).find((p) => PLAYS_TURNS.includes(p));
+}
 
 /** `--model ensemble/<base>` from `argv` (`--model value` or `--model=value`; the last one, which pi uses). */
 export function ensembleArgs(argv: readonly string[]): { base?: string } {
@@ -297,6 +323,15 @@ export function ensemble(pi: ExtensionAPI, argv: readonly string[] = process.arg
 		let synthModel: Model<Api>;
 		try {
 			({ list, synth: synthRef } = config());
+			// pi gives a flag only to the extension that registered it: the backup is read as ./fallback.ts reads it.
+			const backup = fallbackArgs(argv).fallback ?? "";
+			for (const ref of [...list.map((c) => c.model), synthRef]) {
+				const played = playsTurns(ref, backup);
+				if (played)
+					throw new Error(
+						`ensemble: a ${played} model plays the session's own episode and takes each request of the session for a turn of it, so it can be neither an ensemble candidate nor the synthesis model`,
+					);
+			}
 			models = list.map((c) => delegate(c.model));
 			synthModel = delegate(synthRef);
 			for (const [i, c] of list.entries())
