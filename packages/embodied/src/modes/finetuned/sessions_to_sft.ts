@@ -92,10 +92,15 @@ export function findSessions(root: string): { sessions: string[]; other: string[
 const custom = (entries: SessionEntry[], type: string): Json[] =>
 	entries.flatMap((e) => (e.type === "custom" && e.customType === type ? [(e.data ?? {}) as Json] : []));
 
-/** Whether the run succeeded: its result claims success with no env or planner error. */
+/**
+ * Whether the run succeeded: its result claims success with no env or planner error, and its planner's last reply
+ * held no tool call left unparsed in its text (such a reply is no sample to learn from).
+ */
 export function succeeded(entries: SessionEntry[]): boolean {
 	const r = custom(entries, RESULT_ENTRY).pop();
-	return !!r && r.claimed === "success" && r.env_error !== true && !r.planner_error;
+	return (
+		!!r && r.claimed === "success" && r.env_error !== true && !r.planner_error && r.planner_unparsed_call !== true
+	);
 }
 
 /** The task text as the provider words it: the robot_task entry's fields, `key value, ...`. */

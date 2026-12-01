@@ -323,17 +323,25 @@ export type RobotSpec = {
  *   first agent_end after the episode ended, otherwise at session_shutdown once an agent ran, or
  *   `env_error: true` when the start failed. The robot breaking mid-episode (its env server exits,
  *   or a service stops answering: `RpcUnavailable` from a tool) ends the episode with
- *   `env_error: true` too. `planner_error` is set when the model's last reply was an error (or a tool call left unparsed in its text);
- *   evaluations treat both as invalid episodes, whatever the outcome.
+ *   `env_error: true` too. `planner_error` is set when the model's last reply was an error; evaluations treat both
+ *   as invalid episodes, whatever the outcome. A language model's reply whose text holds a tool call left unparsed is
+ *   sent back, at most twice an episode; an episode still ending on one is scored as any other, and its result says
+ *   so (`planner_unparsed_call`).
  * - The env server started with `serve`, pruning of older camera frames, the system prompt, the
  *   /robot-task and /robot-check (../check.ts) commands, the status published on `pi.events`, and
  *   the mounted modules.
  */
 /** A tool call the serving stack failed to parse, left as reply text (e.g. `<x:invoke>...</x:function_calls>`). */
 const LEAKED_CALL = /<\/?[\w-]*:?(?:function_calls|invoke|tool_call)\b|<[\w-]*:?parameter name=/;
+/** How often an episode is sent back after a reply whose text holds an unparsed tool call (leakedToolCall). */
+export const UNPARSED_RETRIES = 2;
+/** The note that sends it back. */
+export const UNPARSED_CALL_ENTRY = "robot_unparsed_call";
+/** Planners that are no language model: each takes the loop's next request as its next step and reads no note. */
+const NO_LANGUAGE_MODEL = new Set(["flash", "replay", "finetuned", "motormind", "humanclaw-psv", "human"]);
 
 /**
- * Why a reply with no tool calls is really a failed one: its text holds tool-call markup, so the model
+ * Why a reply with no tool calls did not do what it meant: its text holds tool-call markup, so the model
  * called a tool the server never parsed and pi ends the run on a text reply (an unparsed call, not a
  * decision). Undefined for a reply with tool calls or plain text.
  */
@@ -399,6 +407,13 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	/** USD of this episode's model replies, as pi prices them from models.json. */
 	let cost = 0;
 	let plannerError: string | undefined;
+	/** The last reply's unparsed tool call (leakedToolCall) and the provider that wrote it. */
+	let unparsed: string | undefined;
+	let unparsedBy: string | undefined;
+	/** The planner's replies this episode, how often the episode was sent back for an unparsed call, and after which reply. */
+	let replies = 0;
+	let resent = 0;
+	let resentAfter = 0;
 	/** The --time-limit deadline aborted the run: the reply it cut off is not a planner failure. */
 	let timedOut = false;
 	/** The provider of each assistant message this episode (./planner.ts). */
@@ -493,8 +508,9 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		tracked.provider = ctx.model?.provider;
 		perceptionOff = {};
 		ready = ran = ended = reported = finishing = false;
-		failed = broken = claimed = started = plannerError = outOfBudget = actedBy = undefined;
+		failed = broken = claimed = started = plannerError = outOfBudget = actedBy = unparsed = unparsedBy = undefined;
 		timedOut = false;
+		replies = resent = resentAfter = 0;
 		clearTimeout(deadline);
 		deadline = undefined;
 		// A service that stopped answering ended the last episode; this one may find it restarted.
@@ -1048,14 +1064,34 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		finishing = m.content.some((c) => c.type === "toolCall" && c.name === "finish");
 		// The model failing (after pi's own retries) makes the episode's outcome meaningless, whatever it is;
 		// a reply the time-limit abort cut off (some providers report it as an error, "This operation was
-		// aborted") is the budget ending the episode, not the model failing. A reply whose text holds an
-		// unparsed tool call is a failed one too (leakedToolCall).
-		plannerError =
-			m.stopReason === "error"
-				? timedOut
-					? undefined
-					: (m.errorMessage ?? "model error")
-				: leakedToolCall(m.content);
+		// aborted") is the budget ending the episode, not the model failing.
+		plannerError = m.stopReason === "error" ? (timedOut ? undefined : (m.errorMessage ?? "model error")) : undefined;
+		// A reply whose text holds an unparsed tool call is the model's own: it is sent back (agent_before_settle).
+		replies++;
+		unparsed = m.stopReason === "error" ? undefined : leakedToolCall(m.content);
+		unparsedBy = m.provider;
+	});
+	// A reply whose text holds a tool call the serving stack left unparsed ends the run on text, although the model
+	// meant a call: the episode is sent back with a note, at most UNPARSED_RETRIES times, to a language model (a
+	// planner of this package takes the next request as its next step). After that it is scored as it stands; the
+	// reply is the model's, so the episode is not invalid (an invalid one would be run again).
+	pi.on("agent_before_settle", (event) => {
+		if (!unparsed || resentAfter === replies || NO_LANGUAGE_MODEL.has(unparsedBy ?? "")) return undefined;
+		if (ended || failed !== undefined || event.outcome !== "completed" || resent >= UNPARSED_RETRIES)
+			return undefined;
+		// A spent budget ends the episode here as it would at the call the model meant.
+		if (refusal("") !== undefined) return undefined;
+		resent++;
+		resentAfter = replies;
+		const text =
+			"Your last reply held a tool call as text, so no tool ran. Make the call as a tool call, or call `finish`.";
+		return {
+			entries: [
+				...event.entries,
+				{ type: "custom_message" as const, customType: UNPARSED_CALL_ENTRY, content: text, display: true },
+			],
+			continue: true,
+		};
 	});
 	pi.on("turn_end", (_event, ctx) => {
 		turns++;
@@ -1265,6 +1301,9 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						cost_usd: Number(cost.toFixed(6)),
 						// An operator verdict (/success /failure /abort) aborts the model mid-request; that ends the run, it is not a planner failure.
 						planner_error: (op.result() as Json).operator_finished === true ? null : (plannerError ?? null),
+						// The planner's last reply held a tool call left unparsed in its text: scored as any reply, and left
+						// out of training exports (./modes/finetuned/sessions_to_sft.ts).
+						planner_unparsed_call: unparsed !== undefined,
 						...op.result(),
 						// A robot that broke mid-episode makes its outcome meaningless, like a failed start.
 						env_error: broken !== undefined,

@@ -7,6 +7,7 @@ import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { RpcUnavailable } from "../src/infra/rpc.ts";
+import { succeeded } from "../src/modes/finetuned/sessions_to_sft.ts";
 import { UNITS_EVENT, type UnitsHandle, type UnitsSpec } from "../src/modes/units/index.ts";
 import { CLOSED_LOOP } from "../src/planner/closed-loop.ts";
 import { STRAY_REFUSAL } from "../src/primitives/arguments.ts";
@@ -22,6 +23,8 @@ import {
 	serverError,
 	TASK_ENTRY,
 	toolSections,
+	UNPARSED_CALL_ENTRY,
+	UNPARSED_RETRIES,
 } from "../src/robot.ts";
 import { deployFlags } from "./helpers/deployment.ts";
 
@@ -683,6 +686,7 @@ test("finish ends the episode, terminates its batch, and yields exactly one resu
 				planner: "model",
 				cost_usd: 0,
 				planner_error: null,
+				planner_unparsed_call: false,
 				env_error: false,
 			},
 		],
@@ -939,25 +943,101 @@ test("a robot without a prompt of its own records nothing", async (t) => {
 	);
 });
 
-test("a reply whose text holds an unparsed tool call is a planner error", async (t) => {
+test("a reply whose text holds an unparsed tool call is sent back twice, then scored as the model's: never a planner error", async (t) => {
 	const f = fakePi();
 	t.after(f.restore);
-	toy(f.pi, async () => ["move"]);
+	toy(f.pi, async () => ["move", "finish"]);
 	await f.emit("session_start");
 	await f.emit("agent_start");
 	await f.emit("before_agent_start");
 	const leaked =
 		'">\n<atem:parameter name="path">/root/.pi/embodied/memory/maniskill</atem:parameter>\n</atem:invoke>\n</atem:function_calls>';
-	await f.emit("message_end", {
-		message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: leaked }] },
-	});
+	const reply = (text: string, stopReason = "stop", provider = "anthropic") =>
+		f.emit("message_end", {
+			message: { role: "assistant", provider, stopReason, content: [{ type: "text", text }] },
+		});
+	const settle = (outcome = "completed") => f.emit("agent_before_settle", { outcome, entries: [], continue: false });
+	const note = {
+		type: "custom_message",
+		customType: UNPARSED_CALL_ENTRY,
+		content:
+			"Your last reply held a tool call as text, so no tool ran. Make the call as a tool call, or call `finish`.",
+		display: true,
+	};
+	// Plain text, or a run that did not complete, is not sent back.
+	await reply("The cube is left of the gripper.");
+	assert.equal(await settle(), undefined);
+	await reply(leaked);
+	assert.equal(await settle("aborted"), undefined);
+	// The unparsed call is sent back, at most UNPARSED_RETRIES times.
+	for (let i = 0; i < UNPARSED_RETRIES; i++) {
+		await reply(leaked);
+		assert.deepEqual(await settle(), { entries: [note], continue: true }, `retry ${i + 1}`);
+		// Once sent back, the same reply is not sent back again.
+		assert.equal(await settle(), undefined);
+	}
+	await reply(leaked);
+	assert.equal(await settle(), undefined);
 	await f.emit("turn_end");
 	await f.emit("agent_end");
 	await f.emit("session_shutdown");
 	const [result] = f.entries.filter((e) => e.type === RESULT_ENTRY).map((e) => e.data);
-	assert.equal(result.planner_error, "unparsed tool call in the reply text");
+	assert.equal(result.planner_error, null);
+	assert.equal(result.env_error, false);
+	// The episode ended on the unparsed call, and its result says so.
+	assert.equal(result.planner_unparsed_call, true);
+	// A later session sends it back again; a reply the provider reports as an error (a planner error, as before), a
+	// reply of a planner that is no language model, and an ended episode do not.
+	await f.emit("session_start");
+	await f.emit("agent_start");
+	await f.emit("before_agent_start");
+	await reply(leaked, "error");
+	assert.equal(await settle(), undefined);
+	for (const provider of ["flash", "replay", "finetuned", "motormind", "humanclaw-psv", "human"]) {
+		await reply(leaked, "stop", provider);
+		assert.equal(await settle(), undefined, provider);
+	}
+	await reply(leaked, "stop", "ensemble");
+	assert.deepEqual(await settle(), { entries: [note], continue: true });
+	await reply("The cube is left of the gripper.");
+	assert.equal(await settle(), undefined, "a reply without markup after one with it is not sent back");
+	await f.tools.get("finish").execute("e", { status: "failure", summary: "stalled" });
+	await reply(leaked);
+	assert.equal(await settle(), undefined);
+	await f.emit("agent_end");
+	const [second] = f.entries
+		.filter((e) => e.type === RESULT_ENTRY)
+		.map((e) => e.data)
+		.slice(1);
+	assert.equal(second.planner_unparsed_call, true);
 	assert.equal(leakedToolCall([{ type: "text", text: "The cube is left of the gripper." }]), undefined);
 	assert.equal(leakedToolCall([{ type: "text", text: "<invoke>" }, { type: "toolCall" }]), undefined);
+	assert.equal(leakedToolCall([{ type: "text", text: leaked }]), "unparsed tool call in the reply text");
+	// A robot that did not start sends nothing back: it has no tool to call.
+	const g = fakePi();
+	t.after(g.restore);
+	toy(g.pi, async () => {
+		throw new Error("no env server");
+	});
+	await g.emit("session_start");
+	await g.emit("agent_start");
+	await g.emit("message_end", {
+		message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: leaked }] },
+	});
+	assert.equal(await g.emit("agent_before_settle", { outcome: "completed", entries: [], continue: false }), undefined);
+});
+
+test("a run whose planner's last reply held an unparsed tool call is no training sample", () => {
+	const row = (r: Record<string, unknown>) => [
+		{
+			type: "custom",
+			customType: RESULT_ENTRY,
+			data: { claimed: "success", env_error: false, planner_error: null, ...r },
+		},
+	];
+	assert.equal(succeeded(row({ planner_unparsed_call: false }) as never), true);
+	assert.equal(succeeded(row({}) as never), true, "a row from before the key");
+	assert.equal(succeeded(row({ planner_unparsed_call: true }) as never), false);
 });
 
 const UNITS: RobotSpec["units"] = {
