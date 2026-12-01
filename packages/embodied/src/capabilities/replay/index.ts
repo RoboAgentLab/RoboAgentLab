@@ -17,9 +17,10 @@
  * summaries as not to be cached. A recorded turn is given only to a request that carries that id
  * and not that mark; any other request to this model gets an error and leaves the replay where it
  * is. A replay runs no model, so a check that asks the session's model when no other is named for
- * it (the units verifier, a reviewed approval, VDM, an attachment check) gets that error unless one
- * is named: `--aux-model` for any of them; for one alone the deployment's `aux.verify`, `aux.vdm`
- * or `aux.attach`, or `--approval-model`. The dashboard's model check and pi's own summaries always
+ * it (the units verifier, the units' demo brief of --units-video-ref, a reviewed approval, VDM, an
+ * attachment check) gets that error unless one is named: `--aux-model` for any of them; the
+ * deployment's `aux.verify` for the verifier and the demo brief; for one alone `aux.vdm`,
+ * `aux.attach` or `--approval-model`. The dashboard's model check and pi's own summaries always
  * ask the session's model: under a replay they get that error.
  *
  * The calls are verbatim: results of this run never change them. Calls that never ran in the
@@ -27,19 +28,26 @@
  * the robot base, the operator, ../gumi or any other extension's hook, arguments that did not parse
  * or validate, an unknown tool, an abort before the call: pi times every tool it enters, and such a
  * result has no time; a recording without pi's times, and a refusal a tool raised itself, are read
- * by the texts of NOT_RUN below), those an earlier replay withheld (the recording is itself a
- * replay's session), and every call of a reply that did not end normally (stopReason other than
+ * by the texts of NOT_RUN below), those whose tool returned, as no error, that it did nothing
+ * (didNothing below), those an earlier replay withheld (the recording is itself a replay's
+ * session), and every call of a reply that did not end normally (stopReason other than
  * toolUse/stop: pi runs none of them; a reply cut at the output token limit may carry truncated
  * arguments); replayed, they would move the robot where the recorded run did not. A call the
- * recording holds no result for is skipped too: after an abort, a kill or a quit the recording
- * does not say whether such a call started, or how far it ran. Calls to pi's
- * workspace-writing tools (write, edit, bash) are skipped too: replayed, they would rewrite the
- * recorded run's files. A replayed call whose outcome diverges from the recording's ends the replay
- * at that call, even inside a multi-call turn (the rest of the turn is blocked unsent; every turn
- * with a robot tool or finish runs one call at a time): one that errors where the recorded one did
- * not (the robot erred, broke, stopped answering, or refuses the call now), or that succeeds where
- * the recorded one failed (the robot is now where the recording never went). An error the recording
- * also had is noted and the replay goes on.
+ * recording holds no result for is skipped too: after an abort, a kill or a quit the recording does
+ * not say whether such a call started, or how far it ran. Calls to pi's workspace-writing tools
+ * (write, edit, bash) are skipped too: replayed, they would rewrite the recorded run's files. A
+ * replayed call whose outcome diverges from the recording's ends the replay at that call, even
+ * inside a multi-call turn (the rest of the turn is blocked unsent; every turn with a robot tool or
+ * finish runs one call at a time): one that fails where the recorded one did not (the robot erred,
+ * broke, stopped answering, or refuses the call now), or that succeeds where the recorded one
+ * failed (the robot is now where the recording never went), or whose outcome is unknown where the
+ * recorded one's was known, or the other way round (a motion that timed out may have moved the
+ * robot, or not: outcome below). A call fails with an error result, or with a result whose details
+ * report a failure (reportsFailure below: the real arms return a motion that failed so; what the
+ * robot's look-only tools report so moves nothing, and is no failure here), or with RoboTwin's or
+ * LIBERO's answer once the episode is over (ENDED below). A failure where the recorded call failed
+ * too, or an unknown outcome where the recorded one's was unknown too, is noted and the replay goes
+ * on.
  *
  * The task comes from the robot's usual flags; a warning goes to stderr when the recording's
  * `robot_task` entry differs from this run's.
@@ -66,12 +74,17 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { sessionFiles } from "../../infra/session-files.ts";
+import { NON_MOTION, unknownOutcome } from "../../planner/closed-loop.ts";
 import { STRAY_REFUSAL } from "../../primitives/arguments.ts";
 import { TASK_ENTRY } from "../../robot.ts";
 
 type Json = Record<string, unknown>;
-/** A recorded call; `error` is its recorded error result, if it had one. */
-export type Call = { name: string; arguments: Json; error?: string };
+/**
+ * A recorded call; `error` is what its recorded result says of its failure, if it failed: an error result, or a
+ * result whose details report a failure (reportsFailure); `unknown`, that the failure left the robot's state
+ * unknown (outcome).
+ */
+export type Call = { name: string; arguments: Json; error?: string; unknown?: true };
 /**
  * `blocked`: the turn's calls a replay does not send, with the reason: they never ran in the recording, or
  * (`unfinished`) the recording holds no result for them.
@@ -133,6 +146,141 @@ const said = (m: ToolResultMessage) => {
 	}
 };
 const brief = (s: string) => s.replace(/\s+/g, " ").slice(0, 300);
+
+const isJson = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+/**
+ * Tools that are not the robot's and change nothing of it, whose outcome the closed-loop gate never reads (it reads the
+ * robot's own tools and the scene resets): finish (its details are the claim), pi's file tools, the web tools, the
+ * object and asset memory, the audit.
+ */
+const NOT_ROBOT: ReadonlySet<string> = new Set([
+	"finish",
+	"read",
+	"ls",
+	"grep",
+	"find",
+	"web_search",
+	"web_fetch",
+	"remember_object",
+	"recall_objects",
+	"forget_object",
+	"retrieve_asset_reference",
+	"write_audit",
+]);
+/** Whether `tool` changes nothing of the robot: its look-only tools (NON_MOTION, but halt_arm), and NOT_ROBOT. */
+const movesNothing = (tool: string) => (NON_MOTION.has(tool) && tool !== "halt_arm") || NOT_ROBOT.has(tool);
+/**
+ * A real arm's motion that returned but whose state step could not be recorded afterwards (../../primitives/steps.ts
+ * and the UR5e's own add `state_capture_error`; the Piper's own says so in its error): the error is the capture's, not
+ * the motion's, whose outcome is known. Its details as a recorded step holds them: the motion's own result under
+ * `result`, without that error. Not of units `act` (../../modes/units): an act ends at a unit whose result has an
+ * error, so a capture that failed there left the act's later units unrun.
+ */
+const CAPTURE = /^failed to capture state after /;
+const motionOf = (tool: string, details: unknown) => {
+	if (tool === "act" || !isJson(details) || typeof details.error !== "string" || !CAPTURE.test(details.error))
+		return details;
+	const { error: _capture, state_capture_error: _why, ...result } = details;
+	return { result };
+};
+/**
+ * Whether a call of `tool` failed by what its result's details report: a tool that returns its failure instead of
+ * throwing it, in the fields ../../planner/closed-loop.ts reads too, or in units' `ran`. A real arm's motion that
+ * failed (`error`: ../../primitives/steps.ts, the UR5e's and the Piper's own), a simulator's motion that its
+ * observation reports as refused (`result.error`, LIBERO's `result.refused`), a run_code program that failed (`status`: ../../modes/code), units
+ * `act` that ran no unit (`ran` 0) or had no demo brief (`error`: ../../modes/units), the operator's tools (`error`:
+ * ../operator.ts). A timeout, and an outcome reported unknown, are outcome()'s unknown kind. Not of the tools that
+ * change nothing of the robot (movesNothing): the look-only ones (NON_MOTION: observation, perception, planning,
+ * checks, metadata) report what they could not see, plan, check or read; halting an arm is not one of them here.
+ */
+function reportsFailure(tool: string, details: unknown): boolean {
+	if (movesNothing(tool) || !isJson(details)) return false;
+	const nested = isJson(details.result) ? details.result : {};
+	return (
+		Boolean(details.error) ||
+		Boolean(nested.error) ||
+		Boolean(nested.refused) ||
+		details.status === "error" ||
+		details.ran === 0
+	);
+}
+/**
+ * What a result that is no error but reports a failure says of it, for a note: the error its details give, else its
+ * text.
+ */
+const reported = (details: unknown, text: string) => {
+	const d = isJson(details) ? details : {};
+	const nested = isJson(d.result) ? d.result : {};
+	for (const e of [d.error, nested.error, nested.refused]) if (typeof e === "string" && e.trim()) return e;
+	return text;
+};
+/**
+ * A call's outcome: it succeeded, it failed (an error, details that report a failure, or a robot tool's ENDED answer),
+ * or its outcome is unknown: a failure after which the robot may have moved, or not (a motion that timed out), by
+ * ../../planner/closed-loop.ts's unknownOutcome; not for the robot's look-only tools, which move nothing. And what its
+ * result says of it.
+ */
+type Outcome = { kind: "succeeded" | "failed" | "unknown"; text: string };
+const outcome = (
+	tool: string,
+	r: { isError: boolean; content: readonly { type: string; text?: string }[]; details?: unknown },
+	text: () => string,
+): Outcome => {
+	const details = motionOf(tool, r.details);
+	const kind =
+		!movesNothing(tool) && unknownOutcome({ ...r, details }) !== undefined
+			? "unknown"
+			: r.isError || reportsFailure(tool, details) || (!movesNothing(tool) && ENDED.test(text()))
+				? "failed"
+				: "succeeded";
+	// A result that is no failure gives no text: a note quotes failures only.
+	return { kind, text: kind === "succeeded" ? "" : r.isError ? text() : reported(details, text()) };
+};
+
+/**
+ * The errors that the operator's tools (../operator.ts), a robot of ../../primitives/steps.ts and the UR5e return, as no
+ * error, for a call that did nothing: a verdict refused, no scene reset, a reset not confirmed or a run the operator
+ * aborted, a robot that is not up.
+ */
+const NOTHING_DONE =
+	/^(verdict refused; no active confirmed attempt|this robot has no operator scene reset|scene reset not confirmed|operator aborted this run; finish without further motion|robot not initialized; see the session start error|ur5e is not initialized; see the session start error)$/;
+/**
+ * A simulator's motion tool that refused because the episode was over or the task solved (its observation's
+ * `result.error`). BEHAVIOR's server says the same of a primitive whose phases ran into the step limit: only a result
+ * that did no work (`worked`) is a refusal.
+ */
+const OVER = /^the (task is (already )?solved|episode is over)\b/;
+/**
+ * What RoboTwin's and LIBERO's motion tools answer once the episode is over, as no error: the whole text of a call that
+ * did nothing, or the error its details give (a geometry tool's).
+ */
+const ENDED =
+	/^(Episode is terminal \(eval_success=\w+, budget_exhausted=\w+\); call finish\.|Episode already ended \(terminated=\w+(, truncated=\w+)?\)\.)$/;
+/** Whether a simulator's motion result reports work done: control or env steps, or VLA chunks. */
+const worked = (r: Json) => ["steps", "env_steps", "control_steps", "chunks_used"].some((k) => Number(r[k]) > 0);
+/**
+ * Whether a result that is no error says that its call did nothing: units `act` (../../modes/units) ran no unit
+ * (`ran` 0) or had no demo brief to run with (video_ref); run_code (../../modes/code) returned before the program ran
+ * (`status` "error" and no `run`: refused, declined, not confirmed or aborted); NOTHING_DONE; OVER; ENDED; a LIBERO
+ * motion refused before any step (`result.refused` with `steps_used` 0). An act's
+ * details are its last unit's, and units try the next unit after a refusal in `result.error`: an act that ran units is
+ * no OVER refusal, whatever its last unit says.
+ */
+function didNothing(c: ToolCall, r: ToolResultMessage): boolean {
+	const d = r.details;
+	if (!isJson(d)) return false;
+	const nested = isJson(d.result) ? d.result : {};
+	return (
+		d.ran === 0 ||
+		/^video_ref failed: /.test(said(r)) ||
+		(c.name === "run_code" && d.status === "error" && d.run === undefined) ||
+		(typeof d.error === "string" && NOTHING_DONE.test(d.error)) ||
+		ENDED.test(said(r)) ||
+		(typeof d.error === "string" && ENDED.test(d.error)) ||
+		(typeof nested.refused === "string" && Number(nested.steps_used) === 0 && !(Number(d.ran) > 0)) ||
+		(typeof nested.error === "string" && OVER.test(nested.error) && !worked(nested) && !(Number(d.ran) > 0))
+	);
+}
 
 /** Why a call the recording holds no result for is not sent. */
 const NO_RESULT = "the recording holds no result for it";
@@ -223,6 +371,9 @@ export function loadRecording(path: string): Recording {
 			taken.set(c.id, nth + 1);
 			const r = results?.get(c.id)?.[nth];
 			const error = r?.isError ? resultText(r) : undefined;
+			// The recorded outcome. A result that is no error but whose details report a failure: the call failed, or
+			// (didNothing) never ran.
+			const o = r && outcome(c.name, r, () => error ?? said(r));
 			const end = timed ? undefined : last.get(c.id);
 			if (abnormal !== undefined)
 				blocked.push({
@@ -231,13 +382,23 @@ export function loadRecording(path: string): Recording {
 				});
 			// No result: the recording does not say whether this call started, or how far it ran. Sent, it would count
 			// as a call that succeeded.
-			else if (!r) blocked.push({ name: c.name, reason: NO_RESULT, unfinished: true });
+			else if (!r || !o) blocked.push({ name: c.name, reason: NO_RESULT, unfinished: true });
 			else if (
 				neverEntered(c, r, timed) ||
-				(error !== undefined && (refused(c, error) || (end?.isError && refused(c, resultText(end)))))
+				(error !== undefined && (refused(c, error) || (end?.isError && refused(c, resultText(end))))) ||
+				(!r.isError && o.kind !== "succeeded" && didNothing(c, r))
 			)
-				blocked.push({ name: c.name, reason: brief(error ?? said(r)).trim() || "its result says nothing" });
-			else calls.push({ name: c.name, arguments: c.arguments, ...(error !== undefined ? { error } : {}) });
+				blocked.push({
+					name: c.name,
+					reason: brief(o.kind === "succeeded" ? said(r) : o.text).trim() || "its result says nothing",
+				});
+			else
+				calls.push({
+					name: c.name,
+					arguments: c.arguments,
+					...(o.kind === "succeeded" ? {} : { error: o.text }),
+					...(o.kind === "unknown" ? { unknown: true as const } : {}),
+				});
 		}
 		if (!calls.length && !blocked.length) continue;
 		const text = m.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
@@ -289,7 +450,8 @@ export default function replay(pi: ExtensionAPI) {
 	let hasUI = false;
 	/** The session's id, which pi sends with every request of the session's own loop. */
 	let session: string | undefined;
-	let emitted: { id: string; name: string; recorded?: string }[] = [];
+	/** The calls of the turn in flight, with what the recording says of each one's failure (Call.error, .unknown). */
+	let emitted: { id: string; name: string; recorded?: string; unknown?: true }[] = [];
 	/** Why the replay stopped inside the current batch: its first call whose outcome diverged from the recording. */
 	let halt: string | undefined;
 	let ids = 0;
@@ -336,13 +498,24 @@ export default function replay(pi: ExtensionAPI) {
 		if (started) over = true;
 	});
 
-	/** How this run's result of an emitted call diverged from the recording's, if it did. */
-	const divergence = (e: { name: string; recorded?: string }, isError: boolean, text: string) =>
-		isError && e.recorded === undefined
-			? `${e.name} failed: ${brief(text)}; it succeeded in the recording`
-			: !isError && e.recorded !== undefined
-				? `${e.name} succeeded; it failed in the recording (${brief(e.recorded)})`
-				: undefined;
+	/** How this run's outcome of an emitted call diverged from the recording's, if it did. */
+	const divergence = (e: (typeof emitted)[number], o: Outcome) => {
+		const then = e.recorded === undefined ? "succeeded" : e.unknown ? "unknown" : "failed";
+		if (o.kind === then) return undefined;
+		const now =
+			o.kind === "succeeded"
+				? `${e.name} succeeded`
+				: o.kind === "failed"
+					? `${e.name} failed: ${brief(o.text)}`
+					: `${e.name}'s outcome is unknown: ${brief(o.text)}`;
+		return `${now}; ${
+			then === "succeeded"
+				? "it succeeded in the recording"
+				: then === "failed"
+					? `it failed in the recording (${brief(e.recorded ?? "")})`
+					: `its outcome was unknown in the recording (${brief(e.recorded ?? "")})`
+		}`;
+	};
 
 	// A multi-call turn stops at its first diverging call: the rest of the batch is blocked unsent.
 	// Robot tools and finish are sequential, so pi runs such a batch one call at a time and this hook
@@ -352,7 +525,13 @@ export default function replay(pi: ExtensionAPI) {
 		const e = emitted.find((x) => x.id === event.toolCallId);
 		if (!e || halt !== undefined) return;
 		// An untyped tool's result may come without content.
-		halt = divergence(e, event.isError, resultText({ content: event.result?.content ?? [] }));
+		const content = event.result?.content ?? [];
+		halt = divergence(
+			e,
+			outcome(e.name, { isError: event.isError, content, details: event.result?.details }, () =>
+				resultText({ content }),
+			),
+		);
 	});
 	pi.on("tool_call", (event) => {
 		if (halt === undefined || !emitted.some((x) => x.id === event.toolCallId)) return;
@@ -360,9 +539,10 @@ export default function replay(pi: ExtensionAPI) {
 	});
 
 	/**
-	 * Errors among the results of the last replayed calls, as notes; `stop` when an outcome diverged
-	 * from the recording's in either direction (a call failed where the recorded one succeeded: the robot
-	 * erred or broke; or succeeded where it failed: the robot is now where the recording never went).
+	 * Failures among the results of the last replayed calls, as notes; `stop` when an outcome differs
+	 * from the recording's (divergence): a call failed where the recorded one succeeded (the robot erred
+	 * or broke), succeeded where it failed (the robot is now where the recording never went), or its
+	 * outcome is unknown where the recorded one's was known, or the other way round.
 	 */
 	function failures(messages: Message[]): { notes: string[]; stop: boolean } {
 		const results = new Map<string, ToolResultMessage>();
@@ -372,12 +552,17 @@ export default function replay(pi: ExtensionAPI) {
 			const m = results.get(e.id);
 			if (stop) return [`${e.name} not sent`];
 			if (!m) return [`${e.name}: no result; continuing`];
-			const diverged = divergence(e, m.isError, resultText(m));
+			const o = outcome(e.name, m, () => resultText(m));
+			const diverged = divergence(e, o);
 			if (diverged !== undefined) {
 				stop = true;
 				return [diverged];
 			}
-			return m.isError ? [`${e.name} failed, as in the recording: ${brief(resultText(m))}; continuing`] : [];
+			return o.kind === "failed"
+				? [`${e.name} failed, as in the recording: ${brief(o.text)}; continuing`]
+				: o.kind === "unknown"
+					? [`${e.name}'s outcome is unknown, as in the recording: ${brief(o.text)}; continuing`]
+					: [];
 		});
 		return { notes, stop };
 	}
@@ -430,7 +615,12 @@ export default function replay(pi: ExtensionAPI) {
 				);
 			if (!calls.length) continue;
 			const kept = turn.calls.filter((c) => !SKIP.has(c.name));
-			emitted = calls.map((c, i) => ({ id: c.id, name: c.name, recorded: kept[i].error }));
+			emitted = calls.map((c, i) => ({
+				id: c.id,
+				name: c.name,
+				...(kept[i].error !== undefined ? { recorded: kept[i].error } : {}),
+				...(kept[i].unknown ? { unknown: true as const } : {}),
+			}));
 			const text = [...notes.map((n) => `replay: ${n}`), turn.text].filter(Boolean).join("\n");
 			return { notes, text, thinking: turn.thinking, calls };
 		}

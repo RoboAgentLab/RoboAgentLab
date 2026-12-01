@@ -15,6 +15,7 @@ import replay, { loadRecording, REPLAY_ENTRY } from "../src/capabilities/replay/
 import { auxModel } from "../src/infra/config.ts";
 import type { UnitsSpec } from "../src/modes/units/index.ts";
 import { askVlm } from "../src/modes/units/vlm.ts";
+import { outcome, type Step, type StepsIO } from "../src/primitives/steps.ts";
 import { defineRobot, RESULT_ENTRY, type RobotSpec } from "../src/robot.ts";
 import { useDeployment } from "./helpers/deployment.ts";
 import { ask, at, llm, PNG, reply, type Session, said, vlm, withSession } from "./helpers/pi-session.ts";
@@ -25,7 +26,8 @@ const FINISH = {
 	result: (p: { status: string }) => ({ content: [{ type: "text" as const, text: p.status }], details: p }),
 };
 
-type Recorded = { name: string; arguments: Record<string, unknown>; error?: string };
+/** A recorded call: its error result, or a result that is no error and `said` that, with `details`. */
+type Recorded = { name: string; arguments: Record<string, unknown>; error?: string; said?: string; details?: unknown };
 const move = (x: number, more: Record<string, unknown> = {}, error?: string): Recorded => ({
 	name: "move_to",
 	arguments: { xyz: [x, 0, 1], ...more },
@@ -68,8 +70,9 @@ function record(dir: string, turns: RecordedTurn[], task?: object) {
 					role: "toolResult",
 					toolCallId: `rec_${i}_${k}`,
 					toolName: c.name,
-					content: [{ type: "text", text: c.error ?? "moved" }],
+					content: [{ type: "text", text: c.error ?? c.said ?? "moved" }],
 					isError: c.error !== undefined,
+					...(c.details === undefined ? {} : { details: c.details }),
 				},
 			});
 			leaf = `a${i}_r${k}`;
@@ -86,7 +89,8 @@ const NO_FRAMES = "robot error: the frames could not be rendered";
 /**
  * The toy robot; `reached` gets every call its move_to ran. With `asks` it also has check_attached, which asks a
  * model while it runs as the real tool does (../src/primitives/grasp.ts: `aux.attach`, else --aux-model, else the
- * session's model) and returns the answer; with "then fails" it fails after asking. Every move returns `views` camera
+ * session's model) and returns the answer, or the question's error in its details; with "then fails" it fails after
+ * asking. Every move returns `views` camera
  * images, and `spec` is added to the robot's.
  */
 const toy =
@@ -126,7 +130,9 @@ const toy =
 				askVlm(ctx, auxModel(pi, "attach"), pi.getThinkingLevel(), "Held?", [], signal),
 			);
 			if (o.asks === "then fails") throw new Error(NO_FRAMES);
-			return { content: [{ type: "text", text: `asked: ${answer}` }], details: {} };
+			// A question that failed is returned as the real check returns it: no error, the error in its details.
+			const failed = answer.startsWith("error: ") ? { attached: null, error: answer.slice("error: ".length) } : {};
+			return { content: [{ type: "text", text: `asked: ${answer}` }], details: failed };
 		});
 	};
 
@@ -732,4 +738,148 @@ test("a real session: visual differencing's question is not answered by the repl
 	};
 	await described({ flags: { vdm: true, "aux-model": "faux/faux-1" } });
 	await described({ flags: { vdm: true }, before: async () => void useDeployment({ aux: { vdm: "faux/faux-1" } }) });
+});
+
+/**
+ * A stand-in for ffmpeg, which the deployment's `ffmpeg` names: it counts five frames in any video and writes the frames
+ * it is asked for as one-pixel PNGs, so the units' demo brief gets as far as its question to a model.
+ */
+function ffmpegStandIn(dir: string) {
+	const path = join(dir, "ffmpeg");
+	writeFileSync(
+		path,
+		`#!/usr/bin/env node
+const { writeFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+if (args.at(-1) === "-") process.stderr.write("frame=    5\\n");
+else
+	for (let i = 1; i <= Number(args[args.indexOf("-frames:v") + 1]); i++)
+		writeFileSync(args.at(-1).replace("%03d", String(i).padStart(3, "0")), Buffer.from("${PNG}", "base64"));
+`,
+		{ mode: 0o755 },
+	);
+	return path;
+}
+
+test("a real session: units act with no demo brief to run with (--units-video-ref, no model named for it) did not run: the replay stops at the first, and nothing is claimed", async () => {
+	const turns = [[act("MV_LEFT")], [act("MV_LEFT")], [finish]];
+	const flags = { units: "true", "units-verify": "false" };
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "replay-session-ffmpeg-")));
+	try {
+		// The frames are sampled (by the stand-in), so the brief's question goes to the session's model, the replay's.
+		const out = await replaying(turns, {
+			robot: unitsToy(),
+			flags: { ...flags, "units-video-ref": "demo.mp4" },
+			before: async () => void useDeployment({ ffmpeg: ffmpegStandIn(dir) }),
+		});
+		const failed = `could not extract a demo brief from demo.mp4: ${NOT_A_TURN}`;
+		assert.deepEqual(out.results, [`act: video_ref failed: ${failed}`]);
+		assert.equal(out.said.at(-2), `replay: act failed: ${failed}; it succeeded in the recording`);
+		assert.equal(out.said.at(-1), stopped(1, 3));
+		assert.equal(out.row?.claimed, null);
+		// With a model named for it, the brief is that model's, and the recording runs whole.
+		const brief = JSON.stringify({ task: "move left", operations: [{ action: "move", object: "cube" }] });
+		const named = await replaying(turns, {
+			robot: unitsToy(),
+			flags: { ...flags, "units-video-ref": "demo.mp4", "aux-model": "faux/faux-1" },
+			aux: [brief],
+			before: async () => void useDeployment({ ffmpeg: ffmpegStandIn(dir) }),
+		});
+		assert.deepEqual(
+			named.results.map((r) => r.split(":")[0]),
+			["act", "act", "finish"],
+		);
+		assert.equal(named.row?.claimed, "success");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+	// Without a demo to follow, the same recording runs whole and claims what it claimed.
+	const plain = await replaying(turns, { robot: unitsToy(), flags });
+	assert.deepEqual(
+		plain.results.map((r) => r.split(":")[0]),
+		["act", "act", "finish"],
+	);
+	assert.equal(plain.row?.claimed, "success");
+});
+
+/**
+ * A toy arm whose move_to returns its failure as the real arms do (../src/primitives/steps.ts: no error result, the
+ * failure in the details of the state step it records); it cannot reach x = 9.
+ */
+const stepsToy = (reached: unknown[]) => (pi: ExtensionAPI) => {
+	const steps: Step[] = [{ blob: { step: 0 }, dir: "", meta: null }];
+	const io: StepsIO<Step> = {
+		steps,
+		ready: () => true,
+		dump: async (command) => {
+			const s = { blob: { step: steps.length, command }, dir: "", meta: null };
+			steps.push(s);
+			return s;
+		},
+		view: (s) => ({ output: { ...s.blob }, pngs: [] }),
+	};
+	const r = defineRobot(pi, {
+		name: "toy",
+		task: [],
+		keepImages: 1,
+		manifest: "robosuite",
+		vars: () => ({ arms: [] }),
+		start: async () => ["move_to", "finish"],
+		result: () => ({}),
+		status: () => ({ step: 0 }),
+		finish: FINISH,
+	});
+	r.primitive("move_to", async (p: { xyz: number[] }) =>
+		outcome(io, "move_to", p, async () => {
+			reached.push(p);
+			if (p.xyz[0] === 9) throw new Error(IK);
+			return { moved: true };
+		}),
+	);
+};
+
+test("a real session: a motion that fails at replay, returned as the real arms return it (no error, the failure in its details), stops the replay at that call where the recorded one succeeded", async () => {
+	const out = await replaying([[move(9), move(0.6)], [finish]], { robot: stepsToy });
+	assert.deepEqual(out.reached, [9]);
+	assert.equal(out.results.length, 2);
+	assert.match(out.results[0], /^move_to: \{/);
+	assert.equal(
+		out.results[1],
+		`move_to ERROR: replay stopped (move_to failed: ${IK}; it succeeded in the recording); this recorded call was not sent`,
+	);
+	assert.equal(out.said.at(-1), stopped(1, 2));
+	assert.equal(out.row?.claimed, null);
+	// Where the recording holds that failure as such an arm returned it, the failure is the recording's: noted, and the
+	// replay goes on.
+	const failed: Recorded = { ...move(9), said: `{"step": 1, "error": "${IK}"}`, details: { step: 1, error: IK } };
+	const again = await replaying([[failed, move(0.6)], [finish]], { robot: stepsToy });
+	assert.deepEqual(again.reached, [9, 0.6]);
+	assert.ok(
+		again.said.includes(`replay: move_to failed, as in the recording: ${IK}; continuing`),
+		again.said.join("\n"),
+	);
+	assert.equal(again.row?.claimed, "success");
+});
+
+test("a real session: a move whose outcome the recording does not know (it timed out) and that fails at replay stops the replay, and nothing is claimed", async () => {
+	const timedOut = "env.step: timed out after 30 s; the server is still running it";
+	const out = await replaying([[move(9, {}, timedOut)], [move(0.6)], [finish]]);
+	assert.deepEqual(out.reached, [9]);
+	assert.deepEqual(out.said.slice(-2), [
+		`replay: move_to failed: ${IK}; its outcome was unknown in the recording (${timedOut})`,
+		stopped(1, 3),
+	]);
+	assert.equal(out.row?.claimed, null);
+	// Where the recording holds the same failure, it is the recording's: noted, and the replay goes on.
+	const same = await replaying([[move(9, {}, IK)], [move(0.6)], [finish]]);
+	assert.deepEqual(same.reached, [9, 0.6]);
+	assert.equal(same.row?.claimed, "success");
+	// Inside a multi-call turn, the rest of the turn is withheld.
+	const batch = await replaying([[move(9, {}, timedOut), move(0.6)], [finish]]);
+	assert.deepEqual(batch.reached, [9]);
+	assert.equal(
+		batch.results[1],
+		`move_to ERROR: replay stopped (move_to failed: ${IK}; its outcome was unknown in the recording (${timedOut})); this recorded call was not sent`,
+	);
+	assert.equal(batch.row?.claimed, null);
 });
