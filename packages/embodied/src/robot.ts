@@ -746,6 +746,16 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 					return !e || available(e, has);
 				})
 			: names;
+	// The episode's claim is the first finish that runs: a later finish is refused, before any other hook (the units
+	// verifier's lift included) hears of it. pi ends a batch after finish only when every call of it terminates, so a
+	// call beside finish that fails (a tool pi does not know, arguments that do not validate, a tool that throws)
+	// gives the planner another turn after it has seen finish's result. A finish a hook refused made no claim, and
+	// a spent budget does not keep the first finish from running.
+	pi.on("tool_call", (event) =>
+		event.toolName === "finish" && claimed !== undefined
+			? { block: true, reason: "The episode is finished.", terminate: true }
+			: undefined,
+	);
 	// An operator's unit (../gumi) passes the gates an `act` call passes, without counting as a planner turn.
 	const un = spec.units
 		? units(pi, spec.units, tool, () => task, {
