@@ -95,6 +95,7 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type TSchema, Type } from "typebox";
+import { withoutBoundThinking } from "../../planner/bound-thinking.ts";
 import { StringEnum } from "../../string-enum.ts";
 import { checkParam, customSchema, splitUnit, unitLabel } from "./custom.ts";
 import { ABLATION_MODES, Ablation, type AblationMode, mcqOptions, symbol, unsymbol } from "./experimental.ts";
@@ -1500,7 +1501,8 @@ export function units(
 	pi.on("context", (event) => {
 		if (!mode() || pi.getFlag("stateless") !== true) return undefined;
 		const kept = latestTurn(event.messages);
-		return kept ? { messages: kept } : undefined;
+		// The turns left out were before the reply kept: its signed thinking no longer follows them.
+		return kept ? { messages: withoutBoundThinking(kept) } : undefined;
 	});
 
 	/**

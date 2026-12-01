@@ -38,6 +38,7 @@ import { VLM_COST_EVENT } from "./modes/units/vlm.ts";
 import { type VdmSpec, vdm } from "./observation/vdm.ts";
 import { episodeVideo } from "./observation/video.ts";
 import { type ViserSpec, viserView } from "./observation/viser.ts";
+import { dropUnboundThinking, stubbedFrames } from "./planner/bound-thinking.ts";
 import {
 	FLAG as CACHE_BREAKPOINTS,
 	cacheBreakpoints,
@@ -1228,15 +1229,19 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			? event.messages.find((m) => m.role === "toolResult" && m.content.some((p) => p.type === "image"))
 			: undefined;
 		const every = Number(pi.getFlag("image-trim-every"));
+		const kept = keep;
 		if (every > 0) {
 			let frames = 0;
 			for (const m of event.messages)
 				if (m.role === "toolResult") frames += m.content.filter((p) => p.type === "image").length;
 			if (anchor) frames--;
-			keep = frames - every * Math.floor(Math.max(0, frames - keep) / every);
+			keep = frames - stubbedFrames(frames, keep, every);
 		}
-		let pruned = false;
-		const messages = [...event.messages].reverse().map((m) => {
+		// A reply's signed thinking goes back only while the frames stubbed before it are those of its own request
+		// (./planner/bound-thinking.ts): the stubs below rewrite the tool results it was signed with.
+		const bound = dropUnboundThinking(event.messages, (frames) => stubbedFrames(frames, kept, every), anchor);
+		let pruned = bound !== undefined;
+		const messages = [...(bound?.messages ?? event.messages)].reverse().map((m) => {
 			if (m.role !== "toolResult") return m;
 			let first = m === anchor;
 			const content = m.content.map((part) => {

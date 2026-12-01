@@ -52,6 +52,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { RpcClient } from "../../infra/rpc.ts";
+import { withoutBoundThinking } from "../../planner/bound-thinking.ts";
 import { template } from "../../planner/context-version.ts";
 import type { Manifest, Vars } from "../../primitives/manifest.ts";
 import {
@@ -428,7 +429,8 @@ export function code(
 	pi.on("context", (event) => {
 		if (!mode() || pi.getFlag("stateless") !== true) return undefined;
 		const kept = latestTurn(event.messages);
-		return kept ? { messages: kept } : undefined;
+		// The turns left out were before the reply kept: its signed thinking no longer follows them.
+		return kept ? { messages: withoutBoundThinking(kept) } : undefined;
 	});
 
 	/** The oracle this session ran (`--code-oracle`), once it ran. */
@@ -455,7 +457,11 @@ export function code(
 		if (!mode() || preflighted) return;
 		let pre: { error?: string | null; isolated?: unknown; uid?: unknown };
 		try {
-			pre = await client.call<{ error?: string | null; isolated?: unknown; uid?: unknown }>("code.preflight", {}, 30_000);
+			pre = await client.call<{ error?: string | null; isolated?: unknown; uid?: unknown }>(
+				"code.preflight",
+				{},
+				30_000,
+			);
 		} catch (err) {
 			// Only a server without the method (older, or a stand-in) is let through: its code.run still
 			// refuses on its own. A token refusal, a busy server or a timeout is the server's answer.
