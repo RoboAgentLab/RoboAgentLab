@@ -1020,6 +1020,104 @@ test("the /memory command on its own looks its corpus up again and reports one t
 	});
 });
 
+test("/memory merge takes only a cell a session could have: any other name is refused and changes nothing", async (t) => {
+	const base = realpathSync.native(mkdtempSync(join(tmpdir(), "merge-command-")));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	const home = join(base, "memory");
+	// Memory loaded on its own works on the default robot's library (or dirs.memory).
+	const lib = join(home, "libero");
+	const run = join(base, "run");
+	mkdirSync(join(lib, "global"), { recursive: true });
+	mkdirSync(join(home, "sibling"));
+	mkdirSync(run);
+	writeFileSync(join(lib, "MEMORY.md"), "# index\n");
+	writeFileSync(join(lib, "global", "kept.md"), globalDraft("c1", "a published leaf"));
+	// Drafts in places a cell named with ".." would take for its inbox: the library's top, and another directory.
+	writeFileSync(join(lib, "top-leaf.md"), globalDraft("c1", "a leaf at the library's top"));
+	writeFileSync(join(home, "sibling", "from-sibling.md"), globalDraft("c1", "not a draft of this library"));
+	writeFileSync(join(home, "sibling", "notes.txt"), "the sibling's own file\n");
+	const flags: Record<string, unknown> = deployFlags({ "output-dir": run });
+	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+	const pi = {
+		on: () => {},
+		registerFlag: () => {},
+		registerTool: () => {},
+		registerCommand: (name: string, spec: { handler: (args: string, ctx: unknown) => Promise<void> }) =>
+			commands.set(name, spec),
+		getAllTools: () => [],
+		getFlag: (name: string) => flags[name],
+	} as unknown as ExtensionAPI;
+	memory(pi, { home: () => home });
+	const said: string[] = [];
+	const ctx = {
+		cwd: run,
+		hasUI: true,
+		ui: { notify: (text: string, level: string) => said.push(`${level}: ${text}`) },
+		sessionManager: { getSessionDir: () => run, getBranch: () => [] },
+	};
+	/** Every file under the memory home, with its content. */
+	const tree = () =>
+		Object.fromEntries(
+			(readdirSync(home, { recursive: true }) as string[])
+				.sort()
+				.map((f) => [f, statSync(join(home, f)).isFile() ? readFileSync(join(home, f), "utf8") : "<dir>"]),
+		);
+	const before = tree();
+	t.after(() => {
+		process.exitCode = undefined;
+	});
+	// Names that leave the cell's inbox and archive, and names a session start refuses too (the same rule).
+	const cells = [
+		"../..",
+		"../../global",
+		"../../../sibling",
+		"..",
+		".",
+		"a/b",
+		"c1/../..",
+		"../libero",
+		"a:b",
+		"a\\b",
+		"\u00fc",
+	];
+	for (const cell of cells) {
+		said.length = 0;
+		process.exitCode = undefined;
+		await commands.get("memory")?.handler(`merge ${cell} ${run}`, ctx);
+		assert.deepEqual(said, [`error: invalid memory cell tag: ${cell}`], cell);
+		assert.equal(process.exitCode, 1, cell);
+		assert.deepEqual(tree(), before, cell);
+		// The merge refuses such a cell itself, whoever calls it.
+		await assert.rejects(mergeMemory(lib, cell, run, false), { message: `invalid memory cell tag: ${cell}` });
+		assert.deepEqual(tree(), before, cell);
+	}
+	// A merge without a cell is a usage error, which a script sees in the exit code too.
+	for (const args of ["merge", "merge --solved c1", "nonsense"]) {
+		said.length = 0;
+		process.exitCode = undefined;
+		await commands.get("memory")?.handler(args, ctx);
+		assert.deepEqual(
+			said,
+			["error: usage: /memory sync | validate | index | merge <cell> [output-dir] [--solved]"],
+			args,
+		);
+		assert.equal(process.exitCode, 1, args);
+	}
+	// A cell a session could have merges as before: its inbox is published and archived.
+	process.exitCode = undefined;
+	mkdirSync(join(lib, "_internal", "inbox", "c1"), { recursive: true });
+	writeFileSync(
+		join(lib, "_internal", "inbox", "c1", "new.md"),
+		globalDraft("c1", "a new leaf").replace("lift-first", "new-leaf"),
+	);
+	said.length = 0;
+	await commands.get("memory")?.handler(`merge c1 ${run}`, ctx);
+	assert.equal(process.exitCode, undefined);
+	assert.match(said[0] ?? "", /^info: \{\n {2}"cell": "c1",\n {2}"global": 1,/);
+	assert.ok(existsSync(join(lib, "global", "new-leaf.md")));
+	assert.ok(existsSync(join(lib, "_internal", "merged", "c1", "new.md")));
+});
+
 test("the published corpus is fetched by the name of the robot's directory, however the volume spells it", async (t) => {
 	// A stand-in for the hub: the files of two robots' corpora. It records which corpus was asked for.
 	const asked: string[] = [];
@@ -1479,6 +1577,89 @@ test("the audit is a write_audit call: the model's fields plus the runtime's fac
 	const plain = await guarded({ cell: "goal_t3_s7" });
 	assert.deepEqual([...plain.tools.keys()], ["grep", "find"]);
 	assert.deepEqual(plain.mem.tools, ["read", "ls", "grep", "find", "write"]);
+});
+
+/**
+ * memory() for cell `tag` on a stub pi whose session branch solved the cell with one `move_to` call, the robot's audit
+ * mounted: its hooks, its write_audit, and the base and output dir.
+ */
+async function solvedCell(tag: string, flags: Record<string, unknown> = {}) {
+	const base = realpathSync.native(mkdtempSync(join(tmpdir(), "solved-cell-")));
+	const home = join(base, "memory");
+	const run = join(base, "run");
+	mkdirSync(join(home, "libero", "global"), { recursive: true });
+	writeFileSync(join(home, "libero", "MEMORY.md"), "# memory\n");
+	mkdirSync(run);
+	const all: Record<string, unknown> = deployFlags({ "output-dir": run, ...flags });
+	const hooks = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+	const tools = new Map<string, any>();
+	const pi = {
+		on: (name: string, fn: (event: unknown, ctx: unknown) => unknown) => hooks.set(name, fn),
+		registerFlag: () => {},
+		registerCommand: () => {},
+		registerTool: (t: any) => tools.set(t.name, t),
+		getFlag: (name: string) => all[name],
+		getAllTools: () => [
+			...[...tools.values()].map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })),
+			{ name: "move_to", parameters: { type: "object", properties: { xyz: {} } } },
+		],
+	} as unknown as ExtensionAPI;
+	const mem = memory(pi, {
+		home: () => home,
+		cell: () => ({ tag, reference: tag }),
+		published: false,
+		primitives: ["move_to"],
+		audit: { facts: () => ({ suite: "libero_goal", seed: 7 }) },
+	});
+	const branch = [
+		{
+			type: "message",
+			message: {
+				role: "assistant",
+				content: [{ type: "toolCall", id: "c", name: "move_to", arguments: { xyz: [0, 0, 1] } }],
+			},
+		},
+		{
+			type: "message",
+			message: {
+				role: "toolResult",
+				toolCallId: "c",
+				toolName: "move_to",
+				content: [],
+				details: { terminated: true },
+				isError: false,
+			},
+		},
+	];
+	const ctx = { cwd: run, hasUI: false, sessionManager: { getSessionDir: () => "", getBranch: () => branch } };
+	await hooks.get("session_start")?.({}, ctx);
+	return {
+		base,
+		run,
+		mem,
+		audit: (notes: string) =>
+			tools.get("write_audit").execute("a", { terminated: true, strategy_notes: notes, memory_files_read: [] }),
+		settle: () => hooks.get("agent_settled")?.({}, ctx),
+	};
+}
+
+test("a refused memory start writes no audit and exports no recipe", async (t) => {
+	for (const [tag, flags] of [
+		["../escaped", {}],
+		["goal_t3_s7", { "memory-profile": "bogus" }],
+		// Refused after the guard was drawn up: no corpus where one was asked for.
+		["goal_t3_s7", { "memory-profile": "local", "memory-dir": join(tmpdir(), "no-such-corpus") }],
+	] as const) {
+		const c = await solvedCell(tag, flags);
+		t.after(() => rmSync(c.base, { recursive: true, force: true }));
+		assert.ok(c.mem.configError(), tag);
+		await assert.rejects(c.audit("notes"), {
+			message: "write_audit: this session's memory did not start (no cell or output dir, or refused)",
+		});
+		await c.settle();
+		assert.deepEqual(readdirSync(c.run), [], tag);
+		assert.deepEqual(readdirSync(c.base).sort(), ["memory", "run"], tag);
+	}
 });
 
 test("guard fails closed without a cell, output dir or session_start", async () => {

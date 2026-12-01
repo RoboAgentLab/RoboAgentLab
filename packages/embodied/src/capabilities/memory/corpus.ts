@@ -183,6 +183,12 @@ export function hasFiles(dir: string): boolean {
 	return false;
 }
 
+/**
+ * A cell tag names files and directories of its own (`<tag>.json`, `_internal/inbox/<tag>`): word characters, `.`
+ * and `-`, not dots alone.
+ */
+export const validTag = (tag: string) => /^[\w.-]+$/.test(tag) && !/^\.+$/.test(tag);
+
 /** Directory lock: merges from parallel cells serialize; a lock older than 5 min is stale. */
 async function locked<T>(dir: string, fn: () => T): Promise<T> {
 	const lock = join(dir, "merge.lock.d");
@@ -213,6 +219,8 @@ async function locked<T>(dir: string, fn: () => T): Promise<T> {
  * MEMORY.md is rebuilt.
  */
 export function mergeMemory(root: string, cell: string, runDir: string, solved: boolean): Promise<MergeResult> {
+	// The cell names its inbox, its archive and its task pair: a name that leaves them names another place.
+	if (!validTag(cell)) return Promise.reject(new Error(`invalid memory cell tag: ${cell}`));
 	const internal = join(root, "_internal");
 	const inbox = join(internal, "inbox", cell);
 	const conflicts = join(internal, "conflicts");

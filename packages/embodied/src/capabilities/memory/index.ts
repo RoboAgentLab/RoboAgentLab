@@ -32,7 +32,7 @@ import { Type } from "typebox";
 import { dir as cfgDir } from "../../infra/config.ts";
 import { SESSION_FILE_NAME } from "../../infra/session-files.ts";
 import { branchProviders, plannerOf } from "../../planner/kind.ts";
-import { hasFiles, mergeMemory, rebuildIndex, str, validateMemory } from "./corpus.ts";
+import { hasFiles, mergeMemory, rebuildIndex, str, validateMemory, validTag } from "./corpus.ts";
 import { syncMemory } from "./sync.ts";
 
 const READABLE = ["global", "suite", "task_only", "results"];
@@ -460,8 +460,7 @@ export function memory(pi: ExtensionAPI, opts: MemoryOptions = {}) {
 			unresolved = e as Error;
 		}
 		if (!cell) return;
-		if (!/^[\w.-]+$/.test(cell.tag) || /^\.+$/.test(cell.tag))
-			throw new Error(`invalid memory cell tag: ${cell.tag}`);
+		if (!validTag(cell.tag)) throw new Error(`invalid memory cell tag: ${cell.tag}`);
 		if (requested !== "hf" && requested !== "local" && requested !== "off")
 			throw new Error(`unknown --memory-profile ${requested}`);
 		if (explore && requested === "hf") throw new Error("--explore cannot be used with --memory-profile hf");
@@ -597,9 +596,10 @@ export function memory(pi: ExtensionAPI, opts: MemoryOptions = {}) {
 		} catch {}
 	});
 
-	// Once the run has settled (continuations such as DISTIL included): export the recipe, merge drafts.
+	// Once the run has settled (continuations such as DISTIL included): export the recipe, merge drafts. Only for a
+	// session whose memory started: a refused start, whatever the reason, exports nothing.
 	pi.on("agent_settled", async (_event, ctx) => {
-		if (!cell || !outputDir || profile === "off") return;
+		if (!guard || !cell || !outputDir) return;
 		const branch = ctx.sessionManager.getBranch();
 		// A primitive's arguments: the properties of its tool's schema (every embodied primitive's is a Type.Object). A
 		// manifest tool's call with another does not run (../../robot.ts), except for a parameter the session's schema
@@ -642,7 +642,8 @@ export function memory(pi: ExtensionAPI, opts: MemoryOptions = {}) {
 				"Write this cell's audit (the task_only record paired with the exported recipe). The runtime adds the suite, task, seed, final state and its own solved flag; call it again to replace the audit. Call it before `finish`.",
 			parameters: AUDIT_PARAMETERS,
 			async execute(_id, params) {
-				if (!cell || !outputDir) throw new Error("write_audit: no cell or output dir this session");
+				if (!guard || !cell || !outputDir)
+					throw new Error("write_audit: this session's memory did not start (no cell or output dir, or refused)");
 				const path = join(outputDir, `${cell.tag}.json`);
 				// The runtime's facts win over anything the model states under the same key.
 				const facts = audit.facts();
@@ -676,6 +677,12 @@ export function memory(pi: ExtensionAPI, opts: MemoryOptions = {}) {
 				say(ctx, rebuildIndex(root) ?? "no indexable memory leaves; MEMORY.md not regenerated");
 			} else if (sub === "merge" && rest[0] && rest[0] !== "--solved") {
 				const [tag, dir] = rest.filter((a) => a !== "--solved");
+				// The cell names its inbox and its archive under _internal/, which the merge removes and replaces: a name
+				// no session could have, such as "..", would name another directory (mergeMemory refuses one too).
+				if (!validTag(tag)) {
+					process.exitCode = 1;
+					return say(ctx, `invalid memory cell tag: ${tag}`, "error");
+				}
 				const result = await mergeMemory(
 					root,
 					tag,
@@ -683,7 +690,10 @@ export function memory(pi: ExtensionAPI, opts: MemoryOptions = {}) {
 					rest.includes("--solved"),
 				);
 				say(ctx, JSON.stringify(result, null, 2));
-			} else say(ctx, usage, "error");
+			} else {
+				process.exitCode = 1;
+				say(ctx, usage, "error");
+			}
 		},
 	});
 
