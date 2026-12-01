@@ -435,23 +435,27 @@ export function code(
 	let oracleRun: Oracle | undefined;
 	/** The server passed `code.preflight` this session (a real robot asks before it confirms or resets; `start` otherwise). */
 	let preflighted = false;
+	/** Whether the server runs programs under its sandbox uid, as its preflight said (null: it did not say so). */
+	let isolated: boolean | null = null;
 	pi.on("session_start", () => {
 		oracleRun = undefined;
 		preflighted = false;
+		isolated = null;
 	});
 
 	/**
-	 * Preflight the env server once per session: a server that cannot isolate a program from this
-	 * host's processes refuses code mode here, before the robot resets or an operator confirms
-	 * anything (a real robot calls it as soon as its server answers, ../../robot.ts `codePreflight`).
-	 * Whether this pi is on another host (where its refusal may be waived) the server decides from
-	 * the call's peer address; pi says nothing about itself.
+	 * Preflight the env server once per session: a server that cannot isolate a program (give it a
+	 * uid of its own) refuses code mode here unless its operator opted out, before the robot resets
+	 * or an operator confirms anything (a real robot calls it as soon as its server answers,
+	 * ../../robot.ts `codePreflight`). Whether this pi is on another host (where its refusal may be
+	 * waived) the server decides from the call's peer address; pi says nothing about itself. What the
+	 * server says of isolation is recorded in the result (`code_isolated`).
 	 */
 	async function preflight(client: Pick<RpcClient, "call">): Promise<void> {
 		if (!mode() || preflighted) return;
-		let pre: { error?: string | null };
+		let pre: { error?: string | null; isolated?: unknown; uid?: unknown };
 		try {
-			pre = await client.call<{ error?: string | null }>("code.preflight", {}, 30_000);
+			pre = await client.call<{ error?: string | null; isolated?: unknown; uid?: unknown }>("code.preflight", {}, 30_000);
 		} catch (err) {
 			// Only a server without the method (older, or a stand-in) is let through: its code.run still
 			// refuses on its own. A token refusal, a busy server or a timeout is the server's answer.
@@ -459,6 +463,8 @@ export function code(
 			pre = {};
 		}
 		if (pre.error) throw new Error(pre.error);
+		// True only with the sandbox uid named: a server before this answered isolated true whenever it refused nothing.
+		isolated = pre.isolated === false ? false : pre.isolated === true && typeof pre.uid === "number" ? true : null;
 		preflighted = true;
 	}
 	// --code-oracle: the first prompt runs the reference program once, as run_code would; the model is never asked.
@@ -600,6 +606,8 @@ export function code(
 							helpers: helpersOn(),
 						},
 						code_budget_flags: `timeout=${rawFlag("code-timeout")}+max_calls=${rawFlag("code-max-calls")}+max_move=${rawFlag("code-max-move")}+helpers=${helpersOn()}${oracleOn() ? "+oracle" : ""}`,
+						// Whether the programs ran under a uid of their own, as the server's preflight said (null: it did not say).
+						code_isolated: isolated,
 						// The digest of the tier the programs ran with (robot.ts's code_api_digest is the episode's whole registry).
 						...(api ? { code_tier_digest: api.digest } : {}),
 						// A reference program ran, not the model: never comparable with a planner's run.

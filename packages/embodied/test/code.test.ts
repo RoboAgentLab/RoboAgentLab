@@ -649,6 +649,38 @@ test("code mode's preflight refuses a server that cannot isolate a program, befo
 	assert.deepEqual(f.env.calls.find((c) => c.method === "code.preflight")?.kwargs, {});
 });
 
+test("the robot result records whether the server runs the programs under a uid of their own, as its preflight said", async () => {
+	const isolated = await toyRobot({ code: true }, { preflight: { isolated: true, error: null, uid: 61000 } });
+	assert.equal((await result(isolated)).code_isolated, true);
+	// The operator's opt-out on the server: code mode starts, and the row says the programs were not isolated.
+	const optedOut = await toyRobot(
+		{ code: true },
+		{ preflight: { isolated: false, error: null, unisolated: "PI_EMBODIED_CODE_ALLOW_UNISOLATED=1" } },
+	);
+	assert.ok(optedOut.active().includes("run_code"));
+	assert.equal((await result(optedOut)).code_isolated, false);
+	// A later start asks again, and its episode records the new answer, not the earlier one.
+	optedOut.env.queue.preflight = { isolated: true, error: null, uid: 61000 };
+	await optedOut.emit("session_start");
+	await optedOut.emit("agent_start");
+	await optedOut.emit("session_shutdown");
+	const rows = optedOut.entries.filter((e) => e.type === RESULT_ENTRY).map((e) => e.data.code_isolated);
+	assert.deepEqual(rows, [false, true]);
+	assert.equal(optedOut.env.calls.filter((c) => c.method === "code.preflight").length, 2);
+	// A server that does not say (one without the method, an answer without the field, or the isolated true of a server
+	// before the sandbox uid was named, which said so whenever it refused nothing): recorded as unknown (null).
+	for (const preflight of [
+		new Error("code.preflight: unknown RPC method: 'code.preflight'"),
+		{ error: null },
+		{ isolated: true, error: null },
+	]) {
+		const silent = await toyRobot({ code: true }, { preflight });
+		assert.ok(silent.active().includes("run_code"));
+		assert.equal((await result(silent)).code_isolated, null);
+	}
+	assert.equal("code_isolated" in (await result(await toyRobot({}))), false, "code mode off");
+});
+
 test("only a server without code.preflight is let through; its other rejections fail the start", async () => {
 	// Audit 92245e3 S4: every rejection (a token refusal, a busy server, a timeout) was read as "no such method".
 	const old = await toyRobot(
