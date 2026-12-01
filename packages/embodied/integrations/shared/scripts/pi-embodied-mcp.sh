@@ -7,7 +7,11 @@
 #   PI_EMBODIED_ROBOT        libero | franka | ...            (required)
 #   PI_EMBODIED_ENV_URL      http://host:port[#token=HEX]      attach to a running env server, or
 #   PI_EMBODIED_SERVE_ARGS   "--suite libero_10 --task 0 --seed 0"   start one (--serve -- <args>)
-#   PI_EMBODIED_DEPLOYMENT   a deployment in ~/.pi/agent/embodied.json (default: `default` or the only one)
+#   PI_EMBODIED_DEPLOYMENT   a deployment in ~/.pi/agent/embodied.json or $PI_EMBODIED_CONFIG (default: `default` or the
+#                            only one; no .pi/embodied.json in the working directory is read). With PI_EMBODIED_SERVE_ARGS
+#                            the env server starts only when the server finds that file, its python and services tree
+#                            outside its working directory and the temp directories, where no other account can change
+#                            them
 #   PI_EMBODIED_TIER         high | low | raw (default: every non-privileged tool)
 #   PI_EMBODIED_PRIVILEGED   1 / true for the simulator's ground truth
 #   PI_EMBODIED_CAPABILITIES a,b   what the env server was started with, when it serves no code.api
@@ -17,10 +21,18 @@
 #   PI_EMBODIED_NO_RESET     1: do not env.reset a simulator at start (a real arm is never reset at start: its reset tool is)
 # The operator gate on a real arm (the server's own, src/integrations/mcp/gate.ts; hosts' hooks are a second
 # layer and Codex 0.160 runs none): one of
-#   PI_EMBODIED_CONFIRM_FILE      a path the operator writes a tool's name into before each motion (--confirm-file;
-#                                 recommended; outside the model's workspace and /tmp), or
-#   PI_EMBODIED_MOTION_CONFIRMED  1 exported before the host starts: the WHOLE session's motions are authorised
-#                                 (the server reads it from its environment; nothing to map here).
+#   PI_EMBODIED_CONFIRM_FILE      a path (absolute or ~/) the operator writes a tool's name into before each motion
+#                                 (--confirm-file; recommended), e.g. ~/.pi/agent/confirm-<robot>: in a directory
+#                                 only the operator can write, outside the model's workspace, the temp directories
+#                                 and every directory the host lets the model write, not writable by group or others
+#                                 (on Linux with local accounts a user private group is fine), reached through no
+#                                 link the model or another account could change; the file itself not writable by
+#                                 group or others (umask 077). The server refuses it wherever it finds otherwise,
+#                                 and every ticket under Codex's danger-full-access or auto review, and every
+#                                 confirm file below a home or / that is the host's working directory; or
+#   PI_EMBODIED_MOTION_CONFIRMED  1 (true, yes) exported before the host starts: the WHOLE session's motions are
+#                                 authorised; 0 or any other value authorises nothing (the server reads it from its
+#                                 environment; nothing to map here).
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=${PI_EMBODIED_ROOT:-${CLAUDE_PLUGIN_OPTION_REPO:-}}

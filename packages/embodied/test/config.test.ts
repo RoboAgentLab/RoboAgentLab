@@ -246,3 +246,25 @@ test("deploymentAt reads a relative path of the global file from the directory g
 		else process.env.PI_EMBODIED_CONFIG = env;
 	}
 });
+
+test("a reader that says globalConfigOnly (the MCP server's) leaves the working directory's project file out; pi's reader still reads it", () => {
+	withFiles(
+		{ deployments: { default: { python: { default: "/global/python" }, services_dir: "/global/services" } } },
+		{ deployments: { default: { python: { default: "/project/python" }, services_dir: "/project/services" } } },
+		() => {
+			assert.equal(python(pi(), "libero"), "/project/python", "pi: the project file wins");
+			assert.equal(servicesDir(pi()), "/project/services");
+			const mcp = { getFlag: () => undefined, globalConfigOnly: true } as unknown as ExtensionAPI;
+			assert.equal(python(mcp, "libero"), "/global/python", "the MCP server's reader: the global file only");
+			assert.equal(servicesDir(mcp), "/global/services");
+			assert.match(
+				configProblem({
+					getFlag: (n: string) => (n === "deployment" ? "absent" : undefined),
+					globalConfigOnly: true,
+				} as unknown as ExtensionAPI) ?? "",
+				/--deployment absent is not in [^ ]*global\.json \(known: default\)/,
+				"no project file named",
+			);
+		},
+	);
+});

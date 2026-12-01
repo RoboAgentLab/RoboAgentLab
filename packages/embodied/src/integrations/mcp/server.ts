@@ -8,9 +8,12 @@
  *        [--capabilities a,b] [--var name=value[,value]]... [--timeout <ms>] [--no-reset]
  *        [--confirm-file <path>] [--list]
  *
- * The deployment config (../../infra/config.ts: ~/.pi/agent/embodied.json, $PI_EMBODIED_CONFIG,
- * <cwd>/.pi/embodied.json; `--deployment` as pi's flag) gives the python, the services tree and the
- * CUDA device the env server is started with (`--serve`: `python -m
+ * The deployment config (../../infra/config.ts: ~/.pi/agent/embodied.json or $PI_EMBODIED_CONFIG, never
+ * a `.pi/embodied.json` in the server's working directory, which may be the model's workspace;
+ * `--deployment` as pi's flag) gives the python, the services tree and the CUDA device the env server
+ * is started with (`--serve`, only when none of the deployment file, the python and the services tree
+ * lies in the server's working directory or a temp directory, or where another account could change
+ * it, as ./gate.ts judges a ticket's place; the host's own places are told only with calls: `python -m
  * pi_embodied_services.robots.<robot>.env_server <args> --transport http --port 0`, the robots'
  * own startup, ../../infra/service-process.ts) or the server is attached by URL (`--env`, as pi's
  * `--env-url`). A server for a held arm exits at startup with the hardware lock's refusal
@@ -22,23 +25,42 @@
  * its `reset` tool is the explicit, gated motion that does it. On a real arm the server itself gates
  * every motion and `reset` (./gate.ts), whatever the host runs: `PI_EMBODIED_MOTION_CONFIRMED=1` in
  * the environment at launch authorises the session, `--confirm-file <path>` takes the operator's
- * per-call tickets; without either every motion is refused.
+ * per-call tickets only where the gate's rules admit them; without either, or while the confirm file
+ * fails those rules (each refusal and robot_status say why; the start-up log, for what the server can
+ * judge without the host), every motion is refused.
  *
  * pi stays the entry point for everything beyond tools: units, code mode, VDM, memory, exploration,
  * evaluation and their results are pi's and are not served here (README "Using the robots from
  * Codex or Claude Code"). `--list` prints the tool list as JSON and exits (no server needed).
  */
 
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { configProblem, cudaDevice, python, servicesDir } from "../../infra/config.ts";
+import {
+	configProblem,
+	cudaDevice,
+	type GlobalConfigOnly,
+	globalConfigPath,
+	python,
+	servicesDir,
+} from "../../infra/config.ts";
 import type { RpcClient } from "../../infra/rpc.ts";
 import { attach, shutdown, startService } from "../../infra/service-process.ts";
 import { loadManifest, type Vars } from "../../primitives/manifest.ts";
 import { fetchCodeApi } from "../../primitives/registry.ts";
-import { CONFIRMED_ENV } from "./gate.ts";
+import {
+	type Accounts,
+	CONFIRMED_ENV,
+	changeableBy,
+	confirms,
+	onPath,
+	type Place,
+	privateGroup,
+	serverPlaces,
+} from "./gate.ts";
 import { McpToolServer, StdioServerTransport } from "./protocol.ts";
 import { RobotSession, type SessionOptions } from "./session.ts";
 import { capabilitiesFrom, isReal, type McpTier, manifestTools, parseTier, parseVar } from "./tools.ts";
@@ -64,8 +86,10 @@ export type Args = {
 	 * robot's start does) and a real robot never does (`connect`).
 	 */
 	reset?: boolean;
-	/** `PI_EMBODIED_MOTION_CONFIRMED` was set in the environment: a real robot's session is authorised. */
+	/** `PI_EMBODIED_MOTION_CONFIRMED` is 1, true or yes: a real robot's session is authorised. */
 	confirmed: boolean;
+	/** `PI_EMBODIED_MOTION_CONFIRMED` set to another value, which confirms nothing (logged at start). */
+	unconfirmed?: string;
 	/** `--confirm-file`: the operator's per-call tickets for a real robot (./gate.ts). */
 	confirmFile?: string;
 };
@@ -80,7 +104,8 @@ export function parseArgs(argv: readonly string[], env: NodeJS.ProcessEnv = proc
 		capabilities: [],
 		vars: {},
 		list: false,
-		confirmed: Boolean(env[CONFIRMED_ENV]?.trim()),
+		confirmed: confirms(env[CONFIRMED_ENV]),
+		...(env[CONFIRMED_ENV]?.trim() && !confirms(env[CONFIRMED_ENV]) ? { unconfirmed: env[CONFIRMED_ENV] } : {}),
 	};
 	const vars: Record<string, string | readonly string[]> = {};
 	for (let i = 0; i < argv.length; i++) {
@@ -150,9 +175,63 @@ export function parseArgs(argv: readonly string[], env: NodeJS.ProcessEnv = proc
 	return a;
 }
 
-/** The deployment config reads `pi.getFlag("deployment")`; this is the one flag it needs here. */
+/**
+ * The deployment config reads `pi.getFlag("deployment")`, the one flag it needs here; and the global file only
+ * (`globalConfigOnly`): a `.pi/embodied.json` in the server's working directory is the model's to write.
+ */
 export const configReader = (deployment: string) =>
-	({ getFlag: (name: string) => (name === "deployment" ? deployment : undefined) }) as unknown as ExtensionAPI;
+	({
+		getFlag: (name: string) => (name === "deployment" ? deployment : undefined),
+		globalConfigOnly: true,
+	}) satisfies GlobalConfigOnly & { getFlag: (name: string) => string | undefined } as unknown as ExtensionAPI;
+
+/**
+ * Why `--serve` may not start the env server: the deployment file it is read from, the python it runs or the
+ * services tree it runs from lies where the model or another account could change it (./gate.ts
+ * `changeableBy`, with the server's own places), else undefined. What the model can write must not decide
+ * what the server runs.
+ */
+export function serveProblem(
+	pi: ExtensionAPI,
+	robot: string,
+	places: readonly Place[] = serverPlaces(),
+	accounts: Accounts = { euid: process.geteuid?.(), privateGroup },
+): string | undefined {
+	const plan = servePlan(pi, robot, places, accounts);
+	return "problem" in plan ? plan.problem : undefined;
+}
+
+/**
+ * What `--serve` starts, from one reading of the deployment: the python as an absolute path (a bare name looked up
+ * on PATH, a relative one taken from the services tree, as the spawn would) and the services tree, each judged
+ * (`serveProblem`); or why it starts nothing. The server starts the program it judged, not the name it was given.
+ */
+export function servePlan(
+	pi: ExtensionAPI,
+	robot: string,
+	places: readonly Place[] = serverPlaces(),
+	accounts: Accounts = { euid: process.geteuid?.(), privateGroup },
+): { python: string; services: string } | { problem: string } {
+	const config = resolvePath(globalConfigPath());
+	const py = python(pi, robot);
+	const services = servicesDir(pi);
+	const program = py.includes("/") ? resolvePath(services, py) : onPath(py, process.env, services);
+	const refuse = (problem: string) => ({
+		problem: `--serve does not start the env server: ${problem}. The server starts programs only from files it finds outside its working directory and the temp directories, where no other account can change them: keep the deployment file (~/.pi/agent/embodied.json or $PI_EMBODIED_CONFIG), the python and the services tree where only the operator can write, outside the workspace; it reads no .pi/embodied.json from its working directory`,
+	});
+	if (program === undefined) return refuse(`the python ${JSON.stringify(py)} is not a program on PATH`);
+	const runs: [string, string | undefined, "file" | "dir"][] = [
+		["the deployment file", existsSync(config) ? config : undefined, "file"],
+		["the python", program, "file"],
+		["the services tree", services, "dir"],
+	];
+	for (const [what, path, kind] of runs) {
+		if (path === undefined) continue;
+		const problem = changeableBy(what, path, kind, { places: [...places] }, accounts);
+		if (problem) return refuse(problem);
+	}
+	return { python: program, services };
+}
 
 export type Connected = {
 	rpc: RpcClient;
@@ -171,13 +250,21 @@ export async function connect(a: Args, manifest = loadManifest(a.robot)): Promis
 	let close: (() => Promise<void>) | undefined;
 	if (a.env) rpc = await attach(a.env);
 	else if (a.serve) {
-		const services = servicesDir(pi);
+		const plan = servePlan(pi, a.robot);
+		if ("problem" in plan) throw new Error(plan.problem);
+		const { services } = plan;
 		const cuda = cudaDevice(pi);
 		const owned = startService({
-			python: python(pi, a.robot),
+			// The program that was judged, and no user site: that directory lies in the home, which may be the model's.
+			python: plan.python,
 			args: ["-m", a.serveModule ?? `pi_embodied_services.robots.${a.robot}.env_server`, ...a.serveArgs],
 			cwd: services,
-			env: { ...process.env, PYTHONPATH: services, ...(cuda ? { CUDA_VISIBLE_DEVICES: cuda } : {}) },
+			env: {
+				...process.env,
+				PYTHONPATH: services,
+				PYTHONNOUSERSITE: "1",
+				...(cuda ? { CUDA_VISIBLE_DEVICES: cuda } : {}),
+			},
 			log: (port) => join(tmpdir(), `pi-embodied-mcp-${a.robot}-${port}.log`),
 		});
 		try {
@@ -239,9 +326,9 @@ export function session(a: Args, c: Connected, o: Partial<SessionOptions> = {}):
 	// A reason that already says which --var to give is not followed by the general hint.
 	for (const l of s.leftOut)
 		log(`tool ${l.name} left out: ${l.reason}${l.reason.includes("give --var") ? "" : " (give --var)"}`);
+	if (a.unconfirmed !== undefined)
+		log(`${CONFIRMED_ENV}=${a.unconfirmed} confirms nothing (1, true or yes authorises the session)`);
 	log(s.gate.describe());
-	const warning = s.gate.warning();
-	if (warning) log(`WARNING: ${warning}`);
 	return s;
 }
 

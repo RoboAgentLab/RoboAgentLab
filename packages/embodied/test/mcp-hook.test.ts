@@ -78,6 +78,15 @@ test("real robots: every motion asks; Codex's deny mode denies unless the operat
 			decide(call(motion.name, {}), ask(robot, { decision: "deny" }), { PI_EMBODIED_MOTION_CONFIRMED: "1" }),
 			undefined,
 		);
+		// Only 1, true or yes confirm: an operator who sets 0 to turn it off is asked, not let through.
+		for (const value of ["0", "false", "off"])
+			assert.equal(
+				decision(
+					decide(call(motion.name, {}), ask(robot, { decision: "deny" }), { PI_EMBODIED_MOTION_CONFIRMED: value }),
+				),
+				"deny",
+				value,
+			);
 		const look = m.primitives.find((e) => e.side === "env" && !e.mutating && e.doc.tool);
 		if (look) assert.equal(decide(call(look.name), ask(robot), {}), undefined, `${robot}: ${look.name} is look-only`);
 		// The built-in reset moves a real arm (the gripper opens, the arm goes to its start pose).

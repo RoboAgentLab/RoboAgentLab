@@ -24,6 +24,7 @@
 import { pathToFileURL } from "node:url";
 import { highRisk } from "../../capabilities/operator.ts";
 import { loadManifest, type ManifestEntry } from "../../primitives/manifest.ts";
+import { confirms } from "./gate.ts";
 import { BUILTIN_MOTIONS, REAL_ROBOTS } from "./tools.ts";
 
 export type HookArgs = {
@@ -119,7 +120,7 @@ export function decide(input: HookInput, a: HookArgs, env: NodeJS.ProcessEnv = p
 		input.tool_input && typeof input.tool_input === "object" ? (input.tool_input as Record<string, unknown>) : {};
 	const real = REAL_ROBOTS.includes(a.robot);
 	if (!highRisk(tool, args, real, a.largeMove)) return undefined;
-	if (env[a.confirmedEnv]?.trim()) return undefined;
+	if (confirms(env[a.confirmedEnv])) return undefined;
 	const why = real
 		? `${tool} moves a real robot (${a.robot}): the operator must confirm the scene is clear`
 		: `${tool} is a high-risk motion (grasp/place execution, a reset, a move to an absolute target, or more than ${a.largeMove} m): the operator must confirm`;

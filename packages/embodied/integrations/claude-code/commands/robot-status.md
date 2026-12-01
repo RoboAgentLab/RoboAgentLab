@@ -6,8 +6,9 @@ allowed-tools: mcp__pi-embodied__robot_status, mcp__pi-embodied__observe
 Check the robot the `pi-embodied` MCP server is connected to, without moving it:
 
 1. Call `robot_status`. Report: `robot`, `endpoint`, `reachable`, `healthz.service` / `healthz.pid`,
-   `same_process`, `tier`, `privileged`, `halted`, `claimed`, `broken`, how many `tools` are served
-   and any `left_out` entries (they need a `--var`).
+   `same_process`, `tier`, `privileged`, `halted`, `claimed`, `broken`, how many `tools` are served,
+   any `left_out` entries (they need a `--var`) and, on a real robot, `operator_gate` (`gated`,
+   `problem`: why the confirm file cannot carry tickets, `ticket`).
 2. If `reachable` is true, call `observe` and describe what each camera shows in one sentence.
 3. If `reachable` is false, `same_process` is false, `halted` is true or `broken` is set, say so
    first and what the operator has to do (restart or attach the right env server, `resume`, or a

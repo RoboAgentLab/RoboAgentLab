@@ -62,7 +62,7 @@
 		"confirm_file": {
 			"type": "string",
 			"title": "Operator confirm file (real robots)",
-			"description": "A path only the operator writes to (outside the workspace and /tmp): before each motion on a real arm the operator writes the tool's name into it and the server consumes it; without it, and without PI_EMBODIED_MOTION_CONFIRMED=1 exported before claude starts, every motion on a real arm is refused",
+			"description": "An absolute or ~/ path in a directory only the operator can write, e.g. ~/.pi/agent/confirm-<robot>: outside the workspace, the temp directories and every directory Claude Code lets the model write, not writable by group or others (on Linux with local accounts a user private group is fine), reached through no link the model could change; the file itself not writable by group or others (umask 077). Before each motion on a real arm the operator writes the tool's name into it and the server consumes it. Without it (or while it lies in Claude Code's working or added directories, a temp directory, or where another account could write), and without PI_EMBODIED_MOTION_CONFIRMED=1 exported before claude starts, every motion on a real arm is refused. A permission mode that lets Claude Code's shell write outside those directories lets the model write the file: export PI_EMBODIED_MOTION_CONFIRMED=1 instead there",
 			"default": ""
 		}
 	}

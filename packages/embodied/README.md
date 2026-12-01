@@ -64,6 +64,36 @@ so a session, its `robot_result` row and the eval scripts never notice which pla
   --session <s>.jsonl` writes the two new kinds from a solved session, `--kind tools` (the default) the anchored tool
   plan as before. Robots with Flash: the "Flash" entries of the table below.
 
+## Using the robots from Codex or Claude Code
+
+`src/integrations/mcp/server.ts` serves a robot's primitive manifest as MCP tools; the plugins in `integrations/` start
+it for Codex and Claude Code. Tools only: units, code mode, VDM, memory, exploration and evaluation stay in pi. On a
+real arm the MCP server refuses every motion and `reset` unless one of two channels authorises it:
+`PI_EMBODIED_MOTION_CONFIRMED=1` (or `true`, `yes`; any other value, `0` included, authorises nothing) in its
+environment at launch, for the whole session; or a ticket, the tool's name written into `--confirm-file`
+(`PI_EMBODIED_CONFIRM_FILE`) right before the call, which that call consumes. The confirm file (an absolute or `~/`
+path, e.g. `~/.pi/agent/confirm-<robot>`) must lie in a directory only the operator can write: outside the workspace,
+the temp directories and every directory the host lets the model write, not writable by group or others (on Linux with
+local accounts a user private group is fine), reached through no link the model or another account could change; the
+file itself a plain file, not writable by group or others (write it with umask 077). The server refuses a confirm file
+wherever it finds otherwise, and every ticket under Codex's danger-full-access or auto review (`--approve-for-me`):
+once one call of a session came that way, its tickets are refused until the server is started again, and so is a ticket
+that was there when the server started (write tickets while it runs). The server judges what the host says of the calls
+that reach it, no more. What it cannot see is the host's to rule out: a command the operator approves to run outside
+the sandbox (or a rule that lets one), a terminal kept from a turn with broader access, a turn without a sandbox that
+calls no tool of the server, and Claude Code in a permission mode that lets its shell write outside the working
+directories it lists. Where one of these may happen, use the session channel instead. A
+host started in the home directory (or at `/`) makes every file below it the model's, the documented confirm file
+included: start it in a project folder. A refusal says what is wrong; `robot_status` shows it as
+`operator_gate.problem`.
+
+The MCP server reads its deployment from `~/.pi/agent/embodied.json` or `$PI_EMBODIED_CONFIG` only, never from a
+`.pi/embodied.json` in its working directory, which may be the model's workspace. With `--serve` it starts the env
+server only when it finds the deployment file, the python and the services tree outside its working directory and the
+temp directories, where no other account can change them: keep them where the model cannot write; a deployment kept
+in the workspace has to move. It starts the python it judged (a bare name as found on `PATH`), without that python's
+user site; what else the python imports is the operator's to keep out of the model's reach.
+
 ## Guides
 
 - [Environments and robots](https://roboagentlab.github.io/docs/environments.html)
