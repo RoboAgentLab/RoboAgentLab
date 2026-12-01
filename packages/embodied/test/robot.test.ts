@@ -651,7 +651,11 @@ test("finish ends the episode, terminates its batch, and yields exactly one resu
 	const done = await f.tools.get("finish").execute("3", { status: "success", summary: "ok" });
 	assert.equal(done.terminate, true);
 	assert.match((await f.emit("tool_call", { toolName: "move" }))?.reason, /episode is finished/);
-	assert.equal(await f.emit("tool_call", { toolName: "finish" }), undefined, "finish may still run");
+	assert.deepEqual(
+		await f.emit("tool_call", { toolName: "finish" }),
+		{ block: true, reason: "The episode is finished.", terminate: true },
+		"a second finish is refused: the first one's claim stands",
+	);
 	await f.emit("agent_end");
 	await f.emit("agent_end");
 	await f.emit("session_shutdown");

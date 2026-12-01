@@ -23,7 +23,7 @@ import { LATEST_PROTOCOL_VERSION } from "@earendil-works/pi-mcp";
 import { createInMemoryTransportPair } from "@earendil-works/pi-mcp/testing";
 import { Type } from "typebox";
 import { ownToolSet } from "../src/infra/tool-set.ts";
-import { defineRobot } from "../src/robot.ts";
+import { defineRobot, RESULT_ENTRY } from "../src/robot.ts";
 import { useDeployment } from "./helpers/deployment.ts";
 
 /** pi's activation, reduced to its list: `self` is pi activating tools by itself. */
@@ -489,4 +489,77 @@ test("a real session: a call the gate blocks ends before the next call of its tu
 	assert.deepEqual(seen, ["end move_to (error)", "call move_to", "end move_to"]);
 	assert.deepEqual(s.results(), [`move_to: move_to has no argument "step_m"; ${TAKES}`, "move_to: moved"]);
 	assert.deepEqual(reached, [{ xyz: [0.5, 0, 1], tol_m: 0.01 }]);
+});
+
+/** The robot's row: written at the first agent_end after its episode ended. */
+const row = (s: Awaited<ReturnType<typeof session>>) =>
+	(s.session.sessionManager.getEntries() as { type: string; customType?: string; data?: any }[])
+		.filter((e) => e.type === "custom" && e.customType === RESULT_ENTRY)
+		.map((e) => e.data)
+		.at(-1);
+
+test("a real session: the episode's claim is the first finish that runs; a later finish is refused, in the same batch or after a call beside it failed", async (t) => {
+	// Two finishes in one batch: the second is refused and the turn ends.
+	const two = await session({});
+	t.after(two.close);
+	await two.run(
+		fauxAssistantMessage(
+			[
+				fauxToolCall("finish", { status: "success", summary: "first" }),
+				fauxToolCall("finish", { status: "failure", summary: "second" }),
+			],
+			{ stopReason: "toolUse" },
+		),
+	);
+	assert.deepEqual(two.results(), ["finish: success", "finish: The episode is finished."]);
+	assert.deepEqual([row(two)?.claimed, row(two)?.summary], ["success", "first"]);
+	// pi answers a call of a tool it does not know itself, so the batch does not end with finish: the planner gets
+	// another turn, after it has seen finish's result. Its second finish is refused, whichever claim came first.
+	for (const [first, later] of [
+		["success", "failure"],
+		["failure", "success"],
+	]) {
+		const s = await session({});
+		t.after(s.close);
+		await s.run(
+			fauxAssistantMessage(
+				[fauxToolCall("finish", { status: first, summary: "first" }), fauxToolCall("no_such_tool", {})],
+				{ stopReason: "toolUse" },
+			),
+			call("finish", { status: later, summary: "second, after seeing the first finish's result" }),
+		);
+		assert.deepEqual(s.results(), [
+			`finish: ${first}`,
+			"no_such_tool: Tool no_such_tool not found",
+			"finish: The episode is finished.",
+		]);
+		assert.deepEqual([row(s)?.claimed, row(s)?.summary], [first, "first"]);
+	}
+	// A finish a hook refuses before it runs (exploration's guard, the verifier, the approval gate) is no claim: the
+	// finish that runs after it is the first.
+	const refusing = (pi: ExtensionAPI) => {
+		defineRobot(pi, {
+			name: "toy",
+			task: [],
+			keepImages: 1,
+			start: async () => ["finish"],
+			result: () => ({}),
+			status: () => ({ step: 0 }),
+			finish: FINISH,
+		});
+		let refused = false;
+		pi.on("tool_call", (e) => {
+			if (e.toolName !== "finish" || refused) return undefined;
+			refused = true;
+			return { block: true, reason: "not yet" };
+		});
+	};
+	const r = await session({ robot: refusing });
+	t.after(r.close);
+	await r.run(
+		call("finish", { status: "success", summary: "refused" }),
+		call("finish", { status: "failure", summary: "ran" }),
+	);
+	assert.deepEqual(r.results(), ["finish: not yet", "finish: failure"]);
+	assert.deepEqual([row(r)?.claimed, row(r)?.summary], ["failure", "ran"]);
 });
