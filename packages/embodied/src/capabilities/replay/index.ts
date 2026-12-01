@@ -37,8 +37,19 @@
  * session), and every call of a reply that did not end normally (stopReason other than
  * toolUse/stop: pi runs none of them; a reply cut at the output token limit may carry truncated
  * arguments); replayed, they would move the robot where the recorded run did not. A call the
- * recording holds no result for is skipped too: after an abort, a kill or a quit the recording does
- * not say whether such a call started, or how far it ran. Calls to pi's workspace-writing tools
+ * recording does not say the end of is not sent either: one it holds no result for (after an abort,
+ * a kill or a quit the recording does not say whether such a call started, or how far it ran), and
+ * one whose result is an abort's inside its tool (cutBy below: the texts of the robots' own checks
+ * and of the env servers' client, a run_code program cancelled). When a recorded call that a replay
+ * sends and that may move the robot or finishes (any tool but the look-only ones and pi's file
+ * tools) comes after such a call that may have moved the robot itself, the replay sends the
+ * turn's calls before it and stops there: the later calls start from where it left the robot. When
+ * none does (at the recording's end, say), it is skipped. A line of the recording that does not
+ * parse is left out with a note, as pi leaves it out (a run killed while pi wrote an entry). A
+ * session that branches (pi's /tree) is replayed along the branch ending at its last entry; one with
+ * a call off that branch that ran, or may have (a result that does not say it never ran, or no
+ * result), is refused: the robot went where the branch's calls do not start from. Calls to pi's
+ * workspace-writing tools
  * (write, edit, bash) are skipped too: replayed, they would rewrite the recorded run's files. A
  * recorded policy_goal (../policy) that ran, or that the recording holds no result for, is not sent
  * either: its policy chooses each move with the session's model while it runs, and a replay runs
@@ -94,15 +105,19 @@ type Json = Record<string, unknown>;
 export type Call = { name: string; arguments: Json; error?: string; unknown?: true };
 /**
  * `blocked`: the turn's calls a replay does not send, with the reason: they never ran in the recording, or
- * (`unfinished`) the recording holds no result for them.
+ * (`unfinished`) the recording does not say how far they ran: it holds no result for them, or their result is an
+ * abort's (cutBy below). `cut`: the turn's first unfinished call that may have moved the robot or made the claim
+ * (matters below), with `at`, how many of `calls` come before it.
  */
 export type Turn = {
 	text: string;
 	thinking: string;
 	calls: Call[];
 	blocked: { name: string; reason: string; unfinished?: true }[];
+	cut?: { at: number; name: string; reason: string };
 };
-export type Recording = { path: string; turns: Turn[]; task?: Json; finished: boolean };
+/** `unread`: how many of the file's lines do not parse and are left out. */
+export type Recording = { path: string; turns: Turn[]; task?: Json; finished: boolean; unread: number };
 
 /** pi's tools that change the workstation, not the robot. */
 const SKIP = new Set(["write", "edit", "bash"]);
@@ -139,6 +154,9 @@ const NOT_RUN = [
 	/^finish refused/,
 	/was not executed; decide again from the current observation\.$/,
 	/^file access (is disabled|denied)/,
+	// A call that gave up waiting for the robot (../../robot.ts: another call had it; ../gumi: the operator had it).
+	/^aborted while another robot call ran$/,
+	/^aborted while the operator had the robot$/,
 ];
 /**
  * The robot base's refusal of a tool it did not grant, naming that tool. Only the refused call's own: a
@@ -183,6 +201,40 @@ const NOT_ROBOT: ReadonlySet<string> = new Set([
 ]);
 /** Whether `tool` changes nothing of the robot: its look-only tools (NON_MOTION, but halt_arm), and NOT_ROBOT. */
 const movesNothing = (tool: string) => (NON_MOTION.has(tool) && tool !== "halt_arm") || NOT_ROBOT.has(tool);
+/**
+ * Whether a call of `tool` may move the robot, or makes the episode's claim: what a recorded call after it starts
+ * from. Not pi's workspace-writing tools, which a replay does not send.
+ */
+const matters = (tool: string) => !SKIP.has(tool) && (tool === "finish" || !movesNothing(tool));
+/**
+ * What an abort raises inside a tool once the tool ran: the robots' own check between a motion's steps (the Franka
+ * arms, the UR5e, the Piper: "tool operation interrupted"; RoboCasa and RoboTwin: "interrupted"; xpolicy_act between
+ * a chunk's actions), and the env servers' client (../../infra/rpc.ts) for a call it had not sent, or released while
+ * the server still ran it or the one before.
+ */
+const CUT = [
+	/^tool operation interrupted$/,
+	/^interrupted$/,
+	/^xpolicy_act interrupted$/,
+	/^\S+: aborted$/,
+	/^\S+: aborted; the server is still running it$/,
+	/^\S+: aborted waiting for .+, which the server is still running$/,
+];
+/**
+ * What a result says of the abort that cut its call while it ran, else undefined: one of CUT as an error result's
+ * text, or as the error its details give (the real arms and RoboCasa return it as no error: `error`,
+ * `result.error`), or `result.interrupted`, or a run_code program's `run.cancelled`. The recording does not say how
+ * far such a call ran.
+ */
+function cutBy(r: ToolResultMessage): string | undefined {
+	const d = isJson(r.details) ? r.details : {};
+	const nested = isJson(d.result) ? d.result : {};
+	for (const e of [r.isError ? said(r) : undefined, d.error, nested.error])
+		if (typeof e === "string" && CUT.some((p) => p.test(e.trim()))) return e.trim();
+	if (nested.interrupted === true) return "interrupted";
+	// Code mode waits an aborted program out and returns what it ran of it (../../modes/code: `run.cancelled`).
+	return isJson(d.run) && d.run.cancelled === true ? "cancelled" : undefined;
+}
 /**
  * A real arm's motion that returned but whose state step could not be recorded afterwards (../../primitives/steps.ts
  * and the UR5e's own add `state_capture_error`; the Piper's own says so in its error): the error is the capture's, not
@@ -298,6 +350,8 @@ function didNothing(c: ToolCall, r: ToolResultMessage): boolean {
 
 /** Why a call the recording holds no result for is not sent. */
 const NO_RESULT = "the recording holds no result for it";
+/** The reason of a call that never ran whose result has no text. */
+const NOTHING = "its result says nothing";
 /**
  * Whether pi answered a recorded call itself, without entering its tool, by pi's own record: the call's
  * arguments did not parse (pi stores `{}` and the parse error), or, in a recording with pi's times, its result
@@ -332,18 +386,57 @@ export function sessionFile(path: string): string {
 	return files[0];
 }
 
-/** The recorded assistant turns with tool calls, and the task, on the branch ending at the session's last entry. */
+/**
+ * How many calls that ran, or may have, a recording holds off the branch a replay follows, and the first one's name.
+ * Counted like the branch's own: a call that matters with a result that does not say it never ran, or with no result
+ * (the run ended while it ran, or before it).
+ */
+type Strays = { count: number; first?: string };
+
+/**
+ * The recorded assistant turns with tool calls, and the task, on the branch ending at the session's last entry. A line
+ * that does not parse is left out, as pi leaves it out (a run killed while pi appended an entry leaves its last line
+ * cut; pi closes that line when the session is opened again and writes on after it): nothing refers to such an entry.
+ * A session that branches (pi's /tree) with a call off that branch that ran, or may have, is refused: the robot went
+ * where the branch's calls do not start from.
+ */
 export function loadRecording(path: string): Recording {
 	const file = sessionFile(resolve(path));
+	let unread = 0;
+	let firstError: unknown;
 	const entries = readFileSync(file, "utf8")
 		.split("\n")
 		.filter((l) => l.trim())
-		.map((l) => JSON.parse(l) as Json)
+		.flatMap((l): Json[] => {
+			try {
+				const e: unknown = JSON.parse(l);
+				return isJson(e) ? [e] : [];
+			} catch (err) {
+				firstError ??= err;
+				unread++;
+				return [];
+			}
+		})
 		.filter((e) => typeof e.id === "string");
 	const byId = new Map(entries.map((e) => [e.id as string, e]));
+	if (unread) {
+		// Nothing but the session's first line is left: no recording. And an entry whose parent is not in the file
+		// is one of a file damaged otherwise: pi's cut line is its last, or one nothing refers to.
+		if (!entries.some((e) => e.type !== "session")) throw firstError;
+		const hangs = entries.find((e) => typeof e.parentId === "string" && !byId.has(e.parentId));
+		if (hangs)
+			throw new Error(
+				`${unread} of its lines do not parse, and the entry before ${String(hangs.id)} (${String(hangs.parentId)}) is not in the file`,
+			);
+	}
 	const branch: Json[] = [];
-	for (let e = entries.at(-1); e; e = typeof e.parentId === "string" ? byId.get(e.parentId) : undefined)
+	const onBranch = new Set<Json>();
+	for (let e = entries.at(-1); e && !onBranch.has(e); ) {
 		branch.unshift(e);
+		onBranch.add(e);
+		e = typeof e.parentId === "string" ? byId.get(e.parentId) : undefined;
+	}
+	const messageOf = (e: Json) => (e.type === "message" ? (e.message as Message) : undefined);
 	// A call's result is the one of its own turn: a result between its reply and the next one. An id that a
 	// later reply uses again does not lend its result to this call. pi writes a turn's results in the order of
 	// its calls, so calls of one reply that share an id (a server that sends none) take that id's results in turn.
@@ -358,7 +451,7 @@ export function loadRecording(path: string): Recording {
 	// is a listed refusal.
 	const last = new Map<string, ToolResultMessage>();
 	for (const e of branch) {
-		const m = e.type === "message" ? (e.message as Message) : undefined;
+		const m = messageOf(e);
 		if (m?.role === "assistant") {
 			own = new Map();
 			resultsOf.set(e, own);
@@ -366,19 +459,32 @@ export function loadRecording(path: string): Recording {
 		if (m?.role === "toolResult") last.set(m.toolCallId, m);
 		if ((m?.role === "assistant" || m?.role === "toolResult") && typeof m.durationMs === "number") timed = true;
 	}
-	const turns: Turn[] = [];
-	let task: Json | undefined;
-	for (const e of branch) {
-		if (e.type === "custom" && e.customType === TASK_ENTRY) task = e.data as Json;
-		const m = e.type === "message" ? (e.message as AssistantMessage) : undefined;
-		if (m?.role !== "assistant") continue;
+	// Off the branch a result is its reply's by the entries between them: the reply is the nearest one before it.
+	const strayOf = new Map<Json, Map<string, ToolResultMessage[]>>();
+	for (const e of entries) {
+		const m = messageOf(e);
+		if (onBranch.has(e) || m?.role !== "toolResult") continue;
+		let reply = typeof e.parentId === "string" ? byId.get(e.parentId) : undefined;
+		for (let hops = 0; reply && messageOf(reply)?.role !== "assistant" && hops < entries.length; hops++)
+			reply = typeof reply.parentId === "string" ? byId.get(reply.parentId) : undefined;
+		if (!reply || messageOf(reply)?.role !== "assistant") continue;
+		const its = strayOf.get(reply) ?? new Map<string, ToolResultMessage[]>();
+		its.set(m.toolCallId, [...(its.get(m.toolCallId) ?? []), m]);
+		strayOf.set(reply, its);
+	}
+	/** A reply's calls as a replay reads them: those to send, those not to, and the first unfinished one that matters. */
+	const read = (m: AssistantMessage, results: Map<string, ToolResultMessage[]> | undefined, on: boolean) => {
 		// pi runs the calls of a reply that ended normally only: an errored or aborted reply's calls never
 		// ran, and a reply cut at the output token limit ("length") has calls whose arguments may be truncated.
 		const abnormal = m.stopReason === "toolUse" || m.stopReason === "stop" ? undefined : m.stopReason;
-		const results = resultsOf.get(e);
 		const calls: Call[] = [];
 		const blocked: Turn["blocked"] = [];
+		let cut: Turn["cut"];
 		const taken = new Map<string, number>();
+		const unfinished = (name: string, reason: string) => {
+			blocked.push({ name, reason, unfinished: true });
+			if (matters(name)) cut ??= { at: calls.length, name, reason };
+		};
 		for (const c of m.content) {
 			if (c.type !== "toolCall") continue;
 			const nth = taken.get(c.id) ?? 0;
@@ -388,7 +494,8 @@ export function loadRecording(path: string): Recording {
 			// The recorded outcome. A result that is no error but whose details report a failure: the call failed, or
 			// (didNothing) never ran.
 			const o = r && outcome(c.name, r, () => error ?? said(r));
-			const end = timed ? undefined : last.get(c.id);
+			const end = timed || !on ? undefined : last.get(c.id);
+			const aborted = r && cutBy(r);
 			if (abnormal !== undefined)
 				blocked.push({
 					name: c.name,
@@ -396,16 +503,18 @@ export function loadRecording(path: string): Recording {
 				});
 			// No result: the recording does not say whether this call started, or how far it ran. Sent, it would count
 			// as a call that succeeded.
-			else if (!r || !o) blocked.push({ name: c.name, reason: NO_RESULT, unfinished: true });
+			else if (!r || !o) unfinished(c.name, NO_RESULT);
+			// pi's own record of a call that never entered its tool, and the listed refusals, come before an abort's
+			// text: a result pi made itself says nothing of a tool that ran.
 			else if (
 				neverEntered(c, r, timed) ||
-				(error !== undefined && (refused(c, error) || (end?.isError && refused(c, resultText(end))))) ||
-				(!r.isError && o.kind !== "succeeded" && didNothing(c, r))
+				(error !== undefined && (refused(c, error) || (end?.isError && refused(c, resultText(end)))))
 			)
-				blocked.push({
-					name: c.name,
-					reason: brief(o.kind === "succeeded" ? said(r) : o.text).trim() || "its result says nothing",
-				});
+				blocked.push({ name: c.name, reason: brief(o.kind === "succeeded" ? said(r) : o.text).trim() || NOTHING });
+			// An abort cut it while it ran. (A look-only call moved nothing however far it ran: no stop is made at it.)
+			else if (aborted !== undefined) unfinished(c.name, `an abort cut it while it ran: ${brief(aborted)}`);
+			else if (!r.isError && o.kind !== "succeeded" && didNothing(c, r))
+				blocked.push({ name: c.name, reason: brief(o.text).trim() || NOTHING });
 			else
 				calls.push({
 					name: c.name,
@@ -414,13 +523,39 @@ export function loadRecording(path: string): Recording {
 					...(o.kind === "unknown" ? { unknown: true as const } : {}),
 				});
 		}
+		return { calls, blocked, cut };
+	};
+	const strays: Strays = { count: 0 };
+	for (const e of entries) {
+		const m = messageOf(e);
+		if (m?.role !== "assistant") continue;
+		// A reply off the branch: its calls whose results say they ran, and its first unfinished one. A reply on the
+		// branch with results off it (the tree was left between a reply and a result): the calls those say ran.
+		const on = onBranch.has(e);
+		if (on && !strayOf.has(e)) continue;
+		const { calls, cut } = read(m, strayOf.get(e), false);
+		const ran = [...(!on && cut ? [cut.name] : []), ...calls.filter((c) => matters(c.name)).map((c) => c.name)];
+		strays.count += ran.length;
+		strays.first ??= ran[0];
+	}
+	if (strays.count)
+		throw new Error(
+			`the session branches (pi's /tree), and ${strays.count} call${strays.count === 1 ? "" : "s"} off the branch ending at its last entry ran, or may have (the first: ${strays.first}): the robot went where this branch's calls do not start from, and a replay follows one branch`,
+		);
+	const turns: Turn[] = [];
+	let task: Json | undefined;
+	for (const e of branch) {
+		if (e.type === "custom" && e.customType === TASK_ENTRY) task = e.data as Json;
+		const m = e.type === "message" ? (e.message as AssistantMessage) : undefined;
+		if (m?.role !== "assistant") continue;
+		const { calls, blocked, cut } = read(m, resultsOf.get(e), true);
 		if (!calls.length && !blocked.length) continue;
 		const text = m.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
 		const thinking = m.content.flatMap((c) => (c.type === "thinking" ? [c.thinking] : [])).join("\n");
-		turns.push({ text, thinking, calls, blocked });
+		turns.push({ text, thinking, calls, blocked, ...(cut ? { cut } : {}) });
 	}
 	const finished = turns.some((t) => t.calls.some((c) => c.name === "finish"));
-	return { path: file, turns, task, finished };
+	return { path: file, turns, task, finished, unread };
 }
 
 /** Fields where this run's task differs from the recorded one, as `key: recorded -> now`. */
@@ -469,6 +604,11 @@ export default function replay(pi: ExtensionAPI) {
 	let emitted: { id: string; name: string; recorded?: string; unknown?: true; ended?: true }[] = [];
 	/** Why the replay stopped inside the current batch: its first call whose outcome diverged from the recording. */
 	let halt: string | undefined;
+	/**
+	 * The closing text of a replay that stops at a recorded call the recording does not say the end of (Turn.cut),
+	 * once the calls of its turn before it are sent.
+	 */
+	let cutStop: string | undefined;
 	let ids = 0;
 
 	const warn = (ctx: ExtensionContext | undefined, s: string) => {
@@ -494,7 +634,8 @@ export default function replay(pi: ExtensionAPI) {
 		const left =
 			emitted.some((e) => !e.ended) ||
 			recording?.turns.slice(cursor).some((t) => t.calls.some((c) => !SKIP.has(c.name)));
-		if (!over && (halt !== undefined || left)) endShort();
+		if (!over && cutStop !== undefined) warn(undefined, cutStop);
+		if (!over && (halt !== undefined || cutStop !== undefined || left)) endShort();
 		over = true;
 	};
 
@@ -510,7 +651,7 @@ export default function replay(pi: ExtensionAPI) {
 		cursor = ids = 0;
 		started = over = false;
 		emitted = [];
-		recording = loadError = halt = undefined;
+		recording = loadError = halt = cutStop = undefined;
 		const path = pi.getFlag("replay");
 		if (!path) return;
 		try {
@@ -595,17 +736,19 @@ export default function replay(pi: ExtensionAPI) {
 		const notes = emitted.flatMap((e) => {
 			const m = results.get(e.id);
 			if (stop) return [`${e.name} not sent`];
-			if (!m) return [`${e.name}: no result; continuing`];
+			if (!m) return [`${e.name}: no result${cutStop === undefined ? "; continuing" : ""}`];
 			const o = outcome(e.name, m, () => resultText(m));
 			const diverged = divergence(e, o);
 			if (diverged !== undefined) {
 				stop = true;
 				return [diverged];
 			}
+			// Before a stop at a cut call, the replay does not go on.
+			const on = cutStop === undefined ? "; continuing" : "";
 			return o.kind === "failed"
-				? [`${e.name} failed, as in the recording: ${brief(o.text)}; continuing`]
+				? [`${e.name} failed, as in the recording: ${brief(o.text)}${on}`]
 				: o.kind === "unknown"
-					? [`${e.name}'s outcome is unknown, as in the recording: ${brief(o.text)}; continuing`]
+					? [`${e.name}'s outcome is unknown, as in the recording: ${brief(o.text)}${on}`]
 					: [];
 		});
 		return { notes, stop };
@@ -629,6 +772,10 @@ export default function replay(pi: ExtensionAPI) {
 			if (recording) {
 				pi.appendEntry(REPLAY_ENTRY, { session: recording.path, turns: recording.turns.length });
 				notes.push(`${recording.turns.length} recorded turns from ${recording.path}`);
+				if (recording.unread)
+					notes.push(
+						`${recording.unread} line${recording.unread === 1 ? "" : "s"} of the recording ${recording.unread === 1 ? "does" : "do"} not parse (a run killed while pi wrote an entry leaves one) and ${recording.unread === 1 ? "is" : "are"} left out, as pi leaves them out`,
+					);
 			}
 		}
 		if (!recording) {
@@ -641,23 +788,52 @@ export default function replay(pi: ExtensionAPI) {
 				`Replay stopped: a call's outcome diverged from the recording's; no further recorded motion is sent (${cursor} of ${recording.turns.length} turns replayed).`,
 			);
 		}
+		if (cutStop !== undefined) {
+			const text = cutStop;
+			cutStop = undefined;
+			endShort();
+			return end(text);
+		}
 		while (cursor < recording.turns.length) {
 			const turn = recording.turns[cursor++];
-			for (const b of turn.blocked)
-				notes.push(`skipped ${b.name} (${b.unfinished ? b.reason : `it never ran in the recording: ${b.reason}`})`);
+			// A call the recording does not say the end of, with recorded calls after it that a replay sends and that
+			// move the robot or make the claim: those start from where it left the robot. The replay sends the turn's
+			// calls before it and stops. With none after it, it is skipped like the turn's other calls not sent.
+			const policy =
+				turn.calls.some((c) => UNREPLAYABLE.has(c.name)) ||
+				turn.blocked.some((b) => b.unfinished && UNREPLAYABLE.has(b.name));
+			const cut = policy ? undefined : turn.cut;
+			const stops =
+				cut !== undefined &&
+				(turn.calls.slice(cut.at).some((c) => matters(c.name)) ||
+					recording.turns.slice(cursor).some((t) => t.calls.some((c) => matters(c.name))));
+			let named = false;
+			for (const b of turn.blocked) {
+				// The stop names its call itself.
+				if (stops && !named && b.unfinished && b.name === cut?.name && b.reason === cut.reason) named = true;
+				else
+					notes.push(
+						`skipped ${b.name} (${b.unfinished ? b.reason : `it never ran in the recording: ${b.reason}`})`,
+					);
+			}
 			// One the recording holds no result for may have run, and moved the robot, before the run was cut.
 			if (
 				turn.calls.some((c) => UNREPLAYABLE.has(c.name)) ||
 				turn.blocked.some((b) => b.unfinished && UNREPLAYABLE.has(b.name))
 			) {
-				over = true;
+				endShort();
 				return end(
 					`Replay stopped at the recording's policy_goal: its policy chooses each move with the session's model while it runs, and a replay runs none; no further recorded motion is sent (${cursor - 1} of ${recording.turns.length} turns replayed).`,
 				);
 			}
-			for (const c of turn.calls)
+			const before = stops && cut ? turn.calls.slice(0, cut.at) : turn.calls;
+			for (const c of before)
 				if (SKIP.has(c.name)) notes.push(`skipped ${c.name} (it would rewrite the recorded run's files)`);
-			const calls = turn.calls
+			const stopText =
+				stops && cut
+					? `Replay stopped at the recording's ${cut.name} (${cut.reason}): the recording does not say how far it ran, and recorded calls after it start from where it left the robot; no further recorded motion is sent (${cursor - 1} of ${recording.turns.length} turns replayed).`
+					: undefined;
+			const calls = before
 				.filter((c) => !SKIP.has(c.name))
 				.map(
 					(c): ToolCall => ({
@@ -667,8 +843,13 @@ export default function replay(pi: ExtensionAPI) {
 						arguments: structuredClone(c.arguments) as ToolCall["arguments"],
 					}),
 				);
+			if (!calls.length && stopText !== undefined) {
+				endShort();
+				return end(stopText);
+			}
 			if (!calls.length) continue;
-			const kept = turn.calls.filter((c) => !SKIP.has(c.name));
+			cutStop = stopText;
+			const kept = before.filter((c) => !SKIP.has(c.name));
 			emitted = calls.map((c, i) => ({
 				id: c.id,
 				name: c.name,

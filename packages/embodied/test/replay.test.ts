@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -89,7 +89,9 @@ function recordSession(finish = true) {
 		},
 		{ type: "message", id: "u", parentId: "t", message: { role: "user", content: "Solve." } },
 		...t1.entries,
-		assistant("dead", t1.leaf, [call("move", { xyz: [9, 9, 9] })]), // abandoned: the leaf's branch skips it
+		// Abandoned: the leaf's branch skips it. Its call looked only (a move here would have left the robot where the
+		// branch's calls do not start from, and the recording would be refused).
+		assistant("dead", t1.leaf, [call("read", { path: "notes.md" })]),
 		assistant("err", t1.leaf, [call("move", { xyz: [8, 8, 8] })], "error"),
 		...t2.entries,
 		...t3.entries,
@@ -1770,6 +1772,8 @@ test("a recorded policy_goal the recording holds no result for stops the replay 
 			"replay: skipped policy_goal (the recording holds no result for it)",
 			"Replay stopped at the recording's policy_goal: its policy chooses each move with the session's model while it runs, and a replay runs none; no further recorded motion is sent (0 of 2 turns replayed).",
 		]);
+		// The replay ended before the recording's end.
+		assert.equal(process.exitCode, 1);
 	} finally {
 		p.restore();
 	}
@@ -2365,15 +2369,15 @@ test("an id that only resembles the session's is another id, and a one-off summa
 
 const NO_RESULT = "the recording holds no result for it";
 
-test("a call the recording holds no result for is not sent, and the replay goes on with the calls that have one", async () => {
+test("a call the recording holds no result for is not sent: the replay stops there when recorded calls it sends move the robot after it, and skips it when none does", async () => {
 	const dir = sessionWith([
 		{ content: [call("view", {})] },
-		// Aborted after the first move: the second move and the grip never started.
+		// The run was cut inside this batch: the recording does not say whether the second move started.
 		{
 			content: [call("move", { xyz: [1, 0, 0] }), call("move", { xyz: [2, 0, 0] }), call("grip", { v: 1 })],
 			outcomes: [{}, { none: true }, { none: true }],
 		},
-		// The session went on. A result is missing between two that are there: that call alone is skipped.
+		// The session went on. These calls start from wherever the second move left the robot.
 		{
 			content: [call("grip", { v: 0 }), call("move", { xyz: [3, 0, 0] }), call("view", {})],
 			outcomes: [{}, { none: true }, {}],
@@ -2392,6 +2396,15 @@ test("a call the recording holds no result for is not sent, and the replay goes 
 		{ name: "move", reason: NO_RESULT, unfinished: true },
 		{ name: "grip", reason: NO_RESULT, unfinished: true },
 	]);
+	assert.deepEqual(
+		rec.turns.map((t) => t.cut),
+		[
+			undefined,
+			{ at: 1, name: "move", reason: NO_RESULT },
+			{ at: 1, name: "move", reason: NO_RESULT },
+			{ at: 0, name: "finish", reason: NO_RESULT },
+		],
+	);
 	assert.equal(rec.finished, false);
 	// In a recording with pi's times too: the loader looks for the result before it reads the times.
 	const cut = sessionWith([
@@ -2409,32 +2422,61 @@ test("a call the recording holds no result for is not sent, and the replay goes 
 		const t1 = await p.turn();
 		const b1 = await runBatch(p, t1);
 		const t2 = await p.turn([t1, ...b1.results]);
+		// The calls of the turn before the one without a result are sent.
 		assert.deepEqual(
 			calls(t2).map((c: any) => [c.name, c.arguments]),
 			[["move", { xyz: [1, 0, 0] }]],
 		);
-		// The note does not say such a call never ran: the recording does not tell.
-		assert.ok(
-			text(t2).includes(`replay: skipped move (${NO_RESULT})\nreplay: skipped grip (${NO_RESULT})`),
-			text(t2),
-		);
+		// The stop names the call it stops at; the turn's other call without a result is noted as skipped. The note
+		// does not say such a call never ran: the recording does not tell.
+		assert.deepEqual(text(t2).split("\n"), [`replay: skipped grip (${NO_RESULT})`]);
+		assert.equal(process.exitCode ?? 0, 0);
 		const b2 = await runBatch(p, t2);
 		const t3 = await p.turn([t1, ...b1.results, t2, ...b2.results]);
-		assert.deepEqual(
-			calls(t3).map((c: any) => [c.name, c.arguments]),
-			[
-				["grip", { v: 0 }],
-				["view", {}],
-			],
+		assert.equal(calls(t3).length, 0);
+		assert.equal(
+			text(t3),
+			`Replay stopped at the recording's move (${NO_RESULT}): the recording does not say how far it ran, and recorded calls after it start from where it left the robot; no further recorded motion is sent (1 of 4 turns replayed).`,
 		);
-		const b3 = await runBatch(p, t3);
-		const t4 = await p.turn([t1, ...b1.results, t2, ...b2.results, t3, ...b3.results]);
-		assert.equal(calls(t4).length, 0);
-		assert.ok(text(t4).includes(`replay: skipped finish (${NO_RESULT})`), text(t4));
-		assert.match(text(t4), /Replay complete: the recording has no finish/);
-		assert.deepEqual([...b1.sent, ...b2.sent, ...b3.sent], ["view", "move", "grip", "view"]);
+		assert.equal(process.exitCode, 1);
+		assert.deepEqual([...b1.sent, ...b2.sent], ["view", "move"]);
+		const t4 = await p.turn([t1, ...b1.results, t2, ...b2.results, t3]);
+		assert.equal(text(t4), "The replay already ran in this session.");
 	} finally {
 		p.restore();
+	}
+	// With no recorded call after it that a replay sends and that moves the robot or finishes, such a call is skipped
+	// and the replay runs to the recording's end: a later call that only looks (pi's read, the robot's view of its
+	// geometry), one a replay does not send (bash), and one that never ran start from nothing the call left.
+	const tail = sessionWith([
+		{ content: [call("move", { xyz: [1, 0, 0] }), call("move", { xyz: [2, 0, 0] })], outcomes: [{}, { none: true }] },
+		{ content: [call("read", { path: "notes.md" }), call("view_points", {}), call("bash", { command: "ls" })] },
+		{ content: [call("move", { xyz: [3, 0, 0] })], outcomes: [{ error: "The episode is finished." }] },
+		{ content: [call("finish", { status: "success" })], outcomes: [{ none: true }] },
+	]);
+	const q = fakePi({ replay: tail }, {});
+	try {
+		await q.emit("session_start");
+		const t1 = await q.turn();
+		assert.deepEqual(
+			calls(t1).map((c: any) => c.name),
+			["move"],
+		);
+		assert.ok(text(t1).includes(`replay: skipped move (${NO_RESULT})`), text(t1));
+		const b1 = await runBatch(q, t1);
+		const t2 = await q.turn([t1, ...b1.results]);
+		assert.deepEqual(
+			calls(t2).map((c: any) => c.name),
+			["read", "view_points"],
+		);
+		const b2 = await runBatch(q, t2);
+		const t3 = await q.turn([t1, ...b1.results, t2, ...b2.results]);
+		assert.equal(calls(t3).length, 0);
+		assert.ok(text(t3).includes(`replay: skipped finish (${NO_RESULT})`), text(t3));
+		assert.match(text(t3), /Replay complete: the recording has no finish/);
+		assert.equal(process.exitCode ?? 0, 0);
+	} finally {
+		q.restore();
 	}
 });
 
@@ -2675,9 +2717,9 @@ test("a call's result is its own turn's: a result under its id in another turn i
 		[[["The episode is finished.", undefined]], [[NO_RESULT, true]]],
 	);
 	// Nor is a result that is not on the leaf's branch: the loader reads the leaf's branch, and on it the call has
-	// no result.
+	// no result. (A look-only call here: a move with a result off the branch makes the recording one that is refused.)
 	const dir = folder();
-	const moved = call("move", { xyz: [4, 0, 0] });
+	const moved = call("read", { path: "notes.md" });
 	const lines = [
 		{ type: "session", version: 3, id: "s", cwd: dir },
 		{ type: "message", id: "u", parentId: null, message: { role: "user", content: "Solve." } },
@@ -2686,12 +2728,13 @@ test("a call's result is its own turn's: a result under its id in another turn i
 			type: "message",
 			id: "r",
 			parentId: "a",
-			message: { role: "toolResult", toolCallId: moved.id, toolName: "move", content: [], isError: false },
+			message: { role: "toolResult", toolCallId: moved.id, toolName: "read", content: [], isError: false },
 		},
 		{ type: "message", id: "u2", parentId: "a", message: { role: "user", content: "Go on." } },
 	];
 	writeFileSync(join(dir, "2026-01-01T00-00-00-000Z_s.jsonl"), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
-	assert.deepEqual(loadRecording(dir).turns[0].blocked, [{ name: "move", reason: NO_RESULT, unfinished: true }]);
+	assert.deepEqual(loadRecording(dir).turns[0].blocked, [{ name: "read", reason: NO_RESULT, unfinished: true }]);
+	assert.equal(loadRecording(dir).turns[0].cut, undefined);
 	// An entry a hook wrote before a call's result (the approval gate's as the call was prepared, the closed-loop
 	// gate's as the result came in) sits between a reply and its results: it ends nothing.
 	const gated = folder();
@@ -2916,6 +2959,8 @@ test("the texts of calls that never ran, read in a recording without times: each
 		["move", "The robot failed: env.step: timed out. The episode is over.", true, true],
 		["move", "The episode is finished.", true, true],
 		["move", "Planner tool_calls budget exhausted; the episode is over.", true, true],
+		["move", "aborted while another robot call ran", true, true],
+		["move", "aborted while the operator had the robot", true, true],
 		["move", "operator submitted a terminal verdict; the run is closing", true, false],
 		["move", "operator aborted this run; finish without further motion", true, false],
 		["move", "refused; request_scene_reset and obtain operator confirmation first", true, false],
@@ -2939,5 +2984,561 @@ test("the texts of calls that never ran, read in a recording without times: each
 		assert.equal(skipped(tool, `  ${said}\n`), true, `with white space around it: ${said}`);
 		assert.equal(skipped(tool, `robot error: ${said}`), !start, `after other text: ${said}`);
 		assert.equal(skipped(tool, `${said} (again)`), !end, `before other text: ${said}`);
+	}
+});
+
+/** The closing text of a replay that stops at recorded call `name`, cut for `reason`, after `done` of `all` turns. */
+const stoppedAt = (name: string, reason: string, done: number, all: number) =>
+	`Replay stopped at the recording's ${name} (${reason}): the recording does not say how far it ran, and recorded calls after it start from where it left the robot; no further recorded motion is sent (${done} of ${all} turns replayed).`;
+
+test("a call an abort cut while it ran is not sent again: the replay stops there when recorded motion follows it", async () => {
+	// What the robots and the env servers' client say of an abort inside a tool, as pi records it: an error result
+	// with pi's time, or (the real arms, RoboCasa) a result that is no error whose details hold the error.
+	const CUTS: [Outcome, string][] = [
+		[{ error: "tool operation interrupted", ms: 40 }, "tool operation interrupted"],
+		[{ error: "interrupted", ms: 40 }, "interrupted"],
+		[{ error: "xpolicy_act interrupted", ms: 40 }, "xpolicy_act interrupted"],
+		[{ error: "env.step: aborted", ms: 40 }, "env.step: aborted"],
+		[
+			{ error: "env.move_to: aborted; the server is still running it", ms: 40 },
+			"env.move_to: aborted; the server is still running it",
+		],
+		[
+			{ error: "env.step: aborted waiting for env.reset, which the server is still running", ms: 40 },
+			"env.step: aborted waiting for env.reset, which the server is still running",
+		],
+		[
+			{ error: "env.step: aborted waiting for the server, which the server is still running", ms: 40 },
+			"env.step: aborted waiting for the server, which the server is still running",
+		],
+		[{ ms: 40, details: { error: "tool operation interrupted" } }, "tool operation interrupted"],
+		[
+			{
+				ms: 40,
+				details: {
+					result: { error: "env.move_to: aborted; the server is still running it", interrupted: true },
+				},
+			},
+			"env.move_to: aborted; the server is still running it",
+		],
+		[{ ms: 40, details: { result: { error: "episode step failed", interrupted: true } } }, "interrupted"],
+		// White space around the text is not part of it.
+		[{ error: " interrupted\n", ms: 40 }, "interrupted"],
+		// Code mode waits an aborted program out and returns what it ran of it.
+		[{ ms: 40, details: { status: "error", run: { status: "error", cancelled: true, stdout: "" } } }, "cancelled"],
+		// A recording without pi's times reads the same texts.
+		[{ error: "tool operation interrupted" }, "tool operation interrupted"],
+	];
+	for (const [cut, said] of CUTS) {
+		const reason = `an abort cut it while it ran: ${said}`;
+		const dir = sessionWith([
+			{
+				content: [call("move", { xyz: [1, 0, 0] }), call("move", { xyz: [2, 0, 0] })],
+				outcomes: [cut.ms ? { ms: 30 } : {}, cut],
+				...(cut.ms ? { ms: 900 } : {}),
+			},
+			{ content: [call("move", { xyz: [3, 0, 0] })], outcomes: [cut.ms ? { ms: 30 } : {}] },
+		]);
+		const rec = loadRecording(dir);
+		assert.deepEqual(rec.turns[0].blocked, [{ name: "move", reason, unfinished: true }], said);
+		assert.deepEqual(rec.turns[0].cut, { at: 1, name: "move", reason }, said);
+		const p = fakePi({ replay: dir }, {});
+		try {
+			await p.emit("session_start");
+			const t1 = await p.turn();
+			assert.deepEqual(
+				calls(t1).map((c: any) => c.arguments),
+				[{ xyz: [1, 0, 0] }],
+				said,
+			);
+			const b1 = await runBatch(p, t1);
+			const t2 = await p.turn([t1, ...b1.results]);
+			assert.equal(text(t2), stoppedAt("move", reason, 0, 2), said);
+			assert.equal(calls(t2).length, 0);
+			assert.equal(process.exitCode, 1);
+			assert.deepEqual(b1.sent, ["move"]);
+		} finally {
+			p.restore();
+		}
+	}
+	// Other text around one of them is not an abort's.
+	for (const error of [
+		"robot error: interrupted",
+		"interrupted by the operator",
+		"env.step: aborted twice",
+		"the tool operation interrupted",
+		"tool operation interrupted by x",
+		"no xpolicy_act interrupted",
+		"xpolicy_act interrupted here",
+		"the env.step: aborted",
+		"env.move_to: aborted; the server is still running it now",
+		"env.step: aborted waiting for env.reset, which the server is still running now",
+	])
+		assert.deepEqual(
+			sentAndSkipped(
+				sessionWith([
+					{ content: [call("move", {})], outcomes: [{ error, ms: 40 }], ms: 900 },
+					{ content: [call("move", {})] },
+				]),
+			)[0],
+			[["move"], []],
+			error,
+		);
+	// Nor is a result that is no error and says the word, an `interrupted` that is no `true` (the UR5e server's
+	// "safety_stop"), or a program that was not cancelled: such a call ran, and failed or not as its result says.
+	for (const o of [
+		{ said: "interrupted", ms: 40 },
+		{ ms: 40, details: { result: { error: "x", interrupted: "safety_stop" } } },
+		{ ms: 40, details: { status: "error", run: { status: "error", cancelled: false } } },
+	] as Outcome[])
+		assert.deepEqual(
+			sentAndSkipped(
+				sessionWith([
+					{ content: [call("move", {})], outcomes: [o], ms: 900 },
+					{ content: [call("move", {})], outcomes: [{ ms: 30 }], ms: 900 },
+				]),
+			)[0],
+			[["move"], []],
+			JSON.stringify(o),
+		);
+	// An abort's text comes before what else the details say: units' act that ran no unit because it was cut.
+	assert.deepEqual(
+		loadRecording(
+			sessionWith([
+				{
+					content: [call("act", {})],
+					outcomes: [{ ms: 40, details: { ran: 0, error: "tool operation interrupted" } }],
+					ms: 900,
+				},
+			]),
+		).turns[0].blocked,
+		[{ name: "act", reason: "an abort cut it while it ran: tool operation interrupted", unfinished: true }],
+	);
+	// The stop names its call alone: the turn's other calls without a result are noted as skipped, a look-only one
+	// before it too; and a look-only call after a cut one at the recording's end is sent.
+	const noted = sessionWith([
+		{
+			content: [call("view_points", {}), call("move", { xyz: [1, 0, 0] }), call("move", { xyz: [2, 0, 0] })],
+			outcomes: [{ none: true }, { none: true }, { none: true }],
+		},
+		{ content: [call("move", { xyz: [3, 0, 0] })] },
+	]);
+	const n = fakePi({ replay: noted }, {});
+	try {
+		await n.emit("session_start");
+		assert.deepEqual(
+			text(await n.turn())
+				.split("\n")
+				.slice(1),
+			[
+				`replay: skipped view_points (${NO_RESULT})`,
+				`replay: skipped move (${NO_RESULT})`,
+				stoppedAt("move", NO_RESULT, 0, 2),
+			],
+		);
+	} finally {
+		n.restore();
+	}
+	const looks = sessionWith([
+		{
+			content: [call("move", { xyz: [1, 0, 0] }), call("view_points", {})],
+			outcomes: [{ error: "interrupted", ms: 40 }, { ms: 3 }],
+			ms: 900,
+		},
+	]);
+	const k = fakePi({ replay: looks }, {});
+	try {
+		await k.emit("session_start");
+		const t1 = await k.turn();
+		assert.deepEqual(
+			calls(t1).map((c: any) => c.name),
+			["view_points"],
+		);
+		assert.ok(text(t1).includes("replay: skipped move (an abort cut it while it ran: interrupted)"), text(t1));
+		assert.equal(process.exitCode ?? 0, 0);
+	} finally {
+		k.restore();
+	}
+	// The turn's first call is the cut one: nothing of the turn is sent, and the replay stops at once.
+	const first = sessionWith([
+		{ content: [call("view", {})], outcomes: [{ ms: 3 }], ms: 900 },
+		{ content: [call("move", { xyz: [2, 0, 0] })], outcomes: [{ error: "interrupted", ms: 40 }], ms: 900 },
+		{ content: [call("finish", { status: "success" })], outcomes: [{ ms: 1 }] },
+	]);
+	const p = fakePi({ replay: first }, {});
+	try {
+		await p.emit("session_start");
+		const t1 = await p.turn();
+		const b1 = await runBatch(p, t1);
+		const t2 = await p.turn([t1, ...b1.results]);
+		assert.equal(calls(t2).length, 0);
+		assert.equal(text(t2), stoppedAt("move", "an abort cut it while it ran: interrupted", 1, 3));
+		assert.equal(process.exitCode, 1);
+	} finally {
+		p.restore();
+	}
+});
+
+test("pi's own record comes before an abort's text; a look-only call an abort cut is skipped; a call before the stop that diverges, or a run that ends there, ends the replay short", async () => {
+	// In a recording with pi's times a result without one never entered its tool, whatever its text says.
+	const untimed = sessionWith([
+		{ content: [call("view", {})], outcomes: [{ ms: 3 }], ms: 900 },
+		{ content: [call("move", {})], outcomes: [{ error: "tool operation interrupted" }], ms: 900 },
+		{ content: [call("move", { xyz: [3, 0, 0] })], outcomes: [{ ms: 30 }], ms: 900 },
+	]);
+	assert.deepEqual(loadRecording(untimed).turns[1], {
+		text: "",
+		thinking: "",
+		calls: [],
+		blocked: [{ name: "move", reason: "tool operation interrupted" }],
+	});
+	// A look-only call moved nothing however far it ran: it is skipped and the replay goes on.
+	const looked = sessionWith([
+		{ content: [call("view_points", {})], outcomes: [{ error: "env.render: aborted", ms: 40 }], ms: 900 },
+		{ content: [call("move", { xyz: [3, 0, 0] })], outcomes: [{ ms: 30 }], ms: 900 },
+	]);
+	assert.deepEqual(loadRecording(looked).turns[0], {
+		text: "",
+		thinking: "",
+		calls: [],
+		blocked: [{ name: "view_points", reason: "an abort cut it while it ran: env.render: aborted", unfinished: true }],
+	});
+	const l = fakePi({ replay: looked }, {});
+	try {
+		await l.emit("session_start");
+		const t1 = await l.turn();
+		assert.deepEqual(
+			calls(t1).map((c: any) => c.name),
+			["move"],
+		);
+		assert.ok(
+			text(t1).includes("replay: skipped view_points (an abort cut it while it ran: env.render: aborted)"),
+			text(t1),
+		);
+	} finally {
+		l.restore();
+	}
+	const dir = sessionWith([
+		{
+			content: [call("grip", { v: 1 }), call("move", { xyz: [2, 0, 0] })],
+			outcomes: [
+				{ error: "gripper jammed", ms: 30 },
+				{ error: "interrupted", ms: 40 },
+			],
+			ms: 900,
+		},
+		{ content: [call("move", { xyz: [3, 0, 0] })], outcomes: [{ ms: 30 }], ms: 900 },
+	]);
+	// A call before the stop that fails as recorded: its note does not say the replay goes on.
+	const same = fakePi({ replay: dir }, {});
+	try {
+		await same.emit("session_start");
+		const t1 = await same.turn();
+		const b1 = await runBatch(same, t1, { grip: "gripper jammed" });
+		const t2 = await same.turn([t1, ...b1.results]);
+		assert.deepEqual(text(t2).split("\n"), [
+			"replay: grip failed, as in the recording: gripper jammed",
+			stoppedAt("move", "an abort cut it while it ran: interrupted", 0, 2),
+		]);
+	} finally {
+		same.restore();
+	}
+	// One that diverges: the replay stops for that, as anywhere.
+	const other = fakePi({ replay: dir }, {});
+	try {
+		await other.emit("session_start");
+		const t1 = await other.turn();
+		const b1 = await runBatch(other, t1);
+		const t2 = await other.turn([t1, ...b1.results]);
+		assert.match(text(t2), /^replay: grip succeeded; it failed in the recording \(gripper jammed\)$/m);
+		assert.match(text(t2), /^Replay stopped: a call's outcome diverged from the recording's; /m);
+		assert.doesNotMatch(text(t2), /Replay stopped at the recording's/);
+		assert.equal(process.exitCode, 1);
+	} finally {
+		other.restore();
+	}
+	// A new session begins between the calls before the stop and the stop: it starts at the recording's first call.
+	const anew = fakePi({ replay: dir }, {});
+	try {
+		await anew.emit("session_start");
+		await runBatch(anew, await anew.turn(), { grip: "gripper jammed" });
+		anew.session.id = "session-2";
+		await anew.emit("session_start");
+		const t1 = await anew.turn();
+		assert.deepEqual(
+			calls(t1).map((c: any) => c.name),
+			["grip"],
+		);
+	} finally {
+		anew.restore();
+	}
+	// The run ends after the calls before the stop (pi ends it; the model is not asked again): the replay ended
+	// short, although no recorded turn is left, and says why on stderr.
+	const last = sessionWith([
+		{
+			content: [call("grip", { v: 1 }), call("move", { xyz: [2, 0, 0] }), call("finish", { status: "success" })],
+			outcomes: [{ ms: 30 }, { error: "interrupted", ms: 40 }, { ms: 1 }],
+			ms: 900,
+		},
+	]);
+	const ended = fakePi({ replay: last }, {});
+	try {
+		await ended.emit("session_start");
+		const t1 = await ended.turn();
+		assert.deepEqual(
+			calls(t1).map((c: any) => c.name),
+			["grip"],
+		);
+		await runBatch(ended, t1);
+		assert.equal(process.exitCode ?? 0, 0);
+		await ended.emit("agent_end");
+		assert.equal(process.exitCode, 1);
+		assert.deepEqual(ended.stderr.slice(-1), [
+			`[replay] ${stoppedAt("move", "an abort cut it while it ran: interrupted", 0, 1)}`,
+		]);
+	} finally {
+		ended.restore();
+	}
+});
+
+test("a line of the recording that does not parse is left out, as pi leaves it out; a file with no line that parses, or one whose entries no longer join, is refused", async () => {
+	const dir = sessionWith([
+		{ content: [call("move", { xyz: [1, 0, 0] })] },
+		{ content: [call("move", { xyz: [2, 0, 0] })] },
+	]);
+	const file = join(dir, "2026-01-01T00-00-00-000Z_s.jsonl");
+	const lines = readFileSync(file, "utf8").trimEnd().split("\n");
+	// A run killed while pi appended the second move's result: the file's last line is cut.
+	writeFileSync(file, `${lines.slice(0, -1).join("\n")}\n${lines.at(-1)?.slice(0, 50)}`);
+	const killed = loadRecording(dir);
+	assert.equal(killed.unread, 1);
+	assert.deepEqual(
+		killed.turns.map((t) => [t.calls.length, t.blocked]),
+		[
+			[1, []],
+			[0, [{ name: "move", reason: NO_RESULT, unfinished: true }]],
+		],
+	);
+	const p = fakePi({ replay: dir }, {});
+	try {
+		await p.emit("session_start");
+		const t1 = await p.turn();
+		assert.match(
+			text(t1),
+			/^replay: 1 line of the recording does not parse \(a run killed while pi wrote an entry leaves one\) and is left out, as pi leaves them out$/m,
+		);
+		assert.equal(calls(t1).length, 1);
+	} finally {
+		p.restore();
+	}
+	// pi closes the cut line when the session is opened again and writes on after it: the cut line is in the middle,
+	// and the call whose result it held has none. Recorded motion follows it: the replay stops there.
+	const more = [
+		{ type: "message", id: "u2", parentId: "y1", message: { role: "user", content: "Go on." } },
+		assistant("z", "u2", [call("move", { xyz: [3, 0, 0] })]),
+	];
+	const z = more[1] as ReturnType<typeof assistant>;
+	const zr = {
+		type: "message",
+		id: "zr",
+		parentId: "z",
+		message: {
+			role: "toolResult",
+			toolCallId: (z.message.content[0] as { id: string }).id,
+			toolName: "move",
+			content: [{ type: "text", text: "{}" }],
+			isError: false,
+		},
+	};
+	writeFileSync(
+		file,
+		`${lines.slice(0, -1).join("\n")}\n${lines.at(-1)?.slice(0, 50)}\n${[...more, zr].map((l) => JSON.stringify(l)).join("\n")}\n`,
+	);
+	const resumed = loadRecording(dir);
+	assert.equal(resumed.unread, 1);
+	assert.deepEqual(
+		resumed.turns.map((t) => [t.calls.length, t.cut?.at]),
+		[
+			[1, undefined],
+			[0, 0],
+			[1, undefined],
+		],
+	);
+	// Two lines: the note's plural.
+	writeFileSync(file, `${lines.slice(0, -1).join("\n")}\n{"type":"mess\n[1,\n`);
+	const two = fakePi({ replay: dir }, {});
+	try {
+		await two.emit("session_start");
+		assert.match(text(await two.turn()), /^replay: 2 lines of the recording do not parse .* and are left out, /m);
+	} finally {
+		two.restore();
+	}
+	// No line parses: not an empty recording.
+	writeFileSync(file, '{"type":"session","version":3,"id":"s"');
+	assert.throws(() => loadRecording(file), SyntaxError);
+	// Nor is the session's first line alone, with the cut one after it.
+	writeFileSync(file, `${lines[0]}\n{"type":"message","id":"u","par`);
+	assert.throws(() => loadRecording(file), SyntaxError);
+	// A file damaged otherwise: a line in the middle of the branch is gone, and the entries after it hang.
+	writeFileSync(
+		file,
+		`${lines.slice(0, 2).join("\n")}\n{"type":"message","id":"y0_r0","par\n${lines.slice(4).join("\n")}\n`,
+	);
+	assert.throws(
+		() => loadRecording(dir),
+		/1 of its lines do not parse, and the entry before y1 \(y0_r0\) is not in the file/,
+	);
+	const bad = fakePi({ replay: dir }, {});
+	try {
+		await bad.emit("session_start");
+		const t1 = await bad.turn();
+		assert.match(text(t1), /^cannot read --replay .*: 1 of its lines do not parse, and the entry before y1 /);
+		assert.equal(process.exitCode, 1);
+	} finally {
+		bad.restore();
+	}
+});
+
+test("a session that branches (pi's /tree) with a call off the replayed branch that ran, or may have, is refused; one whose other branches moved nothing is replayed", async () => {
+	/** A session whose first reply `side` (with `results` after it) was abandoned for the branch [move 6][finish]. */
+	const branched = (side: unknown[], results: (c: { id: string; name: string }) => unknown[], ms?: number) => {
+		const dir = folder();
+		const dead = assistant("dead", "u", side);
+		const live = turnWithResults("a", "u", [call("move", { xyz: [6, 0, 0] })]);
+		const done = turnWithResults("b", live.leaf, [call("finish", { status: "success" })]);
+		// pi's times on the branch's replies and results.
+		if (ms !== undefined)
+			for (const e of [...live.entries, ...done.entries]) Object.assign(e.message, { durationMs: ms });
+		const lines = [
+			{ type: "session", version: 3, id: "s", cwd: dir },
+			{ type: "message", id: "u", parentId: null, message: { role: "user", content: "Solve." } },
+			dead,
+			...(side as { id: string; name: string }[]).flatMap(results),
+			...live.entries,
+			...done.entries,
+		];
+		writeFileSync(
+			join(dir, "2026-01-01T00-00-00-000Z_s.jsonl"),
+			`${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
+		);
+		return dir;
+	};
+	let n = 0;
+	const result = (c: { id: string; name: string }, more: Record<string, unknown> = {}, parentId = "dead") => ({
+		type: "message",
+		id: `dr${n++}`,
+		parentId,
+		message: {
+			role: "toolResult",
+			toolCallId: c.id,
+			toolName: c.name,
+			content: [{ type: "text", text: "{}" }],
+			isError: false,
+			...more,
+		},
+	});
+	const REFUSED =
+		/the session branches \(pi's \/tree\), and 1 call off the branch ending at its last entry ran, or may have \(the first: move\): the robot went where this branch's calls do not start from, and a replay follows one branch$/;
+	// The abandoned move ran: its result is there (with pi's time, and in a recording without times).
+	assert.throws(
+		() => loadRecording(branched([call("move", { xyz: [9, 0, 0] })], (c) => [result(c, { durationMs: 30 })], 900)),
+		REFUSED,
+	);
+	assert.throws(() => loadRecording(branched([call("move", { xyz: [9, 0, 0] })], (c) => [result(c)])), REFUSED);
+	// It has no result: the run ended while it ran, or before it.
+	assert.throws(() => loadRecording(branched([call("move", { xyz: [9, 0, 0] })], () => [])), REFUSED);
+	// An abort cut it.
+	assert.throws(
+		() =>
+			loadRecording(
+				branched(
+					[call("move", { xyz: [9, 0, 0] })],
+					(c) => [result(c, { durationMs: 30, isError: true, content: [{ type: "text", text: "interrupted" }] })],
+					900,
+				),
+			),
+		REFUSED,
+	);
+	// Two of them, and one that failed while it ran.
+	assert.throws(
+		() =>
+			loadRecording(
+				branched([call("grip", { v: 1 }), call("move", { xyz: [9, 0, 0] })], (c) => [
+					result(c, c.name === "grip" ? { isError: true, content: [{ type: "text", text: "jammed" }] } : {}),
+				]),
+			),
+		/and 2 calls off the branch ending at its last entry ran, or may have \(the first: grip\)/,
+	);
+	// Replayed: the abandoned call never ran (pi answered it itself; a listed refusal; a reply that did not end
+	// normally), looked only, or wrote a file.
+	const fine = [
+		branched([call("move", { xyz: [9, 0, 0] })], (c) => [result(c, { isError: true })], 900),
+		branched([call("move", { xyz: [9, 0, 0] })], (c) => [
+			result(c, { isError: true, content: [{ type: "text", text: "The episode is finished." }] }),
+		]),
+		branched([call("read", { path: "notes.md" }), call("view_points", {}), call("bash", { command: "ls" })], (c) =>
+			c.name === "read" ? [] : [result(c)],
+		),
+	];
+	for (const dir of fine)
+		assert.deepEqual(
+			loadRecording(dir).turns.map((t) => t.calls.map((c) => c.name)),
+			[["move"], ["finish"]],
+		);
+	// An abandoned reply that did not end normally ran none of its calls.
+	const aborted = folder();
+	const live = turnWithResults("a", "u", [call("move", { xyz: [6, 0, 0] })]);
+	writeFileSync(
+		join(aborted, "2026-01-01T00-00-00-000Z_s.jsonl"),
+		`${[
+			{ type: "session", version: 3, id: "s", cwd: aborted },
+			{ type: "message", id: "u", parentId: null, message: { role: "user", content: "Solve." } },
+			assistant("dead", "u", [call("move", { xyz: [9, 0, 0] })], "aborted"),
+			...live.entries,
+		]
+			.map((l) => JSON.stringify(l))
+			.join("\n")}\n`,
+	);
+	assert.deepEqual(sentAndSkipped(aborted), [[["move"], []]]);
+	// A reply on the branch with a look-only result off it and a move without a result: the move is the branch's
+	// own unfinished call, not one that ran off it.
+	const mixed = folder();
+	const [looked, unmoved] = [call("read", { path: "notes.md" }), call("move", { xyz: [4, 0, 0] })];
+	writeFileSync(
+		join(mixed, "2026-01-01T00-00-00-000Z_s.jsonl"),
+		`${[
+			{ type: "session", version: 3, id: "s", cwd: mixed },
+			{ type: "message", id: "u", parentId: null, message: { role: "user", content: "Solve." } },
+			assistant("a", "u", [looked, unmoved]),
+			result(looked, {}, "a"),
+			{ type: "message", id: "u2", parentId: "a", message: { role: "user", content: "Go on." } },
+		]
+			.map((l) => JSON.stringify(l))
+			.join("\n")}\n`,
+	);
+	assert.deepEqual(sentAndSkipped(mixed), [[[], ["read", "move"]]]);
+	// The tree was left between a reply and its result: the result off the branch says the reply's call ran.
+	const dir = folder();
+	const moved = call("move", { xyz: [4, 0, 0] });
+	const lines = [
+		{ type: "session", version: 3, id: "s", cwd: dir },
+		{ type: "message", id: "u", parentId: null, message: { role: "user", content: "Solve." } },
+		assistant("a", "u", [moved]),
+		{ type: "custom", id: "c", parentId: "a", customType: "approval", data: { decision: "approve" } },
+		result(moved, {}, "c"),
+		{ type: "message", id: "u2", parentId: "a", message: { role: "user", content: "Go on." } },
+	];
+	writeFileSync(join(dir, "2026-01-01T00-00-00-000Z_s.jsonl"), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+	assert.throws(() => loadRecording(dir), REFUSED);
+	// A replay of a refused recording has nothing to replay: it says why, and ends short.
+	const p = fakePi({ replay: dir }, {});
+	try {
+		await p.emit("session_start");
+		const t1 = await p.turn();
+		assert.match(text(t1), /^cannot read --replay .*: the session branches \(pi's \/tree\), and 1 call /);
+		assert.equal(calls(t1).length, 0);
+		assert.equal(process.exitCode, 1);
+	} finally {
+		p.restore();
 	}
 });
