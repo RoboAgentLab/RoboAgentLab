@@ -984,6 +984,197 @@ test("a start whose branch holds no Flash turn replays the plan: another model's
 	assert.deepEqual(invalid, [AGAIN]);
 });
 
+/** A result of a call, as pi puts it into the transcript. */
+const resultOf = (id: string, toolName: string, json: Record<string, unknown>) => ({
+	role: "toolResult",
+	toolCallId: id,
+	toolName,
+	content: [{ type: "text", text: JSON.stringify(json) }],
+	isError: false,
+	timestamp: 0,
+});
+/** Another planner's turn: a call of its own and its result, or a reply without a call and the user's next prompt. */
+const otherTurn = (call?: { id: string; name: string }) => [
+	{
+		role: "assistant",
+		provider: "faux",
+		model: "faux-1",
+		content: call
+			? [{ type: "toolCall", id: call.id, name: call.name, arguments: {} }]
+			: [{ type: "text", text: "Done." }],
+		stopReason: call ? "toolUse" : "stop",
+		timestamp: 0,
+	},
+	...(call ? [resultOf(call.id, call.name, { x: 9 })] : [{ role: "user", content: "Go on.", timestamp: 0 }]),
+];
+
+test("results of another planner's calls after the replay's own stop the replay at its next turn, without a claim; another planner's reply without a call, its calls before the replay began, and a batch's own results in either order do not", async () => {
+	const plan = [
+		{ action: "go", arguments: { x: 1 } },
+		{ action: "go", arguments: { x: 2 } },
+	];
+	for (const [what, between, stops] of [
+		["a call", otherTurn({ id: "other_1", name: "go" }), true],
+		["two calls", [...otherTurn({ id: "other_1", name: "go" }), ...otherTurn({ id: "other_2", name: "drop" })], true],
+		["a reply without a call", otherTurn(), false],
+	] as const) {
+		const p = fakePi();
+		flash(p.pi, toyHook(plan).hook);
+		await p.emit("session_start");
+		const first = await within<any>(MS, p.turn(), what);
+		assert.deepEqual(
+			toolCalls(first).map((c) => [c.id, c.name]),
+			[["flash_1", "look"]],
+		);
+		const history: unknown[] = [first, resultOf("flash_1", "look", { anchor: 10 }), ...between];
+		const second = await within<any>(MS, p.turn(history), what);
+		if (!stops) {
+			assert.deepEqual(
+				toolCalls(second).map((c) => [c.name, c.arguments]),
+				[["go", { x: 1 }]],
+				what,
+			);
+			continue;
+		}
+		const tools = what === "two calls" ? "go, drop" : "go";
+		assert.deepEqual(
+			[second.stopReason, toolCalls(second), textOf(second)],
+			[
+				"stop",
+				[],
+				`another planner's calls (${tools}) ran after flash_1: the robot is no longer where its result shows it; the replay stops.`,
+			],
+			what,
+		);
+		// Nothing more of the plan, and no finish: the next turn is told the replay already ran.
+		const third = await within<any>(MS, p.turn([...history, second]), what);
+		assert.deepEqual([toolCalls(third), textOf(third)], [[], "Flash replay already ran in this session."], what);
+	}
+	// Another planner ran first (an LLM before a switch to Flash): its calls are before the replay's.
+	const p = fakePi();
+	flash(p.pi, toyHook([{ action: "go", arguments: { x: 1 } }]).hook);
+	await p.emit("session_start");
+	const earlier = otherTurn({ id: "other_1", name: "go" });
+	const first = await within<any>(MS, p.turn(earlier), "first");
+	assert.deepEqual(
+		toolCalls(first).map((c) => c.name),
+		["look"],
+	);
+	const second = await within<any>(
+		MS,
+		p.turn([...earlier, first, resultOf("flash_1", "look", { anchor: 10 })]),
+		"second",
+	);
+	assert.deepEqual(
+		toolCalls(second).map((c) => [c.name, c.arguments]),
+		[["go", { x: 1 }]],
+	);
+	// A hook that sends two calls as one turn: their results, in either order, are followed by nothing of another's.
+	for (const order of [
+		["flash_1", "flash_2"],
+		["flash_2", "flash_1"],
+	]) {
+		const q = fakePi();
+		flash(q.pi, {
+			load: () => ({ name: "pair", plan: [{ action: "go", arguments: { x: 1 } }] }),
+			async start(_program, robot) {
+				await robot.act([
+					{ name: "look", arguments: {} },
+					{ name: "peek", arguments: {} },
+				]);
+				return { localized: 0, rewrite: (e) => ({ name: e.action, arguments: e.arguments }) };
+			},
+			over: () => false,
+			solved: () => false,
+		});
+		await q.emit("session_start");
+		const pair = await within<any>(MS, q.turn(), "the pair");
+		const names: Record<string, string> = { flash_1: "look", flash_2: "peek" };
+		const next = await within<any>(
+			MS,
+			q.turn([pair, ...order.map((id) => resultOf(id, names[id], {}))]),
+			order.join(" "),
+		);
+		assert.deepEqual(
+			toolCalls(next).map((c) => [c.id, c.name]),
+			[["flash_3", "go"]],
+			order.join(" "),
+		);
+		// Another planner's call after the pair: the stop names the batch's last call.
+		const r = fakePi();
+		flash(r.pi, {
+			load: () => ({ name: "pair", plan: [{ action: "go", arguments: { x: 1 } }] }),
+			async start(_program, robot) {
+				await robot.act([
+					{ name: "look", arguments: {} },
+					{ name: "peek", arguments: {} },
+				]);
+				return { localized: 0, rewrite: (e) => ({ name: e.action, arguments: e.arguments }) };
+			},
+			over: () => false,
+			solved: () => false,
+		});
+		await r.emit("session_start");
+		const sent = await within<any>(MS, r.turn(), "the pair, again");
+		const later = [
+			sent,
+			...order.map((id) => resultOf(id, names[id], {})),
+			...otherTurn({ id: "other_1", name: "go" }),
+		];
+		assert.equal(
+			textOf(await within<any>(MS, r.turn(later), "after the other planner")),
+			"another planner's calls (go) ran after flash_2: the robot is no longer where its result shows it; the replay stops.",
+		);
+	}
+	// A hook that goes on past the refusal (catches it and moves again): no call is sent, and the replay stops anyway.
+	const h = fakePi();
+	flash(h.pi, {
+		load: () => ({ name: "stubborn", plan: [{ action: "go", arguments: { x: 1 } }] }),
+		async start(_program, robot) {
+			await robot.move({ name: "look", arguments: {} });
+			try {
+				await robot.move({ name: "peek", arguments: {} });
+			} catch {}
+			return { localized: 0, rewrite: (e) => ({ name: e.action, arguments: e.arguments }) };
+		},
+		over: () => false,
+		solved: () => false,
+	});
+	await h.emit("session_start");
+	const look = await within<any>(MS, h.turn(), "look");
+	const peek = await within<any>(MS, h.turn([look, resultOf("flash_1", "look", {})]), "peek");
+	const stale = [
+		look,
+		resultOf("flash_1", "look", {}),
+		peek,
+		resultOf("flash_2", "peek", {}),
+		...otherTurn({ id: "o", name: "go" }),
+	];
+	const stopped = await within<any>(MS, h.turn(stale), "after the other planner");
+	assert.deepEqual(
+		[toolCalls(stopped), textOf(stopped)],
+		[
+			[],
+			"another planner's calls (go) ran after flash_2: the robot is no longer where its result shows it; the replay stops.",
+		],
+	);
+	// A turn whose transcript lacks the replay's own result: the call failed as before (no result), however many
+	// results of other calls are there; it is not read as another planner's.
+	const m = fakePi();
+	flash(m.pi, toyHook([{ action: "go", arguments: { x: 1 } }]).hook);
+	await m.emit("session_start");
+	await within<any>(MS, m.turn(), "look, never answered");
+	const lost = await within<any>(MS, m.turn(otherTurn({ id: "other_1", name: "go" })), "without its result");
+	assert.match(toolCalls(lost)[0]?.arguments.summary ?? "", /^flash error: look failed: no tool result/);
+	// A new session in the same process replays from the start.
+	h.session.id = "session-new";
+	const fresh = await drive(h, () => ({ json: {} }));
+	assert.deepEqual(
+		fresh.sent.map(([name]) => name),
+		["look", "peek", "go"],
+	);
+});
+
 test("the session's own abort while its turn waits for the plan ends that turn as aborted and ends the replay", async () => {
 	const holds = { start: hold(), rewrite: hold(), after: hold() };
 	const p = fakePi();
