@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -29,7 +29,7 @@ const ffmpeg = (() => {
 
 type Handler = (event: any, ctx: any) => unknown;
 
-function fakePi(flagValues: Record<string, unknown>) {
+function fakePi(flagValues: Record<string, unknown>, sessionId = "sess") {
 	flagValues = deployFlags(flagValues);
 	const handlers = new Map<string, Handler[]>();
 	const listeners = new Map<string, ((data: unknown) => void)[]>();
@@ -54,7 +54,7 @@ function fakePi(flagValues: Record<string, unknown>) {
 	} as unknown as ExtensionAPI;
 	const ctx = {
 		hasUI: false,
-		sessionManager: { getSessionFile: () => undefined, getSessionId: () => "sess" },
+		sessionManager: { getSessionFile: () => undefined, getSessionId: () => sessionId },
 	};
 	const emit = async (name: string, event: Record<string, unknown> = {}) => {
 		for (const fn of handlers.get(name) ?? []) await fn(event, ctx);
@@ -173,6 +173,83 @@ test(
 		}
 	},
 );
+
+/** A stand-in for ffmpeg in a new directory: it writes what it is piped to the path it is given last. */
+function stubFfmpeg() {
+	const base = mkdtempSync(join(tmpdir(), "video-names-"));
+	const stub = join(base, "ffmpeg");
+	writeFileSync(stub, '#!/bin/sh\nfor last; do :; done\ncat > "$last"\n');
+	chmodSync(stub, 0o755);
+	return { base, stub };
+}
+
+test("an action clip is named after its call's tool as one file name in the video dir, whatever name the call carried", async () => {
+	const { base, stub } = stubFfmpeg();
+	const dir = join(base, "runs", "video");
+	const { pi, emit } = fakePi({ "video-dir": dir, ffmpeg: stub, "action-clips": true });
+	const video = episodeVideo(pi);
+	await emit("session_start");
+	for (const toolName of ["move_to", "x/../../../planted", "..", "a\\b", "/abs", "gr00t_act", "mcp-tool.v2"]) {
+		await emit("tool_execution_start", { toolName, args: {} });
+		video.frame(frame(4, 4));
+		await emit("tool_execution_end", { toolName, result: { content: [] } });
+	}
+	await emit("session_shutdown");
+	assert.deepEqual(readdirSync(join(base, "runs")), ["video"]);
+	assert.deepEqual(readdirSync(dir), ["sess"]);
+	assert.deepEqual(readdirSync(join(dir, "sess")).sort(), [
+		"action_001_move_to.mp4",
+		"action_002_x_.._.._.._planted.mp4",
+		"action_003__.mp4",
+		"action_004_a_b.mp4",
+		"action_005__abs.mp4",
+		"action_006_gr00t_act.mp4",
+		"action_007_mcp-tool.v2.mp4",
+		"episode.mp4",
+	]);
+});
+
+test("the video dir is named after the session's id as one file name, whatever id a session file gave", async (t) => {
+	const ids = [
+		["../../escaped", ".._.._escaped"],
+		["..", "_"],
+		["a/b", "a_b"],
+		["a b:c\n\u00e9", "a_b_c__"],
+		["", "_"],
+		["019ac5e2-7d41-7c3b-9f00-1a2b3c4d5e6f", "019ac5e2-7d41-7c3b-9f00-1a2b3c4d5e6f"],
+	];
+	for (const [id, named] of ids) {
+		const { base, stub } = stubFfmpeg();
+		const dir = join(base, "runs", "video");
+		const { pi, emit, entries } = fakePi({ "video-dir": dir, ffmpeg: stub }, id);
+		const video = episodeVideo(pi);
+		await emit("session_start");
+		video.frame(frame(4, 4));
+		await emit("session_shutdown");
+		assert.deepEqual(readdirSync(base).sort(), ["ffmpeg", "runs"], id);
+		assert.deepEqual(readdirSync(join(base, "runs")), ["video"], id);
+		assert.deepEqual(readdirSync(dir), [named], id);
+		assert.equal(entries.find((e) => e.customType === "episode_video")?.data.path, join(dir, named, "episode.mp4"));
+	}
+	// Without dirs.video (and no session file), under the temporary directory.
+	const tmp = process.env.TMPDIR;
+	t.after(() => {
+		if (tmp === undefined) delete process.env.TMPDIR;
+		else process.env.TMPDIR = tmp;
+	});
+	for (const [id, named] of ids) {
+		const { base, stub } = stubFfmpeg();
+		process.env.TMPDIR = join(base, "tmp");
+		const { pi, emit } = fakePi({ ffmpeg: stub }, id);
+		const video = episodeVideo(pi);
+		await emit("session_start");
+		video.frame(frame(4, 4));
+		await emit("session_shutdown");
+		assert.deepEqual(readdirSync(base).sort(), ["ffmpeg", "tmp"], id);
+		assert.deepEqual(readdirSync(join(base, "tmp")), ["pi-embodied"], id);
+		assert.deepEqual(readdirSync(join(base, "tmp", "pi-embodied")), [named], id);
+	}
+});
 
 test("an agent call held and dropped during an operator takeover never labels the frames or sets the gripper", async () => {
 	const { pi, emit } = fakePi({});

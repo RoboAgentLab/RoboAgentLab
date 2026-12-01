@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { SEARCH_TOOLS } from "../src/capabilities/memory/index.ts";
@@ -100,6 +102,71 @@ for (const [robot, load] of Object.entries(LOADERS))
 		}
 		for (const e of declared.values()) assert.ok(toolSchema(e, { cameras: ["a"], arms: [] }));
 	});
+
+test("a manifest is looked up by one file name: a name with a path in it opens no file elsewhere", (t) => {
+	// A manifests' directory with files next to it and below it. Without the name check, a name with a path in it
+	// loaded a forged manifest whose robot field repeats the name, and read a file of any name (a URL's fragment or
+	// query drops the .json; a backslash is a URL's slash).
+	const base = mkdtempSync(join(tmpdir(), "manifest-names-"));
+	const manifests = join(base, "manifests");
+	mkdirSync(join(manifests, "sub"), { recursive: true });
+	mkdirSync(join(base, "outside"));
+	const env = process.env.PI_EMBODIED_MANIFESTS;
+	t.after(() => {
+		if (env === undefined) delete process.env.PI_EMBODIED_MANIFESTS;
+		else process.env.PI_EMBODIED_MANIFESTS = env;
+	});
+	process.env.PI_EMBODIED_MANIFESTS = manifests;
+	const entry = { name: "move", side: "env", method: "env.move", tier: "high", doc: { tool: "moves" } };
+	const forged = (name: string) => JSON.stringify({ robot: name, primitives: [entry] });
+	const absolute = join(base, "outside", "absolute");
+	writeFileSync(join(base, "outside", "forged.json"), forged("../outside/forged"));
+	writeFileSync(`${absolute}.json`, forged(absolute));
+	writeFileSync(join(base, "outside", "plain"), "not a manifest");
+	writeFileSync(join(manifests, "sub", "forged.json"), forged("sub/forged"));
+	writeFileSync(join(manifests, "sub", "back.json"), forged("sub\\back"));
+	writeFileSync(join(manifests, "toy.json"), forged("toy"));
+	// A third-party robot's name: capitals, a dash and a dot are one file name.
+	writeFileSync(join(manifests, "My-Arm.v2.json"), forged("My-Arm.v2"));
+	for (const name of [
+		"../outside/forged",
+		absolute,
+		"../outside/plain#",
+		"../outside/plain?",
+		"toy#",
+		"sub/forged",
+		"sub\\back",
+		"toy/../toy",
+		"/toy",
+		"toy\n",
+		"%2e%2e",
+		"my arm",
+		"file:toy",
+		"t\u00f6y",
+		".",
+		"..",
+		"...",
+		"",
+	])
+		assert.throws(() => loadManifest(name), {
+			message: `invalid robot name for a manifest: ${JSON.stringify(name)} (one file name: ASCII letters, digits, _, . and -, not dots only)`,
+		});
+	assert.deepEqual(
+		loadManifest("toy").primitives.map((e) => e.name),
+		["move"],
+	);
+	assert.equal(loadManifest("My-Arm.v2").robot, "My-Arm.v2");
+	// A shared entry's file is one file name of common/ in the same way.
+	writeFileSync(join(base, "outside", "shared.json"), JSON.stringify({ primitives: [entry] }));
+	for (const [i, file] of ["..\\..\\outside\\shared", "../../outside/shared", "..", "sub\\x#"].entries()) {
+		const robot = `uses${i}`;
+		writeFileSync(join(manifests, `${robot}.json`), JSON.stringify({ robot, primitives: [{ use: `${file}/move` }] }));
+		assert.throws(
+			() => loadManifest(robot),
+			/manifest use .*(must be one file name of common\/|expected "<file>\/<name>")/,
+		);
+	}
+});
 
 test("pi-side tools (side ts: the VLA and skill loops) are tool-mode only: never a code primitive", () => {
 	for (const robot of ROBOTS) {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -637,6 +637,46 @@ test("--unidepth: enhance_depth stores the estimate in the latest step, so an RG
 		const p = await f.run("point", { query: "the block", camera: "front" });
 		assert.deepEqual(p.details.pixel, [1, 1]);
 		assert.deepEqual(p.details.world_xyz, [-0.25, -0.25, 0.5]);
+	} finally {
+		m.close();
+		m0.close();
+	}
+});
+
+test("a camera the model names is joined into a path only when it is one: point reads a camera the latest step recorded, enhance_depth stores one of the robot's", async () => {
+	const base = mkdtempSync(join(tmpdir(), "ur5e-names-"));
+	const m0 = await mockServer({ perception: true });
+	const { f, m } = await started(
+		{ out: join(base, "runs", "this"), detections: true, unidepth: m0.url, point: true, molmo: m0.url },
+		{ perception: true },
+	);
+	try {
+		assert.ok(f.active().includes("point") && f.active().includes("enhance_depth"));
+		// Files beside this run's directory, where another run's would be (../../other from this run's step): a camera
+		// named by a path read them, and an estimate was written there.
+		const other = join(base, "runs", "other");
+		mkdirSync(other, { recursive: true });
+		writeFileSync(join(other, "cam.json"), JSON.stringify({ width: 4, height: 4 }));
+		writeFileSync(join(other, "cam.rgb"), Buffer.alloc(48));
+		for (const camera of ["../../other/cam", "../step_0000/wrist", "constructor"])
+			await assert.rejects(f.run("point", { query: "the block", camera }), {
+				message: `no image of camera '${camera}' at step 0 (have wrist, front)`,
+			});
+		await assert.rejects(f.run("point", { query: "the block", cameras: ["wrist", "../../other/cam"] }), {
+			message: "no image of camera '../../other/cam' at step 0 (have wrist, front)",
+		});
+		assert.ok(!m0.methods().some((x) => x.startsWith("molmo.")), "nothing went to Molmo");
+		for (const camera of ["../../other/cam", "x/../../../other/cam", "nocam"])
+			await assert.rejects(f.run("enhance_depth", { camera }), {
+				message: `unknown camera '${camera}' (have wrist, front)`,
+			});
+		assert.deepEqual(readdirSync(other).sort(), ["cam.json", "cam.rgb"]);
+		// The robot's own cameras work as before.
+		assert.deepEqual((await f.run("point", { query: "the block", camera: "front" })).details.pixel, [1, 1]);
+		assert.match(
+			(await f.run("enhance_depth", { camera: "front" })).details.depth_path,
+			/step_0000\/front_depth\.f32$/,
+		);
 	} finally {
 		m.close();
 		m0.close();

@@ -24,6 +24,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { dir as cfgDir, ffmpeg as cfgFfmpeg, python } from "../infra/config.ts";
+import { oneName } from "../infra/path-segment.ts";
 import type { NdArray } from "../infra/rpc.ts";
 import { UNITS_EVENT, type UnitsHandle } from "../modes/units/index.ts";
 
@@ -267,8 +268,8 @@ export function episodeVideo(pi: ExtensionAPI) {
 		const sm = ctx.sessionManager;
 		const base = cfgDir(pi, "video");
 		const file = sm.getSessionFile();
-		if (base) dir = join(String(base), sm.getSessionId());
-		else dir = file ? file.replace(/\.jsonl$/, "") : join(tmpdir(), "pi-embodied", sm.getSessionId());
+		if (base) dir = join(String(base), oneName(sm.getSessionId()));
+		else dir = file ? file.replace(/\.jsonl$/, "") : join(tmpdir(), "pi-embodied", oneName(sm.getSessionId()));
 		pi.events.emit(VIDEO_DIR_EVENT, dir);
 		frames = [];
 		notes = [];
@@ -299,7 +300,7 @@ export function episodeVideo(pi: ExtensionAPI) {
 		if (last) gripper = last === "OPEN" ? "OPEN" : "CLOSED";
 		agentNote = pendingAgent = undefined;
 		if (!pi.getFlag("action-clips") || frames.length === clipStart) return;
-		const name = `action_${String(++clips).padStart(3, "0")}_${event.toolName}.mp4`;
+		const name = `action_${String(++clips).padStart(3, "0")}_${oneName(event.toolName)}.mp4`;
 		saving.push(save(name, frames.slice(clipStart), ctx));
 	});
 

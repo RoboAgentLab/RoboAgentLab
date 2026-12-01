@@ -740,7 +740,13 @@ export default function dualFranka(pi: ExtensionAPI) {
 		const d = pointTool(pi, {
 			cameras: [],
 			defaultCamera: () => steps.at(-1)?.views[0] ?? "",
-			frame: async (c) => loadRgb(freshStep(-1), c),
+			frame: async (c) => {
+				const s = freshStep(-1);
+				// The model names the camera, and loadRgb joins the name into a path: only a view this step recorded.
+				if (!s.views.includes(c))
+					throw new Error(`no image of camera '${c}' at step ${s.blob.step_idx} (views: ${s.views.join(", ")})`);
+				return loadRgb(s, c);
+			},
 		});
 		tool(d.name, d.description, d.parameters, d.run, false);
 	}

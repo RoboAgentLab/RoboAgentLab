@@ -3,10 +3,10 @@
  * queued message, manual robot-tool calls through the robot's gates, the LLM check, and downloads.
  */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -469,6 +469,46 @@ test("the dashboard checks the Host header, and off loopback every request needs
 		assert.equal(first.status, 200);
 		assert.match(String(first.headers["set-cookie"]), /pi_dashboard_token=t0k3n/);
 		assert.equal((await post(`${base}message`, { text: "x" })).status, 401);
+	} finally {
+		await r.quit();
+	}
+});
+
+test("the session's download is named after its id as one file name, whatever id a session file gave", async (t) => {
+	const r = rig();
+	// The temporary export goes under a directory of this test's own: a name that climbs out stays in it.
+	const base = mkdtempSync(join(tmpdir(), "dash-export-"));
+	const tmp = join(base, "a", "b", "tmp");
+	mkdirSync(tmp, { recursive: true });
+	const before = process.env.TMPDIR;
+	t.after(() => {
+		if (before === undefined) delete process.env.TMPDIR;
+		else process.env.TMPDIR = before;
+	});
+	const paths: string[] = [];
+	const exportSession = r.ctx.exportSession;
+	r.ctx.exportSession = async (format: string, path: string) => {
+		paths.push(path);
+		return exportSession(format, path);
+	};
+	r.ctx.sessionManager.getSessionId = () => "../../../../escaped";
+	const url = await r.start();
+	try {
+		process.env.TMPDIR = tmp;
+		const res = await call(`${url}download/session`);
+		assert.equal(res.status, 200);
+		assert.equal(res.text, '{"type":"session"}\n');
+		assert.equal(
+			String(res.headers["content-disposition"]),
+			'attachment; filename="session-.._.._.._.._escaped.jsonl"',
+		);
+		assert.deepEqual(
+			paths.map((p) => basename(p)),
+			["session-.._.._.._.._escaped.jsonl"],
+		);
+		assert.equal(dirname(dirname(paths[0])), tmp);
+		// The temporary directory went and nothing was written beside it.
+		assert.deepEqual(readdirSync(base, { recursive: true }).sort(), ["a", join("a", "b"), join("a", "b", "tmp")]);
 	} finally {
 		await r.quit();
 	}

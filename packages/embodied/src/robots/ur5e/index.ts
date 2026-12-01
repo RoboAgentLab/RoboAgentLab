@@ -653,6 +653,11 @@ export default function ur5e(pi: ExtensionAPI) {
 			defaultCamera: () => cameras()[0] ?? "",
 			frame: async (c) => {
 				const s = getStep(-1);
+				// The model names the camera, and the name is joined into a path: only one this step recorded.
+				if (!Object.hasOwn(s.images, c))
+					throw new Error(
+						`no image of camera '${c}' at step ${s.blob.step_idx} (have ${Object.keys(s.images).join(", ")})`,
+					);
 				const { width, height } = JSON.parse(readFileSync(join(s.dir, `${c}.json`), "utf8"));
 				return { width, height, rgb: readFileSync(join(s.dir, `${c}.rgb`)) };
 			},
@@ -676,6 +681,8 @@ export default function ur5e(pi: ExtensionAPI) {
 		defaultCamera: () => cameras()[0] ?? "",
 		// The fused depth belongs to the latest step (the server's current observation): store it there for back_project.
 		onDepth: (camera, depth) => {
+			// The model names the camera, and the name is joined into a path: only one of the robot's cameras.
+			if (!cameras().includes(camera)) throw new Error(`unknown camera '${camera}' (have ${cameras().join(", ")})`);
 			const s = getStep(-1);
 			const g = gridOf(depth);
 			writeFileSync(join(s.dir, `${camera}_depth.f32`), Buffer.from(g.data.buffer));
