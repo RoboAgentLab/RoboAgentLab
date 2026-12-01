@@ -16,13 +16,17 @@
  * is no local image index. Name retrieval covers the tool OpenETA exposes to the planner.
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
 export const MIN_SCORE = 0.75;
 export const MIN_MARGIN = 0.1;
 const VIEWS = ["front", "side", "top"] as const;
+/** The most bytes of one view the tool hands the model. */
+export const MAX_VIEW_BYTES = 8 * 1024 * 1024;
+/** The eight bytes every PNG file begins with. */
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 export type Asset = {
 	key: string;
@@ -50,21 +54,49 @@ export const keyOf = (s: string) =>
 		.replace(/[^a-z0-9]+/g, "_")
 		.replace(/^_+|_+$/g, "");
 
+/** The bank's root as the system resolves it (the root itself may be reached through links), or undefined. */
+function bankOf(root: string): string | undefined {
+	try {
+		return realpathSync.native(root);
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * `path` as the system resolves it, when that is a directory or a regular file (`want`) inside `bank`; else undefined.
+ * Nothing in the bank leads out of it (a link to a file elsewhere would hand that file to the model), and a pipe or a
+ * device is no file (reading one would wait for ever).
+ */
+function inBank(bank: string, path: string, want: "dir" | "file"): string | undefined {
+	try {
+		const real = realpathSync.native(path);
+		if (real !== bank && !real.startsWith(bank.endsWith(sep) ? bank : bank + sep)) return undefined;
+		const s = statSync(real);
+		return (want === "dir" ? s.isDirectory() : s.isFile()) ? real : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** The assets of one namespace directory. */
 export function listAssets(root: string, namespace: string): Asset[] {
-	const dir = join(root, keyOf(namespace));
-	if (!existsSync(dir)) return [];
+	const bank = bankOf(root);
+	// A namespace whose key is empty (".." or "/" as typed) names no directory of the bank, not the bank itself.
+	const dir = bank && keyOf(namespace) ? inBank(bank, join(bank, keyOf(namespace)), "dir") : undefined;
+	if (!bank || !dir) return [];
 	const out: Asset[] = [];
 	for (const id of readdirSync(dir).sort()) {
-		const d = join(dir, id);
-		const m = join(d, "manifest.json");
-		if (!statSync(d).isDirectory() || !existsSync(m)) continue;
+		const d = inBank(bank, join(dir, id), "dir");
+		const m = d && inBank(bank, join(d, "manifest.json"), "file");
+		if (!d || !m) continue;
 		let manifest: Record<string, unknown>;
 		try {
 			manifest = JSON.parse(readFileSync(m, "utf8"));
 		} catch {
 			continue;
 		}
+		if (typeof manifest !== "object" || manifest === null || Array.isArray(manifest)) continue;
 		const aliases = Array.isArray(manifest.aliases) ? manifest.aliases.map(String) : [];
 		out.push({
 			key: `${keyOf(namespace)}/${keyOf(id)}`,
@@ -129,19 +161,34 @@ export function retrieve(root: string, namespace: string, name: string) {
 	const { chosen, reason } = select(ranked);
 	if (!chosen) return { found: false as const, namespace: keyOf(ns), reason, candidates: ranked.slice(0, 5) };
 	const a = assets.find((x) => x.key === chosen.key) as Asset;
-	const files = readdirSync(a.dir).filter((f) => /\.png$/i.test(f));
+	const bank = bankOf(root) as string;
 	const order = (f: string) => {
 		const i = VIEWS.findIndex((v) => f.toLowerCase().includes(v));
 		return i < 0 ? 9 : i;
 	};
-	const views = files.sort((x, y) => order(x) - order(y) || x.localeCompare(y)).slice(0, 3);
+	// Up to three views, each a regular file of the bank that is a PNG of at most MAX_VIEW_BYTES; once three are
+	// taken no more are read, and one that cannot be read is passed over.
+	const views: { name: string; data: Buffer }[] = [];
+	const names = readdirSync(a.dir)
+		.filter((f) => /\.png$/i.test(f))
+		.sort((x, y) => order(x) - order(y) || x.localeCompare(y));
+	for (const f of names) {
+		if (views.length === 3) break;
+		const path = inBank(bank, join(a.dir, f), "file");
+		if (!path) continue;
+		try {
+			if (statSync(path).size > MAX_VIEW_BYTES) continue;
+			const data = readFileSync(path);
+			if (data.subarray(0, 8).equals(PNG_SIGNATURE)) views.push({ name: f.replace(/\.png$/i, ""), data });
+		} catch {}
+	}
 	return {
 		found: true as const,
 		key: a.key,
 		label: a.label,
 		match: chosen,
 		manifest: a.manifest,
-		views: views.map((f) => f.replace(/\.png$/i, "")),
-		pngs: views.map((f) => readFileSync(join(a.dir, f))),
+		views: views.map((v) => v.name),
+		pngs: views.map((v) => v.data),
 	};
 }

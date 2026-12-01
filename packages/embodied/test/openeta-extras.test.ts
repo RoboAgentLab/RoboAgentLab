@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type AssistantMessage, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { MAX_VIEW_BYTES } from "../src/capabilities/assets.ts";
 import dashboard from "../src/capabilities/dashboard/index.ts";
 import { OBJECT_ENTRY, objectMemory, replay } from "../src/capabilities/objects.ts";
 import { webTools } from "../src/capabilities/web.ts";
@@ -694,6 +695,125 @@ test("retrieve_asset_reference resolves a name as OpenETA's bank does, from file
 	assert.equal(unknown.details.found, false);
 	assert.match(unknown.details.reason, /low_confidence|no_candidates/);
 });
+
+test("retrieve_asset_reference reads the bank alone: an asset or a view that leads out of it is none, and up to three views are taken from those left", async (t) => {
+	const { mkdirSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
+	const { encodePng } = await import("../src/infra/png.ts");
+	const base = realpathSync.native(mkdtempSync(join(tmpdir(), "asset-bank-")));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	const bank = join(base, "bank");
+	const elsewhere = join(base, "elsewhere");
+	const png = encodePng(Buffer.alloc(12), 2, 2);
+	const asset = (dir: string, manifest: Json) => {
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+	};
+	asset(join(elsewhere, "dir"), { label: "linkdir", notes: "OUTSIDE THE BANK" });
+	writeFileSync(join(elsewhere, "manifest.json"), JSON.stringify({ label: "leak", notes: "OUTSIDE THE BANK" }));
+	writeFileSync(join(elsewhere, "view.png"), png);
+	// An asset whose manifest leads out of the bank, an asset directory that does, an asset with a view that does.
+	mkdirSync(join(bank, "libero", "leak"), { recursive: true });
+	symlinkSync(join(elsewhere, "manifest.json"), join(bank, "libero", "leak", "manifest.json"));
+	symlinkSync(join(elsewhere, "dir"), join(bank, "libero", "linkdir"));
+	// An asset directory elsewhere whose manifest leads back into the bank: the directory itself leads out.
+	mkdirSync(join(elsewhere, "back"));
+	symlinkSync(join(bank, "libero", "mug", "manifest.json"), join(elsewhere, "back", "manifest.json"));
+	symlinkSync(join(elsewhere, "back"), join(bank, "libero", "back"));
+	asset(join(bank, "libero", "mug"), { label: "mug" });
+	writeFileSync(join(bank, "libero", "mug", "front.png"), png);
+	symlinkSync(join(elsewhere, "view.png"), join(bank, "libero", "mug", "side.png"));
+	writeFileSync(join(bank, "libero", "mug", "detail.png"), png);
+	writeFileSync(join(bank, "libero", "mug", "zoom.png"), png);
+	// Views that are no PNG, or larger than a view may be, are no views either.
+	writeFileSync(join(bank, "libero", "mug", "a-text.png"), "not a PNG\n");
+	writeFileSync(join(bank, "libero", "mug", "b-large.png"), Buffer.concat([png, Buffer.alloc(MAX_VIEW_BYTES)]));
+	// Links that stay in the bank are followed: a view of another asset, an asset under a second name.
+	asset(join(bank, "libero", "soup"), { label: "soup" });
+	writeFileSync(join(bank, "libero", "soup", "top.png"), png);
+	symlinkSync("../soup/top.png", join(bank, "libero", "mug", "top.png"));
+	symlinkSync("mug", join(bank, "libero", "cup"));
+	// A manifest that is no object is no asset either; nor is a directory without one, or a link that leads nowhere.
+	mkdirSync(join(bank, "libero", "nullish"));
+	writeFileSync(join(bank, "libero", "nullish", "manifest.json"), "null");
+	mkdirSync(join(bank, "libero", "listed"));
+	writeFileSync(join(bank, "libero", "listed", "manifest.json"), "[]");
+	mkdirSync(join(bank, "libero", "bare"));
+	symlinkSync(join(base, "nowhere"), join(bank, "libero", "dangling"));
+	symlinkSync(join(base, "nowhere.png"), join(bank, "libero", "mug", "aa-dangling.png"));
+	// A directory beside the bank whose name begins with the bank's is not the bank.
+	asset(join(base, "bank2", "dir"), { label: "beside", notes: "OUTSIDE THE BANK" });
+	symlinkSync(join(base, "bank2", "dir"), join(bank, "libero", "beside"));
+	// A namespace that leads out is no namespace; another robot's namespace in the bank is read by name.
+	asset(join(elsewhere, "ns", "pan"), { label: "pan", notes: "OUTSIDE THE BANK" });
+	symlinkSync(join(elsewhere, "ns"), join(bank, "outns"));
+	asset(join(bank, "robocasa", "pan"), { label: "pan" });
+	// A directory at the bank's top with a manifest: no namespace's asset.
+	asset(join(bank, "zz"), { label: "zz", notes: "NOT AN ASSET OF A NAMESPACE" });
+	// The bank itself is reached through a link, as an operator may point at it.
+	symlinkSync(bank, join(base, "bank-link"));
+	const f = fakePi({ "object-memory": true, "asset-references-dir": join(base, "bank-link") });
+	const om = objectMemory(f.pi, { robot: "libero", scene: () => ({}), step: () => 0 });
+	await f.emit("session_start");
+	om.tools();
+	const exec = async (name: string) => {
+		const r = await f.tools.get("retrieve_asset_reference").execute("id", { name }, undefined, undefined, f.ctx);
+		assert.doesNotMatch(JSON.stringify(r.content), /OUTSIDE THE BANK|NOT AN ASSET/, name);
+		return r;
+	};
+	for (const name of [
+		"leak",
+		"linkdir",
+		"back",
+		"nullish",
+		"listed",
+		"bare",
+		"dangling",
+		"beside",
+		"../zz",
+		"/zz",
+		"zz",
+	])
+		assert.equal((await exec(name)).details.found, false, name);
+	assert.equal((await exec("outns/pan")).details.found, false);
+	assert.equal((await exec("robocasa/pan")).details.key, "robocasa/pan");
+	const mug = await exec("mug");
+	assert.deepEqual([mug.details.key, mug.details.views], ["libero/mug", ["front", "top", "detail"]]);
+	assert.equal(mug.content.filter((c: Json) => c.type === "image").length, 3);
+	assert.deepEqual(
+		[(await exec("cup")).details.key, (await exec("cup")).details.manifest],
+		["libero/cup", { label: "mug" }],
+	);
+	assert.deepEqual((await exec("libero/soup")).details.views, ["top"]);
+});
+
+test(
+	"retrieve_asset_reference reads no pipe of the bank: the call returns",
+	{ skip: process.platform === "win32" && "needs mkfifo" },
+	async (t) => {
+		// In a child with a time limit: a pipe read waits for a writer, and nothing in this process could stop that.
+		const { mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+		const { spawnSync } = await import("node:child_process");
+		const base = realpathSync.native(mkdtempSync(join(tmpdir(), "asset-pipe-")));
+		t.after(() => rmSync(base, { recursive: true, force: true }));
+		for (const id of ["pipe", "mug"]) mkdirSync(join(base, "libero", id), { recursive: true });
+		assert.equal(spawnSync("mkfifo", [join(base, "libero", "pipe", "manifest.json")]).status, 0);
+		writeFileSync(join(base, "libero", "mug", "manifest.json"), JSON.stringify({ label: "mug" }));
+		assert.equal(spawnSync("mkfifo", [join(base, "libero", "mug", "front.png")]).status, 0);
+		const module = new URL("../src/capabilities/assets.ts", import.meta.url).href;
+		const script =
+			"import(process.argv[1]).then((m) => console.log(JSON.stringify(['pipe', 'mug'].map((n) => { const r = m.retrieve(process.argv[2], 'libero', n); return [r.found, r.views ?? null]; }))))";
+		const r = spawnSync(process.execPath, ["--experimental-strip-types", "-e", script, module, base], {
+			encoding: "utf8",
+			timeout: 60_000,
+			killSignal: "SIGKILL",
+		});
+		assert.equal(r.signal, null, "the call did not return");
+		assert.deepEqual(JSON.parse(r.stdout), [
+			[false, null],
+			[true, []],
+		]);
+	},
+);
 
 test("parsePointProposal caps confidence at 0.5 and treats anything malformed as not found", () => {
 	const p = parsePointProposal(
