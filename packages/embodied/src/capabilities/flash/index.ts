@@ -32,6 +32,10 @@
  * its approach (the motion since the last pick or release), and a pick that never takes hold skips
  * its carry up to and including the next release.
  *
+ * Each turn goes on from the results of the replay's own calls. When results of other calls follow
+ * them (another planner acted in the middle of the replay: a model switched in and back), the robot is
+ * no longer where they show it: the replay stops there, says why, and the episode has no claim.
+ *
  * Verbatim replay (../replay, `replay/session`) is Flash without re-localization: a recording's
  * calls that ran, sent unchanged. The two are separate providers for now.
  *
@@ -261,6 +265,19 @@ function replayed(entries: readonly unknown[]): boolean {
 	});
 }
 
+/** Another planner's calls ran between the replay's calls and its next turn (`act` throws it; the replay stops). */
+class Superseded extends Error {}
+
+/** The tools of the results that follow the last result of `ids` in the transcript (none when no result of them is there). */
+function after(messages: Message[], ids: string[]): string[] {
+	let last = -1;
+	messages.forEach((m, i) => {
+		if (m.role === "toolResult" && ids.includes(m.toolCallId)) last = i;
+	});
+	if (last < 0) return [];
+	return messages.slice(last + 1).flatMap((m) => (m.role === "toolResult" ? [m.toolName] : []));
+}
+
 /** The first of `candidates` that parses as a JSON object. */
 function jsonIn(candidates: string[]): Json | undefined {
 	for (const c of candidates) {
@@ -332,6 +349,8 @@ export function flash<P extends FlashProgram>(
 	let started = false;
 	let over = false;
 	let stopped: Error | undefined;
+	/** Another planner's calls ran after the replay's own: why the replay stopped. */
+	let superseded: Superseded | undefined;
 	let calls = 0;
 	let cwd = process.cwd();
 	/** The session's id, which pi sends with every request of the session's own loop. */
@@ -376,13 +395,23 @@ export function flash<P extends FlashProgram>(
 		// Whatever the hook rewrote a plan into: no code from a plan the operator did not name.
 		const sent = batch.find((c) => c.name === CODE_TOOL);
 		if (sent && !code) throw new CodeRefused(`the replay was to send ${CODE_TOOL}, and ${ONLY}`);
+		if (superseded) throw superseded;
 		const toolCalls = batch.map(toolCall);
 		pending = toolCalls.map((c) => c.id);
 		const results = new Promise<Message[]>((resolve, reject) => {
 			toReplay = { resolve, reject };
 		});
 		say({ text: flush(), calls: toolCalls });
-		return repliesFor(await results, pending, hook.textResult);
+		const messages = await results;
+		// Results after the replay's own are another planner's calls: the robot is no longer where these results show it.
+		const others = after(messages, pending);
+		if (others.length) {
+			superseded = new Superseded(
+				`another planner's calls (${others.join(", ")}) ran after ${pending.at(-1)}: the robot is no longer where its result shows it; the replay stops.`,
+			);
+			throw superseded;
+		}
+		return repliesFor(messages, pending, hook.textResult);
 	}
 
 	const robot: FlashRobot = {
@@ -491,6 +520,11 @@ export function flash<P extends FlashProgram>(
 			if (err instanceof CodeRefused) o.invalid?.(summary);
 		}
 		over = true;
+		// Not this replay's episode any more (also when a hook went on past the refusal): no claim, and why.
+		if (superseded) {
+			say({ text: [flush(), superseded.message].filter(Boolean).join("\n"), calls: [] });
+			return;
+		}
 		finish(status, summary);
 	}
 
@@ -603,7 +637,7 @@ export function flash<P extends FlashProgram>(
 		calls = highestCallNumber({ getEntries: () => ctx.sessionManager.getEntries?.() ?? [] }, CALL_ID);
 		branch = () => ctx.sessionManager.getBranch();
 		started = over = code = again = false;
-		stopped = toModel = toReplay = undefined;
+		stopped = superseded = toModel = toReplay = undefined;
 		pending = [];
 		notes = [];
 		latest = { json: {}, images: [] };

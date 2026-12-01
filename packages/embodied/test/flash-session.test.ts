@@ -8,7 +8,8 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ExtensionAPI, ExtensionContext, FileEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import dashboard from "../src/capabilities/dashboard/index.ts";
@@ -149,7 +150,8 @@ async function flashing(
 		robot?: (reached: string[], answers: string[]) => (pi: ExtensionAPI) => void;
 		flags?: Record<string, string | boolean>;
 		deployment?: Deployment;
-		aux?: string[];
+		/** The scripted model's answers: a text, or a whole reply (a tool call). */
+		aux?: (string | AssistantMessage)[];
 		before?: (ctx: ExtensionContext, session: Session, answers: string[], stderr: string[]) => Promise<void>;
 		more?: (answers: string[]) => ((pi: ExtensionAPI) => void)[];
 		drive?: (session: Session, ctx: ExtensionContext, answers: string[]) => Promise<void>;
@@ -168,7 +170,7 @@ async function flashing(
 			base,
 			[(o.robot ?? toy())(reached, answers), ...(o.more?.(answers) ?? [])],
 			async ({ session, faux, runtime, stderr, ctx }) => {
-				faux.appendResponses((o.aux ?? []).map((text) => fauxAssistantMessage(text)));
+				faux.appendResponses((o.aux ?? []).map((m) => (typeof m === "string" ? fauxAssistantMessage(m) : m)));
 				const [provider, id] = o.planner ?? ["flash", "replay"];
 				const planner = runtime.getModel(provider, id);
 				assert.ok(planner, `${provider}/${id} is registered`);
@@ -424,6 +426,36 @@ test("a real session over a file whose branch holds the replay (resumed, or fork
 		["flash_6", "flash_7", "flash_8", "flash_9", "flash_10"],
 	);
 	assert.equal(branched.row?.claimed, "success");
+});
+
+test("a real session: when another planner acts in the middle of the replay (a switch of model and back), Flash's next turn stops the replay instead of going on from the result of its own call", async () => {
+	let session: Session | undefined;
+	const out = await flashing({
+		// The scripted model's turns once it is the session's model: go 9, then a reply without a call.
+		aux: [fauxAssistantMessage([fauxToolCall("go", { x: 9 })], { stopReason: "toolUse" }), "at 9"],
+		// The model is switched while Flash's second call (go 11) runs: the next turn is the scripted model's.
+		more: () => [
+			at("tool_execution_end", 2, async (ctx) => {
+				const scripted = ctx.modelRegistry.find("faux", "faux-1");
+				assert.ok(scripted && session);
+				await session.setModel(scripted);
+			}),
+		],
+		drive: async (s, ctx) => {
+			session = s;
+			await s.prompt("Solve the task.");
+			const replay = ctx.modelRegistry.find("flash", "replay");
+			assert.ok(replay);
+			await s.setModel(replay);
+			await s.prompt("Go on.");
+		},
+	});
+	assert.deepEqual(out.reached, ["look", "go 11", "go 9"], "nothing more of the plan after the other planner's go");
+	assert.equal(
+		out.said.at(-1),
+		"another planner's calls (go) ran after flash_2: the robot is no longer where its result shows it; the replay stops.",
+	);
+	assert.deepEqual([out.row?.claimed, out.row?.env_error], [null, false]);
 });
 
 test("a real session: pi's own summaries ask the session's model and fail with the error: the bug report's between two turns and once the plan has finished, and a compaction afterwards; the plan runs whole", async () => {
