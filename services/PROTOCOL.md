@@ -429,6 +429,9 @@ maniskill-env (`robots/maniskill/env_server.py`) serves `env.ground_truth_poses`
 actors (goal markers included) and its articulations other than the robot. `env.servo`'s frames
 (one per control step) carry `action` float32[4] (the `pd_ee_delta_pos` action it sent, the arm's
 own gripper action) and `success`; a call that ran no step returns the current frame without them.
+`env.move_delta` runs no step once the task's success is latched, except with `retreat: true` (the
+units verifier's lift before its check: straight up, no `gripper`), which runs every leg after the
+success too and ends at a truncation; the success stays latched.
 
 It also serves pi's VLA adapter tools (`--vla-adapter`; manifest `internal`, never a program's primitive):
 

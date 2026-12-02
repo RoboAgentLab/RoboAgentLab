@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
 import pytest
 
 from pi_embodied_services.robots.maniskill import env_server as ms
@@ -147,6 +148,76 @@ def test_success_latches_and_the_next_call_refuses_without_stepping():
     again = f.move_delta([0, 0, -0.02])
     assert again["result"] == {"error": "the task is already solved; call finish"}
     assert again["frames"] == [] and f._steps == steps and len(legs) == 1
+
+
+def test_a_retreat_lifts_after_the_success_which_stays_latched():
+    f = facade()
+    f._env.tcp[2] = 0.195
+    f.move_delta([0, 0, 0.02])
+    assert f._success_once
+    steps, z = f._steps, float(f._env.tcp[2])
+    legs = recording(f)
+    out = f.move_delta([0, 0, 0.06], retreat=True)
+    # Every 2 cm leg ran, each to its target, although every step reports the success.
+    assert len(legs) == 3 and "error" not in out["result"]
+    assert out["result"]["moved_m"][2] == pytest.approx(0.06, abs=0.005)
+    assert float(f._env.tcp[2]) == pytest.approx(z + 0.06, abs=0.005)
+    assert out["result"]["env_steps"] == f._steps - steps >= 6
+    assert all(fr["success"] for fr in out["frames"]) and f._success_once
+    # The gripper command is the one held before it.
+    assert out["result"]["gripper"] == "open" and f._grip == [1.0]
+    # Any other move is refused as before, without a step.
+    steps = f._steps
+    for kw in ({}, {"retreat": False}):
+        again = f.move_delta([0, 0, 0.02], **kw)
+        assert again["result"] == {"error": "the task is already solved; call finish"}
+    assert f._steps == steps
+
+
+def test_a_retreat_is_a_lift_straight_up_without_a_gripper_command():
+    f = facade()
+    for delta, kw in (
+        ([0, 0, -0.02], {}),
+        ([0, 0, 0], {}),
+        ([0.01, 0, 0.02], {}),
+        ([0, -0.01, 0.02], {}),
+        ([0, 0, 0.02], {"gripper": "open"}),
+        ([0, 0, 0.02], {"gripper": "close"}),
+    ):
+        with pytest.raises(ValueError, match="a retreat lifts straight up"):
+            f.move_delta(delta, retreat=True, **kw)
+    assert f._steps == 0
+    # Before the success it is a move like any other, and it goes on through the success.
+    f._env.tcp[2] = 0.17
+    legs = recording(f)
+    out = f.move_delta([0, 0, 0.06], retreat=True)
+    assert len(legs) == 3 and f._success_once
+    assert out["result"]["moved_m"][2] == pytest.approx(0.06, abs=0.005)
+    # The same move without the flag stops at the success.
+    g = facade()
+    g._env.tcp[2] = 0.17
+    legs = recording(g)
+    g.move_delta([0, 0, 0.06])
+    assert len(legs) == 2 and g._success_once
+
+
+def test_a_truncation_ends_a_retreat():
+    f = facade()
+    f._env.tcp[2] = 0.25
+    f.move_delta([0, 0, 0.02], retreat=True)
+    assert f._success_once
+    step = f._env.step
+
+    def truncating(a):
+        obs, rew, term, _trunc, info = step(a)
+        return obs, rew, term, np.array([True]), info
+
+    f._env.step = truncating
+    steps = f._steps
+    legs = recording(f)
+    out = f.move_delta([0, 0, 0.06], retreat=True)
+    assert len(legs) == 1 and f._steps == steps + 1
+    assert out["result"]["env_steps"] == 1
 
 
 def test_stop_cancels_between_steps_and_ends_the_call():

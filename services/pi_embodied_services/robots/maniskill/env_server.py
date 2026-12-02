@@ -1633,11 +1633,14 @@ class ManiskillEnvFacade(
         min_steps: int = 2,
         max_steps: int = 8,
         arm: Optional[str] = None,
+        past_success: bool = False,
     ):
         """Drive the TCP to ``target_xyz`` (world, m) with the gripper command held (> 0
         open, <= 0 close; the robot's gripper action, ``RobotSpec.gripper``): each
         control step commands ``clip(error * gain / 0.1)``, until the error is below
-        ``tol_m`` (after ``min_steps``), ``max_steps``, success or ``stop``. The closed-loop
+        ``tol_m`` (after ``min_steps``), ``max_steps``, success or ``stop`` (``past_success``:
+        on through success and termination, for ``move_delta``'s retreat; a truncation ends
+        it and is said in ``info["truncated"]``). The closed-loop
         2 cm execution of Show-Harness's real2sim tokenizer; open-loop steps fall short when
         the arm reverses (PD lag). A multi-arm robot drives ``arm``; the others hold still
         with their last gripper command. Returns ``[frames, info]`` with one frame per step,
@@ -1676,7 +1679,9 @@ class ManiskillEnvFacade(
                     "success": bool(info.get("success")),
                 }
             )
-            if term or trunc or info.get("success"):
+            if past_success and trunc:
+                info = {**info, "truncated": True}
+            if trunc or (not past_success and (term or info.get("success"))):
                 break
         if not frames:
             frames.append(self._pack(self._obs))
@@ -1687,13 +1692,17 @@ class ManiskillEnvFacade(
         delta_xyz,
         gripper: Optional[str] = None,
         arm: Optional[str] = None,
+        retreat: bool = False,
     ) -> dict:
         """Translate the TCP by ``delta_xyz`` (m; base frame on a one-arm robot at the table's
         -x end, the world frame on the pair and the bridge twins), optionally opening or
         closing the gripper first: the :func:`phases` legs, each a closed-loop :meth:`servo`
         (``GAIN``, ``SERVO_TOL_M``), stopping at the success latched since the reset, a
         cancelled leg (``stop``) or the drawing scenes' step limit. At most ``MAX_MOVE_M`` per
-        call. A two-arm robot moves ``arm``, the other holding still. Returns ``result``
+        call. A two-arm robot moves ``arm``, the other holding still. ``retreat``: the lift
+        before a finish is checked (the units verifier's), which runs after the success too:
+        straight up, without a gripper command, until a truncation; the success stays latched.
+        Returns ``result``
         (``commanded_m``, ``moved_m``, ``gripper``, ``env_steps``, ``arm``, ``step_limit``),
         ``frames`` (every control step, as :meth:`servo` returns them), ``obs`` (the last
         observation) and ``info`` (the last step's)."""
@@ -1717,7 +1726,13 @@ class ManiskillEnvFacade(
         if not names and arm is not None:
             raise ValueError("this robot has one arm; leave `arm` out")
         idx = self._arm(arm)
-        if self._success_once:
+        if retreat and (
+            gripper is not None or delta[0] or delta[1] or not delta[2] > 0
+        ):
+            raise ValueError(
+                "a retreat lifts straight up and commands no gripper: delta_xyz [0, 0, > 0], no `gripper`"
+            )
+        if self._success_once and not retreat:
             return {
                 "result": {"error": "the task is already solved; call finish"},
                 "frames": [],
@@ -1736,7 +1751,7 @@ class ManiskillEnvFacade(
         for target, lo, hi in phases(
             start, delta, changed, self._robot.gripper_steps, STEP_M
         ):
-            if self._success_once:
+            if self._success_once and not retreat:
                 break
             legs, info = self.servo(
                 target,
@@ -1746,11 +1761,12 @@ class ManiskillEnvFacade(
                 min_steps=lo,
                 max_steps=hi,
                 arm=arm,
+                past_success=retreat,
             )
             frames.extend(legs)
             steps += sum(1 for f in legs if "action" in f)
             limited = bool(info.get("step_limit"))
-            if info.get("cancelled") or limited:
+            if info.get("cancelled") or limited or info.get("truncated"):
                 break
         end = [float(v) for v in _np(self._tcp(agent).p).reshape(-1)[:3]]
         result: dict = {

@@ -608,6 +608,14 @@ test("--arm panda_pair set after the load, as pi sets flags: the units handle an
 		lifted.map((c) => c.kwargs.arm),
 		Array(5).fill("left"),
 	);
+	// The lift says it is one (the env server runs it after the success too); the model's own moves do not.
+	assert.deepEqual(
+		lifted.map((c) => [c.kwargs.retreat, c.kwargs.gripper, ...(c.kwargs.delta_xyz as number[]).slice(0, 2)]),
+		Array(5).fill([true, undefined, 0, 0]),
+	);
+	assert.ok(lifted.every((c) => (c.kwargs.delta_xyz as number[])[2] > 0));
+	const others = env.calls.filter((c) => c.method === "env.move_delta").slice(0, sent);
+	assert.ok(others.length > 0 && others.every((c) => !("retreat" in c.kwargs)));
 });
 
 test("--arm widowx250s: the bridge twin's own camera and a world-frame move, stated in the prompt and move_delta", async (t) => {
