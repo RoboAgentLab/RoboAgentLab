@@ -40,7 +40,8 @@
  * recording does not say the end of is not sent either: one it holds no result for (after an abort,
  * a kill or a quit the recording does not say whether such a call started, or how far it ran), and
  * one whose result is an abort's inside its tool (cutBy below: the texts of the robots' own checks
- * and of the env servers' client, a run_code program cancelled). When a recorded call that a replay
+ * and of the env servers' client, a run_code program cancelled; a scene reset whose wait for the
+ * operator the abort ended, OPERATOR_CANCELLED below). When a recorded call that a replay
  * sends and that may move the robot or finishes (any tool but the look-only ones and pi's file
  * tools) comes after such a call that may have moved the robot itself, the replay sends the
  * turn's calls before it and stops there: the later calls start from where it left the robot. When
@@ -100,7 +101,7 @@ import {
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { sessionFiles } from "../../infra/session-files.ts";
 import { VERIFY_ENTRY } from "../../modes/units/types.ts";
-import { NON_MOTION, unknownOutcome } from "../../planner/closed-loop.ts";
+import { NON_MOTION, RESETS, unknownOutcome } from "../../planner/closed-loop.ts";
 import { STRAY_REFUSAL } from "../../primitives/arguments.ts";
 import { TASK_ENTRY, WITHHOLD_EVENT } from "../../robot.ts";
 
@@ -116,7 +117,7 @@ export type Call = { name: string; arguments: Json; error?: string; unknown?: tr
 /**
  * `blocked`: the turn's calls a replay does not send, with the reason: they never ran in the recording, or
  * (`unfinished`) the recording does not say how far they ran: it holds no result for them, or their result is an
- * abort's (cutBy below). `cut`: the turn's first unfinished call that may have moved the robot or made the claim
+ * abort's (cutBy and OPERATOR_CANCELLED below). `cut`: the turn's first unfinished call that may have moved the robot or made the claim
  * (matters below), with `at`, how many of `calls` come before it.
  */
 export type Turn = {
@@ -249,6 +250,16 @@ function cutBy(r: ToolResultMessage): string | undefined {
 	// Code mode waits an aborted program out and returns what it ran of it (../../modes/code: `run.cancelled`).
 	return isJson(d.run) && d.run.cancelled === true ? "cancelled" : undefined;
 }
+/**
+ * What an operator's tool says when an abort ends its wait for the operator's answer (../operator.ts). A verdict that
+ * was asked for and never given moved nothing: its call is not sent, as one that never ran. A scene reset was cut
+ * (WAIT_CUT): the operator had been asked to restore the scene, the recording does not say how far they got, and the
+ * robot's own reset after it did not run. Not a cut to stop at when the next recorded call that may move the robot is
+ * a scene reset that ran to its end (restoredAfter below): that one restores the scene whatever this one left of it.
+ */
+const OPERATOR_CANCELLED = /^operator request cancelled$/;
+const WAIT_CUT = "an abort ended its wait for the operator, who may have changed the scene";
+const VERDICT = "request_operator_verdict";
 /**
  * A real arm's motion that returned but whose state step could not be recorded afterwards (../../primitives/steps.ts
  * and the UR5e's own add `state_capture_error`; the Piper's own says so in its error): the error is the capture's, not
@@ -537,6 +548,7 @@ export function loadRecording(path: string): Recording {
 			// (didNothing) never ran.
 			const o = r && outcome(c.name, r, () => error ?? said(r));
 			const end = timed || !on ? undefined : last.get(c.id);
+			const cancelled = error !== undefined && OPERATOR_CANCELLED.test(error.trim()) ? error.trim() : undefined;
 			const aborted = r && cutBy(r);
 			const arms = c.name === "finish" && r ? liftedArms(checkOf.get(r)) : [];
 			if (abnormal !== undefined)
@@ -563,8 +575,11 @@ export function loadRecording(path: string): Recording {
 						reason: brief(o.kind === "succeeded" ? said(r) : o.text).trim() || NOTHING,
 					});
 			}
+			// A verdict the operator was asked for and an abort ended the wait of: nothing ran of it.
+			else if (cancelled !== undefined && c.name === VERDICT) blocked.push({ name: c.name, reason: cancelled });
 			// An abort cut it while it ran. (A look-only call moved nothing however far it ran: no stop is made at it.)
 			else if (aborted !== undefined) unfinished(c.name, `an abort cut it while it ran: ${brief(aborted)}`);
+			else if (cancelled !== undefined) unfinished(c.name, `${WAIT_CUT}: ${cancelled}`);
 			else if (!r.isError && o.kind !== "succeeded" && didNothing(c, r))
 				blocked.push({ name: c.name, reason: brief(o.text).trim() || NOTHING });
 			else
@@ -606,8 +621,31 @@ export function loadRecording(path: string): Recording {
 		const thinking = m.content.flatMap((c) => (c.type === "thinking" ? [c.thinking] : [])).join("\n");
 		turns.push({ text, thinking, calls, blocked, ...(cut ? { cut } : {}) });
 	}
+	// A scene reset whose wait for the operator an abort ended, when the next call that may move the robot is a scene
+	// reset that ran to its end: no stop is made at it.
+	// From the last turn back: a wait that is no stop does not end the search of the one before it.
+	for (let i = turns.length - 1; i >= 0; i--) {
+		const cut = turns[i].cut;
+		if (cut?.reason.startsWith(`${WAIT_CUT}: `) && restoredAfter(turns, i, cut.at)) delete turns[i].cut;
+	}
 	const finished = turns.some((t) => t.calls.some((c) => c.name === "finish" && !c.lifted));
 	return { path: file, turns, task, finished, unread };
+}
+
+/**
+ * Whether, after the first `at` calls of turn `i`, the next recorded call that may move the robot is a scene reset
+ * that succeeded. A turn with a cut call of its own ends the search at that call.
+ */
+function restoredAfter(turns: Turn[], i: number, at: number): boolean {
+	for (let j = i; j < turns.length; j++) {
+		const t = turns[j];
+		const from = j === i ? at : 0;
+		const to = j !== i && t.cut ? t.cut.at : t.calls.length;
+		const next = t.calls.slice(from, to).find((c) => matters(c.name));
+		if (next) return (RESETS as readonly string[]).includes(next.name) && next.error === undefined && !next.unknown;
+		if (j !== i && t.cut) return false;
+	}
+	return false;
 }
 
 /** Fields where this run's task differs from the recorded one, as `key: recorded -> now`. */

@@ -3183,6 +3183,141 @@ test("a call an abort cut while it ran is not sent again: the replay stops there
 	}
 });
 
+test("an operator request an abort cancelled: the verdict is not sent and the replay goes on, the scene reset is a cut call", async () => {
+	const CANCELLED = "operator request cancelled";
+	// With pi's times and without: the tool raised the text itself, so both read it.
+	for (const ms of [40, undefined]) {
+		const o: Outcome = ms ? { error: CANCELLED, ms } : { error: CANCELLED };
+		const after = ms ? { ms: 30 } : {};
+		const verdict = sessionWith([
+			{ content: [call("request_operator_verdict", {})], outcomes: [o], ...(ms ? { ms: 900 } : {}) },
+			{ content: [call("move", { xyz: [1, 0, 0] })], outcomes: [after] },
+		]);
+		const v = loadRecording(verdict);
+		assert.deepEqual(v.turns[0].calls, []);
+		assert.deepEqual(v.turns[0].blocked, [{ name: "request_operator_verdict", reason: CANCELLED }]);
+		assert.equal(v.turns[0].cut, undefined);
+		assert.deepEqual(sentAndSkipped(verdict)[1], [["move"], []]);
+
+		const reason = `an abort ended its wait for the operator, who may have changed the scene: ${CANCELLED}`;
+		const reset = sessionWith([
+			{ content: [call("request_scene_reset", { reason: "again" })], outcomes: [o], ...(ms ? { ms: 900 } : {}) },
+			{ content: [call("move", { xyz: [1, 0, 0] })], outcomes: [after] },
+		]);
+		const r = loadRecording(reset);
+		assert.deepEqual(r.turns[0].calls, []);
+		assert.deepEqual(r.turns[0].blocked, [{ name: "request_scene_reset", reason, unfinished: true }]);
+		assert.deepEqual(r.turns[0].cut, { at: 0, name: "request_scene_reset", reason });
+		const p = fakePi({ replay: reset }, {});
+		try {
+			await p.emit("session_start");
+			const t1 = await p.turn();
+			assert.equal(calls(t1).length, 0);
+			assert.equal(text(t1).split("\n").at(-1), stoppedAt("request_scene_reset", reason, 0, 2));
+			assert.equal(process.exitCode, 1);
+		} finally {
+			p.restore();
+		}
+	}
+	// The text alone, and as an error: other text around it, or a result that is no error, is a call that ran.
+	for (const o of [
+		{ error: "operator request cancelled by x", ms: 40 },
+		{ error: "the operator request cancelled", ms: 40 },
+		{ said: CANCELLED, ms: 40 },
+	] as Outcome[])
+		for (const tool of ["request_operator_verdict", "request_scene_reset"])
+			assert.deepEqual(
+				sentAndSkipped(
+					sessionWith([
+						{ content: [call(tool, {})], outcomes: [o], ms: 900 },
+						{ content: [call("move", {})], outcomes: [{ ms: 30 }], ms: 900 },
+					]),
+				)[0],
+				[[tool], []],
+				`${tool} ${JSON.stringify(o)}`,
+			);
+	// Exploration's reset asks the operator too: cut the same way. White space around the text is not part of it.
+	for (const error of [CANCELLED, ` ${CANCELLED}\n`])
+		assert.deepEqual(
+			loadRecording(
+				sessionWith([
+					{ content: [call("reset", {})], outcomes: [{ error, ms: 40 }], ms: 900 },
+					{ content: [call("move", {})], outcomes: [{ ms: 30 }], ms: 900 },
+				]),
+			).turns[0].cut,
+			{
+				at: 0,
+				name: "reset",
+				reason: `an abort ended its wait for the operator, who may have changed the scene: ${CANCELLED}`,
+			},
+		);
+});
+
+test("a scene reset whose wait an abort ended is no stop when the next recorded motion is a scene reset that ran", async () => {
+	const cancelled: Outcome = { error: "operator request cancelled", ms: 40 };
+	const reset = (o: Outcome, tool = "request_scene_reset") => ({
+		content: [call(tool, { reason: "again" })],
+		outcomes: [o],
+		ms: 900,
+	});
+	const move = { content: [call("move", { xyz: [1, 0, 0] })], outcomes: [{ ms: 30 }], ms: 900 };
+	const look = { content: [call("view_points", {})], outcomes: [{ ms: 3 }], ms: 900 };
+	const cuts = (turns: Parameters<typeof sessionWith>[0]) =>
+		loadRecording(sessionWith(turns)).turns.map((t) => !!t.cut);
+	// The retry ran: no stop. A look between them changes nothing; either reset tool restores.
+	assert.deepEqual(cuts([reset(cancelled), reset({ ms: 30 }), move]), [false, false, false]);
+	assert.deepEqual(cuts([reset(cancelled), look, reset({ ms: 30 }, "reset"), move]), [false, false, false, false]);
+	// Motion first, a retry that failed, one with an unknown outcome, one cancelled again, or no retry: the stop stays.
+	assert.deepEqual(cuts([reset(cancelled), move, reset({ ms: 30 })]), [true, false, false]);
+	assert.deepEqual(cuts([reset(cancelled), reset({ error: "robot reset failed", ms: 30 }), move]), [
+		true,
+		false,
+		false,
+	]);
+	assert.deepEqual(cuts([reset(cancelled), reset({ error: "env.reset timed out", ms: 30 }), move]), [
+		true,
+		false,
+		false,
+	]);
+	assert.deepEqual(cuts([reset(cancelled), reset(cancelled), move]), [true, true, false]);
+	assert.deepEqual(cuts([reset(cancelled), look]), [true, false]);
+	// Twice cancelled, then one that ran: neither is a stop.
+	assert.deepEqual(cuts([reset(cancelled), reset(cancelled), reset({ ms: 30 }), move]), [false, false, false, false]);
+	// Another cut call before the retry keeps the stop.
+	assert.deepEqual(
+		cuts([
+			reset(cancelled),
+			{ content: [call("move", {})], outcomes: [{ error: "interrupted", ms: 40 }], ms: 900 },
+			reset({ ms: 30 }),
+		]),
+		[true, true, false],
+	);
+	// The replay skips the cancelled reset with its note, sends the retry and goes on to the motion.
+	const dir = sessionWith([reset(cancelled), reset({ ms: 30 }), move]);
+	const p = fakePi({ replay: dir }, {});
+	try {
+		await p.emit("session_start");
+		const t1 = await p.turn();
+		assert.deepEqual(
+			calls(t1).map((c: any) => c.name),
+			["request_scene_reset"],
+		);
+		assert.ok(
+			text(t1).includes("replay: skipped request_scene_reset (an abort ended its wait for the operator"),
+			text(t1),
+		);
+		const b1 = await runBatch(p, t1);
+		const t2 = await p.turn([t1, ...b1.results]);
+		assert.deepEqual(
+			calls(t2).map((c: any) => c.name),
+			["move"],
+		);
+		assert.equal(process.exitCode ?? 0, 0);
+	} finally {
+		p.restore();
+	}
+});
+
 test("pi's own record comes before an abort's text; a look-only call an abort cut is skipped; a call before the stop that diverges, or a run that ends there, ends the replay short", async () => {
 	// In a recording with pi's times a result without one never entered its tool, whatever its text says.
 	const untimed = sessionWith([
