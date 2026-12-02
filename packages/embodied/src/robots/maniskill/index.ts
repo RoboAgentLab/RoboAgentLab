@@ -916,6 +916,8 @@ export default function maniskill(pi: ExtensionAPI) {
 							delta_xyz: m.delta,
 							...(m.gripper ? { gripper: m.gripper } : {}),
 							...(m.arm ? { arm: m.arm } : {}),
+							// The verifier's lift before its check: the env server runs it after the success too.
+							...(m.retreat ? { retreat: true } : {}),
 						},
 						signal,
 					),
@@ -957,15 +959,19 @@ export default function maniskill(pi: ExtensionAPI) {
 	/**
 	 * Run one move on the env server (env.move_delta: the ~2 cm waypoints, the gripper hold, the per-call cap,
 	 * stop and the latched success live there); every control step goes to the video and the Flywheel.
+	 * `retreat` (the units verifier's lift before its check) runs after the success too, which stays latched.
 	 * A two-arm robot moves `arm` (world frame), the other arm holding still.
 	 */
 	async function move(params: Json, signal: AbortSignal | undefined) {
 		const r = await env.call<MoveReturn>("env.move_delta", params, 300_000, [], signal);
+		// Flywheel: every control step the servo ran (a leg that ran none returns no action). Not a lift's steps after
+		// the success: the episode's transitions end at the first step that reports it.
+		let solved = success;
 		for (const f of r.frames) {
 			video.frame(f.wrist ? sideBySide(f.agentview, f.wrist) : f.agentview);
-			// Flywheel: every control step the servo ran (a leg that ran none returns no action).
-			if (fly.recording && f.action)
+			if (fly.recording && f.action && !(params.retreat === true && solved))
 				fly.transition(f.action.toArray(), flyObs(f, arms()), f.success ? 1 : 0, Boolean(f.success), false);
+			solved ||= Boolean(f.success);
 		}
 		envStep += Number(r.result.env_steps) || 0;
 		absorb(r.obs, r.info);
