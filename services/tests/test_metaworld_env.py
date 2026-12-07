@@ -256,6 +256,65 @@ def test_every_motion_frame_carries_the_env_action_it_applied_and_its_success():
     assert not any(fr["success"] for fr in r["frames"][:-1])
 
 
+def test_a_retreat_lifts_through_the_success_and_any_other_move_ends_at_it():
+    """The units verifier's lift before its check: the env's success holds while the hand
+    is at the goal, and a move ends at a step that reports it."""
+    f = _facade(goal=(0.0, 0.6, 0.15))
+    f.reset()
+    f.move_delta([0, 0, -0.05])
+    f.move_delta([0, 0, -0.01])
+    assert f.state()["success"] is True
+    assert f._env.tcp_center[2] == pytest.approx(0.15)
+    # A lift from the goal ends at its first control step: 1 cm of the 6.
+    r = f.move_delta([0, 0, 0.06])
+    assert r["steps_used"] == 1 and r["frames"][0]["success"] is True
+    assert r["moved_m"] == pytest.approx([0, 0, 0.01])
+    f.move_delta([0, 0, -0.01])
+    # The retreat runs every step: 6 of 1 cm, then one settle step.
+    r = f.move_delta([0, 0, 0.06], retreat=True)
+    assert r["steps_used"] == 6 + 1
+    assert r["moved_m"] == pytest.approx([0, 0, 0.06]) and r["gripper"] == "open"
+    assert f._env.tcp_center[2] == pytest.approx(0.21)
+    assert [fr["success"] for fr in r["frames"]][:2] == [True, False]
+    assert all(fr["action"][3] == mw.OPEN for fr in r["frames"])
+    assert r["info"]["success"] is False and r["info"]["success_once"] is True
+    assert r["ok"] is True, "the place it reached, not the success it left"
+
+    # A lift that enters the success on its way runs on too (a plain move ends there),
+    # as the served method.
+    def below():
+        f._env.hand = np.array([0.0, 0.6, 0.11])
+        f._env.data.mocap_pos = np.array([f._env.hand + [0, 0, 0.045]])
+
+    below()
+    assert f.move_delta([0, 0, 0.06])["steps_used"] == 3
+    below()
+    r = f._rpc["env.move_delta"]([0, 0, 0.06], retreat=True)
+    assert [fr["success"] for fr in r["frames"]][:6] == [False, False] + [True] * 3 + [
+        False
+    ]
+    assert r["moved_m"] == pytest.approx([0, 0, 0.06])
+    # Straight up and without a gripper command, or nothing is commanded.
+    f.move_delta([0, 0, -0.06])
+    start = f._env.tcp_center[2]
+    for bad in ([0.01, 0, 0.02], [0, -0.01, 0.02], [0, 0, 0], [0, 0, -0.02]):
+        with pytest.raises(ValueError, match="a retreat lifts straight up"):
+            f.move_delta(bad, retreat=True)
+    for grip in ("open", "close"):
+        with pytest.raises(ValueError, match="a retreat lifts straight up"):
+            f.move_delta([0, 0, 0.02], grip, retreat=True)
+    assert f._env.tcp_center[2] == pytest.approx(start)
+    # The limits hold for it, and a stop ends it.
+    with pytest.raises(ValueError, match="limit is 0.2 m per call"):
+        f.move_delta([0, 0, 0.3], retreat=True)
+    with pytest.raises(ValueError, match="outside the workspace box"):
+        f.move_delta([0, 0, 0.15], retreat=True)
+    f._active_generation = f._stop_generation
+    f.request_stop()
+    r = f.move_delta([0, 0, 0.06], retreat=True)
+    assert r["cancelled"] is True and f._env.tcp_center[2] == pytest.approx(start)
+
+
 def test_stop_cancels_a_move_between_control_steps():
     f = _facade()
     f.reset()
@@ -319,6 +378,11 @@ def test_code_api_is_the_manifest_over_the_facades_rpc_methods():
         "env.move_delta",
         {"delta_xyz": [0, 0, 0.01]},
     )
+    # A program cannot make its move the verifier's lift: the manifest does not declare it.
+    with pytest.raises(ValueError, match="retreat"):
+        f.code_api.resolve(
+            "move_delta", {"delta_xyz": [0, 0, 0.01], "retreat": True}, "low"
+        )
     with pytest.raises(ValueError, match="not a primitive"):
         f.code_api.resolve("teleport", {}, "low")
 

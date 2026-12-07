@@ -718,12 +718,19 @@ class MetaworldEnvFacade(
             info,
         )
 
-    def _servo(self, delta: np.ndarray, gripper: float, hold: int = 0):
+    def _servo(
+        self,
+        delta: np.ndarray,
+        gripper: float,
+        hold: int = 0,
+        past_success: bool = False,
+    ):
         """Move the mocap target by ``delta`` at up to 1 cm per control step with the gripper
         effort held, then let the hand settle: the hand follows the mocap through a weld with
         lag, so commanding the hand's own error overshoots (measured 7 cm for a 5 cm command).
         Stops when the mocap has arrived and the TCP moved less than SETTLED_M in a step (or
-        SETTLE_STEPS after arrival), at success or at ``stop``. ``hold`` steps run first with
+        SETTLE_STEPS after arrival), at success (``past_success``: on through it, for
+        ``move_delta``'s retreat) or at ``stop``. ``hold`` steps run first with
         the target fixed (a gripper change). One agentview+wrist frame per step, with the
         ``[dx, dy, dz, gripper]`` action it applied and its ``success``."""
         target = self._mocap() + delta
@@ -756,7 +763,7 @@ class MetaworldEnvFacade(
             frames.append(
                 {**self._pack(), "action": a.astype(np.float32), "success": term}
             )
-            if term:
+            if term and not past_success:
                 break
         return frames, info, cancelled
 
@@ -766,13 +773,16 @@ class MetaworldEnvFacade(
         gripper: str | None = None,
         *,
         tol_m: float = 0.006,
+        retreat: bool = False,
     ) -> dict:
         """Translate the TCP by a world-frame ``delta_xyz`` (m), first opening or closing
         the gripper (``gripper`` "open" / "close", held for GRIPPER_STEPS) when given.
         Refuses (nothing commanded) a delta above ``MAX_MOVE_M`` or a target outside the
         workspace box. Closed-loop on the mocap target with a settle (``_servo``): at most
-        ceil(|delta| / 1 cm) + SETTLE_STEPS control steps. Returns the frames of every step,
-        so the caller can record the video."""
+        ceil(|delta| / 1 cm) + SETTLE_STEPS control steps. ``retreat``: the lift before a
+        finish is checked (the units verifier's), which does not stop at a success: straight
+        up, without a gripper command. Returns the frames of every step, so the caller can
+        record the video."""
         delta = np.asarray(delta_xyz, dtype=np.float64).reshape(3)
         norm = float(np.linalg.norm(delta))
         if not norm <= MAX_MOVE_M:
@@ -781,6 +791,12 @@ class MetaworldEnvFacade(
             )
         if gripper not in (None, "open", "close"):
             raise ValueError(f"gripper must be 'open' or 'close', got {gripper!r}")
+        if retreat and (
+            gripper is not None or delta[0] or delta[1] or not delta[2] > 0
+        ):
+            raise ValueError(
+                "a retreat lifts straight up and commands no gripper: delta_xyz [0, 0, > 0], no `gripper`"
+            )
         start = self._tcp()
         target = start + delta
         box = self._box or self._workspace()
@@ -798,7 +814,10 @@ class MetaworldEnvFacade(
         self._gripper_effort = effort
         # A gripper change holds the arm still until the fingers settle, then the move runs.
         frames, info, cancelled = self._servo(
-            delta, effort, hold=GRIPPER_STEPS if gripper is not None else 0
+            delta,
+            effort,
+            hold=GRIPPER_STEPS if gripper is not None else 0,
+            past_success=retreat,
         )
         if not frames:
             frames = [self._pack()]

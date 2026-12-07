@@ -365,7 +365,8 @@ export default function metaworld(pi: ExtensionAPI) {
 			apply: async (m, signal) => {
 				if (m.yaw || m.rot?.some(Boolean))
 					throw new Error("this robot has no rotation (the hand orientation is fixed)");
-				return observe(await move(m.delta, m.gripper, signal));
+				// The verifier's lift before its check says it is one: the env server runs it through a success.
+				return observe(await move(m.delta, m.gripper, signal, m.retreat === true));
 			},
 			state: async () => ({
 				eef_xyz: obs.tcp_pos.toArray().map((v) => round(v, 4)),
@@ -503,17 +504,21 @@ export default function metaworld(pi: ExtensionAPI) {
 	}
 
 	/** One server-side closed-loop move with an optional gripper command; every control step goes to the video. */
-	async function move(delta: Vec3, grip: "open" | "close" | null, signal: AbortSignal | undefined) {
+	async function move(delta: Vec3, grip: "open" | "close" | null, signal: AbortSignal | undefined, retreat = false) {
 		const norm = Math.hypot(...delta);
 		if (!(norm <= MAX_MOVE_M))
 			throw new Error(`delta moves ${round(norm, 4)} m; the limit is ${MAX_MOVE_M} m per call. Split the motion.`);
 		const r = await call<MoveResult>(
 			"env.move_delta",
-			{ delta_xyz: delta.map((v) => round(v, 6)), ...(grip ? { gripper: grip } : {}) },
+			{
+				delta_xyz: delta.map((v) => round(v, 6)),
+				...(grip ? { gripper: grip } : {}),
+				...(retreat ? { retreat } : {}),
+			},
 			[],
 			signal,
 		);
-		const moved = absorbMotion(r);
+		const moved = absorbMotion(r, retreat);
 		return {
 			commanded_m: delta.map((v) => round(v, 4)),
 			moved_m: r.moved_m.map((v) => round(v, 4)),
@@ -524,13 +529,19 @@ export default function metaworld(pi: ExtensionAPI) {
 		};
 	}
 
-	/** A server motion's control steps to the video and Flywheel, its last frame to the state; the steps run. */
-	function absorbMotion(r: { frames: Frame[]; gripper: string; info: Info }) {
+	/**
+	 * A server motion's control steps to the video and Flywheel, its last frame to the state; the steps run.
+	 * `retreat` (the units verifier's lift): its steps after the success stay out of the Flywheel.
+	 */
+	function absorbMotion(r: { frames: Frame[]; gripper: string; info: Info }, retreat = false) {
+		let solved = success;
 		for (const f of r.frames) {
 			video.frame(sideBySide(f.agentview, f.wrist));
-			// Flywheel: every control step the motion ran (a call that ran none returns no action).
-			if (fly.recording && f.action)
+			// Flywheel: every control step the motion ran (a call that ran none returns no action); a lift's steps
+			// after the success are left out.
+			if (fly.recording && f.action && !(retreat && solved))
 				fly.transition(f.action.toArray(), flyObs(f), f.success ? 1 : 0, Boolean(f.success), false);
+			solved ||= Boolean(f.success);
 		}
 		// A call that ran no control step returns the current observation as its one frame.
 		const ran = r.frames.filter((f) => f.action).length;

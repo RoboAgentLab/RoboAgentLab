@@ -778,8 +778,8 @@ export function units(
 		// GUMI (../../capabilities/gumi, through the units handle) and ./verifier.ts run act's body with these flags. The
 		// schema offers neither, and pi passes a tool the arguments it does not declare: a model's operator would skip the
 		// agent-side assists and run past the stage cap and a custom vocabulary's terminal unit, and its retreat would
-		// make any move one that LIBERO and robosuite (and, for a lift straight up, ManiSkill) still run after their
-		// success signal.
+		// make any move one that LIBERO and robosuite (and, for a lift straight up, ManiSkill and Metaworld) still run
+		// after their success signal.
 		delete run.operator;
 		delete run.retreat;
 		const r = await actAndSave(run, signal);

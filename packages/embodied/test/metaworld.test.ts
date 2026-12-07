@@ -409,6 +409,36 @@ test("segment, back_project and set_gripper run the env server's methods with th
 	assert.equal(g.details.step, 2, "every control step the server ran");
 });
 
+test("--units with --units-verify=true: the lift before the finish check says it is one, a model's own move does not", async (t) => {
+	const env = await fakeMetaworld();
+	t.after(env.close);
+	const s = stubPi({ "env-url": env.url, task: "reach-v3", units: "true", "units-verify": "true" });
+	metaworld(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	const moves = () => env.calls.filter((c) => c.method === "env.move_delta");
+	await s.run("act", { unit: "MV_UP", n: 2 });
+	// A model cannot make its move one: `retreat` is not act's to pass on, and the move runs without it.
+	const before = moves().length;
+	await s.run("act", { unit: "MV_UP", retreat: true });
+	const own = moves();
+	assert.equal(own.length, before + 1);
+	assert.ok(own.every((c) => !("retreat" in c.kwargs)));
+	// The fake server answers every move with a closed gripper: opened again, the finish check lifts it
+	// (this stub has no verifier model: the claim's own result is not asserted).
+	await s.run("act", { unit: "RELEASE" });
+	const sent = moves().length;
+	await s.emit("tool_call", { toolName: "finish", input: { status: "success", summary: "" } });
+	const lifted = moves().slice(sent);
+	// The fake server reports no travel, which ends the lift at its first call.
+	assert.equal(lifted.length, 1);
+	for (const c of lifted) {
+		const [dx, dy, dz] = c.kwargs.delta_xyz as number[];
+		assert.deepEqual([c.kwargs.retreat, "gripper" in c.kwargs, dx, dy], [true, false, 0, 0]);
+		assert.ok(dz > 0);
+	}
+});
+
 test("--detections / --unidepth: the env server's perception primitives; detect locates the centroid through the server's depth", async (t) => {
 	const env = await fakeMetaworld(true);
 	t.after(env.close);
