@@ -321,7 +321,10 @@ const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
 	fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
 const OWN = ["finish", "move", "relay"];
 
-test("a real session: codemode is withdrawn before the run; an ungranted tool called through a robot tool is refused, a granted one runs", async (t) => {
+// pi's MCP extension activates `codemode` again in its own before_agent_start, after the robot's has withdrawn it
+// (pi 1.8): like any tool activated between the two, it is declared in no request, refused by the gate in that turn
+// and withdrawn after it.
+test("a real session: codemode, which pi's MCP extension activates at the run's start, is declared in no request and refused; an ungranted tool called through a robot tool is refused, a granted one runs", async (t) => {
 	const s = await session({ exposure: "codemode", connected: true });
 	t.after(s.close);
 	assert.ok(s.session.getActiveToolNames().includes("codemode"), "pi activated codemode for the MCP server");
@@ -331,7 +334,7 @@ test("a real session: codemode is withdrawn before the run; an ungranted tool ca
 		call("relay", { tool: "move", args: { n: 1 } }),
 	);
 	assert.deepEqual(s.results(), [
-		"codemode: Tool codemode not found",
+		"codemode: codemode is not one of the tools toy gives the planner.",
 		`relay: error: ${MCP_TOOL} is not one of the tools toy gives the planner.`,
 		"relay: ok: moved",
 	]);

@@ -3,6 +3,11 @@
 Version 1. The client starts `pi-env serve --token <hex>` (over `ssh`, or directly in tests) and talks to it over the
 process's stdin and stdout. stderr is diagnostic text for logs only.
 
+`pi-env agent` serves the same byte stream over a Radius env channel instead of stdio ([agent.md](agent.md)): the
+client's text head `{"type":"pi-env","token":"<hex>"}` takes the place of `--token`, the client's binary messages are
+stdin and the agent's binary messages are stdout (message boundaries carry no meaning), and the end of the channel is
+the end of stdin. Everything below applies unchanged; only sessions of the agent have the `forwards` operations.
+
 ## Sync
 
 Shell startup files may print to stdout before the daemon runs. The daemon's first output is the line
@@ -64,9 +69,10 @@ command as a full pipe would.
 Each side sends `ping` every 5 seconds. The daemon kills every process group it started and exits after 30 seconds
 without receiving any bytes, when stdin ends, or on `SIGTERM`, `SIGINT` or `SIGHUP`. A dropped connection or a
 stopped daemon therefore stops remote commands. On Windows, a terminated daemon cannot clean up: a job object kills
-each command's own process, but not processes that one started. The client fails requests of a lost connection with
-`{ code: "unknown", lost: true }` and starts a new daemon on the next request; handles belong to the daemon that opened
-them, so requests on them fail instead of reaching the new one.
+each command's own process, but not processes that one started, except for `process` programs, whose own job object
+holds what they start (see `process` for the gap right after the start). The client fails requests of a lost
+connection with `{ code: "unknown", lost: true }` and starts a new daemon on the next request; handles belong to the
+daemon that opened them, so requests on them fail instead of reaching the new one.
 
 ## Operations
 
@@ -75,8 +81,8 @@ request. `version` is the npm package version the daemon shipped with; `os` and 
 values (`linux`, `android`, `macos`, `windows`; `x86_64`, `aarch64`), which the client's `nodePlatform` maps to Node's
 names; `tmpdir` follows the remote Node's `os.tmpdir()` rules; `cwd` and `driveCwds` (Windows' `=C:` variables) are
 what Node's `path.resolve` falls back to for drive-relative paths. `features` lists operations added to protocol 1
-after its first release (`listFiles`, `process`); older daemons omit the field and refuse those operations as unknown, so clients
-check it first.
+after its first release (`listFiles`, `process`, `fsyncdir`); older daemons omit the field and refuse those operations as unknown, so clients
+check it first. Sessions of `pi-env agent` also list `forwards`; `serve` never does.
 
 File operations take `{ path }` (and the listed fields) and return `{}` unless noted:
 
@@ -88,6 +94,7 @@ File operations take `{ path }` (and the listed fields) and return `{}` unless n
 | `writeChunk` | `handle`, payload | appends to a kept write handle; after a failed chunk, later chunks fail with `EBADF` |
 | `truncate` | `size` | |
 | `fsync` | | |
+| `fsyncdir` | | feature `fsyncdir`: flushes the directory's list of names (`flushDir`); a path that is no directory fails with `ENOTDIR` |
 | `rename` | `to` | |
 | `mkdir` | `recursive` | |
 | `rm` | `recursive`, `force` | Node `fs.rm` semantics |
@@ -155,14 +162,33 @@ build) from the prompt; background jobs are not reported. It fails with `EBADF` 
 `process { argv, cwd, env, inheritEnv }` runs a program with plain pipes for stdin, stdout and stderr (feature
 `process`), for programs that speak a protocol on stdin and stdout, such as MCP servers. `argv` is required and runs
 directly, without a shell, resolved and started as an `exec` argv command is (its own process group, the same
-environment rules, a job object on Windows). Once the program runs, an event `{ kind: "started", pid }` comes first;
-then `{ kind: "output", stream }` events carry raw bytes of `stdout` or `stderr` as payload (not decoded, not
-translated). Output waits while more than 4 MiB of output is unsent, like a full pipe. After the program exits, output
-is collected until both pipes close or 100 ms pass without output. The result is `{ exitCode }`; a program that cannot
-start fails with `spawn_error`.
+environment rules), and on Windows also in a job object of its own. When the program exits, whatever it started in its
+process group (on Windows, its job object) is killed: a wrapper such as `npx` that exits does not leave the server it
+started running. On Unix, a process that moved to a process group or session of its own (`setpgid`, `setsid`) has left
+the group and keeps running. On Windows, the program runs before the daemon assigns it to its job objects: a child it
+starts in that moment stays outside them and keeps running; children started later cannot leave the job. Once the
+program runs, an event `{ kind: "started", pid }` comes first; then `{ kind: "output", stream }` events carry raw bytes
+of `stdout` or `stderr` as payload (not decoded, not translated). Output waits while more than 4 MiB of output is
+unsent, like a full pipe. After the program exits, output is collected until both pipes close or 100 ms pass without
+output. The result is `{ exitCode }`; a program that cannot start fails with `spawn_error`.
 
 While a `process` request runs, `processWrite { target }` writes its payload to the program's stdin and
 `processCloseStdin { target }` closes stdin after the input queued before it; `target` is the id of the `process`
 request. Both return `{}` at once; input is queued and written in order, waiting while the program does not read it.
 Input queued after `processCloseStdin` is dropped; once stdin is closed, and once the program has ended, both fail
 with `EBADF`.
+
+## Forwards (agent only)
+
+With feature `forwards`, sessions of `pi-env agent` manage the machine's port forwards: HTTP services on its
+`localhost` that the owner reaches at their own Radius origins. They are stored in the agent's `forwards.json` and
+shared by all its sessions. A forward is `{ id, port, name?, public, tag?, url?, publicUrl? }`: `id` is 10 random
+characters of `[a-z0-9]`, `tag` any JSON value the opener chose, `url` (`https://fwd--<label>--<id>.<domain>`, when
+the machine's origin `https://<label>.<domain>` is known) and `publicUrl` (`https://pub--<label>--<id>.<domain>`, only
+for public forwards) its addresses, without a trailing slash.
+
+| op | fields | result |
+|---|---|---|
+| `forwards` | | `{ origin, forwards }`; `origin` is the machine's origin or `null` |
+| `forwardSet` | `id?`, `port`, `name?`, `public?`, `tag?` | `{ forward }`. With `id`, updates that forward (`ENOENT` if unknown); without, updates the forward with the same `port` and a JSON-equal `tag` (both absent counts as equal), else adds one. Omitted fields keep their values; a blank `name` clears it. `EINVAL` for a port outside 1 to 65535, a name over 40 characters or with control characters, or a 51st forward |
+| `forwardRemove` | `id?`, `tag?` | `{ removed }`: the forward `id`, else every forward whose `tag` is JSON-equal; neither is `EINVAL` |

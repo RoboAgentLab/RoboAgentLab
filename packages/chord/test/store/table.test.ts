@@ -1,9 +1,11 @@
 // `defineTable` (slice 6a §5): what a declaration materializes, the checks it makes, and its fingerprint.
 
 import { describe, expect, it } from "vitest";
-import { int, obj, opt, str } from "../../src/contracts/index.ts";
+import { type Brand, bool, hostKind, int, obj, opt, str } from "../../src/contracts/index.ts";
+import { host } from "../../src/store/host-column.ts";
 import { json } from "../../src/store/json-column.ts";
-import { defineTable } from "../../src/store/table.ts";
+import { defineTable, type KeyOf } from "../../src/store/table.ts";
+import { evolveTable } from "../../src/store/table-evolve.ts";
 
 const columns = { id: str(), path: str(), at: int(), note: opt(str()), meta: json(obj({}), { version: 1 }) };
 
@@ -42,6 +44,23 @@ describe("defineTable", () => {
 		).toThrow("non-opt");
 	});
 
+	it("takes non-opt bool() columns in indexes, never in the key (ERNDL-1317)", () => {
+		const flagged = { ...columns, shown: bool(), maybe: opt(bool()) };
+		const Edits = defineTable("edits", {
+			version: 1,
+			columns: flagged,
+			key: ["id"],
+			indexes: { by: ["shown", "at"] },
+		});
+		expect([...Edits.indexes]).toEqual([["by", ["shown", "at"]]]);
+		expect(() =>
+			defineTable("edits", { version: 1, columns: flagged, key: ["id"], indexes: { by: ["maybe" as "shown"] } }),
+		).toThrow('column "maybe" is not a non-opt str(), int() or bool() column');
+		expect(() => defineTable("edits", { version: 1, columns: flagged, key: ["shown" as "id"] })).toThrow(
+			'column "shown" is not a non-opt str() or int() column',
+		);
+	});
+
 	it("fingerprints columns, key and indexes, not their declaration order", () => {
 		const a = defineTable("edits", { version: 1, columns, key: ["id"], indexes: { x: ["path"], y: ["at"] } });
 		const reordered = { meta: columns.meta, note: columns.note, at: columns.at, path: columns.path, id: columns.id };
@@ -62,5 +81,84 @@ describe("defineTable", () => {
 			defineTable("edits", { version: 1, columns: otherMeta, key: ["id"], indexes: { x: ["path"], y: ["at"] } })
 				.fingerprint,
 		).not.toBe(a.fingerprint);
+	});
+});
+
+describe("keys", () => {
+	it("type an int() key column as a number and a str() one as a string (tutorial, 2026-11-03)", () => {
+		const byNumber = { id: int(), text: str() };
+		const key: KeyOf<typeof byNumber, ["id"]> = { id: 7 };
+		const mixed: KeyOf<typeof columns, ["id", "at"]> = { id: "a", at: 1 };
+		expect([key, mixed]).toEqual([{ id: 7 }, { id: "a", at: 1 }]);
+	});
+
+	it("keep each key column's own type: a swapped or plain value where a branded key belongs is a type error", () => {
+		type Workspace = Brand<string, "workspace">;
+		type Note = Brand<string, "note">;
+		type Seq = Brand<number, "seq">;
+		const notes = { ws: str<Workspace>(), note: str<Note>(), seq: int<Seq>(), text: str() };
+		const [workspace, note, seq] = ["w", "n", 1] as [Workspace, Note, Seq];
+		const key: KeyOf<typeof notes, ["ws", "note"]> = { ws: workspace, note };
+		// @ts-expect-error: a swapped composite key
+		const swapped: KeyOf<typeof notes, ["ws", "note"]> = { ws: note, note: workspace };
+		// @ts-expect-error: a plain string where a workspace's id belongs
+		const plain: KeyOf<typeof notes, ["ws", "note"]> = { ws: "w", note };
+		const bySeq: KeyOf<typeof notes, ["seq"]> = { seq };
+		// @ts-expect-error: a plain number where a branded integer key belongs
+		const plainSeq: KeyOf<typeof notes, ["seq"]> = { seq: 1 };
+		expect([key, swapped, plain, bySeq, plainSeq]).toHaveLength(5);
+	});
+});
+
+describe("host(...) columns", () => {
+	const Session = hostKind("session", { id: str() });
+	const User = hostKind("user", { id: str() });
+
+	it("get the index `host` unless the key starts with them; a key with them is typed by addresses", () => {
+		const pins = defineTable("pins", { version: 1, columns: { id: str(), session: host(Session) }, key: ["id"] });
+		expect(pins.hostColumn?.name).toBe("session");
+		expect([...pins.indexes]).toEqual([["host", ["session"]]]);
+		const labels = defineTable("labels", {
+			version: 1,
+			columns: { session: host(Session), label: str() },
+			key: ["session", "label"],
+		});
+		expect([...labels.indexes]).toEqual([]);
+		const columns = { session: host(Session), label: str() };
+		const key: KeyOf<typeof columns, ["session", "label"]> = { session: Session({ id: "S1" }), label: "a" };
+		expect(labels.rows.key(key, "get").params).toEqual(["session|S1", "a"]);
+	});
+
+	it("keep their index across evolveTable, follow a rename and lose it with a drop", () => {
+		const pins = defineTable("pins", {
+			version: 1,
+			columns: { id: str(), session: host(Session), note: opt(str()) },
+			key: ["id"],
+		});
+		const renamed = evolveTable(pins, (t) => t.rename("session", "owner"));
+		expect([...renamed.indexes]).toEqual([["host", ["owner"]]]);
+		const dropped = evolveTable(renamed, (t) => t.drop("owner"));
+		expect([...dropped.indexes]).toEqual([]);
+		expect(dropped.hostColumn).toBeUndefined();
+	});
+
+	it("are one per table; the index name `host` is theirs; the kind is in the fingerprint", () => {
+		expect(() =>
+			defineTable("t", { version: 1, columns: { id: str(), a: host(Session), b: host(User) }, key: ["id"] }),
+		).toThrow("more than one host(...) column");
+		expect(() =>
+			defineTable("t", {
+				version: 1,
+				columns: { id: str(), a: host(Session) },
+				key: ["id"],
+				indexes: { host: ["id"] },
+			}),
+		).toThrow(`index "host" is the host(...) column's own`);
+		expect(() =>
+			defineTable("t", { version: 1, columns: { id: str() }, key: ["id"], indexes: { host: ["id"] } }),
+		).toThrow(`index "host" is the host(...) column's own`);
+		const session = defineTable("t", { version: 1, columns: { id: str(), a: host(Session) }, key: ["id"] });
+		const user = defineTable("t", { version: 1, columns: { id: str(), a: host(User) }, key: ["id"] });
+		expect(session.fingerprint).not.toBe(user.fingerprint);
 	});
 });

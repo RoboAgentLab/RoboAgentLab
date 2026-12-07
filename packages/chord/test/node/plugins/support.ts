@@ -43,6 +43,11 @@ export async function tempRoot(fixtures: readonly string[] = []): Promise<string
 	return root;
 }
 
+/** Separates fixture writes and watch registration across macOS FSEvents' buffered batches. */
+export async function settleFileEvents(): Promise<void> {
+	if (process.platform === "darwin") await new Promise((resolve) => setTimeout(resolve, 250));
+}
+
 /** Writes `files` (relative path to text) into `dir`, creating directories. */
 export async function writeFiles(dir: string, files: Readonly<Record<string, string>>): Promise<void> {
 	for (const [path, text] of Object.entries(files)) {
@@ -51,16 +56,18 @@ export async function writeFiles(dir: string, files: Readonly<Record<string, str
 	}
 }
 
-/** Writes a plugin named `name` into `root/dir`: its `package.json` (with `manifest`'s fields) and `files`. */
+/**
+ * Writes a plugin into `root/dir` (a repository of one plugin, named `dir` in a root): its `package.json` (with
+ * `manifest`'s fields) and `files`.
+ */
 export async function writePlugin(
 	root: string,
 	dir: string,
-	name: string,
 	files: Readonly<Record<string, string>>,
 	manifest: Readonly<Record<string, unknown>> = {},
 ): Promise<string> {
 	const path = join(root, dir);
-	await writeFiles(path, { "package.json": JSON.stringify({ name, type: "module", ...manifest }), ...files });
+	await writeFiles(path, { "package.json": JSON.stringify({ type: "module", ...manifest }), ...files });
 	return path;
 }
 

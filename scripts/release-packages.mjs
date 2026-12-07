@@ -1,34 +1,24 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { findPackageDirectories } from "./package-workspaces.mjs";
 
-/** Scopes of public packages in this repository that are versioned and published on their own (e.g. @lv-robotics/pi-embodied). */
-const separatelyReleasedScopes = ["@lv-robotics/"];
+const SEPARATELY_RELEASED_SCOPES = ["@lv-robotics/"];
 
 /**
- * Whether a package is part of pi's lockstep release: public and not in a separately released scope.
- * Other public packages in this repository (e.g. @lv-robotics/pi-embodied) are versioned and
- * published on their own.
+ * The packages that are published: the non-private direct subfolders of `root`, the `packages/*` workspaces.
+ * Nested folders are never searched, so leftover build output such as `packages/coding-agent/binaries/<platform>`
+ * (which holds copies of the coding-agent's package.json) is not mistaken for a package.
  */
-export function isPiReleasePackage(pkg) {
-	return (
-		pkg.private !== true &&
-		typeof pkg.name === "string" &&
-		!separatelyReleasedScopes.some((scope) => pkg.name.startsWith(scope))
-	);
-}
-
-export function getPublicWorkspacePackages(root) {
-	return findPackageDirectories(root)
+export function getPublicWorkspacePackages(root = "packages") {
+	return readdirSync(root, { withFileTypes: true })
+		.filter((entry) => entry.isDirectory() && existsSync(join(root, entry.name, "package.json")))
+		.map((entry) => join(root, entry.name))
+		.sort()
 		.map((directory) => ({
 			directory,
 			...JSON.parse(readFileSync(join(directory, "package.json"), "utf8")),
 		}))
 		.filter((pkg) => pkg.private !== true)
+		// Fork: packages in a separately released scope (@lv-robotics/pi-embodied) are versioned and published on their own.
+		.filter((pkg) => !SEPARATELY_RELEASED_SCOPES.some((scope) => String(pkg.name).startsWith(scope)))
 		.map(({ directory, name, version }) => ({ directory, name, version }));
-}
-
-/** The public packages released in lockstep with pi (see `isPiReleasePackage`). */
-export function getPiReleasePackages(root) {
-	return getPublicWorkspacePackages(root).filter(isPiReleasePackage);
 }

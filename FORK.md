@@ -42,10 +42,10 @@ Kept because they add functionality the fork needs; each is small and self-conta
 - **Retry pattern** — `packages/ai/src/utils/retry.ts`: `expired while waiting for admission` (NInfer drops a
   request queued too long for KV-cache admission; mid-stream the SSE error carries only this text) is retried instead
   of ending the turn. Test: `packages/ai/test/retry.test.ts`.
-- **Release tooling** — `scripts/release-packages.mjs` adds `isPiReleasePackage` / `getPiReleasePackages`
-  (packages in `@lv-robotics/` are versioned and published on their own, not in pi's lockstep release);
-  `scripts/{sync-versions.js,release.mjs,publish.mjs,package-artifacts.mjs,publish-release-announcement.mjs}` use
-  them. Test: `scripts/sync-versions.test.mjs`.
+- **Release tooling** — `scripts/release-packages.mjs`: `getPublicWorkspacePackages` leaves out the packages of a
+  separately released scope (`SEPARATELY_RELEASED_SCOPES`, `@lv-robotics/`), which are versioned and published on
+  their own, not in pi's lockstep release. Every release script reads that one function, so the other scripts are
+  upstream's, unchanged. Test: `scripts/sync-versions.test.mjs`.
 - **Machine-local `.local/`** — ignored in `.gitignore`, `biome.json` and the `ignoredDirectories` of
   `scripts/check-pinned-deps.mjs` and `scripts/check-ts-relative-imports.mjs`.
 - `AGENTS.md`: one line on `services/test.sh`. `LICENSE`: Apache-2.0 for the fork's additions; pi's MIT license is

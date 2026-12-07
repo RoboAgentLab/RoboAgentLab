@@ -2,12 +2,19 @@
 // (the ctx, the state document and its fence, throws and aborts), finishes (cleanup, retries, blocked, dropped),
 // `running`, keep-alive, the object's end, cost guards and GC.
 
+import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
-import { type Context, BACKGROUND_CONTEXT as context, withAbortSignal, withCancel } from "../../src/context/index.ts";
+import {
+	type Context,
+	BACKGROUND_CONTEXT as context,
+	withAbortSignal,
+	withCancel,
+	withTelemetry,
+} from "../../src/context/index.ts";
 import { arr, int, local, obj, remote, str, unknown } from "../../src/contracts/index.ts";
 import { ChordError, PluginError, type Principal } from "../../src/data/index.ts";
 import type { Op } from "../../src/delta/index.ts";
-import { defineState, type SingletonHandle } from "../../src/documents/index.ts";
+import { defineDocument, type SingletonHandle } from "../../src/documents/index.ts";
 import { createHost, defineFacet, type HostError, type Self, untilAborted } from "../../src/host/index.ts";
 import {
 	defineJob,
@@ -34,9 +41,9 @@ import {
 	transported,
 } from "../support.ts";
 
-const Log = defineState("app.log", { schema: obj({ list: arr(str()) }), version: 1, initial: () => ({ list: [] }) });
+const Log = defineDocument("app.log", { schema: obj({ list: arr(str()) }), version: 1, initial: () => ({ list: [] }) });
 
-const Progress = defineState("app.progress", {
+const Progress = defineDocument("app.progress", {
 	schema: obj({ output: str() }),
 	version: 1,
 	initial: () => ({ output: "" }),
@@ -77,7 +84,7 @@ async function declared<A, R, S>(
 	const { host, errors } = await loaded(
 		(h) =>
 			h.serve(Store, (_, self) => {
-				const log = self.state(Log);
+				const log = self.document(Log);
 				found = { self, log, job: self.job(definition, implement(self, log)) };
 				return { log };
 			}),
@@ -368,7 +375,7 @@ describe("start", () => {
 	});
 
 	it("rolls back the transaction's other writes when the state's initial() fails, naming the definition", async () => {
-		const Bad = defineState("app.bad-state", {
+		const Bad = defineDocument("app.bad-state", {
 			schema: obj({ output: str() }),
 			version: 1,
 			// Plugin code: a wrong initial value.
@@ -390,7 +397,7 @@ describe("start", () => {
 		let early: Promise<unknown> | undefined;
 		const { host } = await loaded((h) =>
 			h.serve(Item, (_, self) => {
-				const log = self.state(Log);
+				const log = self.document(Log);
 				const job = self.job(Echo, { run: async ({ text }) => text });
 				self.open(
 					async () => {
@@ -416,7 +423,7 @@ describe("self.job", () => {
 				later = self;
 				self.job(Echo, { run: async ({ text }) => text });
 				self.job(Echo, { run: async ({ text }) => text });
-				return { log: self.state(Log) };
+				return { log: self.document(Log) };
 			}),
 		);
 		expect(await rejection(host.get(Item, { id: 1 }, context))).toMatchObject({
@@ -443,7 +450,7 @@ describe("run", () => {
 						return text;
 					},
 				});
-				return { log: self.state(Log) };
+				return { log: self.document(Log) };
 			}),
 		);
 		await host.load([{ name: "@test/app", facet }], context);
@@ -484,7 +491,7 @@ describe("run", () => {
 		let job: JobHandle<{ n: number }, number, { output: string }> | undefined;
 		await loaded((h) =>
 			h.serve(Store, (_, self) => {
-				mine = self.state(Progress);
+				mine = self.document(Progress);
 				job = self.job(Many, {
 					run: async ({ n }, ctx) => {
 						await ctx.state.change((d) => {
@@ -494,7 +501,7 @@ describe("run", () => {
 						return n;
 					},
 				});
-				return { log: self.state(Log) };
+				return { log: self.document(Log) };
 			}),
 		);
 		const runs = await Promise.all([job!.start({ n: 1 }, context), job!.start({ n: 2 }, context)]);
@@ -629,7 +636,7 @@ describe("run", () => {
 		});
 		let job: JobHandle<{ text: string }, string, undefined> | undefined;
 		const { host } = await loaded((h) => {
-			h.serve(Other, (_, self) => ({ log: self.state(Log) }));
+			h.serve(Other, (_, self) => ({ log: self.document(Log) }));
 			h.serve(Store, (_, self) => {
 				job = self.job(Echo, {
 					run: async ({ text }, ctx) => {
@@ -638,7 +645,7 @@ describe("run", () => {
 						return text;
 					},
 				});
-				return { log: self.state(Log) };
+				return { log: self.document(Log) };
 			});
 		});
 		await (await job!.start({ text: "a" }, context)).outcome(context);
@@ -991,7 +998,7 @@ describe("keep-alive", () => {
 						await untilAborted(ctx);
 						ended = true;
 					});
-					return { log: self.state(Log) };
+					return { log: self.document(Log) };
 				},
 				{ linger: 20 },
 			),
@@ -1037,7 +1044,7 @@ describe("keep-alive", () => {
 						chained = tx.start(b, { text: "chained" });
 					},
 				});
-				return { log: self.state(Log) };
+				return { log: self.document(Log) };
 			}),
 		);
 		const item = await host.get(Item, { id: 1 }, context);
@@ -1054,7 +1061,7 @@ describe("keep-alive", () => {
 			version: 1,
 			params: {},
 			hostAddress: () => Server(),
-			variants: { v: { state: { running: arr(unknown()) } } },
+			state: { running: arr(unknown()) },
 		});
 		let job: JobHandle<{ text: string }, string, undefined> | undefined;
 		let ran = false;
@@ -1068,7 +1075,7 @@ describe("keep-alive", () => {
 					},
 				});
 				// The running list as a state member, so the start's commit sends a state message.
-				return { variant: "v", members: { running: job.running as never } };
+				return { running: job.running as never };
 			}),
 		);
 		await server.load([{ name: "@test/app", facet }], context);
@@ -1113,7 +1120,7 @@ describe("keep-alive", () => {
 							throw new Error("stuck");
 						},
 					});
-					return { log: self.state(Log) };
+					return { log: self.document(Log) };
 				}),
 			);
 			await host.load([{ name: "@test/app", facet }], context);
@@ -1137,7 +1144,7 @@ describe("keep-alive", () => {
 				Item,
 				(_, self) => {
 					job = self.job(Echo, { run: gated(gate.promise) });
-					return { log: self.state(Log) };
+					return { log: self.document(Log) };
 				},
 				{ linger: 20 },
 			),
@@ -1158,7 +1165,7 @@ describe("object end", () => {
 		version: 1,
 		params: {},
 		hostAddress: () => Server(),
-		variants: { v: { state: {} } },
+		state: {},
 	});
 
 	it("revocation (R11): runs' signals fire with the end's error, the drain waits for them, no finish", async () => {
@@ -1183,7 +1190,7 @@ describe("object end", () => {
 					},
 					finish: async () => void finished.push("finish"),
 				});
-				return { variant: "v", members: {} };
+				return {};
 			}),
 		);
 		await server.load([{ name: "@test/app", facet }], context);
@@ -1231,7 +1238,7 @@ describe("object end", () => {
 						return text;
 					},
 				});
-				return { variant: "v", members: {} };
+				return {};
 			}),
 		);
 		await server.load([{ name: "@test/app", facet }], context);
@@ -1365,7 +1372,7 @@ describe("GC", () => {
 						return { exit: 1 };
 					},
 				});
-				return { log: self.state(Log) };
+				return { log: self.document(Log) };
 			}),
 		);
 		const item = await host.get(Item, { id: 1 }, context);
@@ -1384,3 +1391,109 @@ expectTypeOf<Outcome<{ command: string }, { exit: number }, { output: string }>[
 	command: string;
 }>();
 void (null as unknown as Context);
+
+describe("phase spans (slice 9)", () => {
+	fakeTimers();
+
+	it("traces the intent under the starter, the run and the finish under the intent; a failed finish try is a retry", async () => {
+		const telemetry = new InMemoryTelemetryContext();
+		let fails = 1;
+		const { job } = await declared(
+			Echo,
+			(_, log) => ({
+				run: async ({ text }) => text,
+				finish: async (outcome, tx) => {
+					if (fails-- > 0) throw new Error("not yet");
+					(await tx.draft(log)).list.push(outcome.kind);
+				},
+			}),
+			{ telemetry },
+		);
+		const run = await telemetry.startSpan({ name: "request" }, (span) =>
+			job.start({ text: "hi" }, withTelemetry(span, context)),
+		);
+		await vi.advanceTimersByTimeAsync(1_000);
+		await run.outcome(context);
+		const spans = telemetry.getSpans();
+		const request = spans.find(({ name }) => name === "request")!;
+		const [intent, ran, finish] = spans.filter(({ name }) => name === "chord.job");
+		expect([intent!.parentId, ran!.parentId, finish!.parentId]).toEqual([request.id, intent!.id, intent!.id]);
+		expect([ran!.attributes, finish!.attributes]).toEqual([
+			{
+				"chord.host": "client",
+				job: "app.echo",
+				phase: "run",
+				object: "app.store",
+				"job.id": run.id,
+				outcome: "ok",
+			},
+			{
+				"chord.host": "client",
+				job: "app.echo",
+				phase: "finish",
+				object: "app.store",
+				"job.id": run.id,
+				outcome: "ok",
+			},
+		]);
+		expect(finish!.events.map(({ name, attributes }) => [name, attributes])).toEqual([
+			["chord.retry", { backoff: 1_000 }],
+			["chord.commit", expect.objectContaining({ documents: 1, ops: 1 })],
+		]);
+	});
+
+	it("keeps a run's ctx a job's under `ctx.trace`: its id and state, recorded or not (review L5)", async () => {
+		for (const telemetry of [new InMemoryTelemetryContext(), undefined]) {
+			const seen: { jobId?: string; output?: string; traced?: boolean }[] = [];
+			const { job } = await declared(
+				Shell,
+				() => ({
+					run: async (_args, ctx) =>
+						ctx.trace("app.step", {}, async (inner) => {
+							const job = inner as typeof ctx;
+							await job.state.change((draft) => {
+								draft.output = "half";
+							}, job);
+							seen.push({ jobId: job.jobId, output: job.state.value.output, traced: inner !== ctx });
+							return { exit: 0 };
+						}),
+				}),
+				{ telemetry },
+			);
+			const run = await job.start({ command: "ls" }, context);
+			await run.outcome(context);
+			expect(seen).toEqual([{ jobId: run.id, output: "half", traced: telemetry !== undefined }]);
+		}
+	});
+
+	it("marks a run that threw failed (`job_failed`), and an aborted one ok", async () => {
+		const telemetry = new InMemoryTelemetryContext();
+		const { job } = await declared(
+			Echo,
+			() => ({
+				run: async ({ text }, ctx) => {
+					if (text === "throw") throw new Error("boom");
+					await untilAborted(ctx);
+					throw new Error("stopped");
+				},
+			}),
+			{ telemetry },
+		);
+		await telemetry.startSpan({ name: "request" }, async (span) => {
+			const traced = withTelemetry(span, context);
+			const threw = await job.start({ text: "throw" }, traced);
+			await threw.outcome(context);
+			const aborted = await job.start({ text: "wait" }, traced);
+			await vi.advanceTimersByTimeAsync(0);
+			await job.abort(aborted.id, context);
+			await aborted.outcome(context);
+		});
+		const runs = telemetry
+			.getSpans()
+			.filter(({ name, attributes }) => name === "chord.job" && attributes.phase === "run");
+		expect(runs.map(({ attributes, status }) => [attributes.outcome, status])).toEqual([
+			["error", { status: "error", error: { name: "job_failed", message: "boom" } }],
+			["aborted", { status: "ok" }],
+		]);
+	});
+});

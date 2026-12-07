@@ -6,10 +6,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../src/context/index.ts";
 import { keyed, local, obj, str } from "../../src/contracts/index.ts";
 import { ChordError } from "../../src/data/index.ts";
-import { defineState, type KeyedHandle, type SingletonHandle } from "../../src/documents/index.ts";
+import { defineDocument, type KeyedHandle, type SingletonHandle } from "../../src/documents/index.ts";
+import type { ChangedDocument, KeyedSlot } from "../../src/documents/keyed-slot.ts";
 import { RETENTION_MS } from "../../src/documents/residency.ts";
 import type { StoreSelf } from "../../src/host/index.ts";
 import { ChordObject } from "../../src/host/object.ts";
+import { createDocument, findDocument, retireDocument } from "../../src/store/engine.ts";
+import type { StagedWrite } from "../../src/store/step.ts";
 import type { ChordStore } from "../../src/store/store.ts";
 import type { Watchable, WatchHandle } from "../../src/watch.ts";
 import {
@@ -32,14 +35,14 @@ const objects = instancesOf(ChordObject, "attempt");
 
 type Note = { title: string };
 
-const Memo = defineState("notes.memo", {
+const Memo = defineDocument("notes.memo", {
 	schema: obj({ title: str() }),
 	version: 1,
 	initial: () => ({ title: "" }),
 	keyed: true,
 });
 
-const Note = defineState("notes.note", {
+const Note = defineDocument("notes.note", {
 	schema: obj({ title: str() }),
 	version: 1,
 	initial: () => ({ title: "" }),
@@ -73,7 +76,7 @@ async function persisted(
 	const restartable = await storeRestartable(
 		objects,
 		(attempt, self) => {
-			notes = self.state(Note);
+			notes = self.document(Note);
 			declare(attempt, self, notes);
 		},
 		{ store },
@@ -100,7 +103,7 @@ describe("keyed reads in memory", () => {
 	it("get and keys take a context; keys come in code point order", async () => {
 		let memos: KeyedHandle<Note> | undefined;
 		const { host } = await restartable(objects, (_, self) => {
-			memos = self.state(Memo);
+			memos = self.document(Memo);
 		});
 		for (const key of ["b", "\u{1F600}", "a", "\uFFFF"])
 			await memos!.change(
@@ -122,7 +125,7 @@ describe("keyed reads in memory", () => {
 describe("migration on access", () => {
 	it("a newer version migrates each in-memory key when it is read; a key whose migrate fails fails the owner then", async () => {
 		const migrated: string[] = [];
-		const MemoV2 = defineState("notes.memo", {
+		const MemoV2 = defineDocument("notes.memo", {
 			schema: obj({ title: str() }),
 			version: 2,
 			initial: () => ({ title: "" }),
@@ -136,7 +139,7 @@ describe("migration on access", () => {
 		});
 		const memos: KeyedHandle<Note>[] = [];
 		const { attempts, restart, errors, reference } = await restartable(objects, (attempt, self) => {
-			memos.push(self.state(attempt === 1 ? Memo : MemoV2));
+			memos.push(self.document(attempt === 1 ? Memo : MemoV2));
 		});
 		for (const key of ["a", "b", "c"]) {
 			await memos[0]!.change(
@@ -208,7 +211,7 @@ describe("keys and the text rules", () => {
 	it("in memory too: one key per spelling, NUL refused", async () => {
 		let memos: KeyedHandle<Note> | undefined;
 		const { host } = await restartable(objects, (_, self) => {
-			memos = self.state(Memo);
+			memos = self.document(Memo);
 		});
 		await memos!.change("x\uDC00", title("one"), context);
 		expect(await memos!.get("x\uFFFD", context)).toEqual({ title: "one" });
@@ -235,7 +238,7 @@ describe("keyed watches", () => {
 	it("watch(key) is undefined when absent; it follows the address through a retirement and a recreation", async () => {
 		let memos: KeyedHandle<Note> | undefined;
 		const { host, attempts } = await restartable(objects, (_, self) => {
-			memos = self.state(Memo);
+			memos = self.document(Memo);
 		});
 		expect(await memos!.watch("a", context)).toBeUndefined();
 		await memos!.change(
@@ -284,7 +287,7 @@ describe("keyed watches", () => {
 	it("a stopped watch unpins its key: its source is collected", async () => {
 		let memos: KeyedHandle<Note> | undefined;
 		const { host } = await restartable(objects, (_, self) => {
-			memos = self.state(Memo);
+			memos = self.document(Memo);
 		});
 		await memos!.change(
 			"a",
@@ -312,7 +315,7 @@ describe("at(key)", () => {
 		let upper: Watchable<string> | undefined;
 		const seen: { title: string; retired: boolean }[] = [];
 		const { host } = await restartable(objects, (_, self) => {
-			memos = self.state(Memo);
+			memos = self.document(Memo);
 			pinned = memos.at("a");
 			upper = self.derive([pinned], ([note]) => note.title.toUpperCase());
 			self.on(pinned, async ({ value, retired }) => void seen.push({ title: value.title, retired }));
@@ -346,7 +349,7 @@ describe("at(key)", () => {
 	it("only in the factory", async () => {
 		let memos: KeyedHandle<Note> | undefined;
 		const { host } = await restartable(objects, (_, self) => {
-			memos = self.state(Memo);
+			memos = self.document(Memo);
 		});
 		expect(() => memos!.at("a")).toThrow("valid only in the factory");
 		await host.close(context);
@@ -457,7 +460,7 @@ describe("cold keyed loads on the line", () => {
 		async (_, version, schema, message) => {
 			const store = await freshStore();
 			// Written by other code: a newer version, or the same version with another schema.
-			const Other = defineState("notes.note", {
+			const Other = defineDocument("notes.note", {
 				schema: obj(schema),
 				version,
 				initial: () => ({ title: "", n: "" }),
@@ -469,7 +472,7 @@ describe("cold keyed loads on the line", () => {
 				objects,
 				(_, self) => {
 					void self
-						.state(Other)
+						.document(Other)
 						.change("a", (draft) => void Object.assign(draft, { title: "kept", n: "1" }), context);
 				},
 				{ store },
@@ -483,7 +486,7 @@ describe("cold keyed loads on the line", () => {
 			expect(errors.map(({ kind }) => kind)).toEqual(["object_failed"]);
 			expect(reference.state.value).toMatchObject({ kind: "failed", cause: { kind: "broken" } });
 			await host.close(context);
-			const reader = await storeRestartable(objects, (_, self) => void self.state(Other), { store });
+			const reader = await storeRestartable(objects, (_, self) => void self.document(Other), { store });
 			expect(await store.read((executor) => executor.all("SELECT key FROM chord_documents"), context)).toEqual([
 				{ key: "a" },
 			]);
@@ -493,7 +496,7 @@ describe("cold keyed loads on the line", () => {
 
 	it("a retirement cut by its attempt's seal while it finds the document fails no successor (audit)", async () => {
 		const store = await freshStore();
-		const Newer = defineState("notes.note", {
+		const Newer = defineDocument("notes.note", {
 			schema: obj({ title: str() }),
 			version: 2,
 			initial: () => ({ title: "" }),
@@ -504,7 +507,7 @@ describe("cold keyed loads on the line", () => {
 		const writer = await storeRestartable(
 			objects,
 			(_, self) =>
-				void self.state(Newer).change(
+				void self.document(Newer).change(
 					"a",
 					(draft) => {
 						draft.title = "kept";
@@ -589,7 +592,7 @@ describe("cold keyed loads on the line", () => {
 	it("cold reads queued behind an admitted step are refused released when their attempt failed live meanwhile", async () => {
 		const store = await freshStore();
 		await seed(store, { a: "x" });
-		const P = defineState("notes.p", {
+		const P = defineDocument("notes.p", {
 			schema: obj({ title: str() }),
 			version: 1,
 			initial: () => ({ title: "" }),
@@ -598,7 +601,7 @@ describe("cold keyed loads on the line", () => {
 		});
 		let p: SingletonHandle<Note> | undefined;
 		const { host, notes, attempts } = await persisted(store, (_, self) => {
-			p = self.state(P);
+			p = self.document(P);
 		});
 		const held = holdNextCommit(store);
 		const change = p!.change((draft) => {
@@ -632,7 +635,7 @@ describe("cold keyed loads on the line", () => {
 			(h) =>
 				h.serve(Notes, (_, s) => {
 					self = s;
-					notes = s.state(Note);
+					notes = s.document(Note);
 					return { notes };
 				}),
 			{ store },
@@ -681,7 +684,7 @@ describe("cold keyed loads on the line", () => {
 	it("a plugin migrate throwing a ChordError fails its owner like any other error", async () => {
 		const store = await freshStore();
 		await seed(store, { a: "x" });
-		const V2 = defineState("notes.note", {
+		const V2 = defineDocument("notes.note", {
 			schema: obj({ title: str() }),
 			version: 2,
 			initial: () => ({ title: "" }),
@@ -696,7 +699,7 @@ describe("cold keyed loads on the line", () => {
 		const { host, errors, reference } = await storeRestartable(
 			objects,
 			(_, self) => {
-				notes = self.state(V2);
+				notes = self.document(V2);
 			},
 			{ store },
 		);
@@ -709,7 +712,7 @@ describe("cold keyed loads on the line", () => {
 	it("a key whose migrate fails fails its owner broken; the get rejects with the cause", async () => {
 		const store = await freshStore();
 		await seed(store, { a: "x" });
-		const V2 = defineState("notes.note", {
+		const V2 = defineDocument("notes.note", {
 			schema: obj({ title: str() }),
 			version: 2,
 			initial: () => ({ title: "" }),
@@ -724,7 +727,7 @@ describe("cold keyed loads on the line", () => {
 		const { host, errors, reference } = await storeRestartable(
 			objects,
 			(_, self) => {
-				notes = self.state(V2);
+				notes = self.document(V2);
 			},
 			{ store },
 		);
@@ -792,3 +795,72 @@ function holdNextRead(store: ChordStore): { readonly reached: Promise<void>; ope
 	};
 	return { reached: reached.promise, open: () => gate.resolve() };
 }
+
+describe("a host data change's documents", () => {
+	/** Commits `writes` outside every object's transactions, reading `key` of `slot` in the step; what it read. */
+	async function outside(store: ChordStore, writes: StagedWrite[], slot: KeyedSlot, key: string) {
+		let changed: ChangedDocument | undefined;
+		const read: StagedWrite = {
+			order: "write",
+			apply: async (step) => {
+				changed = await slot.readChanged(key, step, context);
+				return [];
+			},
+		};
+		await store.commit([...writes, read], { admit: () => true, adopt: () => {} }, context);
+		return changed!;
+	}
+
+	it("are read in the step and adopted: a pinned key shows a creation, then its retirement; a resident one too", async () => {
+		const store = await freshStore();
+		await seed(store, { b: "old" });
+		let pinned: Watchable<Note> | undefined;
+		const { host, notes } = await persisted(store, (_, __, notes) => {
+			pinned = notes.at("a");
+		});
+		const slot = (notes() as unknown as { slot: KeyedSlot }).slot;
+		expect(pinned!.value).toEqual({ title: "" });
+		expect(await notes().get("b", context)).toEqual({ title: "old" });
+		expect([slot.holds("a"), slot.holds("b"), slot.holds("c")]).toEqual([true, true, false]);
+		const base = (title: string) => ({ version: 1, fingerprint: Note.fingerprint, value: { title } });
+		const address = { owner: "app.store", namespace: "chord", kind: "notes.note" };
+		const created = await outside(
+			store,
+			[createDocument({ ...address, key: "a" }, base("new"), '{"title":"new"}')],
+			slot,
+			"a",
+		);
+		expect(created.kind).toBe("present");
+		slot.owner.batch.commit(() => slot.adoptChanged("a", created), context);
+		expect(pinned!.value).toEqual({ title: "new" });
+		const b = await store.read((executor) => findDocument(executor, { ...address, key: "b" }), context);
+		expect(await outside(store, [], slot, "b")).toEqual({ kind: "unchanged" });
+		const gone = await outside(store, [retireDocument(b!.id, b!.revision)], slot, "b");
+		expect(gone).toEqual({ kind: "absent" });
+		slot.owner.batch.commit(() => slot.adoptChanged("b", gone), context);
+		expect(await notes().get("b", context)).toBeUndefined();
+		const a = await store.read((executor) => findDocument(executor, { ...address, key: "a" }), context);
+		const retired = await outside(store, [retireDocument(a!.id, a!.revision)], slot, "a");
+		slot.owner.batch.commit(() => slot.adoptChanged("a", retired), context);
+		expect(pinned!.value).toEqual({ title: "" });
+		await host.close(context);
+	});
+
+	it("a document the owner cannot read changes nothing: the resident and the pinned key keep their value", async () => {
+		const store = await freshStore();
+		await seed(store, { a: "old" });
+		let pinned: Watchable<Note> | undefined;
+		const { host, notes } = await persisted(store, (_, __, notes) => {
+			pinned = notes.at("a");
+		});
+		const slot = (notes() as unknown as { slot: KeyedSlot }).slot;
+		const failed: ChangedDocument = {
+			kind: "failed",
+			error: new ChordError({ code: "unavailable", message: "unreadable" }),
+		};
+		slot.owner.batch.commit(() => slot.adoptChanged("a", failed), context);
+		expect(pinned!.value).toEqual({ title: "old" });
+		expect(slot.current("a")?.value).toEqual({ title: "old" });
+		await host.close(context);
+	});
+});

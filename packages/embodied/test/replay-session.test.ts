@@ -220,14 +220,15 @@ test("a real session: a recorded call whose outcome differs now stops the replay
 	});
 });
 
-test("a real session: of a session pi recorded, a call a hook refused and the calls an abort left without a result do not reach the robot again", async () => {
+test("a real session: of a session pi recorded, a call a hook refused and the calls an abort kept from starting do not reach the robot again", async () => {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "replay-session-")));
 	// The approval gate's refusal (../src/capabilities/operator.ts), a text the replay's list does not hold.
 	const denied = "move_to was not approved by the operator: the operator declined this motion. It did not run.";
 	const moved = (x: number, id: string) => fauxToolCall("move_to", { xyz: [x, 0, 1] }, { id });
 	try {
 		// The recording: a robot, a gate that refuses the move to x = 0.7 in the approval gate's words, and an abort
-		// once the move to x = 0.8 has ended, which leaves the move to x = 0.9 and finish without a result.
+		// once the move to x = 0.8 has ended: pi gives the move to x = 0.9 and finish its own result, "Operation aborted",
+		// without entering their tools.
 		const ran: unknown[] = [];
 		const file = await withSession(
 			base,
@@ -265,7 +266,8 @@ test("a real session: of a session pi recorded, a call a hook refused and the ca
 			},
 		);
 		assert.deepEqual(ran, [{ xyz: [0.5, 0, 1] }, { xyz: [0.6, 0, 1] }, { xyz: [0.8, 0, 1] }]);
-		// pi's own record: the hook's entry sits between a reply and the result of each call it judged,
+		// pi's own record: the hook's entry sits between a reply and the result of each call it judged; the two calls the
+		// abort kept from starting were not judged, and the aborted reply closes the record,
 		assert.deepEqual(
 			readFileSync(file, "utf8")
 				.trim()
@@ -278,10 +280,10 @@ test("a real session: of a session pi recorded, a call a hook refused and the ca
 							? [e.message.toolCallId ?? "reply"]
 							: [],
 				),
-			["reply", "approval", "a", "approval", "b", "approval", "c", "reply", "approval", "cut"],
+			["reply", "approval", "a", "approval", "b", "approval", "c", "reply", "approval", "cut", "d", "e", "reply"],
 		);
-		// the refused call has an error result without a time, and the two cut calls have none.
-		const NO_RESULT = "the recording holds no result for it";
+		// the refused call and the two the abort kept from starting have an error result without a time: none ran.
+		const ABORTED = "Operation aborted";
 		assert.deepEqual(
 			loadRecording(file).turns.map((t) => [t.calls.map((c) => c.arguments.xyz), t.blocked]),
 			[
@@ -295,8 +297,8 @@ test("a real session: of a session pi recorded, a call a hook refused and the ca
 				[
 					[[0.8, 0, 1]],
 					[
-						{ name: "move_to", reason: NO_RESULT, unfinished: true },
-						{ name: "finish", reason: NO_RESULT, unfinished: true },
+						{ name: "move_to", reason: ABORTED },
+						{ name: "finish", reason: ABORTED },
 					],
 				],
 			],
@@ -307,8 +309,8 @@ test("a real session: of a session pi recorded, a call a hook refused and the ca
 		assert.deepEqual(again.results, ["move_to: moved", "move_to: moved", "move_to: moved"]);
 		for (const note of [
 			`replay: skipped move_to (it never ran in the recording: ${denied})`,
-			`replay: skipped move_to (${NO_RESULT})`,
-			`replay: skipped finish (${NO_RESULT})`,
+			`replay: skipped move_to (it never ran in the recording: ${ABORTED})`,
+			`replay: skipped finish (it never ran in the recording: ${ABORTED})`,
 			"Replay complete: the recording has no finish; the episode is reported at shutdown.",
 		])
 			assert.ok(again.said.includes(note), `${note}\n${again.said.join("\n")}`);
