@@ -14,7 +14,7 @@ Read in full before writing code: this spec; `decisions.md`; `design.md` (§3 ho
 `src/node/plugins/README.md`; the 7b brief `slice-7b/book.md` (chapters "Assets and Files", "HTTP", "A Mini p2
 from Chord"); p2's `src/hosts/server.ts`, `src/runtime/server.ts`, `src/hosts/worker.ts`, `src/hosts/socket-limits.ts`,
 `src/hosts/principals.ts`, `plugins/files/server.ts`, `plugins/terminals/server.ts`, `plugins/radius/server.ts`; Chord
-v1's `src/old/manager.ts` (`processLock`, `forkDriver`, `createHostManager`, `childControl`).
+v1's `src/manager.ts` (`processLock`, `forkDriver`, `createHostManager`, `childControl`; v1 has since been deleted).
 
 ## 1. What p2 has, and what moves into Chord
 
@@ -141,14 +141,18 @@ await workerMain(async ({ address, start, parent, plugins, onClose }, ctx) => {
   connection closes: no polling), and sends `started` when the app's host sets its listener on `parent` (`parent` is
   a thin wrapper of the IPC link, so `connect` is the signal: the app connects before anything slow). `resolve` then
   returns `{ link, principal: principal(address), trusted: true }`, and the handshake and the worker's server traffic
-  run during its `load`. The start timer (60 s from the fork) covers fork, lock and connect only (Q4): past it the tree is
-  killed and the start fails. `ready` (after the app's function returned, carrying the idle state and its load report) sets `state` to
+  run during its `load`. The start timer (60 s) covers fork, lock and connect only (Q4): past it the tree is
+  killed and the start fails (changed by ERNDL-1296, decision "One start timer covers the app's start hook": the timer
+  starts before the app's `start` hook, so one 60 s covers the hook, fork, lock and connect; a hook still running then
+  fails the start). `ready` (after the app's function returned, carrying the idle state and its load report) sets `state` to
   `running` and lets idle stops begin; a `load` that never ends shows `starting` until `stop`.
-- **Workers never restart by themselves** (R2): a crash (an exit nobody asked for), a `fatal`, a link lost while its
-  child lives, or a failed start (`start` threw, the start timer, a lock not taken in time) leaves the address `failed`
-  with its error (`worker_failed` reported once). A link lost while its child lives (the heartbeat after a blocked
-  event loop, a protocol error) starts the stop: the grace (5 s), then the tree is killed; its exit is the crash ("link
-  lost"). `resolve` of a failed address rejects at once with that error; its holders and new holds see `failed {
+- **Workers never restart by themselves** (R2): a crash (an exit nobody asked for), a `fatal`, or a failed start
+  (`start` threw, the start timer, a lock not taken in time) leaves the address `failed` with its error
+  (`worker_failed` reported once). A link lost while its child lives (the heartbeat after a blocked event loop, a
+  protocol error, the child closing its own link) starts the stop: the grace (5 s), then the tree is killed. After
+  `ready` that exit is no failure (decision "A lost worker link is recovered from", 2026-11-03): `worker_link_lost`
+  is reported and the held route resolves again, a new worker; a second within a minute of the address's last
+  recovery fails it (`worker lost its link`), as does one before `ready`. `resolve` of a failed address rejects at once with that error; its holders and new holds see `failed {
   waiting }` with it as cause (Q1) and stay on the address's path, nothing forks. `workers.retry(address)`
   (`RouteHandle.retry`) or a rollout reaching workers clears it (Q2, §4). An idle stop is no failure: the next hold
   starts the worker on demand.
@@ -186,7 +190,8 @@ await workerMain(async ({ address, start, parent, plugins, onClose }, ctx) => {
   message, code?, reason? }`.
 - **Errors** (`onError`, `WorkersError`, which includes `BatchError` for a `state` watch listener that throws): `worker_failed { address, error, stderrTail? }` (private),
   `authorize_failed { address, error }` (a throwing `authorize`: the hold is refused `forbidden`), `worker_exited {
-  address, code, signal }` (only for an exit nobody asked for: not after a stop or a start the component failed).
+  address, code, signal }` (only for an exit nobody asked for: not after a stop or a start the component failed),
+  `worker_link_lost { address, error }` (a running worker's lost link recovered from).
 
 ### Plugins in workers (D11)
 
@@ -215,9 +220,14 @@ const result = await plugins.rollout([plugins.step("server", server), workers.st
 
 1. replaces the workers' current set (`plugins.scripts(kind)` updated from `built`);
 2. clears the failures recorded before this rollout and calls `RouteHandle.retry` for those addresses that have holders
-   (Q2): they start with the new set and are listed; an unheld one starts at its next hold;
+   (Q2): they start with the new set and are listed; an unheld one starts at its next hold (changed by ERNDL-1293:
+   `RouteHandle.recover`, which never ends a suspension, so an address stopped after it failed stays stopped; changed
+   by ERNDL-1296: such a start loads this rollout's set, the one its entry reports);
 3. ships the complete set to every running or starting worker whose start message or last reload carried an older one
-   (a child queues a reload that arrives before its `ready` until its load is done); workers reload in parallel.
+   (a child queues a reload that arrives before its `ready` until its load is done); workers reload in parallel
+   (changed by ERNDL-1296: decided at each worker's turn from what it says it runs, before its `ready` from its start
+   message's builds, never waiting for `ready`; each address's rollouts take turns in the order they arrived, a start
+   another rollout recovered and a child that has not recorded its start set decided once they started).
 
 A worker's entry settles on its `reloaded` or on its exit or link loss, whichever comes first. A worker stopped cleanly
 during the step (idle, `stop`) is listed `stopped` and dirties nothing (its next start gets the current set); one that
@@ -240,7 +250,9 @@ channel component (D6); telemetry spans for requests (slice 9).
   the route's holders `failed { waiting }` with its error (they stay on the address's path, Q1) and resolves nothing
   more; the route resolves again only for a new hold, on `retry`, or once after a link that had completed its handshake
   dropped while holds exist; a suspended address resolves nothing while it has holders and forgets the suspension with
-  the last one.
+  the last one (since ERNDL-1293 also: a `resolve` that completes while it is still suspended serves nobody, its link
+  refused, `refused()` then the close, its rejection no failure; `RouteHandle.recover` is `retry` except that a
+  suspended address is left as it is).
 - `host.root(fn, ctx, { principal: undefined })` runs anonymous (`ctx.principal` undefined); only an omitted
   `principal` takes the host's (a public-API change of `RootOptions`: `"principal" in options`).
 - Origins only from relays (decision, 2026-10-31, security audit): `origin` is read only on parent and route links;

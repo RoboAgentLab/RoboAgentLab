@@ -7,15 +7,18 @@ import { asChordError } from "../data/internal.ts";
 import { type Change, type Draft, type Prepared, type Tracker, track } from "../delta/index.ts";
 import type { JobHandle, Outcome, Run, StartOptions } from "../jobs/index.ts";
 import type { Job } from "../jobs/internal.ts";
+import { type CheckRead, type CheckResult, stageCheck } from "../store/cache-check.ts";
+import { CacheRefresh } from "../store/cache-step.ts";
 import type { Columns, PutRowOf, RowOf } from "../store/columns.ts";
 import type { Condition, SetOf } from "../store/expression.ts";
 import type { ColumnRefs, Query } from "../store/query.ts";
+import { ReadRefresh } from "../store/reads.ts";
 import { refusalOf } from "../store/refusal.ts";
 import type { StagedWrite } from "../store/step.ts";
 import type { ChordStore } from "../store/store.ts";
 import type { KeyOf } from "../store/table.ts";
 import { TableChanges } from "../store/table-changes.ts";
-import { type Page, type PageOptions, ROWS_PAGE, type Table, TableHandle } from "../store/table-handle.ts";
+import { type Page, type PageOptions, pagedRows, type Table, TableHandle } from "../store/table-handle.ts";
 import type { CommitPersistence, JsonObject } from "./definition.ts";
 import type { Documents } from "./documents.ts";
 import type { SealToken } from "./fence.ts";
@@ -28,10 +31,10 @@ import type { DocumentSlot, PersistedSlot, SingletonSlot } from "./slot.ts";
 export interface Tx {
 	/** The document's draft: the same one for the same document within one transaction. */
 	draft<T extends JsonObject>(handle: SingletonHandle<T>): Promise<Draft<T>>;
-	draft<T extends JsonObject>(handle: KeyedHandle<T>, key: string): Promise<Draft<T>>;
+	draft<T extends JsonObject, Key>(handle: KeyedHandle<T, Key>, key: NoInfer<Key>): Promise<Draft<T>>;
 	/** Retires the document when the transaction commits (its address reads `initial()` again); a no-op when it is absent. */
 	retire(handle: SingletonHandle<JsonObject>): Promise<void>;
-	retire(handle: KeyedHandle<JsonObject>, key: string): Promise<void>;
+	retire<Key>(handle: KeyedHandle<JsonObject, Key>, key: NoInfer<Key>): Promise<void>;
 	/**
 	 * Starts a run of `job`, one of this object's jobs, with this transaction's other writes (§15): both commit or
 	 * neither. Returns its `Run` at once; a discarded transaction's `Run` rejects `released` from `outcome`. A key of an
@@ -50,7 +53,7 @@ export interface Tx {
 		limit: number,
 		options?: PageOptions,
 	): Promise<Page<RowOf<C>>>;
-	/** Every committed row of `q`, as `page`. */
+	/** Every committed row of `q`, as `page`, a page at a time as the table handle's `rows` reads them. */
 	rows<C extends Columns, K extends readonly string[]>(table: Table<C, K>, q: Query<C, K>): AsyncIterable<RowOf<C>>;
 	/** Writes `row` when the transaction commits (an upsert: the whole row replaced). */
 	put<C extends Columns, K extends readonly string[]>(table: Table<C, K>, row: PutRowOf<C>): void;
@@ -73,6 +76,13 @@ export interface Tx {
 		table: Table<C, K>,
 		where: (row: ColumnRefs<C>) => Condition,
 	): void;
+	/**
+	 * Runs `check` in the commit step, before this transaction's writes (ERNDL-1354): it reads caches through `read`
+	 * (an own cache, a `cached` member's), as adopted plus its commit group's earlier steps. Any throw refuses the
+	 * commit with that error; the object stays live. Run again if its group rolls back: a pure function of what it reads.
+	 * Synchronous: a function returning a promise is a type error (and refused `invalid/args` from untyped code).
+	 */
+	check(check: (read: CheckRead) => CheckResult): void;
 }
 
 /**
@@ -139,8 +149,16 @@ export class Transaction implements Tx {
 	/** When its commit reaches the store (a run state's deferred change, D8). */
 	readonly #persistence: CommitPersistence;
 	#state: "open" | "committing" | "stepping" | "committed" | "discarded" | "cut" = "open";
+	/** The error its cut throws, once cut (one instance: `cutWith` tells it from other failures). */
+	#cut: ChordError | undefined;
 	/** Rejected by `cut` while the commit waits in the store's queue: its caller is told at once (rule 3). */
 	#queued: PromiseWithResolvers<never> | undefined;
+	/** What its commit adopts, once it started (telemetry's `chord.commit` counts it when asked). */
+	#adoptions: readonly Adoption[] = [];
+	/** The table rows its commit's step changed, once it committed through the store. */
+	#rows = 0;
+	/** The error a step check refused its commit with last: the commit rejects with it unchanged. */
+	#refusal: unknown;
 
 	constructor(
 		documents: Documents,
@@ -165,22 +183,36 @@ export class Transaction implements Tx {
 		return this.#writes.staged;
 	}
 
+	/**
+	 * What its commit adopted: its documents, their ops, its store writes and the table rows they changed (all 0 before
+	 * it committed).
+	 */
+	committed(): { readonly documents: number; readonly ops: number; readonly writes: number; readonly rows: number } {
+		let ops = 0;
+		for (const { prepared } of this.#adoptions) ops += prepared?.ops.length ?? 0;
+		return { documents: this.#adoptions.length, ops, writes: this.#writes?.staged.length ?? 0, rows: this.#rows };
+	}
+
 	/** The object whose transaction this is. */
 	get documents(): Documents {
 		return this.#documents;
 	}
 
 	draft<T extends JsonObject>(handle: SingletonHandle<T>): Promise<Draft<T>>;
-	draft<T extends JsonObject>(handle: KeyedHandle<T>, key: string): Promise<Draft<T>>;
-	draft<T extends JsonObject>(handle: SingletonHandle<T> | KeyedHandle<T>, key = ""): Promise<Draft<T>> {
+	draft<T extends JsonObject, Key>(handle: KeyedHandle<T, Key>, key: NoInfer<Key>): Promise<Draft<T>>;
+	draft<T extends JsonObject>(
+		handle: SingletonHandle<T> | KeyedHandle<T, unknown>,
+		key: unknown = "",
+	): Promise<Draft<T>> {
 		// Not `async`: the draft's promise is returned as it is, without another promise around it (the in-memory path
 		// stays as cheap as before the store); a throw still reaches the caller as a rejection.
 		let slot: SingletonSlot | KeyedSlot;
 		let at: string;
-		// Keyed keys follow the text rules (`KeyedSlot.key`); a singleton's key is always "".
+		// Keyed keys are the handle's (`keyOf`: an address's key for a host-keyed one, an empty string refused there)
+		// and follow the text rules (`KeyedSlot.key`); a singleton's key is always "".
 		try {
 			slot = this.#slotOf(handle);
-			at = key === "" ? key : slot.key(key);
+			at = slot.key(slot.keyOf(key));
 		} catch (error) {
 			return Promise.reject(error);
 		}
@@ -208,10 +240,13 @@ export class Transaction implements Tx {
 	}
 
 	retire(handle: SingletonHandle<JsonObject>): Promise<void>;
-	retire(handle: KeyedHandle<JsonObject>, key: string): Promise<void>;
-	async retire(handle: SingletonHandle<JsonObject> | KeyedHandle<JsonObject>, key = ""): Promise<void> {
+	retire<Key>(handle: KeyedHandle<JsonObject, Key>, key: NoInfer<Key>): Promise<void>;
+	async retire(
+		handle: SingletonHandle<JsonObject> | KeyedHandle<JsonObject, unknown>,
+		key: unknown = "",
+	): Promise<void> {
 		const slot = this.#slotOf(handle);
-		const at = key === "" ? key : slot.key(key);
+		const at = slot.key(slot.keyOf(key));
 		const entry = this.retireSlot(slot, at);
 		const persisted = slot.persisted;
 		// A cold persisted document is found, not loaded (one read; absent: a no-op, R13); a version or fingerprint
@@ -261,16 +296,9 @@ export class Transaction implements Tx {
 		return this.#track(read) as Promise<Page<RowOf<C>>>;
 	}
 
-	async *rows<C extends Columns, K extends readonly string[]>(
-		table: Table<C, K>,
-		q: Query<C, K>,
-	): AsyncIterable<RowOf<C>> {
-		let after: string | undefined;
-		do {
-			const page = await this.page(table, q, ROWS_PAGE, after === undefined ? {} : { after });
-			yield* page.items;
-			after = page.next;
-		} while (after !== undefined);
+	rows<C extends Columns, K extends readonly string[]>(table: Table<C, K>, q: Query<C, K>): AsyncIterable<RowOf<C>> {
+		// Each page through `page`: checked against the handle and tracked as a pending read.
+		return pagedRows(q, (limit, options) => this.page(table, q, limit, options));
 	}
 
 	put<C extends Columns, K extends readonly string[]>(table: Table<C, K>, row: PutRowOf<C>): void {
@@ -304,6 +332,17 @@ export class Transaction implements Tx {
 		this.#changes(table).deleteWhere(where);
 	}
 
+	check(check: (read: CheckRead) => CheckResult): void {
+		this.#assertOpen();
+		const store = this.#documents.store;
+		if (store === undefined) throw new Error(`${this.#documents.label}: tx.check needs the host's store`);
+		this.stageStore(store).push(
+			stageCheck(check, (error) => {
+				this.#refusal = error;
+			}),
+		);
+	}
+
 	/** The changes `owner` staged in this transaction, made by `make` on its first use. */
 	stage<S extends Staged>(owner: object, make: () => S): S {
 		this.#assertOpen();
@@ -332,6 +371,10 @@ export class Transaction implements Tx {
 		this.#assertOpen();
 		if (this.#pending > 0)
 			throw new Error(`${this.#documents.label}: the callback settled before its pending tx operations`);
+		if (this.#tables !== undefined) {
+			this.#refreshCaches(this.#tables);
+			this.#refreshQueries(this.#tables);
+		}
 		this.#state = "committing";
 		this.#context.abortSignal?.throwIfAborted();
 		const adoptions: Adoption[] = [];
@@ -356,6 +399,7 @@ export class Transaction implements Tx {
 			}
 		}
 		const writes = this.#writes;
+		this.#adoptions = adoptions;
 		if (writes === undefined) {
 			this.#adopt(adoptions);
 			this.#state = "committed";
@@ -376,7 +420,10 @@ export class Transaction implements Tx {
 				this.#state = "stepping";
 				return true;
 			},
-			adopt: () => this.#adopt(adoptions),
+			adopt: (_seq: number, _ids: readonly number[], rows: number) => {
+				this.#rows = rows;
+				this.#adopt(adoptions);
+			},
 		};
 		this.#queued = Promise.withResolvers<never>();
 		try {
@@ -384,6 +431,8 @@ export class Transaction implements Tx {
 			await Promise.race([store.commit(staged, fence, withoutAbortSignal(this.#context)), this.#queued.promise]);
 		} catch (error) {
 			if (this.#state === "cut") throw this.#cutError();
+			// A step check's refusal is the plugin's own decision: the commit rejects with it, the object stays live.
+			if (error === this.#refusal) throw error;
 			throw this.#refused(error);
 		} finally {
 			this.#queued = undefined;
@@ -455,8 +504,8 @@ export class Transaction implements Tx {
 	}
 
 	/** The slot behind a handle of this object, after the handle's version fence (R15). */
-	#slotOf(handle: SingletonHandle<JsonObject> | KeyedHandle<JsonObject>): SingletonSlot | KeyedSlot {
-		// Handles are Chord's own: `self.state` made them.
+	#slotOf(handle: SingletonHandle<JsonObject> | KeyedHandle<JsonObject, unknown>): SingletonSlot | KeyedSlot {
+		// Handles are Chord's own: `self.document` made them.
 		const { slot, version } = handle as Singleton | Keyed;
 		slot.definition.assertVersion(version);
 		return slot;
@@ -486,12 +535,19 @@ export class Transaction implements Tx {
 		throw new Error(`${this.#documents.label}: the transaction has settled`);
 	}
 
+	/** The one error every use after its cut throws, made by the first. */
 	#cutError(): ChordError {
-		return new ChordError({
+		this.#cut ??= new ChordError({
 			code: "released",
 			reason: "discarded",
 			message: `${this.#documents.label}: the transaction was discarded at the seal`,
 		});
+		return this.#cut;
+	}
+
+	/** Whether `error` is its cut's: the seal discarded it, nothing else failed it. */
+	cutWith(error: unknown): boolean {
+		return this.#cut !== undefined && error === this.#cut;
 	}
 
 	/** The handle behind `table`, one of this object's tables (another object's is refused). */
@@ -519,6 +575,38 @@ export class Transaction implements Tx {
 		return changes;
 	}
 
+	/**
+	 * Stages the refresh of the store's reads over the tables this transaction wrote (slice 14 §3.2): the reads are
+	 * chosen and tested in the commit step, after every table write staged so far (the callback's), and published in
+	 * the commit's batch. Staged whether or not a read exists now: one opened while this commit waits is refreshed too.
+	 */
+	#refreshQueries(tables: ReadonlyMap<TableHandle, TableChanges>): void {
+		const written = [...tables.keys()].map((handle) => handle.sql.table);
+		const changes = () => [...tables.values()].flatMap((each) => each.changes());
+		const refresh = new ReadRefresh(this.#writes!.store.reads, written, changes, this.#context);
+		this.#writes!.staged.push(refresh.write);
+		this.stage(refresh, () => refresh);
+	}
+
+	/**
+	 * Stages the caches' part of this commit (ERNDL-1354) when a cache keeps a written table current: in the step, after
+	 * the table writes staged so far, the keys they changed are read back; adopted with the commit's batch. A table's
+	 * cache is its owner's, loaded before the owner went live, so it exists already when the owner writes.
+	 */
+	#refreshCaches(tables: ReadonlyMap<TableHandle, TableChanges>): void {
+		if (!this.#writesCached(tables.keys())) return;
+		const refresh = new CacheRefresh([...tables.values()], this.#context);
+		this.#writes!.staged.push(refresh.write);
+		this.stage(refresh, () => refresh);
+	}
+
+	/** Whether a cache keeps one of the tables of `handles` current. */
+	#writesCached(handles: Iterable<TableHandle>): boolean {
+		const { caches } = this.#writes!.store;
+		for (const handle of handles) if (caches.get(handle.sql.table) !== undefined) return true;
+		return false;
+	}
+
 	/** Counts `read` as pending until the operation's promise settles (rule 3). */
 	async #track<T>(read: Promise<T>): Promise<T> {
 		this.#pending++;
@@ -544,7 +632,9 @@ export class Transaction implements Tx {
 /** Throws, failing `slot`'s owner `broken`, when its definition cannot read the cold document `found` (R15). */
 function checkFound(found: FoundDocument, persisted: PersistedSlot, slot: DocumentSlot): void {
 	try {
-		checkReadable({ version: found.stored.version, fingerprint: found.fingerprint }, persisted.definition.current);
+		const definition = persisted.definition.current;
+		persisted.persistence.checkHost(found.host, definition);
+		checkReadable({ version: found.stored.version, fingerprint: found.fingerprint }, definition);
 	} catch (error) {
 		const failure = asChordError(error, slot.owner.label);
 		slot.owner.fail(failure);

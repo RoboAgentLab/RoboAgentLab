@@ -3,9 +3,9 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BACKGROUND_CONTEXT } from "../../src/context/index.ts";
-import { int, obj, str } from "../../src/contracts/index.ts";
+import { hostKind, int, obj, str } from "../../src/contracts/index.ts";
 import { track } from "../../src/delta/index.ts";
-import { defineState, type JsonObject } from "../../src/documents/index.ts";
+import { defineDocument, type JsonObject } from "../../src/documents/index.ts";
 import { Persistence, type Stored, storedAfter } from "../../src/documents/persistence.ts";
 import type { AnyDefinition } from "../../src/documents/slot.ts";
 import type { StagedWrite } from "../../src/store/step.ts";
@@ -14,7 +14,7 @@ import { memoryStore, metered } from "../support.ts";
 
 const context = BACKGROUND_CONTEXT;
 
-const Note = defineState("notes.note", {
+const Note = defineDocument("notes.note", {
 	schema: obj({ title: str(), n: int() }),
 	version: 1,
 	initial: () => ({ title: "", n: 0 }),
@@ -87,7 +87,7 @@ describe("loads", () => {
 	});
 
 	it("migrate an older stored version and check the result once", async () => {
-		const V1 = defineState("notes.note", {
+		const V1 = defineDocument("notes.note", {
 			schema: obj({ title: str() }),
 			version: 1,
 			initial: () => ({ title: "" }),
@@ -103,7 +103,7 @@ describe("loads", () => {
 			undefined,
 			V1,
 		);
-		const V2 = defineState("notes.note", {
+		const V2 = defineDocument("notes.note", {
 			schema: obj({ title: str(), n: int() }),
 			version: 2,
 			initial: () => ({ title: "", n: 0 }),
@@ -117,7 +117,7 @@ describe("loads", () => {
 			stored: { version: 1 },
 		});
 		expect(counts()["chord.data.validations"]).toBe(1);
-		const Bad = defineState("notes.note", {
+		const Bad = defineDocument("notes.note", {
 			schema: obj({ title: str(), n: int() }),
 			version: 2,
 			initial: () => ({ title: "", n: 0 }),
@@ -138,7 +138,7 @@ describe("loads", () => {
 			},
 			undefined,
 		);
-		const Old = defineState("notes.note", {
+		const Old = defineDocument("notes.note", {
 			schema: obj({ title: str(), n: int() }),
 			version: 0,
 			initial: () => ({ title: "", n: 0 }),
@@ -146,7 +146,7 @@ describe("loads", () => {
 			checkpointWhen: () => false,
 		});
 		await expect(load("a", Old, context)).rejects.toThrow("stored at version 1, newer than the code's 0");
-		const Edited = defineState("notes.note", {
+		const Edited = defineDocument("notes.note", {
 			schema: obj({ title: str(), n: int(), extra: str() }),
 			version: 1,
 			initial: () => ({ title: "", n: 0, extra: "" }),
@@ -214,7 +214,7 @@ describe("staged writes", () => {
 			},
 			undefined,
 		);
-		const V2 = defineState("notes.note", {
+		const V2 = defineDocument("notes.note", {
 			schema: obj({ title: str(), n: int() }),
 			version: 2,
 			initial: () => ({ title: "", n: 0 }),
@@ -281,5 +281,54 @@ describe("staged writes", () => {
 		const value = { title: "", n: 1n } as unknown as JsonObject;
 		const prepared = { base: value, value, ops: [], baseRevision: 0, abort: () => {} };
 		expect(() => notes.stage("a", Note, undefined, { prepared, retires: false }, [])).toThrow(TypeError);
+	});
+});
+
+describe("host-keyed documents", () => {
+	it("store their key as the record's host; string-keyed ones store none", async () => {
+		const Session = hostKind("session", { id: str() });
+		const hosted = new Persistence(store, "app.store", "chord", "notes.note", Session);
+		const writes: StagedWrite[] = [];
+		const value = { title: "x", n: 1 };
+		const tracker = track(value);
+		const draft = tracker.beginChange();
+		draft.state.n = 2;
+		hosted.stage("session|S1", Note, undefined, { prepared: draft.prepare(), retires: false }, writes);
+		await store.commit(writes, { admit: () => true, adopt: () => {} }, context);
+		await change(
+			"session|S2",
+			undefined,
+			(d) => {
+				d.title = "y";
+			},
+			undefined,
+		);
+		expect((await hosted.read("session|S1", context))?.record.host).toBe("session|S1");
+		expect((await notes.read("session|S2", context))?.record.host).toBeUndefined();
+	});
+});
+
+describe("the host discriminator", () => {
+	it("refuses a record stored with string keys to a host-keyed definition, and the reverse", async () => {
+		const Session = hostKind("session", { id: str() });
+		const hosted = new Persistence(store, "app.store", "chord", "notes.note", Session);
+		await change(
+			"session|S1",
+			undefined,
+			(d) => {
+				d.title = "plain";
+			},
+			undefined,
+		);
+		const stored = await hosted.read("session|S1", context);
+		expect(() => hosted.decode(stored!, Note, context)).toThrow(
+			"notes.note: stored with string keys, declared with addresses of session (convert it explicitly)",
+		);
+		const found = await hosted.find("session|S1", context);
+		expect(() => hosted.checkHost(found!.host, Note)).toThrow("stored with string keys");
+		expect(() => notes.checkHost("session|S1", Note)).toThrow(
+			"stored with addresses of session, declared with string keys",
+		);
+		expect(notes.decode(stored!, Note, context).value).toEqual({ title: "plain", n: 0 });
 	});
 });
