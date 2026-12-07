@@ -975,6 +975,8 @@ export default function maniskill(pi: ExtensionAPI) {
 		}
 		envStep += Number(r.result.env_steps) || 0;
 		absorb(r.obs, r.info);
+		// A lift that ran on through the success may end on a step without it: the latch follows the steps.
+		success ||= solved;
 		if (r.result.gripper === "open" || r.result.gripper === "close")
 			grippers[(params.arm as string | undefined) ?? ""] = r.result.gripper === "open" ? 1 : -1;
 		return r.result;

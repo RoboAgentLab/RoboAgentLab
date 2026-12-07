@@ -196,6 +196,68 @@ test("Metaworld: every control step of a motion is one transition, with the env 
 	assert.deepEqual(argv.slice(argv.indexOf("--robot")), ["--robot", "metaworld", "--select", "reach-v3"]);
 });
 
+test("Metaworld: the units verifier's lift records its steps up to the success and none after it", async (t) => {
+	const root = mkdtempSync(join(tmpdir(), "fly-metaworld-lift-"));
+	const obs = () => ({
+		agentview: image(256),
+		wrist: image(256),
+		tcp_pos: f32([0, 0.6, 0.2]),
+		gripper_width: 0.09,
+		obs: f32(new Array(39).fill(0)),
+	});
+	const env = await fakeEnv((method, args, kwargs) => {
+		if (method === "env.get_env_meta")
+			return { task: "reach-v3", seed: 4, agentview: "corner4", wrist: "gripperPOV", view_size: 256 };
+		if (method === "env.reset") return [obs(), {}];
+		if (method === "env.get_task_language") return "reach the ball";
+		if (method === "env.move_delta") {
+			const delta = kwargs.delta_xyz ?? args[0];
+			// A lift: the success holds at its second step and is gone at the third. Any other move: two plain steps.
+			const success = kwargs.retreat ? [false, true, false] : [false, false];
+			return {
+				ok: true,
+				final_tcp_pos: [0, 0.6, 0.2],
+				final_error_m: 0,
+				moved_m: delta,
+				gripper: "open",
+				gripper_width: 0.09,
+				steps_used: success.length,
+				frames: success.map((v) => ({ ...obs(), action: f32([0, 0, 1, -1]), success: v })),
+				info: { success: false },
+			};
+		}
+	});
+	t.after(env.close);
+	const s = stubPi({
+		"env-url": env.url,
+		task: "reach-v3",
+		seed: "4",
+		units: "true",
+		"units-verify": "true",
+		"collect-flywheel-data": true,
+		"flywheel-root": root,
+	});
+	metaworld(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	await s.run("act", { unit: "MV_UP" });
+	const before = env.calls.filter((c) => c.method === "env.move_delta").length;
+	// This stub has no verifier model: the claim's own result is not asserted, the lift before it runs.
+	await s.emit("tool_call", { toolName: "finish", input: { status: "success", summary: "" } });
+	// Claimed again (the check could not run): a second lift, now wholly after the success.
+	await s.emit("tool_call", { toolName: "finish", input: { status: "success", summary: "" } });
+	const lifts = env.calls.filter((c) => c.method === "env.move_delta").slice(before);
+	assert.deepEqual(
+		lifts.map((c) => c.kwargs.retreat),
+		[true, true],
+	);
+	await s.emit("session_shutdown");
+	const { meta, arrays } = episode(join(root, "raw", "metaworld", "reach-v3", "seed_004"));
+	// The model's move (2), then the first lift up to its success step (2): not the step after it, not the second lift.
+	assert.deepEqual([meta.step_count, meta.is_success], [4, true]);
+	assert.equal(shape(arrays["actions.npy"]), "4, 4");
+});
+
 test("Genesis: a motion returns its control steps only while recording, one transition each", async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "fly-genesis-"));
 	const obs = (success = false) => ({
@@ -398,6 +460,77 @@ test("ManiSkill: each control step env.move_delta returns is a transition; the a
 			"--space",
 			arm,
 		]);
+	}
+});
+
+test("ManiSkill: the units verifier's lift records its steps up to the success and none after it", async (t) => {
+	const root = mkdtempSync(join(tmpdir(), "fly-maniskill-lift-"));
+	const obs = () => ({
+		agentview: image(4),
+		wrist: image(4),
+		tcp_pos: f32([-0.4, 0, 0.08]),
+		tcp_quat_wxyz: f32([0, 1, 0, 0]),
+		gripper_width: 0.08,
+		qpos: f32([0, 0]),
+	});
+	const env = await fakeEnv((method, _args, kwargs) => {
+		if (method === "env.get_env_meta")
+			return { env_id: "PickCube-v1", seed: 5, scene: null, table_z: 0, view_size: 256, ...VIEW_SETUP };
+		if (method === "env.reset") return [obs(), {}];
+		if (method === "env.get_task_language") return "pick up the cube";
+		if (method === "env.move_delta") {
+			// A lift: the success holds at its second step and is gone at the third. Any other move: two plain steps.
+			const success = kwargs.retreat ? [false, true, false] : [false, false];
+			const frames = success.map((v) => ({ ...obs(), action: f32([0, 0, 0.5, 1]), success: v }));
+			return {
+				result: {
+					commanded_m: kwargs.delta_xyz,
+					moved_m: kwargs.delta_xyz,
+					gripper: "open",
+					env_steps: frames.length,
+				},
+				frames,
+				obs: obs(),
+				info: { is_grasped: false, success: false },
+			};
+		}
+	});
+	t.after(env.close);
+	const s = stubPi({
+		"env-url": env.url,
+		task: "PickCube-v1",
+		seed: "5",
+		units: "true",
+		"units-verify": "true",
+		"collect-flywheel-data": true,
+		"flywheel-root": root,
+	});
+	maniskill(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	await s.run("act", { unit: "MV_UP" });
+	const before = env.calls.filter((c) => c.method === "env.move_delta").length;
+	// This stub has no verifier model: the claim's own result is not asserted, the lift before it runs.
+	await s.emit("tool_call", { toolName: "finish", input: { status: "success", summary: "" } });
+	// Claimed again (the check could not run): a second lift, now wholly after the success.
+	await s.emit("tool_call", { toolName: "finish", input: { status: "success", summary: "" } });
+	const lifts = env.calls.filter((c) => c.method === "env.move_delta").slice(before);
+	assert.ok(lifts.length >= 2 && lifts.every((c) => c.kwargs.retreat === true));
+	await s.emit("session_shutdown");
+	const { meta, arrays } = episode(join(root, "raw", "maniskill", "panda", "PickCube-v1", "default", "seed_005"));
+	// The model's move, then the first lift up to its success step (2): not the step after it, not the later lifts.
+	const own = before * 2;
+	assert.deepEqual([meta.step_count, meta.is_success], [own + 2, true]);
+	assert.equal(shape(arrays["actions.npy"]), `${own + 2}, 4`);
+});
+
+test("ManiSkill and Metaworld: the lift's `retreat` is no parameter of the manifests' move_delta (the tool and a program cannot pass it)", () => {
+	for (const robot of ["maniskill", "metaworld"]) {
+		const manifest = JSON.parse(
+			readFileSync(new URL(`../src/primitives/manifests/${robot}.json`, import.meta.url), "utf8"),
+		);
+		const move = manifest.primitives.find((p: { name: string }) => p.name === "move_delta");
+		assert.ok(move && !("retreat" in move.params), robot);
 	}
 });
 
