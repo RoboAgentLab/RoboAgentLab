@@ -548,6 +548,8 @@ export default function metaworld(pi: ExtensionAPI) {
 		envStep += ran;
 		gripper = r.gripper === "close" ? "close" : "open";
 		absorb(r.frames[r.frames.length - 1], r.info);
+		// A lift that ran on through the success ends on a step without it: the latch follows the steps.
+		success ||= solved;
 		return ran;
 	}
 
