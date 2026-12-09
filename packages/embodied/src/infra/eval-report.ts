@@ -7,8 +7,11 @@
  * planner_error, timeout, missing, duplicate_result, unstable) is an invalid episode, counted but not scored.
  * The composition is what must be the same in every episode, or the report is refused as the eval scripts' summaries
  * refuse a mixed out dir: the robot, the planner (model, thinking level, kind), the experiment flags (`params`, without
- * the cell's own and the deployment's), the modules, the auxiliary models, the code-mode API and the prompt templates.
- * The code version (`context_version.git_commit`) is listed, not compared: a resumed eval may span commits.
+ * the cell's own and the deployment's), the modules, the auxiliary models, the code-mode API, the prompt templates, and
+ * the libraries it read by digest (./libraries.ts: the memory library, `memory`, and a Flash replay's program library,
+ * `skills`). An exploring run's library changes as it merges what it learnt, so its report names no memory library.
+ * The code version (`context_version.git_commit`) is listed, not compared: a resumed eval may span commits. A cell the
+ * run left no row in (only the eval script's status) is an invalid episode outside the composition.
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -27,6 +30,10 @@ export type Composition = {
 	aux_models: Record<string, unknown> | null;
 	code_api: string | null;
 	prompts: Record<string, unknown> | null;
+	/** The memory library's digest at the start (`context_version.memory_digest`); null without one or when exploring. */
+	memory: string | null;
+	/** The program library a Flash replay read, by digest (`context_version.flash_plans_digest`); null without one. */
+	skills: string | null;
 	/** The code versions the episodes ran (`<commit>` or `<commit>+dirty`), sorted; listed, not compared. */
 	code: string[];
 };
@@ -42,6 +49,8 @@ export const COMPARED = [
 	"aux_models",
 	"code_api",
 	"prompts",
+	"memory",
+	"skills",
 ] as const;
 
 export type Episode = {
@@ -140,6 +149,8 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		aux_models: r.aux_models && typeof r.aux_models === "object" ? (r.aux_models as Record<string, unknown>) : null,
 		code_api: str(cv.code_api_digest) ?? str(r.code_api_digest),
 		prompts: cv.templates && typeof cv.templates === "object" ? (cv.templates as Record<string, unknown>) : null,
+		memory: (r.params as { explore?: unknown } | undefined)?.explore === true ? null : str(cv.memory_digest),
+		skills: str(cv.flash_plans_digest),
 		code: [commit ? `${commit}${cv.git_dirty === true ? "+dirty" : ""}` : "unknown"],
 	};
 }
@@ -185,17 +196,21 @@ export function splitOf(suite: Suite, r: Record<string, unknown>): string | null
 /** The report of an eval dir; refused when its episodes ran under different compositions, or on another robot than the suite's. */
 export function buildReport(out: string, suite?: Suite): EvalReport {
 	const cells = readResults(out);
-	const comps = cells.map((c) => compositionOf(c.result));
+	// A cell the run left no row in (the eval script wrote its status alone: the robot refused to start, pi failed)
+	// tells nothing of the composition: it is an invalid episode and no more.
+	const rowed = cells.filter((c) => typeof c.result.robot === "string" && c.result.robot !== "");
+	const basis = rowed.length ? rowed : cells;
+	const comps = basis.map((c) => compositionOf(c.result));
 	const mixed: string[] = [];
 	for (const [i, c] of comps.entries())
 		for (const [f, what] of Object.entries(compositionDiff(comps[0], c, COMPARED)))
-			mixed.push(`${cells[i].id} differs from ${cells[0].id} in ${f}${what.length ? ` (${what.join(", ")})` : ""}`);
+			mixed.push(`${basis[i].id} differs from ${basis[0].id} in ${f}${what.length ? ` (${what.join(", ")})` : ""}`);
 	if (mixed.length)
 		throw new Error(
 			`${out} mixes compositions: ${mixed.slice(0, 5).join("; ")}${mixed.length > 5 ? `; and ${mixed.length - 5} more` : ""}`,
 		);
 	const composition: Composition = { ...comps[0], code: [...new Set(comps.flatMap((c) => c.code))].sort() };
-	if (suite && composition.robot !== suite.robot)
+	if (suite && rowed.length && composition.robot !== suite.robot)
 		throw new Error(
 			`${out} ran ${composition.robot || "an unnamed robot"}, but the suite ${suite.id} is ${suite.robot}'s`,
 		);

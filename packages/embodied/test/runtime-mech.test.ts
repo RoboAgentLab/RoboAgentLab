@@ -573,6 +573,7 @@ test("the result and a session entry record the context version", async (t) => {
 	);
 	assert.equal(v.templates["libero/explore.md"], undefined, "not exploring");
 	assert.deepEqual(v.memory_files, {});
+	assert.deepEqual([v.memory_digest, v.flash_plans_digest], [null, null], "no library read");
 	assert.equal(v.code_api_digest, null);
 	assert.match(v.git_commit, /^([0-9a-f]{40}|unknown)$/);
 	assert.equal(v.git_commit, gitCommit());

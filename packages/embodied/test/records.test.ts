@@ -126,6 +126,8 @@ test("an eval dir's report: verdicts, totals, the composition without the cell's
 		aux_models: { vdm: null, verify: null, attach: null },
 		code_api: null,
 		prompts: { "closed-loop.md": "d89" },
+		memory: null,
+		skills: null,
 		code: ["abc123", "def456+dirty"],
 	});
 	assert.deepEqual(
@@ -180,6 +182,21 @@ test("a report refuses an eval dir that mixes compositions, or ran another robot
 		{ context_version: { git_commit: "abc123", templates: { "closed-loop.md": "e00" } } },
 		/in prompts \(closed-loop.md\)/,
 	);
+	// The libraries read, by digest: another memory library, another program library.
+	const cv = (more: Record<string, unknown>) => ({ ...(result().context_version as object), ...more });
+	mixes({ context_version: cv({ memory_digest: "m1" }) }, /in memory/);
+	mixes({ context_version: cv({ flash_plans_digest: "p1" }) }, /in skills/);
+	const libs = buildReport(
+		evalDir({ a: result({ context_version: cv({ memory_digest: "m1", flash_plans_digest: "p1" }) }) }),
+	).composition;
+	assert.deepEqual([libs.memory, libs.skills], ["m1", "p1"]);
+	// An exploring run merges what it learnt between cells: its report names no memory library.
+	const explore = (digest: string) =>
+		result({
+			params: { ...(result().params as object), explore: true },
+			context_version: cv({ memory_digest: digest }),
+		});
+	assert.equal(buildReport(evalDir({ a: explore("m1"), b: explore("m2") })).composition.memory, null);
 	// The cell's own flags and the deployment differ by design.
 	const out = evalDir({
 		a: result(),
@@ -190,6 +207,12 @@ test("a report refuses an eval dir that mixes compositions, or ran another robot
 		() => buildReport(evalDir({ a: result({ robot: "robocasa" }) }), suite("libero")),
 		/ran robocasa, but the suite libero is libero's/,
 	);
+	// A cell the run left no row in (the robot refused to start): an invalid episode, outside the composition.
+	const rowless = { status: "env_error", exit_code: 1, model: "selfhost/qwen3.5-4b", thinking: "low", max_turns: 30 };
+	const some = buildReport(evalDir({ a: result(), b: rowless }), suite("libero"));
+	assert.deepEqual([some.composition.robot, some.totals.invalid, some.totals.scored], ["libero", { env_error: 1 }, 1]);
+	const none = buildReport(evalDir({ a: rowless, b: { ...rowless, exit_code: 2 } }), suite("libero"));
+	assert.deepEqual([none.composition.robot, none.totals.invalid, none.totals.rate], ["", { env_error: 2 }, null]);
 });
 
 test("cells nested a level deeper are found, an episode's split comes from its suite or split field, and unclaimed episodes are unassigned", () => {

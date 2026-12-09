@@ -17,7 +17,7 @@ import {
 	readRevision,
 } from "../src/infra/gate.ts";
 import { loadSuites, type Suite } from "../src/infra/modules/suites.ts";
-import { type Kind, makeArtifact, writeArtifact } from "../src/infra/records.ts";
+import { type Kind, kindOfId, makeArtifact, readArtifact, writeArtifact } from "../src/infra/records.ts";
 import { evalDir, result } from "./helpers/results.ts";
 
 const SUITES = loadSuites();
@@ -37,18 +37,38 @@ function store(kind: Kind = "memory", n = 3) {
 	return { dir, ids };
 }
 
-/** An eval_report of `outcomes` (one LIBERO episode each, true = success) evaluating `of`, stored. */
+/** The context record of a run that read the library of record `id` (a memory or skill record), else the default one. */
+function ranWith(dir: string, id: string | undefined) {
+	const kind = id ? kindOfId(id) : undefined;
+	const field = kind === "memory" ? "memory_digest" : kind === "skill" ? "flash_plans_digest" : undefined;
+	const cv = result().context_version as Record<string, unknown>;
+	return field ? { ...cv, [field]: readArtifact(dir, id as string).digest } : cv;
+}
+
+/**
+ * An eval_report of `outcomes` (one LIBERO episode each, true = success) evaluating `of`, stored; its runs read the
+ * library of the first of `of` that is a library record (unless `over` names their context record).
+ */
 function report(
 	dir: string,
 	of: string[],
 	outcomes: (boolean | "env_error")[],
 	o: { suite?: string | null; over?: Record<string, unknown>; ids?: string[] } = {},
 ) {
+	const cv = ranWith(
+		dir,
+		of.find((id) => ["memory", "skill"].includes(kindOfId(id) ?? "")),
+	);
 	const out = evalDir(
 		Object.fromEntries(
 			outcomes.map((s, i) => [
 				o.ids?.[i] ?? `libero_spatial_t${i}_s0`,
-				result({ task: i, status: s === "env_error" ? s : s ? "success" : "failure", ...o.over }),
+				result({
+					task: i,
+					status: s === "env_error" ? s : s ? "success" : "failure",
+					context_version: cv,
+					...o.over,
+				}),
 			]),
 		),
 	);
@@ -239,7 +259,7 @@ test("parent_vs_candidate: the same episodes under the same composition but for 
 	});
 	assert.throws(
 		() => decide(dir, gate(-0.2).id, [parent, longer]),
-		/ran under different compositions: params \(max-turns\); a memory revision may differ in nothing/,
+		/ran under different compositions: params \(max-turns\); a memory revision may differ in memory/,
 	);
 	assert.equal(decide(dir, gate(-0.2, { allowed_diff: ["params"] }).id, [parent, longer]).decision, "accepted");
 	// Without a suite: reports of episodes run without one, the same episodes on both sides.
@@ -258,7 +278,7 @@ test("parent_vs_candidate: the same episodes under the same composition but for 
 	);
 	// Another code version is a difference too.
 	const later = report(dir, [m1], [true, true, true, true], {
-		over: { context_version: { git_commit: "fff", templates: { "closed-loop.md": "d89" } } },
+		over: { context_version: { ...ranWith(dir, m1), git_commit: "fff" } },
 	});
 	assert.throws(() => decide(dir, gate(-0.3).id, [parent, later]), /code \(-abc123, \+fff\)/);
 });
@@ -298,6 +318,71 @@ test("a weights revision may change the model; a harness revision the code, flag
 		gate: { type: "parent_vs_candidate", suite: "libero", episodes: 2, threshold: -1 },
 	});
 	assert.throws(() => decide(h.dir, hr2.id, [hp, hm]), /different compositions: model/);
+});
+
+test("a memory or skill revision's reports ran with the library of the record each evaluated", () => {
+	const { dir, ids } = store();
+	const [m0, m1] = ids;
+	const r = propose(
+		dir,
+		proposal(m1, { type: "parent_vs_candidate", suite: "libero", episodes: 2, threshold: 0 }, { parent: m0 }),
+	);
+	const parent = report(dir, [m0], [true, false]);
+	// The candidate's episodes ran with the parent's library, or recorded none.
+	const stale = report(dir, [m1], [true, true], { over: { context_version: ranWith(dir, m0) } });
+	assert.throws(
+		() => decide(dir, r.id, [parent, stale]),
+		new RegExp(
+			`\\(the candidate\\) ran with memory ${readArtifact(dir, m0).digest}, not ${m1}'s ${readArtifact(dir, m1).digest}`,
+		),
+	);
+	const none = report(dir, [m1], [true, true], { over: { context_version: ranWith(dir, undefined) } });
+	assert.throws(() => decide(dir, r.id, [parent, none]), /\(the candidate\) ran with memory unrecorded/);
+	// The parent's episodes too: here they ran with the candidate's library.
+	const swapped = report(dir, [m0], [true, false], { over: { context_version: ranWith(dir, m1) } });
+	const cand0 = report(dir, [m1], [true, true]);
+	assert.throws(() => decide(dir, r.id, [swapped, cand0]), /\(the parent\) ran with memory [0-9a-f]{64}, not memory-/);
+	// Each ran with its own record's library: the reports differ in memory, which a memory revision changes.
+	assert.equal(decide(dir, r.id, [parent, cand0]).decision, "accepted");
+	// A skill revision: the program library a Flash replay read.
+	const sk = store("skill", 2);
+	const rs = propose(
+		sk.dir,
+		proposal(
+			sk.ids[1],
+			{ type: "parent_vs_candidate", suite: "libero", episodes: 1, threshold: 0 },
+			{ kind: "skill", parent: sk.ids[0] },
+		),
+	);
+	const sp = report(sk.dir, [sk.ids[0]], [false]);
+	assert.throws(
+		() =>
+			decide(sk.dir, rs.id, [
+				sp,
+				report(sk.dir, [sk.ids[1]], [true], { over: { context_version: ranWith(sk.dir, sk.ids[0]) } }),
+			]),
+		/\(the candidate\) ran with skills .*, not skill-/,
+	);
+	assert.equal(decide(sk.dir, rs.id, [sp, report(sk.dir, [sk.ids[1]], [true])]).decision, "accepted");
+	// Any other revision's reports must have read the same memory library.
+	const h = store("harness", 2);
+	const rh = propose(
+		h.dir,
+		proposal(
+			h.ids[1],
+			{ type: "parent_vs_candidate", suite: "libero", episodes: 1, threshold: 0 },
+			{ kind: "harness", parent: h.ids[0] },
+		),
+	);
+	const lib = (digest: string) => ({ context_version: { ...ranWith(h.dir, undefined), memory_digest: digest } });
+	assert.throws(
+		() =>
+			decide(h.dir, rh.id, [
+				report(h.dir, [h.ids[0]], [true], { over: lib("a") }),
+				report(h.dir, [h.ids[1]], [true], { over: lib("b") }),
+			]),
+		/ran under different compositions: memory \("a" -> "b"\); a harness revision may differ in code/,
+	);
 });
 
 test("a regressions suite rejects a candidate that scores below its parent there", () => {

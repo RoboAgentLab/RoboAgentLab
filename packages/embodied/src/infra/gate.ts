@@ -13,12 +13,14 @@
  * - `parent_vs_candidate`: the reports of parent and candidate on `suite`, over the same episodes and under the same
  *   composition but for what the revision's kind changes (`ALLOWED_DIFF`, widened per revision by `allowed_diff`):
  *   accepted when the candidate's rate minus the parent's reaches `threshold`.
- * Every gate but `held_out` may name no suite: then its reports are of episodes run without one (a robot with no suite
- * file, or the candidate's own training episodes).
  * - `human`: a person decides (`judge`), never `decide`.
- * With `regressions_suite` the candidate must also not score below its parent there (same checks).
+ * With `regressions_suite` the candidate must also not score below its parent there (same checks). Every gate but
+ * `held_out` may name no suite: then its reports are of episodes run without one (a robot with no suite file, or the
+ * candidate's own training episodes).
  *
- * A report evaluated the record its `parents` name (eval-report.mjs --parent). A report with an invalid episode,
+ * A report evaluated the record its `parents` name (eval-report.mjs --parent); for a memory or skill revision it must
+ * also have run with that record's library (./libraries.ts: its composition names the record's digest, which the run
+ * recorded at its start). A report with an invalid episode,
  * fewer scored episodes than the gate's `episodes`, or evaluating both or neither is no evidence: the revision stays
  * pending and the refusal says why. A decision is final; `used_by` lists the runs that used an accepted candidate.
  * Revisions live in the record store under `revisions/<id>.json`.
@@ -64,8 +66,8 @@ export const CANDIDATE_KINDS: Record<RevisionKind, Kind[]> = {
  * differ there (eval-report.ts COMPARED, and `code`); the others must be the same unless the revision allows them.
  */
 export const ALLOWED_DIFF: Record<RevisionKind, string[]> = {
-	memory: [],
-	skill: [],
+	memory: ["memory"],
+	skill: ["skills"],
 	weights: ["model"],
 	harness: ["code", "params", "modules", "prompts", "code_api"],
 	environment: [],
@@ -75,6 +77,9 @@ export const ALLOWED_DIFF: Record<RevisionKind, string[]> = {
 	morphology: [],
 };
 const FIELDS: readonly string[] = [...COMPARED, "code"];
+
+/** The composition field that names, by digest, the library a run read: for a revision of a library. */
+export const LIBRARY_FIELD: Partial<Record<RevisionKind, "memory" | "skills">> = { memory: "memory", skill: "skills" };
 
 export type Gate = {
 	type: GateType;
@@ -273,6 +278,21 @@ function reportOf(reports: Report[], record: string, suite: string | null, episo
 	return hits[0];
 }
 
+/**
+ * A report of a library revision ran with the library of the record it evaluated: its composition names that record's
+ * digest (./libraries.ts), which the run recorded at its start.
+ */
+function ranWith(store: string, r: Revision, x: Report, role: string) {
+	const field = LIBRARY_FIELD[r.kind];
+	if (!field) return;
+	const want = readArtifact(store, x.evaluated).digest;
+	const got = x.report.composition[field];
+	if (got !== want)
+		throw new Error(
+			`${x.id} (the ${role}) ran with ${field} ${got ?? "unrecorded"}, not ${x.evaluated}'s ${want}: run it on a checkout of ${x.evaluated}`,
+		);
+}
+
 /** Parent and candidate reports of one suite: the same episodes, and the same composition but for what may differ. */
 function comparable(r: Revision, p: Report, c: Report) {
 	const ids = (x: Report) => canonical(x.report.episodes.map((e) => e.id).sort());
@@ -308,12 +328,17 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 			const reports = evidenceOf(store, r, evidence);
 			const n = g.episodes as number;
 			const t = g.threshold as number;
-			const cand = reportOf(reports, r.candidate, g.suite, n, "candidate");
+			const pick = (record: string, suite: string | null, role: string) => {
+				const x = reportOf(reports, record, suite, n, role);
+				ranWith(store, r, x, role);
+				return x;
+			};
+			const cand = pick(r.candidate, g.suite, "candidate");
 			used.push(cand.id);
 			const cr = reportRate(cand.report) as number;
 			const on = g.suite ?? "without a suite";
 			if (g.type === "parent_vs_candidate") {
-				const par = reportOf(reports, r.parent as string, g.suite, n, "parent");
+				const par = pick(r.parent as string, g.suite, "parent");
 				used.push(par.id);
 				comparable(r, par, cand);
 				const pr = reportRate(par.report) as number;
@@ -328,8 +353,8 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 				);
 			}
 			if (g.regressions_suite) {
-				const par = reportOf(reports, r.parent as string, g.regressions_suite, n, "parent");
-				const cnd = reportOf(reports, r.candidate, g.regressions_suite, n, "candidate");
+				const par = pick(r.parent as string, g.regressions_suite, "parent");
+				const cnd = pick(r.candidate, g.regressions_suite, "candidate");
 				used.push(par.id, cnd.id);
 				comparable(r, par, cnd);
 				const [pr, cr2] = [reportRate(par.report) as number, reportRate(cnd.report) as number];

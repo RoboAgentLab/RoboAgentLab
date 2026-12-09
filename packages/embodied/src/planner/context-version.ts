@@ -12,6 +12,11 @@
  *                         distil.md, memory-*.md, the code/units prompts, closed-loop.md) the loaded
  *                         extensions read through `template`, less the ones this episode's mode does not use
  *   memory_files          { "<path under the memory corpus>": sha256 } of the memory files the agent read
+ *   memory_digest         the digest of the memory library at the session's start, as its `memory` record would have it
+ *                         (../infra/libraries.ts: every file but `_internal/`), or null without memory
+ *   flash_plans_digest    the digest of the program library a Flash replay read (dirs.flash_plans, or the one file
+ *                         --flash-plan names), as its `skill` record would have it; null for a plan from the memory
+ *                         library (whose digest is memory_digest) and without a replay
  *   code_api_digest       the primitive registry's digest (../primitives/registry.ts), or null
  *   git_commit            `git rev-parse HEAD` of the package's checkout, "unknown" outside one
  *   git_dirty             whether that checkout has uncommitted changes to tracked files (null outside one)

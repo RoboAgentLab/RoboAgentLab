@@ -9,6 +9,7 @@ import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { type FlashCall, type FlashHook, type FlashProgram, flash, reanchor } from "../src/capabilities/flash/index.ts";
+import { fileLibraryDigest, libraryDigest } from "../src/infra/libraries.ts";
 import { RELAY_ERRORS } from "../src/planner/fallback.ts";
 import { defineRobot, type RobotSpec } from "../src/robot.ts";
 import { liberoFlash } from "../src/robots/libero/flash.ts";
@@ -24,7 +25,7 @@ type Exec = (name: string, args: any) => Result;
 const SESSION = "session-1";
 
 /** A stub pi with just what Flash and the robot base use; `turn` asks the registered provider for one model turn. */
-function fakePi(flagValues: Record<string, unknown> = {}) {
+function fakePi(flagValues: Record<string, unknown> = {}, o: { cwd?: string } = {}) {
 	flagValues = deployFlags(flagValues);
 	const handlers = new Map<string, Handler[]>();
 	const flags: Record<string, unknown> = {};
@@ -51,7 +52,7 @@ function fakePi(flagValues: Record<string, unknown> = {}) {
 	const entries: unknown[] = [];
 	const ctx = {
 		hasUI: false,
-		cwd: "/",
+		cwd: o.cwd ?? "/",
 		ui: { notify: () => {} },
 		sessionManager: {
 			getBranch: () => branch,
@@ -1469,6 +1470,43 @@ test("LIBERO Flash runs no program found in the memory library (task_card/ comes
 	const inLibrary = await drive(libero({ molmo: "off", "memory-dir": memory, "flash-plan": synced }), exec);
 	assert.deepEqual(inLibrary.sent, []);
 	assert.match(inLibrary.finish.summary, / holds a program, and code runs through run_code only from a plan that/);
+});
+
+test("a replay records the program library it read by digest: dirs.flash_plans, the one file --flash-plan names, none for a plan from the memory library", async () => {
+	// The session's directory holds a file: a replay that took it for a program library would name it.
+	const cwd = mkdtempSync(join(tmpdir(), "flash-cwd-"));
+	writeFileSync(join(cwd, "notes.md"), "not a plan\n");
+	const mount = (flags: Record<string, unknown>) => {
+		const p = fakePi(flags, { cwd });
+		const hook = liberoFlash(p.pi, () => ({ suite: "libero_goal_swap", task: "3" })) as FlashHook<FlashProgram>;
+		return { p, fl: flash(p.pi, hook) };
+	};
+	const plans = liberoPlans();
+	const own = mount({ molmo: "off", "flash-plans": plans });
+	await own.p.emit("session_start");
+	assert.equal(own.fl.plansDigest(), null);
+	assert.equal((await drive(own.p, liberoExec([-0.1, 0.1, 0.9]))).finish.status, "success");
+	assert.equal(own.fl.plansDigest(), libraryDigest(plans, "skill"));
+	await own.p.emit("session_start");
+	assert.equal(own.fl.plansDigest(), null);
+	// The one file --flash-plan names.
+	const memory = mkdtempSync(join(tmpdir(), "flash-libero-memory-"));
+	mkdirSync(join(memory, "task_card"));
+	const named = join(mkdtempSync(join(tmpdir(), "flash-plans-")), "goal_swap_t3_program.py");
+	writeFileSync(named, "RESULT = 1\n");
+	const one = mount({ molmo: "off", "memory-dir": memory, "flash-plan": named });
+	const ran = await drive(one.p, () => ({ text: 'run_code: {"status": "ran"}\n{"terminated": true}' }));
+	assert.equal(ran.finish.status, "success");
+	assert.equal(one.fl.plansDigest(), fileLibraryDigest(named));
+	// A plan from the memory library: the memory's digest names it.
+	for (const suffix of ["plan", "anchors"])
+		writeFileSync(
+			join(memory, "task_card", `goal_swap_t3_${suffix}.json`),
+			readFileSync(join(plans, `goal_swap_t3_${suffix}.json`)),
+		);
+	const lib = mount({ molmo: "off", "memory-dir": memory });
+	assert.equal((await drive(lib.p, liberoExec([-0.1, 0.1, 0.9]))).finish.status, "success");
+	assert.equal(lib.fl.plansDigest(), null);
 });
 
 test("LIBERO Flash refuses a LIBERO-plus episode: plan task indices are pro ones", () => {

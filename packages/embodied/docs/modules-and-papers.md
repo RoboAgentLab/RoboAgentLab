@@ -99,9 +99,12 @@ The report holds each cell's verdict (the eval script's `status`: `success` and 
 invalid episode), steps, turns, tool calls, cost and tokens; the totals; with a suite, each split's rate and the
 suite's score. It also holds the composition every episode ran under: the robot, the model, thinking level and
 planner kind, the experiment flags (`params` without the cell's and the deployment's), the modules, the auxiliary
-models, the code-mode API and the prompt templates. A dir whose episodes differ in any of these is refused, as the eval
-scripts' own summaries refuse it; the code versions are listed. `--parent` names the record the episodes ran with
-(a memory snapshot, a skill, a checkpoint).
+models, the code-mode API, the prompt templates, and by digest the libraries it read (`memory`: the memory library;
+`skills`: the program library of a Flash replay; an exploring run's report names no memory library, as it merges
+what it learns between cells). A dir whose episodes differ in any of these is refused, as the eval scripts' own
+summaries refuse it; an episode that left no result row (the robot refused to start) is an invalid episode outside
+the composition. The code versions are listed. `--parent` names the record the episodes ran with (a memory
+library, a program library, a checkpoint).
 
 `evo/gate` (`src/infra/gate.ts`, `src/scripts/gate.mjs`) keeps a candidate only when its gate accepts it on stored
 reports:
@@ -121,15 +124,47 @@ node packages/embodied/src/scripts/gate.mjs current --kind memory --store <dir>
 | `human` | a person accepts it (`judge --accept --by <name> --reason <text>`) |
 
 Every gate but `held_out` may name no suite; its reports are then of episodes run without one (a robot without a
-suite file, or the candidate's own training episodes). A report counts as evidence for the one record of the revision it names among its parents. A report with an invalid
-episode or fewer scored episodes than the gate's `episodes` decides nothing, and neither do reports of parent and
-candidate that differ in episodes or composition. Only what the revision's kind changes may differ: the model for
-`weights`; the code, flags, modules, prompts and code-mode API for `harness`; nothing for the others, unless the
-revision names the field (`--allow`). With `--regressions-suite` the candidate must also not score below its parent
+suite file, or the candidate's own training episodes). A report counts as evidence for the one record of the revision
+it names among its parents; for a `memory` or `skill` revision, only when it also ran with that record's library (its
+composition names the record's digest). A report with an invalid episode or fewer scored episodes than the gate's
+`episodes` decides nothing, and neither do reports of parent and candidate that differ in episodes or composition.
+Only what the revision's kind changes may differ: the memory library for `memory`; the program library for `skill`;
+the model for `weights`; the code, flags, modules, prompts and code-mode API for `harness`; nothing for the others,
+unless the revision names the field (`--allow`). With `--regressions-suite` the candidate must also not score below its parent
 there. A decision is stored with its reason and evidence and is final (`decide` exits 0 accepted, 2 rejected, 1 when
 the evidence cannot decide). `current` gives the record a run of that kind reads: the accepted candidates followed
 from the parent (where two were accepted on one parent, the one decided last). Revisions are kept under
 `revisions/<id>.json` in the store.
+
+### Memory and program libraries
+
+`mem/lessons` (the memory library) and `mem/skills` (the plans Flash replays from `dirs.flash_plans`) are versioned
+as records (`src/infra/libraries.ts`, `src/scripts/library.mjs`). A library record's body is `{files: {"<path>":
+"<sha256>"}}`: every regular file of the library, less a memory library's `_internal/` (inboxes, merge archives,
+conflicts). Each file's bytes are kept once in the store's `blobs/`. A library holds files only: a snapshot refuses a
+link. A run records the digest of the library it read at its start (`context_version.memory_digest`,
+`flash_plans_digest`), which is the digest of that library's record.
+
+```bash
+L=packages/embodied/src/scripts/library.mjs
+node $L snapshot <library> --kind memory                                   # the root: the library runs read now
+node $L checkout <root> --to <work>                                        # an explorer's writable copy
+PI_EMBODIED_DIRS_MEMORY=<work> <eval script> ... --explore --auto-merge-memory
+node $L snapshot <work> --kind memory --parent <root> --pipeline evo/memory  # the candidate
+node packages/embodied/src/scripts/gate.mjs propose --kind memory --parent <root> --candidate <candidate> \
+  --gate parent_vs_candidate --suite libero --episodes 50 --threshold 0
+PI_EMBODIED_DIRS_MEMORY=$(node $L checkout <root>) <eval script> ... --memory-profile local       # the parent's episodes
+PI_EMBODIED_DIRS_MEMORY=$(node $L checkout <candidate>) <eval script> ... --memory-profile local  # the candidate's
+# eval-report.mjs on each out dir with --parent <root> / <candidate>, then gate.mjs decide
+PI_EMBODIED_DIRS_MEMORY=$(node $L checkout <root> --current) <eval script> ... --memory-profile local
+```
+
+`checkout` without `--to` writes the store's shared `checkouts/<id>/`, read-only; it is verified each time it is
+handed out again, and one that changed is refused. `--current` checks out the library the root's accepted revisions
+lead to. `--memory-profile local` is needed: the default profile of a published robot reads the synced published
+corpus, not `dirs.memory`. A program library is checked out the same way and named by `dirs.flash_plans`
+(`PI_EMBODIED_DIRS_FLASH_PLANS`). `digest <dir>` prints what a run on a directory records, and `diff <dir> <id>`
+how a directory differs from a record.
 
 ## The check
 
