@@ -348,7 +348,7 @@
 		},
 		{
 			"id": "exec/policy",
-			"state": "partial",
+			"state": "exists",
 			"title": "a learned policy checkpoint (imitation or RL)"
 		},
 		{

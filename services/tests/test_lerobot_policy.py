@@ -18,6 +18,10 @@ stand-in runtime. LeRobot itself is exercised on a GPU host (the PR's lab runs).
 
 from __future__ import annotations
 
+import os
+import subprocess
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -57,10 +61,10 @@ class Stand:
         }
         self.reply = reply
         self.calls: list[tuple[dict, str]] = []
-        self.resets = 0
+        self.resets: list[int | None] = []
 
-    def reset(self) -> None:
-        self.resets += 1
+    def reset(self, seed: int | None = None) -> None:
+        self.resets.append(seed)
 
     def act(self, obs: dict, task: str) -> np.ndarray:
         self.calls.append((obs, task))
@@ -153,6 +157,7 @@ def test_the_facade_checks_runs_and_resets():
         "problems": [],
         "provided": {"observation.image": [3, 96, 96], "observation.state": [2]},
     }
+    assert f.check({"agent_pos": [1, 2, 3]})["ok"] is False
     assert f.check({"agent_pos": [1, 2, 3]})["problems"] == [
         "observation.image [3, 96, 96] is missing",
         "observation.state: the checkpoint takes [2], the observation gives [3]",
@@ -161,7 +166,13 @@ def test_the_facade_checks_runs_and_resets():
     assert action.dtype == np.float32 and action.shape == (2,)
     obs, task = stand.calls[-1]
     assert task == "push the T" and obs["pixels"].dtype == np.uint8
-    assert f.reset() == {"ok": True} and stand.resets == 1
+    assert f.reset() == {"ok": True, "seed": None}
+    assert f.reset(7) == {"ok": True, "seed": 7}
+    assert stand.resets == [None, 7]
+    for bad in (-1, 2**32, 1.5, True, "7"):
+        with pytest.raises(ValueError, match="seed must be"):
+            f.reset(bad)
+    assert stand.resets == [None, 7], "a bad seed resets nothing"
 
 
 def test_select_action_refuses_what_does_not_fit_before_the_policy_runs():
@@ -220,3 +231,60 @@ def test_rename_and_resolve(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(lp, "snapshot", lambda repo, rev: "/elsewhere/x")
     assert lp.resolve("lerobot/x", "v1") == ("/elsewhere/x", "v1")
+
+
+SETUP = Path(lp.__file__).resolve().parents[2] / "setup.sh"
+
+
+def _setup(
+    tmp_path: Path, torch_sees_gpu: bool, gpu: bool = True
+) -> subprocess.CompletedProcess:
+    """setup.sh lerobot-policy with stand-ins: an existing venv whose python answers the torch check,
+    uv (installs nothing) and nvidia-smi (a GPU, or none)."""
+    venv = tmp_path / "venv"
+    bins = tmp_path / "bin"
+    (venv / "bin").mkdir(parents=True)
+    bins.mkdir()
+    scripts = {
+        venv / "bin" / "python": (
+            '#!/usr/bin/env bash\ncase "$*" in *cuda.is_available*) exit '
+            f"{0 if torch_sees_gpu else 1};; *torch.__version__*) echo 2.15.0+cu132;; *) exit 0;; esac\n"
+        ),
+        bins / "uv": "#!/usr/bin/env bash\nexit 0\n",
+        bins / "nvidia-smi": (
+            "#!/usr/bin/env bash\n"
+            + (
+                'case "$*" in -L) echo "GPU 0";; *) echo 570.133.20;; esac\n'
+                if gpu
+                else "exit 9\n"
+            )
+        ),
+    }
+    for path, body in scripts.items():
+        path.write_text(body)
+        path.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PI_EMBODIED")}
+    env["PATH"] = f"{bins}{os.pathsep}{env['PATH']}"
+    return subprocess.run(
+        ["bash", str(SETUP), "lerobot-policy", "--venv", str(venv), "--no-assets"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def test_setup_refuses_a_torch_that_sees_no_gpu_on_a_gpu_host(tmp_path):
+    r = _setup(tmp_path, torch_sees_gpu=False)
+    assert r.returncode != 0
+    assert "sees no GPU (driver 570.133.20)" in r.stderr, r.stderr
+    assert "--index-url https://download.pytorch.org/whl/cu128" in r.stderr
+    ok = _setup(tmp_path / "ok", torch_sees_gpu=True)
+    assert ok.returncode == 0, ok.stderr
+    env_file = (tmp_path / "ok" / "venv" / "pi-embodied.env").read_text()
+    assert "export PI_EMBODIED_LEROBOT_PYTHON=" in env_file
+    assert "export PI_EMBODIED_PYTHON=" not in env_file, (
+        "LeRobot's venv is no robot's Python"
+    )
+    # A host without a GPU runs the checkpoint on the CPU: nothing to refuse.
+    assert _setup(tmp_path / "cpu", torch_sees_gpu=False, gpu=False).returncode == 0

@@ -163,6 +163,18 @@ uv pip install -e "services[openvla]"       # or [openvla-oft] (Python 3.10/3.11
 # directory: set HF_ENDPOINT=https://hf-mirror.com where huggingface.co is
 # unreachable, or snapshot_download them yourself and pass the directory.
 
+# LeRobot policies (pi's --lerobot-policy, exec/policy; packages/embodied/src/primitives/lerobot.ts): a checkpoint
+# (a Hub id, pinned with --lerobot-revision, or a pretrained_model dir) loaded with LeRobot 0.7's own code in its
+# own venv (Python 3.12; components/lerobot_policy_server.py). The venv also has gym-pusht and gym-aloha, so the
+# gym bridge can run LeRobot's own simulations from it. LeRobot's default torch wheel can need a newer driver than
+# the host's (on a CUDA 12.8 driver torch then sees no GPU and runs on the CPU): install a torch for the driver
+# first, e.g. torch==2.11.0 torchvision==0.26.0 from https://download.pytorch.org/whl/cu128; setup.sh checks.
+services/setup.sh lerobot-policy && source services/.venv-lerobot-policy/pi-embodied.env
+PI_EMBODIED_GYM_PYTHON=$PI_EMBODIED_LEROBOT_PYTHON pi -e packages/embodied/src/robots/gym_bridge \
+  --task gym_pusht/PushT-v0 --gym-import gym_pusht \
+  --gym-kwargs '{"obs_type": "pixels_agent_pos", "visualization_width": 384, "visualization_height": 384, "max_episode_steps": 300}' \
+  --lerobot-policy lerobot/diffusion_pusht --vla-alone lerobot   # without --vla-alone: the planner's lerobot_act tool
+
 # XPolicyLab policies (pi's --xpolicy; packages/embodied/src/primitives/xpolicy.ts). The policy runs the
 # XPolicyLab way, in its own env; pi-embodied only runs the bridge (components/xpolicy_bridge.py),
 # which uses XPolicyLab's own websocket client from a checkout pinned at d6332bf:

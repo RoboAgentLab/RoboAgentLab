@@ -68,6 +68,8 @@ type Meta = {
 	task: string;
 	seed: number;
 	instruction: string;
+	/** The task a learned policy gets, as lerobot-eval reads it (env_server policy_task; "" for none). */
+	policy_task?: string;
 	action_space: Space;
 	action_doc: string;
 	cameras: string[];
@@ -181,6 +183,10 @@ export default function gymBridge(pi: ExtensionAPI) {
 	let env: RpcClient;
 	let packet: Packet;
 	let meta: Meta;
+	/** Env steps the episode has left: --gym-max-steps, else the environment's own limit, else one policy call's. */
+	const left = () => Math.max(0, (meta.max_steps || meta.env_max_steps || POLICY_MAX_STEPS) - packet.env_steps);
+	/** A policy's task: the environment's own, as lerobot-eval reads it (an older server: the planner's instruction). */
+	const policyTask = () => meta.policy_task ?? meta.instruction;
 
 	const robot = defineRobot(pi, {
 		name: "gym_bridge",
@@ -242,11 +248,13 @@ export default function gymBridge(pi: ExtensionAPI) {
 				if (first) robot.video.frame(first);
 			},
 			over: () => (packet?.success ? "success" : packet?.ended ? "episode_over" : undefined),
-			remaining: () => Math.max(0, (meta.max_steps || meta.env_max_steps || POLICY_MAX_STEPS) - packet.env_steps),
+			remaining: () => left(),
 			actionSize: () => meta.action_space.size,
-			instruction: () => meta.instruction,
+			instruction: policyTask,
+			seed: () => meta.seed,
 			// Each step already added its frame to the video.
 			present: async (extra) => observe(extra, false),
+			refuse: () => refusal(),
 		},
 		start: startEpisode,
 		prompt: () =>
@@ -298,10 +306,11 @@ export default function gymBridge(pi: ExtensionAPI) {
 		skills: [LEROBOT_ALONE],
 		run: async (_name, steps) => {
 			const before = packet.env_steps;
-			const r = await robot.lerobot.run(steps || undefined);
+			// The whole budget in one run (--vla-alone-steps, else the episode's rest): the policy is never reset mid-episode.
+			const r = await robot.lerobot.run(steps || left());
 			return {
 				tool: "lerobot_act",
-				instruction: meta.instruction,
+				instruction: policyTask(),
 				steps_budget: r.requested_steps,
 				env_steps: packet.env_steps - before,
 				stop_reason: r.stop_reason,

@@ -201,6 +201,14 @@ gym-bridge = [
     # and MuJoCo families; install the environment's own package into the same venv.
     "gymnasium[classic-control,mujoco]>=1.0",
 ]
+lerobot-policy = [
+    # LeRobot policy checkpoints behind policy.* (components/lerobot_policy_server.py, exec/policy): lerobot 0.7
+    # with its diffusion policy and the PushT and ALOHA simulations (gym-pusht and gym-aloha, which the gym
+    # bridge can run from the same venv). Python 3.12, its own venv: LeRobot pins its own torch, numpy and
+    # huggingface-hub (and lerobot 0.4 for the flywheel extra). Its default torch wheel can need a newer
+    # driver than the host's: setup.sh lerobot-policy checks that torch sees the GPU.
+    "lerobot[diffusion,pusht,aloha]==0.7.0",
+]
 piper = [
     # AgileX Piper over ROS topics (Show-Harness's Cobot Magic stack); ROS itself
     # (rospy, the piper_msgs packages) comes from the host's ROS Noetic install.
@@ -324,6 +332,8 @@ conflicts = [
     [{ extra = "robosuite" }, { extra = "libero-pro" }],
     [{ extra = "robosuite" }, { extra = "libero-plus" }],
     [{ extra = "robosuite" }, { extra = "robocasa" }],
+    # lerobot 0.4 (the LeRobot v3.0 export) against lerobot 0.7 (the policy loader).
+    [{ extra = "flywheel" }, { extra = "lerobot-policy" }],
 ]
 
 [tool.uv.extra-build-dependencies]

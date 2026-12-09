@@ -327,6 +327,37 @@ def test_the_whole_observation_for_a_policy():
     assert bridge(Classic())._rpc["env.observation"]()["obs"].tolist() == [0.0]
 
 
+def test_the_policy_task_is_what_lerobot_eval_reads():
+    # The stand-in's `instruction` is the planner's; lerobot-eval reads `task_description`, then `task`:
+    # none here, so the policy gets none.
+    meta = bridge(Reacher()).get_env_meta()
+    assert meta["instruction"] == "move the point to the goal"
+    assert meta["policy_task"] == ""
+    # Without even that, the planner gets a sentence naming the environment; the policy still none.
+    nameless = Reacher()
+    nameless.instruction = None
+    meta = bridge(nameless).get_env_meta()
+    assert meta["instruction"].startswith("Reach the success condition")
+    assert meta["policy_task"] == ""
+    assert (
+        bridge(Reacher(), instruction="reach the goal").get_env_meta()["policy_task"]
+        == "reach the goal"
+    )
+
+    class Described(Reacher):
+        task = "put the block in the bin"
+
+        def task_description(self):
+            return "stack the blocks"
+
+    assert bridge(Described()).get_env_meta()["policy_task"] == "stack the blocks"
+
+    class Tasked(Reacher):
+        task = "put the block in the bin"
+
+    assert bridge(Tasked()).get_env_meta()["policy_task"] == "put the block in the bin"
+
+
 def test_a_chunk_checks_every_action_first_and_stops_at_success():
     env = Reacher()
     f = bridge(env)

@@ -215,6 +215,25 @@ def default_instruction(env: Any, spec: str) -> str:
     return f"Reach the success condition of the {spec} environment."
 
 
+def policy_task(env: Any, instruction: str) -> str:
+    """The task a learned policy gets (``env.get_env_meta``'s ``policy_task``), as lerobot-eval reads one:
+    ``--instruction`` when given, else the environment's ``task_description``, else its ``task``, else
+    none. Never the text naming the environment that the planner gets."""
+    if instruction.strip():
+        return instruction.strip()
+    base = getattr(env, "unwrapped", env)
+    for attr in ("task_description", "task"):
+        value = getattr(base, attr, None)
+        if callable(value):
+            try:
+                value = value()
+            except Exception:  # noqa: BLE001 - an accessor that fails names no task
+                value = None
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
 # ---- values ----
 
 
@@ -633,6 +652,7 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         limit = getattr(spec, "max_episode_steps", None) if spec else None
         self._env_limit = int(limit) if isinstance(limit, (int, np.integer)) else None
         self._instruction = instruction.strip() or default_instruction(self._env, env)
+        self._policy_task = policy_task(self._env, instruction)
         self._gym = gym_version()
         self._run_start, self._run_frames, self._in_run = 0, [], False
         # The cameras and the state's keys are the first observation's.
@@ -662,6 +682,7 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             "env": self._spec,
             "seed": self._seed,
             "instruction": self._instruction,
+            "policy_task": self._policy_task,
             "action_space": dict(self._action),
             "action_doc": describe_space(self._action),
             "cameras": list(self._cameras),

@@ -36,8 +36,9 @@ Methods (``policy.*``):
 - ``check(obs)``: the checkpoint's inputs that an environment observation does not provide, or provides
   with another shape (``{"ok", "problems", "provided"}``). LeRobot's own rule applies: a state must
   match its shape, an image only its channels. Nothing runs.
-- ``reset()``: a new episode for the policy (its action queue, its observation history and its
-  processors' per-episode state).
+- ``reset(seed=None)``: a new episode for the policy (its action queue, its observation history and its
+  processors' per-episode state); ``seed`` seeds LeRobot's random generators first (``set_seed``: Python,
+  numpy, torch and CUDA), as ``lerobot-eval --seed`` does before its first episode.
 - ``select_action(obs, task, options)``: one action, ``float32 [action_dim]``, for the observation
   ``obs`` and the instruction ``task``. ``options["seed"]`` seeds the call (a sampler such as diffusion).
   An observation that does not fit the checkpoint is refused before the policy runs.
@@ -175,7 +176,7 @@ class Runtime(Protocol):
     action_dim: int
     empty_cameras: int
 
-    def reset(self) -> None: ...
+    def reset(self, seed: int | None = None) -> None: ...
 
     def act(self, obs: dict, task: str) -> np.ndarray: ...
 
@@ -200,8 +201,15 @@ class LeRobotRuntime:
             policy_output_to_transition,
             transition_to_policy_action,
         )
+        from lerobot.utils.random_utils import set_seed
 
+        # lerobot-eval's numerics: cuDNN picks its fastest kernels, and matmuls and convolutions run in TF32
+        # (its --tf32, true by default).
+        torch.backends.cudnn.benchmark = True
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
         self._torch = torch
+        self._set_seed = set_seed
         self._preprocess = preprocess_observation
         self._to_action = lambda out: transition_to_policy_action(
             policy_output_to_transition(out)
@@ -244,7 +252,9 @@ class LeRobotRuntime:
             "n_action_steps": getattr(cfg, "n_action_steps", None),
         }
 
-    def reset(self) -> None:
+    def reset(self, seed: int | None = None) -> None:
+        if seed is not None:
+            self._set_seed(seed)
         # lerobot-eval resets the processors too: a step may latch per-episode state.
         self.policy.reset()
         self.pre.reset()
@@ -304,9 +314,15 @@ class LeRobotPolicyFacade(RpcFacade):
             "provided": {k: list(v) for k, v in provided.items()},
         }
 
-    def reset(self) -> dict:
-        self._runtime.reset()
-        return {"ok": True}
+    def reset(self, seed: int | None = None) -> dict:
+        if seed is not None and (
+            isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32
+        ):
+            raise ValueError(
+                f"seed must be a whole number from 0 to 2**32 - 1, got {seed!r}"
+            )
+        self._runtime.reset(seed)
+        return {"ok": True, "seed": seed}
 
     def select_action(
         self, obs: dict, task: str = "", options: dict | None = None

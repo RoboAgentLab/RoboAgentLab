@@ -41,6 +41,9 @@
 #   llamafactory    LLaMA-Factory training venv (finetuned/setup_llamafactory.sh)
 #   flywheel        [flywheel] py3.11, lerobot 0.4 (LeRobot v3.0) for /flywheel-export; its own venv: pass
 #                   pi --flywheel-python <venv>/bin/python (lerobot 0.3 writes v2.1, which the export refuses)
+#   lerobot-policy  [lerobot-policy] py3.12, lerobot 0.7 for --lerobot-policy (exec/policy) with gym-pusht and
+#                   gym-aloha; checks that its torch sees the GPU (on a CUDA 12.8 driver install
+#                   torch==2.11.0 torchvision==0.26.0 from the cu128 index into the venv first)
 #   graspnet1b      [graspnet1b] py3.11, graspnet-baseline + GSNet with their CUDA ops and MinkowskiEngine
 #                   (components/graspnet1b_install.sh; needs nvcc and libopenblas-dev; on sm_120 install a
 #                   cu128 torch into the venv first)   --weights: GSNet and graspnet-baseline checkpoints
@@ -95,6 +98,7 @@ gym-bridge) extra=gym-bridge py=3.11 ;;
 robosuite) extra=robosuite py=3.11 ;;
 graspnet1b) extra=graspnet1b py=3.11 ;;
 flywheel) extra=flywheel py=3.11 ;;
+lerobot-policy) extra=lerobot-policy py=3.12 ;;
 franka | dual-franka) extra=franka,sam3 py=3.11 ;;
 franka-polymetis) extra=franka-polymetis py=3.10 ;;
 piper) extra=piper py=system ;;
@@ -127,7 +131,7 @@ export_env() { ENV_LINES+=("export $1=$(printf '%q' "$2")"); }
 # env_lines: the steps' lines, then the venv's own.
 env_lines() {
 	[ ${#ENV_LINES[@]} -eq 0 ] || printf '%s\n' "${ENV_LINES[@]}"
-	case $target in finetuned | llamafactory | graspnet1b | flywheel) ;; *) printf 'export PI_EMBODIED_PYTHON=%q\n' "$PY" ;; esac
+	case $target in finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy) ;; *) printf 'export PI_EMBODIED_PYTHON=%q\n' "$PY" ;; esac
 	printf 'export PI_EMBODIED_SERVICES=%q\n' "$SERVICES"
 }
 venv_ready=false
@@ -374,6 +378,15 @@ assert v == "v3.0", f"lerobot writes {v}, the Flywheel export needs v3.0 (lerobo
 	gym-bridge)
 		export_env PI_EMBODIED_GYM_PYTHON "$PY"
 		;;
+	lerobot-policy)
+		# LeRobot's default torch wheel can be built for a newer CUDA than the host's driver: torch then sees no
+		# GPU and LeRobot quietly runs every checkpoint on the CPU. Refused here, where another torch can go in.
+		if ! $dry && nvidia-smi -L >/dev/null 2>&1 && ! "$PY" -c 'import sys, torch; sys.exit(not torch.cuda.is_available())'; then
+			die "torch $("$PY" -c 'import torch; print(torch.__version__)' 2>/dev/null) in $venv sees no GPU (driver $(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)): install a torch built for the driver's CUDA, e.g. uv pip install --python $PY torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128, then rerun"
+		fi
+		export_env PI_EMBODIED_LEROBOT_PYTHON "$PY"
+		note "run a checkpoint with: pi -e <robot> --lerobot-policy <hub id or pretrained_model dir>"
+		;;
 	metaworld)
 		# The VLA alone (--vla-alone pi0): RLinf's Pi0.5 MetaWorld SFT, served from this venv by
 		# packages/embodied/src/robots/metaworld/serve.sh (metaworld pins LIBERO's mujoco, so RLinf fits).
@@ -398,7 +411,7 @@ franka-polymetis) robot=franka ;;
 dual-franka) robot=dual_franka ;;
 gym-bridge) robot=gym_bridge ;;
 libero-pro | libero-plus) robot=libero ;;
-finetuned | llamafactory | graspnet1b | flywheel) robot="" ;;
+finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy) robot="" ;;
 *) robot=$target ;;
 esac
 if [ -n "$robot" ] && [ -n "$PKG" ]; then

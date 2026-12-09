@@ -804,7 +804,9 @@
 				"vla_adapters": []
 			},
 			"vla_alone": {
-				"mounted": false
+				"mounted": true,
+				"setup_flags": "--lerobot-policy lerobot/diffusion_pusht --vla-alone lerobot",
+				"example_task": "--task gym_pusht/PushT-v0 --seed 0 --gym-import gym_pusht --gym-kwargs '{\"obs_type\":\"pixels_agent_pos\"}'"
 			},
 			"fine_tuned_units_adapter": null,
 			"example_task_flags": "--task CartPole-v1 --seed 0",

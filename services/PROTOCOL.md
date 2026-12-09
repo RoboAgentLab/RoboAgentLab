@@ -566,11 +566,12 @@ action (`stopped: "cancelled"`).
 
 | method | args | result |
 |---|---|---|
-| `env.get_env_meta` | - | `{"task", "env", "seed", "instruction", "action_space" {"type": box \| discrete \| multi_discrete \| multi_binary, "size", ...}, "action_doc", "cameras", "state_keys", "max_steps" (null: the environment's own), "env_max_steps", "success_rule", "success_doc" (the rule in words, for the planner), "reward_threshold", "embodiment", "kwargs", "imports", "gym"}` |
+| `env.get_env_meta` | - | `{"task", "env", "seed", "instruction", "policy_task" (the task a learned policy gets, as lerobot-eval reads it: `--instruction`, else the environment's `task_description`, else its `task`, else ""), "action_space" {"type": box \| discrete \| multi_discrete \| multi_binary, "size", ...}, "action_doc", "cameras", "state_keys", "max_steps" (null: the environment's own), "env_max_steps", "success_rule", "success_doc" (the rule in words, for the planner), "reward_threshold", "embodiment", "kwargs", "imports", "gym"}` |
 | `env.reset` | kw `seed=null` (default: the launch seed) | `[packet, {"seed", "instruction"}]`; the same seed gives the same start |
 | `env.step` | `action` (the space's) | `[packet, reward, terminated, truncated, info]` |
 | `env.chunk_step` | `actions` (1 to 200 actions), kw `return_all_frames=false` | `[packet or list[packet], rewards[n], terminated, truncated, {"executed", "info"[, "stopped": "success" \| "terminated" \| "truncated" \| "--max-steps N" \| "cancelled"]}]`, n = executed actions; every action is checked before the first steps |
 | `env.state` | - | the packet without images (no stepping) |
+| `env.observation` | - | the environment's whole observation for a policy (no stepping), neither summarised nor split: a dict observation by key (nested dicts kept, a tuple's parts by their index), any other as `{"obs": array}` |
 | `env.render_camera` | `camera_name="render"`, `depth=false` (RGB only: `depth=true` is an error) | rgb uint8[H,W,3] |
 | `env.get_camera_meta` | `camera_name="render"` | `{"camera", "width", "height", "intrinsics": null, "extrinsics": null, "depth": false}` |
 | `env.verdict` | - | `{"success", "source": "simulator", "rule" (the rule that gave the verdict), "known", "return"}` |
@@ -920,6 +921,10 @@ Same method names; poses are reported in the `right_base` frame. `arm` is `"left
 | openvla, openvla-oft, gr00t | `vla.predict` | `obs` (the Pi0.5 LIBERO wire dict: `main_images` uint8[1,H,W,3], `wrist_images` uint8[1,H,W,3] or null, `states` float32[1,8], `task_descriptions` [str]), `options={"mode": "eval"[, "seed": int]}` | float32[1, horizon, 7] in LIBERO's OSC action space (gripper -1 open / +1 close), ready for `env.chunk_step`: OpenVLA 1 step, OpenVLA-OFT 8, GR00T its action horizon (16). The adapter does the model's own preprocessing (LIBERO's upside-down frame flipped, OpenVLA's 224 resize / OFT's 0.9 center crop, prompt template) and denormalisation |
 | openvla, openvla-oft, gr00t | `vla.reset` | - | `{"ok": true}` (per-episode state; a no-op for these stateless policies) |
 | openvla, openvla-oft, gr00t | `vla.info` | - | `{"service", "model" (repo id or path), "revision" (pinned commit hash or null), "suite" (the dataset its actions are un-normalised with: a LIBERO suite, `bridge_orig`, or null), "action_space" (`libero_osc`, or `bridge_ee_delta_euler`: OpenVLA's raw Bridge V2 action, [dx, dy, dz] m, [droll, dpitch, dyaw] rad, open in [0, 1], which the robot's env server translates), "horizon", "action_dim": 7, "wrist": bool}`; the robot records `service model@revision` per tool as `vla` in `robot_result` and refuses a suite or action space it cannot run |
+| lerobot-policy | `policy.info` | - | `{"service", "model" (the Hub id or directory), "revision" (the snapshot's commit; a directory's is the flag's or null), "rename", "type" (the policy: diffusion, act, pi0, ...), "lerobot" (its version), "device", "inputs" {name: {"type", "shape"}}, "action" {"shape"}, "n_action_steps"}` |
+| lerobot-policy | `policy.check` | `obs` (an environment observation, as `policy.select_action` takes it) | `{"ok", "problems": [str], "provided" {name: shape}}`: the inputs the observation lacks or gives with another shape, by LeRobot's own rule (a state of the input's shape, an image of its channels); nothing runs |
+| lerobot-policy | `policy.reset` | kw `seed=null` (0 to 2**32 - 1) | `{"ok": true, "seed"}`: a new episode (the policy's action queue and observation history, its processors' per-episode state); a seed seeds LeRobot's generators first (`set_seed`: Python, numpy, torch, CUDA), as `lerobot-eval --seed` does before its first episode |
+| lerobot-policy | `policy.select_action` | `obs` (as LeRobot's gym evaluation reads one: `pixels` uint8[H,W,C] or a dict of cameras, `agent_pos`, `environment_state`, other arrays), `task` str (the instruction; "" for a policy without one), `options={"seed": int}` optional | float32[action_dim], through the checkpoint's own processors (normalised in, unnormalised out); an observation that does not fit is an error before the policy runs |
 | rldx-vla | `vla.get_modality_config` | - | `{"video_delta_indices": [int], "hist_maxlen": int}` |
 | rldx-vla | `vla.predict` | `obs_dict`, `options` (must not contain `session_ids`; optional `"seed": int`) | dict of action arrays |
 | rldx-vla | `vla.reset_session` | - | `{"ok": true}` |
@@ -932,6 +937,16 @@ Same method names; poses are reported in the `right_base` frame. `arm` is `"left
 | ik | `ik.check` | `robot`, exactly one of kw `q` / `path`, kw `obstacles=null` (as `ik.plan`), `margin=0.0` (m) | `{"robot", "backend", "checked", "obstacles", "collision_free", "min_clearance_m" \| null, "clearances", "worst_index", "nearest", "check_ms"}`: PyRoKi's collision capsules or cuRobo's collision spheres against the obstacles |
 | ik | `ik.fk` | `robot`, `q` | `{"robot", "pos", "quat_xyzw"}` (TCP, base frame) |
 | ik | `ik.plan` | `robot`, `start_q`, exactly one of kw `goal_pose` / `goal_q`, kw `obstacles=null` (list of `{"type": "box", "position", "extent"[, "quat_xyzw"]}`, `{"type": "sphere", "center", "radius"}`, `{"type": "capsule", "position", "radius", "height"[, "quat_xyzw"]}`, `{"type": "halfspace", "point", "normal"}`, each with optional `name` and `fixed`, `{"type": "robot", "robot", "q", "base_pose"}` (another arm, expanded into its cuRobo collision spheres; curobo only), m, base frame), kw `waypoints=20` | `{"robot", "backend", "tcp_path" (TCP poses xyz + xyzw per waypoint, when ok), "path": [[arm joints], ...] \| null, "ok", "error", "plan_ms", "collision_free": bool \| null (null = no obstacles given)}` plus `max_joint_step_rad`, `min_clearance_m` (pyroki) or `status`, `dt`, `obstacles` (curobo) |
+
+`lerobot-policy` (`components/lerobot_policy_server.py`, `exec/policy`) loads a LeRobot checkpoint (a Hub id at
+`--revision`, or a `pretrained_model` directory) with LeRobot's own code, as `lerobot-eval` does: the policy class
+its config names and the pre- and post-processors saved with it. An observation is converted as LeRobot's gym
+evaluation converts one (`pixels` to `observation.image`, or `observation.images.<camera>` for a dict of them,
+`agent_pos` to `observation.state`, `environment_state` to `observation.environment_state`, any other array to
+`observation.<key>`), then renamed by `--rename` (a JSON object, LeRobot's `rename_map`). It runs with lerobot-eval's
+numerics (cuDNN autotuning, TF32 matmuls and convolutions). A robot's `lerobot_act` tool runs it in closed loop: one
+`policy.reset` with the episode's seed plus the call's index, then per step one `env.observation`, one
+`policy.select_action` (the task: the gym bridge's `policy_task`) and one `env.step`.
 
 `ik` (`components/ik_server.py`) is an internal dependency of the env servers (`env.preview_reach`,
 their motion primitives' reach check and collision-free moves, a Robosuite `move_to`), not an
