@@ -31,6 +31,9 @@
 				"align_wrist": {
 					"approval_mode": "prompt"
 				},
+				"chunk_step": {
+					"approval_mode": "prompt"
+				},
 				"close_gripper": {
 					"approval_mode": "prompt"
 				},
@@ -110,6 +113,9 @@
 					"approval_mode": "prompt"
 				},
 				"set_gripper": {
+					"approval_mode": "prompt"
+				},
+				"step": {
 					"approval_mode": "prompt"
 				},
 				"reset": {

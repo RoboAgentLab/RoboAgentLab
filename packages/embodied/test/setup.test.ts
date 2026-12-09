@@ -643,7 +643,12 @@ test("the grid: every robot has O1 × A2, only simulators have O3, only robots w
 		// HumanCLAW is A1 Model only: its units are run by its motion model.
 		const col = r.id === "humanclaw" ? "A1M" : "A2";
 		assert.ok(supported(r.axes, cell("O1", col)), `${r.id}: the robot's defaults`);
-		assert.equal(supported(r.axes, cell("O3", col)), r.kind === "sim", `${r.id}: ground truth is a simulator's`);
+		// The gym bridge serves an arbitrary environment's own observation: it has no ground truth to add.
+		assert.equal(
+			supported(r.axes, cell("O3", col)),
+			r.kind === "sim" && r.id !== "gym-bridge",
+			`${r.id}: ground truth is a simulator's`,
+		);
 		assert.equal(
 			supported(r.axes, cell("O1", "A1M")),
 			/^(libero|robocasa|robotwin|humanclaw|franka|dual-franka)$|^libero-/.test(r.id),
@@ -652,6 +657,9 @@ test("the grid: every robot has O1 × A2, only simulators have O3, only robots w
 		for (const o of OS) for (const a of AS) assert.equal(cellFlags(r.axes, cell(o, a)).includes("undefined"), false);
 	}
 	assert.deepEqual(supportedCells(robot("libero").axes).length, 12, "LIBERO has every cell");
+	// The gym bridge: the environment's observation, its native tools or a program over them.
+	assert.deepEqual(supportedCells(robot("gym-bridge").axes), [cell("O1", "A2"), cell("O1", "A3")]);
+	assert.equal(cellFlags(robot("gym-bridge").axes, cell("O1", "A3")), "--code=true");
 	assert.equal(cellFlags(robot("libero").axes, cell("O2", "A1M")), "--require-skills pi0 --detections");
 	assert.equal(cellFlags(robot("libero").axes, cell("O3", "A1C")), "--units=true --privileged");
 	assert.equal(cellFlags(robot("libero").axes, cell("O1", "A2")), "");

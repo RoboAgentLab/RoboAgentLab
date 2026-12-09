@@ -2307,6 +2307,98 @@
 				}
 			}
 		],
+		"gym_bridge": [
+			{
+				"name": "reset",
+				"description": "Exploration only. Abandon the current episode and restore the same initial scene. Archive the failed attempt first and state which strategy lever changes in the next attempt.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"reason"
+					],
+					"properties": {
+						"reason": {
+							"type": "string",
+							"description": "Why this episode is unrecoverable and what will change"
+						}
+					}
+				}
+			},
+			{
+				"name": "finish",
+				"description": "End the episode after checking the latest observation. Success is the environment's own signal, not this call.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"status",
+						"summary"
+					],
+					"properties": {
+						"status": {
+							"type": "string",
+							"enum": [
+								"success",
+								"failure"
+							]
+						},
+						"summary": {
+							"type": "string"
+						}
+					}
+				}
+			},
+			{
+				"name": "view_env_state",
+				"description": "The current observation: its numbers, the last reward, the episode's return and flags, and the camera images.",
+				"parameters": {
+					"type": "object",
+					"properties": {}
+				}
+			},
+			{
+				"name": "step",
+				"description": "Apply one action of the environment's native action space and show the new observation. An action that does not fit the space is refused and nothing steps.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"action"
+					],
+					"properties": {
+						"action": {
+							"type": "array",
+							"items": {
+								"type": "number"
+							},
+							"description": "One action of the environment's action space, flattened (a Discrete action is one integer in a list)"
+						}
+					}
+				}
+			},
+			{
+				"name": "chunk_step",
+				"description": "Apply several actions in order and show the last observation. Every action is checked before the first steps; it stops when the episode ends or succeeds.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"actions"
+					],
+					"properties": {
+						"actions": {
+							"type": "array",
+							"items": {
+								"type": "array",
+								"items": {
+									"type": "number"
+								}
+							},
+							"minItems": 1,
+							"maxItems": 200,
+							"description": "Up to 200 actions in order, each as step takes it"
+						}
+					}
+				}
+			}
+		],
 		"humanclaw": [
 			{
 				"name": "act",
