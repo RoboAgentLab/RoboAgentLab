@@ -173,6 +173,8 @@ const SIM: Axes = { O1: "", O2: "--detections", O3: "--privileged", A1C: "--unit
 const LIBERO: Axes = { ...SIM, A1M: "--require-skills pi0" };
 /** A simulator with a VLA skill of its own (RLDX-1, LingBot) besides units and code mode. */
 const VLA_SIM = (skill: string): Axes => ({ ...SIM, A1M: `--require-skills ${skill}` });
+/** The gym bridge: the environment's own observation and action space (no perception, privileged state or units). */
+const GYM: Axes = { O1: "", A2: "", A3: "--code=true" };
 /** A real Franka: SAM3 through its own --segment, Pi0.5 through --vla (RLinf only), no ground truth. */
 const ARM: Axes = { O1: "", O2: "--segment", A1C: "--units=true", A1M: "--vla", A2: "", A3: "--code=true" };
 /** The Polymetis backend has no VLA action space (its env server's has_vla is false): no A1 Model. */
@@ -280,6 +282,15 @@ export const ROBOTS: Robot[] = [
 		needs: "NVIDIA GPU (a cu128 torch on RTX 50xx); a Franka, cube_pick",
 		axes: SIM,
 		task: "--task cube_pick --seed 0",
+	},
+	{
+		id: "gym-bridge",
+		kind: "sim",
+		label: "Gym bridge",
+		extension: "src/robots/gym_bridge/index.ts",
+		needs: "the environment's Python (python.gym_bridge or PI_EMBODIED_GYM_PYTHON) with gymnasium and the environment's package; MuJoCo renders through EGL",
+		axes: GYM,
+		task: "--task CartPole-v1 --seed 0",
 	},
 	{
 		id: "robocasa",

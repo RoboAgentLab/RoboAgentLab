@@ -7,8 +7,8 @@
 #     maniskill runs/ms-vdm PickCube-v1,StackCube-v1 0-9 --model <provider/model> --thinking low
 #
 # <selection> is the robot's eval.sh positional arguments: libero <suite> <tasks> <seeds>, maniskill /
-# metaworld / robosuite / genesis / behavior <tasks> <seeds> ("-" = eval.sh's default task set, e.g.
-# robosuite's seven), robolab|robodojo <tasks> <seeds>, robotwin <tasks|all>, robocasa <splits|all> (TASKS/SEEDS
+# metaworld / robosuite / genesis / behavior / gym_bridge <tasks> <seeds> ("-" = eval.sh's default task set, e.g.
+# robosuite's seven; gym_bridge's tasks are environments, each cell named as its eval.sh names it), robolab|robodojo <tasks> <seeds>, robotwin <tasks|all>, robocasa <splits|all> (TASKS/SEEDS
 # narrow it as for eval.sh). The matrix is cut into units, one (task, seed) cell each (a whole task,
 # all its seeds, for RoboTwin, whose eval.sh cannot pick a seed), and every unit runs as its own
 # `<robot>/eval.sh` call, so a cell's directory, result.json, validity and rerun rules are exactly
@@ -53,7 +53,7 @@
 # run it would wait on this run's own lock. The flip side: a service this run needs must not be started
 # under the same lock, or this script waits forever.
 # Heavy: robolab, robodojo and behavior (Isaac Sim), robotwin (cuRobo) and humanclaw (Habitat + a motion model). Light: libero, maniskill, metaworld,
-# robosuite, genesis and robocasa (an EGL, SAPIEN or Genesis renderer per episode, the planner off the
+# robosuite, genesis, gym_bridge and robocasa (an EGL, SAPIEN or Genesis renderer per episode, the planner off the
 # GPU); they share the GPU with whatever else runs and never take LOCK (it is noted and ignored), so a
 # lock queue of light jobs cannot form. Genesis and BEHAVIOR take their GPU from the workers' CUDA
 # environment (their env servers pin it, services utils/gpu.py) unless the deployment's cuda_device
@@ -103,9 +103,9 @@ robot=$1 out=$2
 shift 2
 case $robot in
 libero) npos=3 ;;
-maniskill | robolab | robodojo | metaworld | robosuite | genesis | behavior) npos=2 ;;
+maniskill | robolab | robodojo | metaworld | robosuite | genesis | behavior | gym_bridge) npos=2 ;;
 robotwin | robocasa | humanclaw) npos=1 ;;
-*) die "unknown robot $robot (libero, maniskill, metaworld, robosuite, genesis, behavior, robolab, robodojo, robotwin, robocasa, humanclaw)" ;;
+*) die "unknown robot $robot (libero, maniskill, metaworld, robosuite, genesis, behavior, gym_bridge, robolab, robodojo, robotwin, robocasa, humanclaw)" ;;
 esac
 [ $# -ge $npos ] || die "$robot takes $npos selection arguments"
 sel=("${@:1:npos}")
@@ -137,7 +137,7 @@ units() { # one line per unit: <task key> TAB <cell dirs> TAB <env assignments o
 	libero) for t in $(expand "$2"); do for s in $(expand "$3"); do
 		printf '%s\t%s\t-\t%s\n' "${1}_t$t" "${1}_t${t}_s$s" "$1 $t $s"
 	done; done ;;
-	maniskill | robolab | robodojo | metaworld | robosuite | genesis | behavior)
+	maniskill | robolab | robodojo | metaworld | robosuite | genesis | behavior | gym_bridge)
 		# "-" is each eval.sh's default task set; the cells must be listed here by name.
 		local tasks=$1
 		[ "$robot:$tasks" = maniskill:- ] && tasks=BlockPAP-v1
@@ -145,7 +145,14 @@ units() { # one line per unit: <task key> TAB <cell dirs> TAB <env assignments o
 		[ "$robot:$tasks" = robosuite:- ] && tasks=Lift,Stack,Restack,Wipe,NutAssemblySquare,TwoArmLift,TwoArmHandover
 		[ "$robot:$tasks" = genesis:- ] && tasks=cube_pick
 		[ "$robot:$tasks" = behavior:- ] && die "behavior takes explicit task names (its eval.sh has no default set)"
-		for t in ${tasks//,/ }; do for s in $(expand "$2"); do printf '%s\t%s\t-\t%s\n' "$t" "${t}_s$s" "$t $s"; done; done ;;
+		[ "$robot:$tasks" = gym_bridge:- ] && tasks=CartPole-v1
+		local t c s
+		for t in ${tasks//,/ }; do
+			# gym_bridge/eval.sh names a cell by its environment with every other character than [A-Za-z0-9_.-] as _.
+			c=$t
+			[ "$robot" = gym_bridge ] && c=${t//[^A-Za-z0-9_.-]/_}
+			for s in $(expand "$2"); do printf '%s\t%s\t-\t%s\n' "$t" "${c}_s$s" "$t $s"; done
+		done ;;
 	robotwin) node -e '
 const table = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).tasks;
 const want = process.argv[2] === "all" ? Object.keys(table) : process.argv[2].split(",");

@@ -151,6 +151,13 @@ export const SPECS: Record<string, RobotCheckSpec> = {
 		endpoints: [{ service: "sam3", why: "SAM3 (segment)", toolsOnly: true }],
 		gpu: true,
 	},
+	// The environment's own Python: the services' env server and gymnasium (a classic-gym or module:callable
+	// environment may run without it; this checks the installed default, setup.sh gym-bridge).
+	gym_bridge: {
+		python: PY("gym_bridge", "PI_EMBODIED_GYM_PYTHON"),
+		imports: [ENV_SERVER("gym_bridge"), "gymnasium"],
+		gpu: false,
+	},
 	robosuite: {
 		python: PY("robosuite"),
 		imports: [ENV_SERVER("robosuite"), "robosuite", "mujoco"],

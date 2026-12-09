@@ -497,6 +497,24 @@ test("robosuite '-' runs the seven CaP-X tasks; genesis and behavior are support
 	const light = s.run(["genesis", join(s.dir, "gs-lock"), "cube_pick", "0"], { LOCK: join(s.dir, "gpu.lock") });
 	assert.match(light.stderr, /genesis is a light job/);
 	assert.equal(readFileSync(flocks, "utf8").trim().split("\n").length, 1, "a light robot takes no lock");
+	// The gym bridge's cells are named as its eval.sh names them; "-" is CartPole-v1; a light job too.
+	const gym = s.run(["-j", "2", "gym_bridge", join(s.dir, "gym"), "my_pkg.envs:make_env,Pusher-v5", "0-1"], {
+		LOCK: join(s.dir, "gpu.lock"),
+	});
+	assert.equal(gym.status, 0, gym.stdout + gym.stderr);
+	assert.deepEqual(Object.keys(cells(join(s.dir, "gym"))).sort(), [
+		"Pusher-v5_s0",
+		"Pusher-v5_s1",
+		"my_pkg.envs_make_env_s0",
+		"my_pkg.envs_make_env_s1",
+	]);
+	assert.match(gym.stdout, /success 2\/4 \(50\.0%\).*invalid 0 /);
+	assert.match(gym.stderr, /gym_bridge is a light job/);
+	const gymArgv = readFileSync(join(s.dir, "gym/my_pkg.envs_make_env_s1/argv"), "utf8").split("\n");
+	assert.equal(gymArgv[gymArgv.indexOf("--task") + 1], "my_pkg.envs:make_env");
+	const cart = s.run(["gym_bridge", join(s.dir, "gym-default"), "-", "0"]);
+	assert.equal(cart.status, 0, cart.stdout + cart.stderr);
+	assert.deepEqual(Object.keys(cells(join(s.dir, "gym-default"))), ["CartPole-v1_s0"]);
 });
 
 test("--max-api-concurrency and --dashboard-ports reach every pi call", () => {

@@ -196,6 +196,11 @@ genesis = [
     "torch>=2.8",
     "pillow>=10",
 ]
+gym-bridge = [
+    # One Gymnasium environment behind the env contract (robots/gym_bridge): the classic-control
+    # and MuJoCo families; install the environment's own package into the same venv.
+    "gymnasium[classic-control,mujoco]>=1.0",
+]
 piper = [
     # AgileX Piper over ROS topics (Show-Harness's Cobot Magic stack); ROS itself
     # (rospy, the piper_msgs packages) comes from the host's ROS Noetic install.

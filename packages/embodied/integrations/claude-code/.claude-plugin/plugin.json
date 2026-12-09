@@ -20,7 +20,7 @@
 		"robot": {
 			"type": "string",
 			"title": "Robot",
-			"description": "The robot's manifest name: libero, maniskill, metaworld, robosuite, robocasa, robotwin, robolab, robodojo, genesis, behavior, humanclaw, franka, dual_franka, piper, ur5e",
+			"description": "The robot's manifest name: libero, maniskill, metaworld, robosuite, robocasa, robotwin, robolab, robodojo, genesis, gym_bridge, behavior, humanclaw, franka, dual_franka, piper, ur5e",
 			"required": true
 		},
 		"env_url": {

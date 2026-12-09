@@ -21,6 +21,7 @@ const ROBOTS: Record<string, () => Promise<{ default: (pi: ExtensionAPI) => unkn
 	dual_franka: () => import("../src/robots/dual_franka/index.ts"),
 	franka: () => import("../src/robots/franka/index.ts"),
 	genesis: () => import("../src/robots/genesis/index.ts"),
+	gym_bridge: () => import("../src/robots/gym_bridge/index.ts"),
 	humanclaw: () => import("../src/robots/humanclaw/index.ts"),
 	libero: () => import("../src/robots/libero/index.ts"),
 	maniskill: () => import("../src/robots/maniskill/index.ts"),

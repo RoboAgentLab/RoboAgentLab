@@ -16,6 +16,7 @@ const CELLS: [string, string[], string][] = [
 	["metaworld", ["reach-v3", "0"], "reach-v3_s0"],
 	["genesis", ["cube_pick", "0"], "cube_pick_s0"],
 	["behavior", ["turning_on_radio", "0"], "turning_on_radio_s0"],
+	["gym_bridge", ["CartPole-v1", "0"], "CartPole-v1_s0"],
 ];
 
 /** Run `<robot>/eval.sh <out> ...positional` with a stand-in pi that records its argv and fails. */
@@ -128,6 +129,22 @@ for (const [robot, positional, cell] of CELLS) {
 	});
 }
 
+test("gym_bridge/eval.sh names a callable's cell safely, passes it as --task, and never mixes the bridge's flags", () => {
+	// "-" is CartPole-v1.
+	assert.ok(run("gym_bridge", ["-", "0"], "CartPole-v1_s0", []).result);
+	const on = run("gym_bridge", ["my_pkg.envs:make_env", "2"], "my_pkg.envs_make_env_s2", []);
+	assert.ok(on.result, on.stderr);
+	const argv = on.argv ?? [];
+	assert.equal(argv[argv.indexOf("--task") + 1], "my_pkg.envs:make_env");
+	assert.equal(argv[argv.indexOf("--seed") + 1], "2");
+	const params = { params: { "gym-success": "none" }, params_default: { "gym-success": "auto" } };
+	const [a, b] = rerun("gym_bridge", ["Pusher-v5", "0"], ["--gym-success", "none"], [], params);
+	assert.equal(a.status, 0, a.stdout + a.stderr);
+	assert.equal(b.status, 1);
+	assert.match(b.stderr, /--gym-success ran "none", now "auto"/);
+	assert.match(b.stderr, /or bridge flags; use another out dir/);
+});
+
 test("robosuite/eval.sh records --max-move (the robot's default without it) and never mixes caps in one out dir", () => {
 	const positional = ["Lift", "0"];
 	const run1 = (args: string[]) => run("robosuite", positional, "Lift_s0", args);
@@ -204,7 +221,7 @@ for (const [robot, positional, cell] of [
 }
 
 for (const [robot, positional, cell] of [
-	...CELLS.filter(([r]) => r === "genesis" || r === "behavior"),
+	...CELLS.filter(([r]) => r === "genesis" || r === "behavior" || r === "gym_bridge"),
 	["robodojo", ["stack_bowls", "0"], "stack_bowls_s0"] as [string, string[], string],
 ]) {
 	test(`${robot}/eval.sh records --code, --code-api and --code-oracle and never mixes code mode with tool runs`, () => {

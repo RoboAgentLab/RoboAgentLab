@@ -242,6 +242,7 @@ test("motion classification over every robot's tools", () => {
 	const motion = [...names].filter((n) => !notRobotTools.has(n) && !NON_MOTION.has(n)).sort();
 	assert.deepEqual(motion, [
 		"act",
+		"chunk_step",
 		"close_gripper",
 		"execute_grasp",
 		"execute_place",
@@ -277,6 +278,7 @@ test("motion classification over every robot's tools", () => {
 		"rotate_yaw",
 		"scripted_grasp",
 		"set_gripper",
+		"step",
 		"vla_grasp",
 		"vla_handoff",
 		"vla_left_place",

@@ -22,6 +22,8 @@
 #                   on sm_120 install torch==2.7.1+cu128 into the venv afterwards)
 #   genesis         [genesis] py3.11 (Genesis 1.4, OpenETA's Franka cube_pick, no assets; wants torch>=2.8,
 #                   on sm_120 install a cu128 torch into the venv first)
+#   gym-bridge      [gym-bridge] py3.11 (gymnasium with classic-control and MuJoCo; install the environment's own
+#                   package into the venv, or point python.gym_bridge / PI_EMBODIED_GYM_PYTHON at its Python)
 #   robolab         Isaac Sim 6.1 venv + patched RoboLab (robots/robolab/install_isaac61.sh)
 #   robodojo        Isaac Sim 6.1 venv + patched RoboDojo + its cuRobo v2 fork (robots/robodojo/install_isaac61.sh);
 #                   Assets/ (~41 GB) under the weights dir unless --no-assets
@@ -89,6 +91,7 @@ robotwin) extra=robotwin py=3.11 ;;
 maniskill) extra=maniskill py=3.11 ;;
 metaworld) extra=metaworld py=3.11 ;;
 genesis) extra=genesis py=3.11 ;;
+gym-bridge) extra=gym-bridge py=3.11 ;;
 robosuite) extra=robosuite py=3.11 ;;
 graspnet1b) extra=graspnet1b py=3.11 ;;
 flywheel) extra=flywheel py=3.11 ;;
@@ -368,6 +371,9 @@ assert v == "v3.0", f"lerobot writes {v}, the Flywheel export needs v3.0 (lerobo
 			export_env RLINF_ROOT "$wdir/RLinf-real2sim"
 		fi
 		;;
+	gym-bridge)
+		export_env PI_EMBODIED_GYM_PYTHON "$PY"
+		;;
 	metaworld)
 		# The VLA alone (--vla-alone pi0): RLinf's Pi0.5 MetaWorld SFT, served from this venv by
 		# packages/embodied/src/robots/metaworld/serve.sh (metaworld pins LIBERO's mujoco, so RLinf fits).
@@ -390,6 +396,7 @@ fi
 case $target in
 franka-polymetis) robot=franka ;;
 dual-franka) robot=dual_franka ;;
+gym-bridge) robot=gym_bridge ;;
 libero-pro | libero-plus) robot=libero ;;
 finetuned | llamafactory | graspnet1b | flywheel) robot="" ;;
 *) robot=$target ;;

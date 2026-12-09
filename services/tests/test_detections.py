@@ -615,7 +615,8 @@ def test_install_perception_from_args_on_a_real_robots_observation_layout() -> N
 def test_every_env_server_but_the_frankas_installs_perception() -> None:
     """Every robot's env server takes --sam3 / --unidepth and installs the primitives (the
     Franka servers install theirs under the Franka names; HumanCLAW runs the paper's skills-only
-    tier, no perception primitive)."""
+    tier, no perception primitive; the gym bridge serves an arbitrary environment's frames, with
+    no camera geometry or depth to ground a detection in)."""
     from pathlib import Path
 
     robots = Path(__file__).resolve().parents[1] / "pi_embodied_services" / "robots"
@@ -628,6 +629,7 @@ def test_every_env_server_but_the_frankas_installs_perception() -> None:
             "franka_polymetis",
             "dual_franka",
             "humanclaw",
+            "gym_bridge",
         ):
             continue
         assert "install_perception(" in text, path.parent.name
