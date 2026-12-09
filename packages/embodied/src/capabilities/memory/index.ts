@@ -31,6 +31,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { dir as cfgDir } from "../../infra/config.ts";
+import { libraryDigest } from "../../infra/libraries.ts";
 import { SESSION_FILE_NAME } from "../../infra/session-files.ts";
 import { branchProviders, plannerOf } from "../../planner/kind.ts";
 import { hasFiles, mergeMemory, rebuildIndex, replaceFile, str, validateMemory, validTag } from "./corpus.ts";
@@ -423,6 +424,8 @@ export function memory(pi: ExtensionAPI, opts: MemoryOptions = {}) {
 	let emptySection = false;
 	/** The memory files the agent read this episode: path under the corpus -> SHA-256 when read (../context-version.ts). */
 	let loaded: Record<string, string> = {};
+	/** The library this session read, by digest at its start (../../infra/libraries.ts); null without one. */
+	let digest: string | null = null;
 
 	function locate(ctx: ExtensionContext, hf = false) {
 		// dirs.memory is the local corpus; the hf profile always reads the synced published one.
@@ -464,10 +467,18 @@ export function memory(pi: ExtensionAPI, opts: MemoryOptions = {}) {
 	pi.on("session_start", async (_event, ctx) => {
 		guard = undefined;
 		loaded = {};
+		digest = null;
 		problem = undefined;
 		emptySection = false;
 		try {
 			await establish(ctx);
+			// The library as a library record would hold it (no `_internal/`), once synced: which version this run read.
+			if (cell && profile !== "off")
+				try {
+					digest = libraryDigest(root, "memory");
+				} catch (e) {
+					say(ctx, `memory: no digest of ${root}: ${e instanceof Error ? e.message : String(e)}`, "warning");
+				}
 			// Snapshot what the default section points to; a robot's custom template may name other files.
 			// A tier counts only when it holds a file: a merge creates global/, suite/ and task_only/ even
 			// when it publishes nothing. A cell without a reference (the real robots) has no task pair to
@@ -762,6 +773,8 @@ export function memory(pi: ExtensionAPI, opts: MemoryOptions = {}) {
 		configError: () => problem,
 		/** The memory files the agent read this episode, with their SHA-256 at the time. */
 		loaded: () => ({ ...loaded }),
+		/** The digest of the library this session read, taken at its start (its `memory` record's digest); null without one. */
+		digest: () => digest,
 		get profile() {
 			return profile;
 		},

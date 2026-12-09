@@ -69,6 +69,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { dir } from "../../infra/config.ts";
+import { fileLibraryDigest, libraryDigest } from "../../infra/libraries.ts";
 import { callId, highestCallNumber } from "../../planner/call-ids.ts";
 import { written } from "../memory/index.ts";
 import { type CodeProgram, type KindProgram, readKind, replayProgram, replayUnits } from "./kinds.ts";
@@ -363,6 +364,11 @@ export function flash<P extends FlashProgram>(
 	let branch: () => readonly unknown[] = () => [];
 	/** This start's first turn found the branch's replay: every later turn says so too. */
 	let again = false;
+	/**
+	 * The program library this replay read, by digest (../../infra/libraries.ts): dirs.flash_plans, or the one file
+	 * --flash-plan names; null for a plan from the memory library, whose digest the memory records, or before a replay.
+	 */
+	let plans: string | null = null;
 
 	const say = (turn: Turn) => {
 		const f = toModel;
@@ -478,6 +484,12 @@ export function flash<P extends FlashProgram>(
 		try {
 			const named = String(pi.getFlag("flash-plan") ?? "").trim();
 			program = named ? await loadNamed(named) : await hook.load(cwd);
+			const own = dir(pi, "flash_plans");
+			try {
+				plans = named ? fileLibraryDigest(resolve(named)) : own ? libraryDigest(resolve(cwd, own), "skill") : null;
+			} catch {
+				plans = null;
+			}
 			// Code runs only from a place the operator named: the memory library is filled by its sync. A hook searches
 			// dirs.flash_plans when the deployment names it, else the library; a program's own file must be there too.
 			const isProgram = "kind" in program && program.kind === "program";
@@ -637,9 +649,14 @@ export function flash<P extends FlashProgram>(
 		calls = highestCallNumber({ getEntries: () => ctx.sessionManager.getEntries?.() ?? [] }, CALL_ID);
 		branch = () => ctx.sessionManager.getBranch();
 		started = over = code = again = false;
+		plans = null;
 		stopped = superseded = toModel = toReplay = undefined;
 		pending = [];
 		notes = [];
 		latest = { json: {}, images: [] };
 	});
+	return {
+		/** The digest of the program library this session's replay read (see `plans`). */
+		plansDigest: () => plans,
+	};
 }

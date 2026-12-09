@@ -30,6 +30,7 @@ import { type ExtensionAPI, type SessionEntry, SessionManager } from "@earendil-
 import { mergeMemory, renderLeaf, splitFrontmatter, validateMemory } from "../src/capabilities/memory/corpus.ts";
 import { canonicalPath, denied, memory, recipe, respelled } from "../src/capabilities/memory/index.ts";
 import { loadRecording } from "../src/capabilities/replay/index.ts";
+import { libraryDigest } from "../src/infra/libraries.ts";
 import { deployFlags } from "./helpers/deployment.ts";
 
 const leaf = (meta: string, body: string) => `---\n${meta}\n---\n${body}`;
@@ -727,6 +728,32 @@ async function guarded(
 	};
 	return { base, home, run, call, handed, tools, replaced, mem, command, again };
 }
+
+test("a session records the digest of the library it reads, taken at its start as a memory record would have it", async () => {
+	const { home, mem, again } = await guarded({ cell: "10_t2_s0" });
+	const lib = join(home, "libero");
+	assert.equal(mem.digest(), libraryDigest(lib, "memory"));
+	const first = mem.digest();
+	// The explorer's inbox is no library content; a library file is, from the next start on.
+	mkdirSync(join(lib, "_internal", "inbox", "10_t2_s0"), { recursive: true });
+	writeFileSync(join(lib, "_internal", "inbox", "10_t2_s0", "draft.md"), "a draft\n");
+	await again(home);
+	assert.equal(mem.digest(), first);
+	writeFileSync(join(lib, "global", "bowl.md"), "lift the bowl by its rim\n");
+	assert.equal(mem.digest(), first);
+	await again(home);
+	assert.notEqual(mem.digest(), first);
+	assert.equal(mem.digest(), libraryDigest(lib, "memory"));
+	// A later start that cannot establish memory (its home is a file) has no digest, not the last one.
+	const { base } = await guarded({ cell: "10_t2_s0", start: false });
+	await again(join(base, "secret.txt"));
+	assert.ok(mem.configError());
+	assert.equal(mem.digest(), null);
+	// No cell, or memory off: nothing is read, no digest.
+	assert.equal((await guarded({})).mem.digest(), null);
+	const off = await guarded({ cell: "10_t2_s0", profile: "off", optional: true, explore: false });
+	assert.equal(off.mem.digest(), null);
+});
 
 const FILE_TOOLS = ["read", "ls", "grep", "find", "write", "edit"];
 /** Take every permission off `dir`; false when that does not keep this user out (root, or one with the capability). */

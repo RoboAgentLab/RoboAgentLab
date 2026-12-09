@@ -581,7 +581,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	const video = spec.video ? episodeVideo(pi) : { frame: (_image: NdArray) => {} };
 	const fly = spec.flywheel ? flywheel(pi, spec.flywheel.spec, spec.flywheel.select) : undefined;
 	// A replay with no program is a configuration error: the episode is invalid, like a failed start.
-	if (spec.flash) flash(pi, spec.flash, { invalid: (why) => fail(why) });
+	const fl = spec.flash ? flash(pi, spec.flash, { invalid: (why) => fail(why) }) : undefined;
 	// The `fallback/<primary>` planner (../fallback.ts), only when `--fallback-model` is on the command line.
 	const fb = fallback(pi);
 	// The `ensemble/<base>` planner (../ensemble.ts), only with `--model ensemble/...` on the command line.
@@ -1379,6 +1379,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				units: un?.mode() !== undefined,
 			}),
 			memory_files: mem?.loaded() ?? {},
+			memory_digest: mem?.digest() ?? null,
+			flash_plans_digest: fl?.plansDigest() ?? null,
 			code_api_digest: api?.digest ?? null,
 			git_commit: gitCommit(),
 			git_dirty: gitDirty(),
