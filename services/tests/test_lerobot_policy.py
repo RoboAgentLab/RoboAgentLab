@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -62,11 +64,15 @@ class Stand:
         self.reply = reply
         self.calls: list[tuple[dict, str]] = []
         self.resets: list[int | None] = []
+        #: The thread each reset and act ran on.
+        self.threads: list[int] = []
 
     def reset(self, seed: int | None = None) -> None:
+        self.threads.append(threading.get_ident())
         self.resets.append(seed)
 
     def act(self, obs: dict, task: str) -> np.ndarray:
+        self.threads.append(threading.get_ident())
         self.calls.append((obs, task))
         if self.reply is not None:
             return self.reply
@@ -288,3 +294,42 @@ def test_setup_refuses_a_torch_that_sees_no_gpu_on_a_gpu_host(tmp_path):
     )
     # A host without a GPU runs the checkpoint on the CPU: nothing to refuse.
     assert _setup(tmp_path / "cpu", torch_sees_gpu=False, gpu=False).returncode == 0
+
+
+def test_every_policy_call_runs_on_the_serving_thread():
+    """torch keeps cuDNN's tuned kernels per thread: calls on the transport's thread per request would tune
+    every convolution again at each action chunk."""
+    from pi_embodied_services.utils.rpc.http_rpc import HttpRpcClient
+
+    stand = Stand()
+    served = facade(stand)
+    bound: dict = {}
+    original = served._bind_and_announce
+
+    def capture(*args, **kwargs):
+        server = original(*args, **kwargs)
+        bound["port"] = server.server_address[1]
+        return server
+
+    served._bind_and_announce = capture  # type: ignore[method-assign]
+    serving = threading.Thread(
+        target=served.serve,
+        kwargs={"transport": "http", "host": "127.0.0.1", "port": 0},
+        daemon=True,
+    )
+    serving.start()
+    deadline = time.time() + 60
+    while "port" not in bound:
+        assert time.time() < deadline, "server did not bind"
+        time.sleep(0.01)
+    client = HttpRpcClient(f"http://127.0.0.1:{bound['port']}")
+    try:
+        obs = {"pixels": np.zeros((96, 96, 3), np.uint8), "agent_pos": np.zeros(2)}
+        client.call("policy.reset", kwargs={"seed": 3}, timeout_s=60)
+        for _ in range(3):
+            client.call("policy.select_action", args=(obs, ""), timeout_s=60)
+    finally:
+        client.call("shutdown", timeout_s=10)
+        serving.join(timeout=10)
+    assert len(stand.threads) == 4
+    assert set(stand.threads) == {serving.ident}

@@ -22,6 +22,10 @@
 #   eval.sh runs/gym-code - 0-9 --code=true --code-api=low --model <provider/model>
 # The bridge's own flags (--gym-success, --gym-kwargs, --gym-import, --gym-max-steps, ...) are recorded params, which
 # params-match.mjs compares: an out dir never mixes them either.
+# --vla-alone lerobot runs the LeRobot checkpoint of --lerobot-policy instead of the planner (the VLA-alone baseline;
+# recorded as vla_alone_adapter), e.g.
+#   eval.sh runs/pusht gym_pusht/PushT-v0 0-49 --gym-import gym_pusht --gym-kwargs '{"obs_type": "pixels_agent_pos"}' \
+#     --lerobot-policy lerobot/diffusion_pusht --vla-alone lerobot
 set -uo pipefail
 out=$1 tasks=$2 seeds=$3
 [ "$tasks" = - ] && tasks=CartPole-v1
@@ -35,9 +39,17 @@ expand() { for part in ${1//,/ }; do seq "${part%-*}" "${part#*-}"; done; }
 # Common flags have one implementation; only robot-specific options live here.
 source "$here/../../scripts/eval-options.sh"
 eval_options_defaults
-eval_robot_option() { :; }
+vla_alone=""
+eval_robot_option() {
+	case $1 in
+	--vla-alone) vla_alone=${2:-} ;;
+	--vla-alone=*) vla_alone=${1#*=} ;;
+	esac
+}
 eval_parse_options "$@"
 eval_normalize_options
+# Read by record / valid / the summary (the VLA-alone policy is part of the configuration).
+export VLA_ALONE=$vla_alone
 
 # --time-limit (default $TIME_LIMIT, 1800 s; 0 = none) ends the planner gracefully, as a failure;
 # `timeout` is only the backstop for a hung process, and a killed episode is invalid.
@@ -55,9 +67,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 const [dir, code, model, thinking, turns, limit, units, stateless, privileged, anchor, vdm, vdmModel, vdmWrist, fallbackModel, fallbackAfter, fallbackRetry, approval, maxToolCalls, maxTokens, codeMode, codeApi, codeOracle, vdmVideo] = process.argv.slice(1);
 // The robot_result entries of the session files pi wrote in the cell dir (../../scripts/robot-results.mjs).
 const results = JSON.parse(readFileSync(0, "utf8"));
-// An oracle run (--code-oracle) asks no model, and pi writes no session file without an assistant
-// message: the result line the robot prints on stderr is the result.
-if (!results.length && codeOracle && codeMode !== "false")
+// An oracle run (--code-oracle) or a VLA-alone run (--vla-alone) asks no model, and pi writes no session
+// file without an assistant message: the result line the robot prints on stderr is the result.
+if (!results.length && ((codeOracle && codeMode !== "false") || process.env.VLA_ALONE))
 	try {
 		for (const line of readFileSync(`${dir}/stderr.log`, "utf8").split("\n"))
 			if (line.startsWith("[gym_bridge] {")) results.push(JSON.parse(line.slice("[gym_bridge] ".length)));
@@ -71,7 +83,8 @@ const result = { ...(last ?? {}), status, exit_code: Number(code), model: model 
 	vdm: vdm === "true", vdm_model: vdmModel || null, vdm_wrist: vdmWrist === "true", vdm_video: vdmVideo ? Number(vdmVideo) : null, stateless: stateless === "true",
 	privileged: privileged === "true",
 	fallback_model: fallbackModel || null, fallback_after: fallbackModel ? Number(fallbackAfter) : null, fallback_retry_primary: fallbackModel ? Number(fallbackRetry) : null,
-	code: codeMode, code_api: codeMode === "false" ? null : codeApi || last?.code_api || null, code_api_auto: codeMode === "false" ? null : !codeApi, code_oracle: codeMode === "false" ? null : codeOracle || null };
+	code: codeMode, code_api: codeMode === "false" ? null : codeApi || last?.code_api || null, code_api_auto: codeMode === "false" ? null : !codeApi, code_oracle: codeMode === "false" ? null : codeOracle || null,
+	vla_alone_adapter: process.env.VLA_ALONE || null };
 writeFileSync(`${dir}/result.json`, `${JSON.stringify(result, null, 2)}\n`);
 console.log(JSON.stringify({ status, success: result.success, claimed: result.claimed, env_steps: result.env_steps, ...(result.exit_code ? { exit_code: result.exit_code } : {}) }));
 ' "$1" "$2" "${config[@]}"
@@ -100,6 +113,8 @@ const same = r.model === (model || null) && r.thinking === (thinking || null) &&
 	// Results written before code mode existed here ran without it.
 	&& (r.code ?? "false") === codeMode && (codeMode === "false" ? (r.code_api ?? null) === null : codeApi ? r.code_api === codeApi : r.code_api_auto === true || (r.code_api_auto === undefined && r.code_api === "high"))
 	&& (r.code_oracle ?? null) === (codeMode === "false" ? null : codeOracle || null)
+	// Results written before --vla-alone existed here ran the planner.
+	&& (r.vla_alone_adapter ?? null) === (process.env.VLA_ALONE || null)
 	// A code-mode result without its budget key predates the key: whether its helpers were on is unknown, so it is another configuration.
 	&& (codeMode === "false" || r.code_budget_flags === process.env.CODE_BUDGET_FLAGS);
 process.exit(same && [...(r.extras ?? [])].sort().join(",") === (extras ?? "") ? 0 : 2);
@@ -117,7 +132,7 @@ for task in ${tasks//,/ }; do
 		valid "$dir"
 		case $? in
 		0) continue ;;
-		2) echo "$dir holds a result of another model, thinking level, --max-turns, --time-limit, units mode, code mode, vdm, fallback, --privileged, --anchor-image, --approval, --max-tool-calls, --max-tokens or bridge flags; use another out dir" >&2 && exit 1 ;;
+		2) echo "$dir holds a result of another model, thinking level, --max-turns, --time-limit, units mode, code mode, vdm, fallback, --vla-alone, --privileged, --anchor-image, --approval, --max-tool-calls, --max-tokens or bridge flags; use another out dir" >&2 && exit 1 ;;
 		esac
 		rm -rf "$dir" && mkdir -p "$dir"
 		echo "== $task seed $seed"
@@ -139,7 +154,7 @@ const rows = cells.map((c) => {
 	}
 });
 const configs = new Set(rows.filter((r) => r.status === "success" || r.status === "failure")
-	.map((r) => `${r.model}/${r.thinking}/turns=${r.max_turns}/limit=${r.time_limit}/units=${r.units}${r.units_wrist_view === false ? `/no-wrist:${(r.units_plugins ?? []).join("+")}` : ""}${r.stateless ? "/stateless" : ""}${r.anchor_image ? "/anchor" : ""}${(r.approval ?? "off") !== "off" ? `/approval=${r.approval}` : ""}${r.max_tool_calls ? `/tool_calls=${r.max_tool_calls}` : ""}${r.max_tokens ? `/tokens=${r.max_tokens}` : ""}${r.vdm ? `/vdm=${r.vdm_model ?? "default"}${r.vdm_wrist ? "+wrist" : ""}` : ""}${r.vdm_video ? `/vdm_video=${r.vdm_video}:${r.vdm_model ?? "default"}` : ""}${r.privileged ? "/privileged" : ""}${r.fallback_model ? `/fallback=${r.fallback_model}:${r.fallback_after}:${r.fallback_retry_primary}` : ""}${r.code && r.code !== "false" ? `/code=${r.code}:${r.code_api}${r.code_oracle ? `:oracle=${r.code_oracle}` : ""}` : ""}`));
+	.map((r) => `${r.model}/${r.thinking}/turns=${r.max_turns}/limit=${r.time_limit}/units=${r.units}${r.units_wrist_view === false ? `/no-wrist:${(r.units_plugins ?? []).join("+")}` : ""}${r.stateless ? "/stateless" : ""}${r.anchor_image ? "/anchor" : ""}${(r.approval ?? "off") !== "off" ? `/approval=${r.approval}` : ""}${r.max_tool_calls ? `/tool_calls=${r.max_tool_calls}` : ""}${r.max_tokens ? `/tokens=${r.max_tokens}` : ""}${r.vdm ? `/vdm=${r.vdm_model ?? "default"}${r.vdm_wrist ? "+wrist" : ""}` : ""}${r.vdm_video ? `/vdm_video=${r.vdm_video}:${r.vdm_model ?? "default"}` : ""}${r.privileged ? "/privileged" : ""}${r.fallback_model ? `/fallback=${r.fallback_model}:${r.fallback_after}:${r.fallback_retry_primary}` : ""}${r.code && r.code !== "false" ? `/code=${r.code}:${r.code_api}${r.code_oracle ? `:oracle=${r.code_oracle}` : ""}` : ""}${r.vla_alone_adapter ? `/vla_alone=${r.vla_alone_adapter}` : ""}`));
 if (configs.size > 1) {
 	console.log(`refusing to summarize: ${out} mixes configurations ${[...configs].join(", ")}`);
 	process.exit(1);

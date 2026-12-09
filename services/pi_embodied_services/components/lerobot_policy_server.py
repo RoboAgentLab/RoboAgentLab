@@ -67,6 +67,7 @@ from pi_embodied_services.components.vla_adapter_base import (
 from pi_embodied_services.components.vla_facade_base import inference_seed, seeded
 from pi_embodied_services.utils.logging import get_logger
 from pi_embodied_services.utils.rpc import RpcFacade
+from pi_embodied_services.utils.rpc.main_thread_serve import MainThreadServeMixin
 
 logger = get_logger("lerobot_policy_server")
 
@@ -270,8 +271,13 @@ class LeRobotRuntime:
         return action.to("cpu").numpy()
 
 
-class LeRobotPolicyFacade(RpcFacade):
-    """``policy.*`` over one loaded checkpoint (see the module doc)."""
+class LeRobotPolicyFacade(MainThreadServeMixin, RpcFacade):
+    """``policy.*`` over one loaded checkpoint (see the module doc).
+
+    Every call runs on the thread that serves (the one that loaded the checkpoint), never on the transport's
+    thread per request: torch keeps cuDNN's tuned kernels per thread, so with lerobot-eval's autotuning each new
+    thread would tune every convolution again (a diffusion policy's chunk: 0.4 s on one thread, 14 s on a new one).
+    """
 
     SERVICE_NAME = "lerobot-policy"
 
