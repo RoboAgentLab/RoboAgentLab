@@ -26,9 +26,13 @@ translation holding "open" or "close", or None on a robot without a gripper; its
 ``stop()`` and ``solved()``. The robot's own move keeps its limits, its reach and workspace
 checks, its stop between control steps and its success latch: nothing here steps a simulator.
 
-The run ends at the first leg that stops more than ``tol_m`` short of its point, a move that
-errors or is refused, a stop, or the task's success flag (checked before every leg and after
-every move). ``status``: ``done`` (every leg ran), ``solved``, ``stopped`` or ``stalled``.
+A leg is cut into the fewest moves of at most ``max_step``, and each move aims at the leg's
+point from where the hand is, so a move a real arm cuts short (its step budget, slow tracking near
+the workspace's edge) is made up by the next one; a leg still more than ``tol_m`` short after its
+planned moves gets up to ``CORRECTIONS`` more. The run ends at the first leg that stays more than
+``tol_m`` short of its point, a move that errors or is refused, a stop, or the task's success flag
+(checked before every leg and after every move). ``status``: ``done`` (every leg ran),
+``solved``, ``stopped`` or ``stalled``.
 """
 
 from __future__ import annotations
@@ -42,6 +46,8 @@ import numpy as np
 
 #: A leg counts as reached within this distance, m.
 TOL_M = 0.01
+#: The moves a leg may add after its planned ones while it is more than ``tol_m`` short.
+CORRECTIONS = 2
 #: The longest push or pull (for a door: the arc the handle travels), m.
 MAX_DISTANCE_M = 0.30
 #: The largest standoff (how far from the contact the hand starts or backs off to), m.
@@ -351,9 +357,16 @@ def run_legs(
             continue
         target = np.asarray(leg.to, dtype=np.float64)
         error = None
-        for delta in split(mover.current(), target, mover.max_step):
+        planned = len(split(mover.current(), target, mover.max_step))
+        for n in range(planned + CORRECTIONS):
+            here = np.asarray(mover.current(), dtype=np.float64)
+            left = float(np.linalg.norm(target - here))
+            if left < 1e-6 or (n >= planned and left <= mover.tol_m):
+                break
             try:
-                error = absorb(mover.move(delta, leg.gripper))
+                error = absorb(
+                    mover.move(split(here, target, mover.max_step)[0], leg.gripper)
+                )
             except Exception as exc:
                 error = str(exc)
             if error or mover.solved():
@@ -441,6 +454,7 @@ def path_length(start: Any, legs: Sequence[Leg]) -> float:
 
 __all__ = [
     "ARC_STEP_RAD",
+    "CORRECTIONS",
     "Leg",
     "MAX_DISTANCE_M",
     "MAX_HOVER_M",
