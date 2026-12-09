@@ -1538,6 +1538,8 @@ export function units(
 	return {
 		mode,
 		started,
+		/** Units mode runs with its finish check on (--units-verify). */
+		verifying: () => mode() !== undefined && verifying(),
 		/**
 		 * Why the robot must not start with these flags, else undefined: --units-rt on a robot that declares
 		 * no RT_* axis would drop ROTATE_* and offer no turn at all.

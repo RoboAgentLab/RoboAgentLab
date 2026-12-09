@@ -8,9 +8,9 @@
  * This is the check for tool and code runs. Units mode has its own (`--units-verify`, ../modes/units/verifier.ts),
  * which also lifts the grippers first; the two never run together (`configError`).
  *
- * The check fails closed: a call that fails refuses the finish (not as a verdict) while the error budget lasts,
- * then the finish runs unverified and the result says so. A reply that is no verdict accepts the completion and
- * counts as unverified. Every check is a `robot_verify` session entry, and a resumed session has its counts back.
+ * The check fails closed: a call that fails (or takes longer than TIMEOUT_S) refuses the finish (not as a verdict)
+ * while the error budget lasts, then the finish runs unverified and the result says so. A reply that is no verdict
+ * accepts the completion and counts as unverified. Every check is a `robot_verify` session entry, and a resumed session has its counts back.
  */
 
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
@@ -23,6 +23,8 @@ export const VERIFY_ENTRY = "robot_verify";
 export const MAX_REFUSALS = 1;
 /** Success claims refused because the check could not run, per episode (then the finish runs unverified). */
 export const MAX_ERRORS = 2;
+/** Seconds one model call of a check may take in all; a call past it fails like any other. */
+export const TIMEOUT_S = 120;
 
 export type VerifyOptions = {
 	robot: string;
@@ -111,6 +113,7 @@ export function verify(pi: ExtensionAPI, o: VerifyOptions) {
 					verifyPrompt(o.task(), o.arms(), images.length, o.views()?.wrist !== undefined),
 					images,
 					ctx.signal,
+					{ deadlineMs: TIMEOUT_S * 1000 },
 				).then((r) => {
 					// The call's cost counts toward the robot's --max-cost budget.
 					pi.events.emit(VLM_COST_EVENT, r.cost);

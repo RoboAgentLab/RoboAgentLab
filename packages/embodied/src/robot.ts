@@ -233,6 +233,12 @@ export type RobotSpec = {
 	result: (ended: Ended) => Json;
 	/** Live status for the dashboard, called only once the robot is up. */
 	status?: () => Pick<RobotStatus, "language" | "step" | "solved">;
+	/**
+	 * Whether a tool result's details say the call itself failed, in this robot's own terms (for the critic,
+	 * ./planner/critic.ts, which reads an error and `ok: false` by itself, and no `success` field: most robots report
+	 * the task's success there).
+	 */
+	failedCall?: (details: Record<string, unknown>) => boolean;
 	/** The `finish` tool: status/summary parameters and the result text. It always ends the episode. */
 	finish: { description: string; parameters: TSchema; result: (params: Claim) => Result };
 	/** Mount memory (../memory): the cell and the primitives that make up its recipe. */
@@ -895,6 +901,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	const cr = critic(pi, {
 		views: () => (typeof spec.vdm === "function" ? spec.vdm() : spec.vdm),
 		tools: () => [...robotTools, "reset", "request_scene_reset"],
+		failedCall: spec.failedCall,
 		task: () =>
 			spec.status?.().language ||
 			Object.entries(task)
@@ -1446,7 +1453,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				anchored: anchored(),
 				xpolicy: typeof done.xpolicy === "string",
 				motormind: mm?.on() === true,
-				verified: done.finish_verified === true,
+				verified: vf.on() || un?.verifying() === true,
 				keepImages: Number(pi.getFlag("keep-images")) || 0,
 				memory: mem?.section() !== undefined,
 				progress: prog.on(),

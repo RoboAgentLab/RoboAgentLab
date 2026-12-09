@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { mock } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { runModules } from "../src/infra/modules/run.ts";
 import { VLM_COST_EVENT } from "../src/modes/units/vlm.ts";
@@ -11,9 +11,12 @@ import {
 	failed,
 	HEADER,
 	MAX_CRITIQUES,
+	TIMEOUT_S,
 } from "../src/planner/critic.ts";
 
-type Reply = string | Error;
+/** A reply, an error the call throws, or HANG: no reply until the call's signal aborts. */
+const HANG = Symbol("hang");
+type Reply = string | Error | typeof HANG;
 const img = (data: string) => ({ type: "image" as const, data, mimeType: "image/png" });
 const txt = (text: string) => ({ type: "text" as const, text });
 
@@ -47,6 +50,7 @@ function setup(flagValues: Record<string, unknown>, replies: Reply[] = [], over:
 			streamSimple: (
 				m: { provider: string; id: string },
 				c: { systemPrompt?: string; messages: { content: { type: string; text?: string; data?: string }[] }[] },
+				opts: { signal?: AbortSignal } = {},
 			) => ({
 				result: async () => {
 					const content = c.messages[0].content;
@@ -58,6 +62,12 @@ function setup(flagValues: Record<string, unknown>, replies: Reply[] = [], over:
 					});
 					const r = replies.shift() ?? new Error("no reply left");
 					if (r instanceof Error) throw r;
+					if (r === HANG)
+						return new Promise((done) =>
+							opts.signal?.addEventListener("abort", () =>
+								done({ stopReason: "aborted", content: [], errorMessage: "Request was aborted" }),
+							),
+						);
 					return { stopReason: "stop", content: [txt(r)], usage: { cost: { total: 0.5 } } };
 				},
 			}),
@@ -81,24 +91,49 @@ function setup(flagValues: Record<string, unknown>, replies: Reply[] = [], over:
 	return { c, emit, result, entries, costs, asked, ctx, hooks };
 }
 
-test("a result is a failure when the call ended in an error or its details say so", () => {
+test("a result is a failure when the call ended in an error or its details say the call failed", () => {
 	assert.equal(failed({ isError: true }), true);
-	assert.equal(failed({ isError: false, details: { success: false } }), true);
-	assert.equal(failed({ isError: false, details: { ok: false } }), true);
-	assert.equal(failed({ isError: false, details: { error: "no grasp found" } }), true);
+	for (const details of [
+		{ ok: false },
+		{ error: "no grasp found" },
+		// RoboTwin's pixel lookups: an error object.
+		{ success: false, error: { code: "pixel_out_of_bounds", message: "Pixel outside this view." } },
+		// An env server's method refused (ManiSkill: the method's reply is `result`, next to the task's success).
+		{ result: { error: "the task is already solved; call finish" }, step: 3, success: true },
+		{ result: { ok: false }, success: false },
+		{ error: ["no path"] },
+	])
+		assert.equal(failed({ isError: false, details }), true, JSON.stringify(details));
 	for (const details of [
 		undefined,
 		null,
 		"error",
-		[{ success: false }],
+		[{ ok: false }],
 		{},
-		{ success: true },
 		{ ok: true },
 		{ error: "" },
+		{ error: "  " },
 		{ error: 0 },
-		{ success: null },
+		{ error: null },
+		{ error: {} },
+		{ error: [] },
+		{ result: "error" },
+		{ result: { error: "" } },
+		// The task's success, not the call's: a ManiSkill step that moved as asked, and a VLA run that has not solved it.
+		{ result: { commanded_m: [0, 0, -0.05], moved_m: [0, 0, -0.0497] }, step: 15, success: false, terminated: false },
+		{ result: { tool: "pi0", chunks: 3, success: false } },
+		{ success: false },
+		{ success: true },
 	])
 		assert.equal(failed({ isError: false, details }), false, JSON.stringify(details));
+	// The robot's own reading (RoboTwin: a motion's report carries the call's success).
+	const own = (d: Record<string, unknown>) => d.success === false;
+	assert.equal(failed({ isError: false, details: { success: false, stop_reason: "plan_failed" } }, own), true);
+	assert.equal(failed({ isError: false, details: { success: true } }, own), false);
+	assert.equal(
+		failed({ isError: false, details: "plan failed" }, () => true),
+		false,
+	);
 });
 
 test("without --critic nothing is hooked, asked or recorded; an unknown mode is refused at start", async () => {
@@ -131,7 +166,7 @@ test("a failed robot call gets the critic's diagnosis appended, from the call, i
 	const out = await f.result({
 		input: { object: "bowl" },
 		content: [txt("grasp failed: nothing between the fingers")],
-		details: { success: false },
+		details: { error: "nothing between the fingers" },
 	});
 	assert.deepEqual(out?.content, [
 		txt("grasp failed: nothing between the fingers"),
@@ -192,6 +227,43 @@ test("another tool's failure, a result that is no list, and a failure past the b
 	await f.emit("session_start");
 	assert.ok(await f.result({ toolName: "reset", isError: true }));
 	assert.equal(f.c.result().critic_calls, 1);
+});
+
+test("a robot's own failure reading reaches the hook; without one a task's success: false is no failure", async () => {
+	const step = { details: { result: { moved_m: [0, 0, 0.02] }, step: 30, success: false } };
+	const plain = setup({ critic: "after_failure" }, ["unused"]);
+	await plain.emit("session_start");
+	assert.equal(await plain.result(step), undefined);
+	assert.equal(plain.asked.length, 0);
+	const own = setup({ critic: "after_failure" }, ["The plan found no path."], {
+		failedCall: (d) => d.success === false && d.stop_reason === "plan_failed",
+	});
+	await own.emit("session_start");
+	assert.equal(await own.result(step), undefined);
+	const out = await own.result({ details: { success: false, stop_reason: "plan_failed" } });
+	assert.match(out?.content.at(-1)?.text ?? "", /The plan found no path\./);
+	assert.equal(own.c.result().critic_calls, 1);
+});
+
+test("a critic call past TIMEOUT_S stops waiting, adds nothing and is counted as an error", async () => {
+	mock.timers.enable({ apis: ["setTimeout"] });
+	try {
+		const f = setup({ critic: "after_failure" }, [HANG, "Later failure: the cube slipped."]);
+		await f.emit("session_start");
+		const pending = f.result({ isError: true });
+		mock.timers.tick(TIMEOUT_S * 1000 - 1);
+		await Promise.resolve();
+		assert.equal(f.entries.length, 0);
+		mock.timers.tick(1);
+		assert.equal(await pending, undefined);
+		assert.equal(f.entries[0].data.error, `no answer within ${TIMEOUT_S} s`);
+		assert.deepEqual([f.c.result().critic_calls, f.c.result().critic_errors], [1, 1]);
+		// The next failure is asked as usual.
+		const out = await f.result({ isError: true });
+		assert.match(out?.content.at(-1)?.text ?? "", /the cube slipped/);
+	} finally {
+		mock.timers.reset();
+	}
 });
 
 test("a critic call that fails or says nothing adds nothing and is counted; an aborted one throws", async () => {

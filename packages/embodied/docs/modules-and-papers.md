@@ -114,9 +114,12 @@ the robot's tools to a fixed list); the feedback (`obs/rgb` when frames are kept
 anchor image is on, `obs/vqa` with VDM or `--ask-image` (the planner's own question about the views), `obs/gt_poses` with `--privileged`); the module behind each capability that
 an exposed manifest entry requires (an activated tool, or a code primitive of the run's tier); `act/subgoal` and
 `exec/vla` when a VLA skill is among the tools; the planner kind when it is a loop feature (`loop/finetuned`,
-`loop/replay`, `loop/human`, `loop/search:ensemble`); `loop/critic` with `--critic after_failure` (a model's diagnosis is appended to a failed robot call's result);
-`loop/verifier` when a success finish was checked (`--verify`
-on tool and code runs, `--units-verify` in units mode); `mem/lessons` when memory's section was in the prompt;
+`loop/replay`, `loop/human`, `loop/search:ensemble`); `loop/critic` with `--critic after_failure` (a model's diagnosis
+is appended to a failed robot call's result: one that ended in an error, or whose details report an error or
+`ok: false`; a `success` field is the task's on most robots and is read only by a robot that declares `failedCall`);
+`loop/verifier` when a finish check is on (`--verify` on tool and code runs, `--units-verify` in units mode), whether or
+not the episode reached `finish`, so every episode of one configuration lists the same modules; `mem/lessons` when
+memory's section was in the prompt;
 `mem/progress` with `--progress` (the planner keeps a subtask list with `update_progress`; the result's `progress` has
 the final list). `cellOf`
 gives the observation tier and action level the list amounts to. A run that failed to start records none.
