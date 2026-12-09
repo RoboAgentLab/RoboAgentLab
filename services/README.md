@@ -129,6 +129,12 @@ uv pip install -e "services[gym-bridge]"
 # 3.17 and 4.1 (an assertion on joint types while it builds the scene)
 uv pip install gymnasium-robotics "mujoco<3.4"
 
+# Isaac Lab through the gym bridge (--gym-backend isaaclab: a registered Isaac-* task, one environment): Isaac Lab
+# 3.0 (wheel 3.0.0rc1) on Isaac Sim 6.1, the stack of the other Isaac robots. On a driver older than Isaac Sim
+# expects (570.x) also export PI_EMBODIED_KIT_ARGS=--/rtx/verifyDriverVersion/enabled=false.
+services/setup.sh isaaclab && source services/.venv-isaaclab/pi-embodied.env
+pi -e packages/embodied/src/robots/gym_bridge --task Isaac-Reach-Franka --gym-backend isaaclab
+
 # RoboTwin (SAPIEN 3.0.0b1, LingBot runtime, cuRobo built from GitHub against torch==2.7.1)
 uv venv services/.venv-robotwin --python 3.11 && source services/.venv-robotwin/bin/activate
 uv pip install -e "services[robotwin]"

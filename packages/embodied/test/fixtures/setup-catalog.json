@@ -817,6 +817,59 @@
 					"eval.sh runs/gym - 0-9 --model <provider/model> --thinking low",
 					"eval.sh runs/gym-push Pusher-v5 0-4 --gym-success none --model <provider/model> --thinking low",
 					"eval.sh runs/gym-fetch FetchReach-v4 0-9 --gym-import gymnasium_robotics --model <provider/model>",
+					"eval.sh runs/isaac-reach Isaac-Reach-Franka 0-4 --gym-backend isaaclab --model <provider/model>",
+					"eval.sh runs/gym-code - 0-9 --code=true --code-api=low --model <provider/model>",
+					"eval.sh runs/pusht gym_pusht/PushT-v0 0-49 --gym-import gym_pusht --gym-kwargs '{\"obs_type\": \"pixels_agent_pos\"}' --lerobot-policy lerobot/diffusion_pusht --vla-alone lerobot"
+				],
+				"env": []
+			}
+		},
+		{
+			"id": "isaaclab",
+			"label": "Isaac Lab",
+			"kind": "sim",
+			"cells": [
+				{
+					"cell": "O1/A2",
+					"flags": "",
+					"settings": []
+				},
+				{
+					"cell": "O1/A3",
+					"flags": "--code=true",
+					"settings": []
+				}
+			],
+			"mounts": {
+				"units": false,
+				"code": true,
+				"code_tiers": [
+					"low"
+				],
+				"vdm": false,
+				"ground_truth": false,
+				"memory": true,
+				"motormind": false,
+				"xpolicy": false,
+				"flash": false,
+				"vla_skills": [],
+				"vla_adapters": []
+			},
+			"vla_alone": {
+				"mounted": true,
+				"setup_flags": null,
+				"example_task": null
+			},
+			"fine_tuned_units_adapter": null,
+			"example_task_flags": "--task Isaac-Reach-Franka --gym-backend isaaclab --seed 0",
+			"eval": {
+				"script": "packages/embodied/src/robots/gym_bridge/eval.sh",
+				"usage": [
+					"eval.sh <out-dir> <envs> <seeds> [pi args...]      (envs \"-\" = CartPole-v1, the default environment)",
+					"eval.sh runs/gym - 0-9 --model <provider/model> --thinking low",
+					"eval.sh runs/gym-push Pusher-v5 0-4 --gym-success none --model <provider/model> --thinking low",
+					"eval.sh runs/gym-fetch FetchReach-v4 0-9 --gym-import gymnasium_robotics --model <provider/model>",
+					"eval.sh runs/isaac-reach Isaac-Reach-Franka 0-4 --gym-backend isaaclab --model <provider/model>",
 					"eval.sh runs/gym-code - 0-9 --code=true --code-api=low --model <provider/model>",
 					"eval.sh runs/pusht gym_pusht/PushT-v0 0-49 --gym-import gym_pusht --gym-kwargs '{\"obs_type\": \"pixels_agent_pos\"}' --lerobot-policy lerobot/diffusion_pusht --vla-alone lerobot"
 				],

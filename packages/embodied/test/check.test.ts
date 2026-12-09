@@ -19,6 +19,7 @@ import {
 	type RobotCheckSpec,
 	runChecks,
 	SPECS,
+	specFor,
 } from "../src/infra/check.ts";
 import { parseEndpoint } from "../src/infra/rpc.ts";
 import { useDeployment } from "./helpers/deployment.ts";
@@ -85,6 +86,29 @@ test("parseFlags reads --k v, --k=v and bare booleans, skipping positionals and 
 		"--dashboard",
 	]);
 	assert.deepEqual(f, { units: true, python: "/v/bin/python", vla: "http://h:1", dashboard: true });
+});
+
+test("the gym bridge under --gym-backend isaaclab is checked in Isaac Lab's Python", () => {
+	const gym = specFor("gym_bridge", {});
+	assert.deepEqual(gym?.python, { venv: "gym_bridge", env: ["PI_EMBODIED_GYM_PYTHON"] });
+	assert.equal(gym?.gpu, false);
+	assert.equal(gym?.find, undefined);
+	const isaac = specFor("gym_bridge", { "gym-backend": "isaaclab" });
+	assert.deepEqual(isaac?.python, { venv: "isaaclab", env: ["PI_EMBODIED_ISAACLAB_PYTHON"] });
+	assert.deepEqual(isaac?.find, ["isaaclab", "isaaclab_tasks", "isaacsim"]);
+	assert.deepEqual(isaac?.imports, gym?.imports, "the same env server, gymnasium with it");
+	assert.equal(isaac?.gpu, true);
+	assert.equal(specFor("gym_bridge", { "gym-backend": "gym" })?.python.venv, "gym_bridge");
+	assert.equal(specFor("nope", {}), undefined);
+});
+
+test("/robot-check on the gym bridge looks for the Python its --gym-backend runs", async () => {
+	useDeployment({ python: { gym_bridge: "/nonexistent/gym-python", isaaclab: "/nonexistent/isaaclab-python" } });
+	const python = async (flags: Record<string, string>) =>
+		(await runChecks("gym_bridge", flags, { dashboard: "skip", timeoutMs: 10_000 })).find((r) => r.check === "python")
+			?.detail ?? "";
+	assert.match(await python({ "gym-backend": "isaaclab" }), /\/nonexistent\/isaaclab-python not found/);
+	assert.match(await python({}), /\/nonexistent\/gym-python not found/);
 });
 
 test("pathRows: required paths fail, optional ones warn, flags override the variable", () => {

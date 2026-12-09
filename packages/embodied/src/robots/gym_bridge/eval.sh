@@ -4,6 +4,7 @@
 #   eval.sh runs/gym - 0-9 --model <provider/model> --thinking low
 #   eval.sh runs/gym-push Pusher-v5 0-4 --gym-success none --model <provider/model> --thinking low
 #   eval.sh runs/gym-fetch FetchReach-v4 0-9 --gym-import gymnasium_robotics --model <provider/model>
+#   eval.sh runs/isaac-reach Isaac-Reach-Franka 0-4 --gym-backend isaaclab --model <provider/model>
 #
 # <envs> is a comma-separated list of what --task takes (a registered id, module:EnvId-vN or module:callable).
 # Each episode runs in <out>/<env>_s<seed>/ (characters other than letters, digits, _ . - become _) and ends with a

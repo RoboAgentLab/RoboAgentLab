@@ -299,6 +299,16 @@ export const ROBOTS: Robot[] = [
 		},
 	},
 	{
+		// An Isaac Lab task through the gym bridge (its isaaclab backend): any registered Isaac-* id.
+		id: "isaaclab",
+		kind: "sim",
+		label: "Isaac Lab",
+		extension: "src/robots/gym_bridge/index.ts",
+		needs: "RTX GPU, Isaac Sim 6.1 / Isaac Lab 3.0 (Isaac Lab's Python: python.isaaclab or PI_EMBODIED_ISAACLAB_PYTHON)",
+		axes: GYM,
+		task: "--task Isaac-Reach-Franka --gym-backend isaaclab --seed 0",
+	},
+	{
 		id: "robocasa",
 		kind: "sim",
 		flash: true,

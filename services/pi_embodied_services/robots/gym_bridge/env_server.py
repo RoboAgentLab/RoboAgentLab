@@ -46,6 +46,10 @@ pass its threshold on the first step).
 The agent's claim never decides it (``env.verdict``). An observation is split into numbers (the
 ``state``, large arrays summarised) and images: the ``render`` camera when the environment renders
 ``rgb_array`` frames, and every ``uint8 [H, W, 3|4]`` array of a dict observation under its key.
+
+``--backend isaaclab`` serves one environment of an Isaac Lab task instead (``--env Isaac-Reach-Franka``; the Kit
+app starts first, ``--kwargs`` set fields of the task's config, the termination terms are the info): see
+:mod:`.isaaclab_backend`.
 """
 
 from __future__ import annotations
@@ -54,16 +58,19 @@ import argparse
 import importlib
 import json
 import math
+import os
 import re
 import sys
+import traceback
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
 
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
+from pi_embodied_services.robots.gym_bridge import isaaclab_backend
 from pi_embodied_services.utils.code_exec import CodeRunMixin
-from pi_embodied_services.utils.gpu import add_cuda_argument, pin_egl
+from pi_embodied_services.utils.gpu import add_cuda_argument, pin_egl, pin_isaac
 from pi_embodied_services.utils.logging import get_logger
 from pi_embodied_services.utils.rpc.main_thread_serve import MainThreadServeMixin
 
@@ -84,6 +91,8 @@ EMBODIMENTS = (
 AUTO_KEYS = ("success", "is_success")
 #: At most this many actions per ``env.chunk_step``.
 MAX_CHUNK = 200
+#: What serves the environment: gymnasium (or classic gym), or Isaac Lab (isaaclab_backend.py).
+BACKENDS = ("gym", "isaaclab")
 #: An array of at most this many numbers is given whole; a larger one as shape, min, max and mean.
 STATE_FULL = 64
 #: Info entries: at most this many keys, and arrays of at most this many numbers whole.
@@ -474,6 +483,14 @@ def _num(x: float | None) -> str:
     return "-inf/inf" if x is None else f"{x:g}"
 
 
+def action_text(info: Mapping[str, Any], env: Any) -> str:
+    """:func:`describe_space`, then the environment's own words for its action when it has them (``action_doc``:
+    an Isaac Lab task's action terms)."""
+    own = getattr(env, "action_doc", None)
+    text = describe_space(info)
+    return f"{text}; {own.strip()}" if isinstance(own, str) and own.strip() else text
+
+
 def check_action(info: Mapping[str, Any], action: Any) -> Any:
     """``action`` as the environment takes it, or ValueError (nothing steps): the space's size,
     finite numbers, inside a Box's bounds (float noise clipped), integers of an integer space."""
@@ -625,9 +642,12 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         instruction: str = "",
         embodiment: str = "arm",
         render: bool = True,
+        backend: str = "gym",
         make: Callable[..., Any] | None = None,
     ):
         super().__init__()
+        if backend not in BACKENDS:
+            raise ValueError(f"--backend must be one of {', '.join(BACKENDS)}")
         if embodiment not in EMBODIMENTS:
             raise ValueError(f"--embodiment must be one of {', '.join(EMBODIMENTS)}")
         if max_steps < 0:
@@ -643,7 +663,10 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         self._max_steps = int(max_steps)
         self._embodiment = embodiment
         self._render = bool(render)
-        self._env = (make or make_env)(env, self._kwargs, self._imports, self._render)
+        self._backend = backend
+        if make is None:
+            make = isaaclab_backend.make if backend == "isaaclab" else make_env
+        self._env = make(env, self._kwargs, self._imports, self._render)
         self._action = space_info(self._env.action_space)
         spec = getattr(self._env, "spec", None)
         self._threshold = (
@@ -684,7 +707,7 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             "instruction": self._instruction,
             "policy_task": self._policy_task,
             "action_space": dict(self._action),
-            "action_doc": describe_space(self._action),
+            "action_doc": action_text(self._action, self._env),
             "cameras": list(self._cameras),
             "state_keys": list(self._state_keys),
             "max_steps": self._max_steps or None,
@@ -695,6 +718,7 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             "embodiment": self._embodiment,
             "kwargs": dict(self._kwargs),
             "imports": list(self._imports),
+            "backend": self._backend,
             "gym": self._gym,
         }
 
@@ -990,6 +1014,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     p.add_argument("--embodiment", choices=EMBODIMENTS, default="arm")
     p.add_argument("--no-render", action="store_true", help="no render camera")
     p.add_argument(
+        "--backend",
+        choices=BACKENDS,
+        default="gym",
+        help="isaaclab: --env is an Isaac Lab task, --kwargs set fields of its config",
+    )
+    p.add_argument(
         "--parent-watch",
         action="store_true",
         help="watch parent process via stdin pipe and exit when it dies",
@@ -997,21 +1027,32 @@ def main(argv: Sequence[str] | None = None) -> None:
     add_cuda_argument(p)
     args = p.parse_args(argv)
     kwargs = parse_kwargs(args.kwargs)
-    # MuJoCo's EGL renderer and CUDA on one GPU (utils/gpu.py).
-    pin_egl(args.cuda_device)
-    facade = GymBridgeFacade(
-        env=args.env,
-        seed=args.seed,
-        kwargs=kwargs,
-        imports=[
-            m.strip() for spec in args.imports for m in spec.split(",") if m.strip()
-        ],
-        success=args.success,
-        max_steps=args.max_steps,
-        instruction=args.instruction,
-        embodiment=args.embodiment,
-        render=not args.no_render,
-    )
+    isaac = args.backend == "isaaclab"
+    # One GPU (utils/gpu.py): Kit, PhysX and CUDA see only it; else MuJoCo's EGL renderer and CUDA on it.
+    (pin_isaac if isaac else pin_egl)(args.cuda_device)
+    try:
+        facade = GymBridgeFacade(
+            env=args.env,
+            seed=args.seed,
+            kwargs=kwargs,
+            imports=[
+                m.strip() for spec in args.imports for m in spec.split(",") if m.strip()
+            ],
+            success=args.success,
+            max_steps=args.max_steps,
+            instruction=args.instruction,
+            embodiment=args.embodiment,
+            render=not args.no_render,
+            backend=args.backend,
+        )
+    except BaseException:
+        if not isaac:
+            raise
+        # Kit is up: SimulationApp.close() at exit can swallow the traceback and exit 0 (isaaclab_backend.make).
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)
     try:
         facade.serve(
             transport=args.transport,

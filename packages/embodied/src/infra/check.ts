@@ -84,6 +84,8 @@ export type RobotCheckSpec = {
 	endpoints?: EndpointSpec[];
 	/** Needs a GPU for rendering or models. */
 	gpu: boolean;
+	/** What the robot's flags change in it (the gym bridge's --gym-backend isaaclab: Isaac Lab's Python). */
+	variant?: (flags: Flags) => Partial<RobotCheckSpec> | undefined;
 };
 
 const PY = (venv: string, ...env: string[]) => ({ venv, env });
@@ -116,6 +118,12 @@ export function liberoAssets(flags: Flags): PackageFile[] {
 		});
 }
 const ENV_SERVER = (robot: string) => `pi_embodied_services.robots.${robot}.env_server`;
+
+/** A robot's spec as its flags start it (its `variant` over the rest). */
+export function specFor(robot: string, flags: Flags): RobotCheckSpec | undefined {
+	const base = SPECS[robot];
+	return base && { ...base, ...base.variant?.(flags) };
+}
 
 export const SPECS: Record<string, RobotCheckSpec> = {
 	libero: {
@@ -157,6 +165,15 @@ export const SPECS: Record<string, RobotCheckSpec> = {
 		python: PY("gym_bridge", "PI_EMBODIED_GYM_PYTHON"),
 		imports: [ENV_SERVER("gym_bridge"), "gymnasium"],
 		gpu: false,
+		// --gym-backend isaaclab: Isaac Lab's Python (setup.sh isaaclab); Isaac Lab imports only under a running app.
+		variant: (flags) =>
+			flags["gym-backend"] === "isaaclab"
+				? {
+						python: PY("isaaclab", "PI_EMBODIED_ISAACLAB_PYTHON"),
+						find: ["isaaclab", "isaaclab_tasks", "isaacsim"],
+						gpu: true,
+					}
+				: undefined,
 	},
 	robosuite: {
 		python: PY("robosuite"),
@@ -720,7 +737,7 @@ export async function runChecks(
 		timeoutMs?: number;
 	} = {},
 ): Promise<Row[]> {
-	const spec = o.spec ?? SPECS[robot];
+	const spec = o.spec ?? specFor(robot, flags);
 	if (!spec)
 		return [
 			{
