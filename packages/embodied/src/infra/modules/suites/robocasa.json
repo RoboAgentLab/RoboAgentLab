@@ -1,0 +1,41 @@
+{
+	"id": "robocasa",
+	"title": "RoboCasa365 Target50",
+	"robot": "robocasa",
+	"env": "env/robocasa",
+	"source": "services/pi_embodied_services/robots/robocasa/eval/target50.json",
+	"metric": "success_rate",
+	"success": "success",
+	"score": "episodes",
+	"eval": {
+		"script": "robots/robocasa/eval.sh",
+		"args": [
+			"<splits|all>"
+		],
+		"flags": []
+	},
+	"splits": [
+		{
+			"id": "atomic",
+			"select": "atomic",
+			"tasks": 18,
+			"seeds": 10,
+			"episodes": 180
+		},
+		{
+			"id": "composite_seen",
+			"select": "composite_seen",
+			"tasks": 16,
+			"seeds": 5,
+			"episodes": 80
+		},
+		{
+			"id": "composite_unseen",
+			"select": "composite_unseen",
+			"tasks": 16,
+			"seeds": 5,
+			"episodes": 80
+		}
+	],
+	"episodes": 340
+}

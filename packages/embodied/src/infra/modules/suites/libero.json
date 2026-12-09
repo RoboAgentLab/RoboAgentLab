@@ -1,0 +1,63 @@
+{
+	"id": "libero",
+	"title": "LIBERO, the five task suites (130 tasks)",
+	"robot": "libero",
+	"env": "env/libero",
+	"source": "https://github.com/Lifelong-Robot-Learning/LIBERO",
+	"metric": "success_rate",
+	"success": "success",
+	"score": "episodes",
+	"eval": {
+		"script": "robots/libero/eval.sh",
+		"args": [
+			"<suite>",
+			"<tasks>",
+			"<seeds>"
+		],
+		"flags": [
+			"--libero-type",
+			"standard"
+		]
+	},
+	"splits": [
+		{
+			"id": "libero_spatial",
+			"select": "libero_spatial",
+			"tasks": 10,
+			"seeds": null,
+			"episodes": null
+		},
+		{
+			"id": "libero_object",
+			"select": "libero_object",
+			"tasks": 10,
+			"seeds": null,
+			"episodes": null
+		},
+		{
+			"id": "libero_goal",
+			"select": "libero_goal",
+			"tasks": 10,
+			"seeds": null,
+			"episodes": null
+		},
+		{
+			"id": "libero_10",
+			"select": "libero_10",
+			"tasks": 10,
+			"seeds": null,
+			"episodes": null
+		},
+		{
+			"id": "libero_90",
+			"select": "libero_90",
+			"tasks": 90,
+			"seeds": null,
+			"episodes": null
+		}
+	],
+	"episodes": null,
+	"open": [
+		"Seeds per task: the works that report on LIBERO use different counts, so a result names its own."
+	]
+}
