@@ -1,0 +1,54 @@
+{
+	"id": "humanclaw",
+	"paper": {
+		"name": "HumanCLAW",
+		"arxiv": "2607.27180",
+		"repo": "Human-CLAW/HumanCLAW",
+		"sha": "6323d938",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O1/A1",
+		"also": [
+			"benchmark"
+		]
+	},
+	"mode": "native",
+	"compose": {
+		"env": [
+			"env/humanclaw"
+		],
+		"obs": [
+			"obs/rgb"
+		],
+		"act": [
+			"act/skills",
+			"act/units"
+		],
+		"exec": [
+			"exec/policy",
+			"exec/whole_body"
+		],
+		"loop": [
+			"loop/turns",
+			"loop/verifier"
+		],
+		"mem": [
+			"mem/history",
+			"mem/progress"
+		],
+		"infra": [
+			"infra/eval",
+			"infra/collect",
+			"infra/serve"
+		],
+		"evo": []
+	},
+	"settings": [
+		{
+			"preset": "humanclaw"
+		}
+	],
+	"reproduce": []
+}

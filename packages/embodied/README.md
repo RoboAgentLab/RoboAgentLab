@@ -102,6 +102,7 @@ user site; what else the python imports is the operator's to keep out of the mod
 - [Evaluation and replay](https://roboagentlab.github.io/docs/evaluation.html)
 - [Data collection](https://roboagentlab.github.io/docs/data.html)
 - [Develop an integration](https://roboagentlab.github.io/docs/development.html)
+- [Modules and paper declarations](docs/modules-and-papers.md): the shared modules a run is composed from, and one declaration per paper
 
 <details>
 <summary>Robot modules (checked against the extension registrations)</summary>

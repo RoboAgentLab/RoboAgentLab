@@ -1,0 +1,96 @@
+{
+	"id": "capx",
+	"paper": {
+		"name": "CaP-X",
+		"arxiv": "2603.22435",
+		"repo": "capgym/cap-x",
+		"sha": "acac62fc",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O2/A3",
+		"also": [
+			"O3/A3 at tier S1",
+			"benchmark",
+			"evolver"
+		]
+	},
+	"mode": "native",
+	"compose": {
+		"env": [
+			"env/robosuite",
+			"env/libero-pro",
+			"env/behavior",
+			"env/franka"
+		],
+		"obs": [
+			"obs/rgbd",
+			"obs/detector",
+			"obs/segmenter",
+			"obs/pointing",
+			"obs/grasp",
+			"obs/vqa",
+			"obs/gt_poses"
+		],
+		"act": [
+			"act/code"
+		],
+		"exec": [
+			"exec/ik",
+			"exec/planner"
+		],
+		"loop": [
+			"loop/turns",
+			"loop/search",
+			"loop/demos",
+			"loop/finetuned"
+		],
+		"mem": [
+			"mem/history",
+			"mem/skills"
+		],
+		"infra": [
+			"infra/eval",
+			"infra/train",
+			"infra/serve"
+		],
+		"evo": [
+			{
+				"module": "evo/skill",
+				"gate": "none"
+			},
+			{
+				"module": "evo/weights",
+				"gate": "none"
+			}
+		]
+	},
+	"settings": [
+		{
+			"preset": "capx-S1"
+		},
+		{
+			"preset": "capx-S2"
+		},
+		{
+			"preset": "capx-S3"
+		},
+		{
+			"preset": "capx-S4"
+		},
+		{
+			"preset": "capx-M1"
+		},
+		{
+			"preset": "capx-M2"
+		},
+		{
+			"preset": "capx-M3"
+		},
+		{
+			"preset": "capx-M4"
+		}
+	],
+	"reproduce": []
+}

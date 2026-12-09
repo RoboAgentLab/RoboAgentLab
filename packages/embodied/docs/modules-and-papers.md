@@ -1,0 +1,81 @@
+# Modules and paper declarations
+
+The platform runs several papers' methods on the same robots. To keep one implementation per function, a method is
+described as a composition of shared modules, and a paper is a declaration of that composition. This page describes
+the two files that hold this; nothing here changes how a run behaves.
+
+## The module registry
+
+`src/infra/modules/registry.json` lists the modules, each `<class>/<name>` with a state:
+
+| Class | What it is | Examples |
+|---|---|---|
+| `env` | an env server and its robot | `env/libero`, `env/robotwin`, `env/franka` |
+| `obs` | what the planner can observe; `tier` O1 (sensor), O2 (derived by a model or geometry), O3 (simulator truth) | `obs/rgb`, `obs/segmenter`, `obs/gt_poses` |
+| `act` | the surface the planner acts through; `level` A1, A2, A3 | `act/units`, `act/tools`, `act/code` |
+| `exec` | what turns the planner's output into motion | `exec/ik`, `exec/vla`, `exec/policy` |
+| `loop` | a feature of the planning loop | `loop/verifier`, `loop/finetuned`, `loop/replay` |
+| `mem` | state kept within or across episodes | `mem/history`, `mem/lessons`, `mem/skills` |
+| `infra` | a pipeline around runs | `infra/eval`, `infra/collect`, `infra/serve` |
+| `evo` | what keeps a change for later runs | `evo/memory`, `evo/skill`, `evo/gate` |
+
+States: `exists`; `partial` (the function is in the platform, but not yet behind one contract shared by every
+robot); `planned` (named so that declarations can refer to it; no code yet). A reference may name an implementation
+after a colon, `obs/segmenter:sam3`; the module is the part before it.
+
+## A paper declaration
+
+`src/infra/modules/papers/<id>.json`, one per paper. It holds no code.
+
+```json
+{
+	"id": "rpent",
+	"paper": { "name": "RPent", "arxiv": "2607.08448", "repo": "RLinf/RPent", "sha": "4d8d37cd", "license": "Apache-2.0" },
+	"taxonomy": { "role": "actor", "cell": "O1/A2", "also": ["evolver"] },
+	"mode": "native",
+	"compose": {
+		"env": ["env/libero-pro"], "obs": ["obs/rgbd"], "act": ["act/tools", "act/subgoal"], "exec": ["exec/vla"],
+		"loop": ["loop/react"], "mem": ["mem/lessons"], "infra": ["infra/eval"],
+		"evo": [{ "module": "evo/memory", "gate": "train_success" }]
+	},
+	"settings": [{ "preset": "rpent" }],
+	"reproduce": [
+		{
+			"suite": "libero-pro", "metric": "success_rate", "episodes": 800,
+			"reported": { "value": 0.9263, "source": "README of RLinf/RPent at 4d8d37cd" },
+			"level": "not_run", "measured": null
+		}
+	]
+}
+```
+
+- `compose` is the paper's method: every module it uses, planned ones included.
+- `mode`: `native` (run from the shared modules), `bridge` (the source repository's own code runs behind an env
+  server, a policy server or MCP), `catalog` (declared only).
+- `settings` are the `--preset` names that run the paper here (`capx-<tier>` is `--tier <tier>`).
+- `reproduce`: a number the paper reports, with its source, and how far a run here has come: `not_run`, `runnable`
+  (an episode ends with the environment's verdict), `protocol` (the paper's suite, episode count and metric),
+  `matched` (the measured value agrees with the reported one), or `blocked` with the reason. Every level but
+  `not_run` and `blocked` carries `measured` (value, episodes, the run it comes from).
+- An `evo` entry names the gate the paper itself uses before it keeps a change: `none`, `train_success`,
+  `held_out`, `parent_vs_candidate`, `human`.
+
+## The check
+
+```bash
+node --experimental-strip-types packages/embodied/src/scripts/papers-check.mjs
+```
+
+It fails when a declaration names a module the registry does not have or lists it under the wrong class; when a
+setting is not a preset; when a preset runs a module (read from what the preset expands to, `implied` in
+`src/infra/modules/index.ts`) that the declaration does not list or the registry marks planned; when a reported
+number has no source; when a level claims a run without a measured value; or when the directory holds anything but
+`<id>.json`. It prints, per paper, the modules the paper still waits for. `test/papers.test.ts` runs the same check
+and requires a declaration for every preset.
+
+## Adding a paper
+
+1. Write `papers/<id>.json`. Use the registry's ids; when the method needs a function no module covers, add the
+   module to the registry as `planned` in the same change.
+2. If the paper runs here, add its preset (`src/infra/tiers.ts`) and name it under `settings`.
+3. Run the check.

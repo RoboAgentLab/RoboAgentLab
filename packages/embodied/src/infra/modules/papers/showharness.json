@@ -1,0 +1,61 @@
+{
+	"id": "showharness",
+	"paper": {
+		"name": "Show-Harness",
+		"arxiv": "2609.10522",
+		"repo": "showlab/Show-Harness",
+		"sha": "5e2fc7af",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O1/A1"
+	},
+	"mode": "native",
+	"compose": {
+		"env": [
+			"env/franka",
+			"env/piper",
+			"env/robolab",
+			"env/libero",
+			"env/libero-pro"
+		],
+		"obs": [
+			"obs/rgb",
+			"obs/proprio",
+			"obs/keypoints"
+		],
+		"act": [
+			"act/units"
+		],
+		"exec": [
+			"exec/ik"
+		],
+		"loop": [
+			"loop/turns",
+			"loop/hierarchy",
+			"loop/critic",
+			"loop/finetuned",
+			"loop/demos",
+			"loop/human"
+		],
+		"mem": [
+			"mem/history",
+			"mem/progress"
+		],
+		"infra": [
+			"infra/collect",
+			"infra/gen_expert",
+			"infra/admit",
+			"infra/train",
+			"infra/eval"
+		],
+		"evo": []
+	},
+	"settings": [
+		{
+			"preset": "showharness"
+		}
+	],
+	"reproduce": []
+}

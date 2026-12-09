@@ -1,0 +1,60 @@
+{
+	"id": "motormind",
+	"paper": {
+		"name": "MotorMind",
+		"arxiv": "2609.38078",
+		"repo": "Motor-Mind/MotorMind-Code",
+		"sha": "3732bf35",
+		"license": null
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O2/A1"
+	},
+	"mode": "native",
+	"compose": {
+		"env": [
+			"env/libero-pro",
+			"env/libero"
+		],
+		"obs": [
+			"obs/rgb",
+			"obs/rgbd",
+			"obs/proprio",
+			"obs/detector",
+			"obs/back_project"
+		],
+		"act": [
+			"act/units"
+		],
+		"exec": [
+			"exec/primitive",
+			"exec/osc"
+		],
+		"loop": [
+			"loop/hierarchy",
+			"loop/roles",
+			"loop/turns",
+			"loop/critic",
+			"loop/verifier",
+			"loop/monitor"
+		],
+		"mem": [
+			"mem/summary",
+			"mem/progress",
+			"mem/history"
+		],
+		"infra": [
+			"infra/serve",
+			"infra/eval",
+			"infra/dashboard"
+		],
+		"evo": []
+	},
+	"settings": [
+		{
+			"preset": "motormind"
+		}
+	],
+	"reproduce": []
+}

@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+/**
+ * Checks the paper declarations against the module registry (../infra/modules/index.ts) and prints, per paper, the
+ * modules it still waits for, and per module, the papers that use it:
+ *
+ *   node --experimental-strip-types packages/embodied/src/scripts/papers-check.mjs [--json]
+ *
+ * Exit status 1 when a declaration is wrong.
+ */
+
+import { readdirSync } from "node:fs";
+import { checkPapers, loadPapers, loadRegistry, missing, PAPERS_DIR, reverseIndex } from "../infra/modules/index.ts";
+
+const registry = loadRegistry();
+const papers = loadPapers();
+const problems = checkPapers(papers, registry, readdirSync(PAPERS_DIR));
+const index = reverseIndex(papers, registry);
+if (process.argv.includes("--json")) {
+	console.log(
+		JSON.stringify(
+			{ problems, missing: Object.fromEntries(papers.map((p) => [p.id, missing(p, registry)])), index: Object.fromEntries(index) },
+			null,
+			"\t",
+		),
+	);
+} else {
+	for (const p of papers) {
+		const m = missing(p, registry);
+		console.log(`${p.id}: ${p.mode}, ${p.settings.map((s) => s.preset).join(" ") || "no setting"}; waits for ${m.join(", ") || "nothing"}`);
+	}
+	const unused = registry.filter((m) => m.state !== "planned" && index.get(m.id)?.length === 0).map((m) => m.id);
+	console.log(`${papers.length} declarations, ${registry.length} modules; present modules no declaration uses yet: ${unused.join(", ") || "none"}`);
+	for (const line of problems) console.error(line);
+}
+process.exit(problems.length ? 1 : 0);
