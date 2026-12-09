@@ -50,6 +50,7 @@ import {
 } from "./planner/cache-breakpoints.ts";
 import { CLOSED_LOOP, closedLoop, NON_MOTION, OBSERVE, RESETS } from "./planner/closed-loop.ts";
 import { CONTEXT_VERSION_ENTRY, gitCommit, gitDirty, sha256, usedTemplates } from "./planner/context-version.ts";
+import { critic } from "./planner/critic.ts";
 import { ensemble } from "./planner/ensemble.ts";
 import { fallback } from "./planner/fallback.ts";
 import { human } from "./planner/human.ts";
@@ -887,6 +888,16 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		},
 		ownCheck: () => (un?.mode() ? "--units" : mm?.on() ? "--mm" : undefined),
 	});
+	// --critic after_failure: a model's diagnosis is appended to a failed robot call's result (./planner/critic.ts).
+	const cr = critic(pi, {
+		views: () => (typeof spec.vdm === "function" ? spec.vdm() : spec.vdm),
+		tools: () => [...robotTools, "reset", "request_scene_reset"],
+		task: () =>
+			spec.status?.().language ||
+			Object.entries(task)
+				.map(([k, v]) => `${k} ${v}`)
+				.join(", "),
+	});
 	// --ask-image: the planner's question about the latest camera views (./observation/ask-image.ts).
 	const ask = askImage(pi, {
 		robot: name,
@@ -945,6 +956,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				ap.configError(ctx.hasUI) ??
 				vf.configError() ??
 				ask.configError() ??
+				cr.configError() ??
 				extrasInPureMode(pi);
 			if (misconfigured) throw new Error(misconfigured);
 			api = undefined;
@@ -1385,6 +1397,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...prog.result(),
 						...vf.result(),
 						...ask.result(),
+						...cr.result(),
 						tool_calls: toolCalls,
 						planner_tokens: { ...tokens },
 						max_tool_calls: Number(pi.getFlag("max-tool-calls")) || 0,
@@ -1433,6 +1446,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				keepImages: Number(pi.getFlag("keep-images")) || 0,
 				memory: mem?.section() !== undefined,
 				progress: prog.on(),
+				critic: cr.on(),
 				planner: String(done.planner),
 				requires: exposed.flatMap((e) => (available(e, has) ? (e.requires ?? []) : [])),
 				tools: activated,
