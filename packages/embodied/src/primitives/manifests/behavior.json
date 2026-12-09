@@ -1,5 +1,29 @@
 {
 	"robot": "behavior",
+	"embodiment": {
+		"kind": "mobile_manipulator",
+		"arms": [
+			"left",
+			"right"
+		],
+		"grippers": "parallel",
+		"base": "planar",
+		"cameras": [
+			"head",
+			"left_wrist",
+			"right_wrist"
+		],
+		"depth": "all",
+		"action": {
+			"step": "the R1Pro's full action vector (base, trunk, both arms and grippers)",
+			"motion": [
+				"pose",
+				"joint",
+				"nav"
+			]
+		},
+		"control_hz": 30
+	},
 	"internal": ["env.vla_chunk", "env.vla_obs"],
 	"primitives": [
 		{

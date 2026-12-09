@@ -94,6 +94,7 @@ PARAM_KEYS = {
 FRAMEWORK_RPC = frozenset(
     {
         "code.api",
+        "env.describe",
         "code.run",
         "code.helpers",
         "code.preflight",
@@ -205,6 +206,120 @@ def check_entry(e: Mapping[str, Any], where: str) -> None:
             raise ManifestError(f"{where}.{k}: an enum needs values")
 
 
+EMBODIMENT_KINDS = (
+    "arm",
+    "dual_arm",
+    "mobile_manipulator",
+    "mobile_base",
+    "humanoid",
+    "quadruped",
+    "drone",
+    "multi_robot",
+)
+EMBODIMENT_BASES = ("none", "planar", "legged", "aerial")
+EMBODIMENT_GRIPPERS = ("parallel", "dexterous", "suction", "none")
+EMBODIMENT_DEPTH = ("all", "some", "none")
+EMBODIMENT_MOTION = ("pose", "joint", "nav")
+EMBODIMENT_KEYS = {
+    "kind",
+    "arms",
+    "grippers",
+    "base",
+    "cameras",
+    "depth",
+    "action",
+    "control_hz",
+    "cameras_from_config",
+}
+
+
+def _names(v: Any) -> bool:
+    return isinstance(v, list) and all(isinstance(x, str) and x for x in v)
+
+
+def _check_embodiment_fields(e: Mapping[str, Any], where: str, partial: bool) -> None:
+    if not isinstance(e, Mapping):
+        raise ManifestError(f"{where}: must be an object")
+    if set(e) - EMBODIMENT_KEYS:
+        raise ManifestError(
+            f"{where}: unknown field(s) {sorted(set(e) - EMBODIMENT_KEYS)}"
+        )
+    required = EMBODIMENT_KEYS - {"cameras_from_config"}
+    if not partial and required - set(e):
+        raise ManifestError(f"{where}: missing field(s) {sorted(required - set(e))}")
+    for key, allowed in (
+        ("kind", EMBODIMENT_KINDS),
+        ("base", EMBODIMENT_BASES),
+        ("grippers", EMBODIMENT_GRIPPERS),
+        ("depth", EMBODIMENT_DEPTH),
+    ):
+        if key in e and e[key] not in allowed:
+            raise ManifestError(f"{where}.{key}: must be one of {allowed}")
+    for key in ("arms", "cameras"):
+        if key in e and not _names(e[key]):
+            raise ManifestError(f"{where}.{key}: must be a list of names")
+    if "action" in e:
+        a = e["action"]
+        if (
+            not isinstance(a, Mapping)
+            or set(a) != {"step", "motion"}
+            or not (a["step"] is None or (isinstance(a["step"], str) and a["step"]))
+            or not isinstance(a["motion"], list)
+            or any(m not in EMBODIMENT_MOTION for m in a["motion"])
+        ):
+            raise ManifestError(
+                f"{where}.action: must be {{step: text or null, motion: list of {EMBODIMENT_MOTION}}}"
+            )
+    if "control_hz" in e:
+        hz = e["control_hz"]
+        if hz is not None and (
+            isinstance(hz, bool) or not isinstance(hz, (int, float)) or hz <= 0
+        ):
+            raise ManifestError(
+                f"{where}.control_hz: must be a positive number or null"
+            )
+    if "cameras_from_config" in e and not isinstance(e["cameras_from_config"], bool):
+        raise ManifestError(f"{where}.cameras_from_config: must be true or false")
+
+
+def check_embodiment(e: Any, where: str) -> None:
+    """The manifest's ``embodiment`` block: what the robot is (kind, arms, grippers, base), what
+    it sees (cameras, depth) and how it is driven (the native step, the motion styles, the
+    control rate). ``variants`` are partial blocks by the value of the env meta field
+    ``variant_from`` (ManiSkill's robot, Piper's arm, robosuite's env)."""
+    if not isinstance(e, Mapping):
+        raise ManifestError(f"{where}: must be an object")
+    base = {k: v for k, v in e.items() if k not in ("variant_from", "variants")}
+    _check_embodiment_fields(base, where, partial=False)
+    if ("variant_from" in e) != ("variants" in e):
+        raise ManifestError(f"{where}: variant_from and variants go together")
+    if "variants" in e:
+        if not isinstance(e["variant_from"], str) or not e["variant_from"]:
+            raise ManifestError(f"{where}.variant_from: must name an env meta field")
+        if not isinstance(e["variants"], Mapping) or not e["variants"]:
+            raise ManifestError(f"{where}.variants: must be a non-empty object")
+        for name, v in e["variants"].items():
+            _check_embodiment_fields(v, f"{where}.variants.{name}", partial=True)
+            if not v:
+                raise ManifestError(f"{where}.variants.{name}: changes nothing")
+
+
+def embodiment(
+    manifest: Mapping[str, Any], meta: Mapping[str, Any] | None = None
+) -> dict:
+    """The embodiment a server with this manifest runs: the block, with the variant named by
+    ``meta[variant_from]`` laid over it (``variant`` is its name, or None for the base block)."""
+    e = manifest.get("embodiment")
+    if e is None:
+        raise ManifestError(f"{manifest.get('robot')}.json declares no embodiment")
+    out = {k: v for k, v in e.items() if k not in ("variant_from", "variants")}
+    name = (meta or {}).get(e.get("variant_from", "")) if "variants" in e else None
+    variant = name if isinstance(name, str) and name in e.get("variants", {}) else None
+    if variant is not None:
+        out.update(e["variants"][variant])
+    return {**out, "variant": variant}
+
+
 def load_manifest(robot: str, root: Path | None = None) -> dict:
     """The robot's manifest with its shared entries resolved and every entry checked."""
     root = root or manifest_dir()
@@ -230,12 +345,16 @@ def load_manifest(robot: str, root: Path | None = None) -> dict:
     internal = list(raw.get("internal", []))
     for c in cache.values():
         internal += c.get("\0internal", [])
-    return {
+    out = {
         "robot": robot,
         "internal": internal,
         "primitives": entries,
         "digest": digest(files),
     }
+    if "embodiment" in raw:
+        check_embodiment(raw["embodiment"], f"{robot}.json embodiment")
+        out["embodiment"] = raw["embodiment"]
+    return out
 
 
 def digest(files: Mapping[str, bytes]) -> str:
@@ -381,6 +500,23 @@ def serve_code_api(
 
     facade._rpc["code.api"] = code_api
     facade._readonly_methods.add("code.api")
+    if "embodiment" in manifest:
+
+        def describe() -> dict:
+            # The variant follows the server's own meta (which robot, which arm set, which task).
+            meta = (
+                facade._rpc["env.get_env_meta"]()
+                if "env.get_env_meta" in facade._rpc
+                else {}
+            )
+            return {
+                "robot": manifest["robot"],
+                "manifest_digest": manifest["digest"],
+                **embodiment(manifest, meta if isinstance(meta, Mapping) else {}),
+            }
+
+        # Not a read-only method: it asks the server's meta, so it waits its turn like any call.
+        facade._rpc["env.describe"] = describe
     facade.code_api = api
     facade.manifest = manifest
     return api

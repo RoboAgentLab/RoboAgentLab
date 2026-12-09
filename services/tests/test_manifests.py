@@ -153,3 +153,173 @@ def test_pi_side_tools_are_tool_mode_only_and_never_reach_code_api(robot):
     served = {p.name for p in M.code_primitives(m, lambda _c: True)}
     other = {e["name"] for e in m["primitives"] if e["side"] != "ts"}
     assert not (pi_side - other) & served, f"{robot}: pi-side tools in code.api"
+
+
+EMBODIMENT = {
+    "kind": "arm",
+    "arms": [],
+    "grippers": "parallel",
+    "base": "none",
+    "cameras": ["agentview", "wrist"],
+    "depth": "all",
+    "action": {"step": "[dx, dy, dz, gripper]", "motion": ["pose"]},
+    "control_hz": 20,
+}
+
+
+@pytest.mark.parametrize("robot", ROBOTS)
+def test_every_manifest_declares_its_embodiment(robot):
+    m = M.load_manifest(robot)
+    e = M.embodiment(m)
+    assert e["variant"] is None
+    assert e["kind"] in M.EMBODIMENT_KINDS
+    # A robot whose tools take an arm name has more than one arm, or is robosuite (robot0).
+    assert (len(e["arms"]) >= 2) == (
+        e["kind"] in ("dual_arm", "mobile_manipulator") and bool(e["arms"])
+    )
+    for name in m["embodiment"].get("variants", {}):
+        assert (
+            M.embodiment(m, {m["embodiment"]["variant_from"]: name})["variant"] == name
+        )
+
+
+def test_a_variant_is_laid_over_the_block_by_the_servers_meta():
+    m = M.load_manifest("maniskill")
+    assert M.embodiment(m, {"robot": "panda"})["arms"] == []
+    pair = M.embodiment(m, {"robot": "panda_pair"})
+    assert (pair["variant"], pair["kind"], pair["arms"]) == (
+        "panda_pair",
+        "dual_arm",
+        ["left", "right"],
+    )
+    assert pair["cameras"] == ["agentview", "wrist"]
+    assert M.embodiment(m, {"robot": "panda_stick"})["grippers"] == "none"
+    # Another field, a missing field and a value that is no name leave the base block.
+    for meta in (
+        {"arm": "panda_pair"},
+        {},
+        {"robot": ["panda_pair"]},
+        {"robot": "unknown"},
+    ):
+        assert M.embodiment(m, meta)["variant"] is None
+    assert M.embodiment(M.load_manifest("piper"), {"arm": "dual"})["arms"] == [
+        "left",
+        "right",
+    ]
+    assert M.embodiment(M.load_manifest("piper"), {"arm": "left"})["kind"] == "arm"
+    two = M.embodiment(M.load_manifest("robosuite"), {"env": "TwoArmLift"})
+    assert (two["kind"], two["arms"]) == ("dual_arm", ["robot0", "robot1"])
+    assert M.embodiment(M.load_manifest("robosuite"), {"env": "Lift"})["arms"] == [
+        "robot0"
+    ]
+
+
+@pytest.mark.parametrize(
+    "edit, match",
+    [
+        ({"kind": "centaur"}, "kind: must be one of"),
+        ({"base": "wheels"}, "base: must be one of"),
+        ({"grippers": "claws"}, "grippers: must be one of"),
+        ({"depth": True}, "depth: must be one of"),
+        ({"arms": "left"}, "arms: must be a list of names"),
+        ({"cameras": [""]}, "cameras: must be a list of names"),
+        ({"action": {"step": "", "motion": []}}, "action: must be"),
+        ({"action": {"step": None, "motion": ["fly"]}}, "action: must be"),
+        ({"action": {"step": None}}, "action: must be"),
+        ({"control_hz": 0}, "control_hz: must be a positive number or null"),
+        ({"control_hz": True}, "control_hz: must be a positive number or null"),
+        ({"cameras_from_config": "yes"}, "cameras_from_config: must be true or false"),
+        ({"legs": 4}, "unknown field"),
+        ({"variant_from": "robot"}, "variant_from and variants go together"),
+        (
+            {"variants": {"a": {"arms": ["l", "r"]}}},
+            "variant_from and variants go together",
+        ),
+        (
+            {"variant_from": "robot", "variants": {}},
+            "variants: must be a non-empty object",
+        ),
+        (
+            {"variant_from": "", "variants": {"a": {"arms": []}}},
+            "variant_from: must name",
+        ),
+        (
+            {"variant_from": "robot", "variants": {"a": {}}},
+            "variants.a: changes nothing",
+        ),
+        (
+            {"variant_from": "robot", "variants": {"a": {"kind": "centaur"}}},
+            "variants.a.kind",
+        ),
+        (
+            {"variant_from": "robot", "variants": {"a": {"variants": {}}}},
+            "variants.a: unknown field",
+        ),
+    ],
+)
+def test_an_embodiment_block_is_validated(tmp_path, edit, match):
+    root = write(
+        tmp_path,
+        {"robot": "toy", "embodiment": {**EMBODIMENT, **edit}, "primitives": [entry()]},
+    )
+    with pytest.raises(M.ManifestError, match=match):
+        M.load_manifest("toy", root)
+
+
+def test_an_embodiment_block_needs_every_field_and_a_manifest_may_have_none(tmp_path):
+    short = {k: v for k, v in EMBODIMENT.items() if k != "depth"}
+    root = write(
+        tmp_path, {"robot": "toy", "embodiment": short, "primitives": [entry()]}
+    )
+    with pytest.raises(M.ManifestError, match=r"missing field\(s\) \['depth'\]"):
+        M.load_manifest("toy", root)
+    (root / "bare.json").write_text(
+        json.dumps({"robot": "bare", "primitives": [entry()]})
+    )
+    bare = M.load_manifest("bare", root)
+    assert "embodiment" not in bare
+    with pytest.raises(M.ManifestError, match="declares no embodiment"):
+        M.embodiment(bare)
+
+
+class _Facade:
+    def __init__(self, meta=None):
+        self._rpc = {"env.move": lambda: None}
+        self._readonly_methods = set()
+        if meta is not None:
+            self._rpc["env.get_env_meta"] = lambda: meta
+
+
+def test_the_server_answers_env_describe_from_its_manifest_and_meta(tmp_path):
+    block = {
+        **EMBODIMENT,
+        "variant_from": "robot",
+        "variants": {"pair": {"kind": "dual_arm", "arms": ["left", "right"]}},
+    }
+    root = write(
+        tmp_path, {"robot": "toy", "embodiment": block, "primitives": [entry()]}
+    )
+    m = M.load_manifest("toy", root)
+    for meta, variant, arms in (
+        ({"robot": "pair"}, "pair", ["left", "right"]),
+        ({"robot": "solo"}, None, []),
+        (None, None, []),
+    ):
+        f = _Facade(meta)
+        M.serve_code_api(f, m, lambda _c: True)
+        got = f._rpc["env.describe"]()
+        assert (got["robot"], got["manifest_digest"], got["variant"], got["arms"]) == (
+            "toy",
+            m["digest"],
+            variant,
+            arms,
+        )
+        assert "variants" not in got and "variant_from" not in got
+        # It asks the server's meta, so it is not served while another call runs.
+        assert "env.describe" not in f._readonly_methods
+    (root / "bare.json").write_text(
+        json.dumps({"robot": "bare", "primitives": [entry()]})
+    )
+    f = _Facade()
+    M.serve_code_api(f, M.load_manifest("bare", root), lambda _c: True)
+    assert "env.describe" not in f._rpc

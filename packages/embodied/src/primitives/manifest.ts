@@ -57,7 +57,135 @@ export type ManifestEntry = {
 };
 
 /** `digest`: sha256 over the robot's file and the shared files it uses (the server computes the same). */
-export type Manifest = { robot: string; internal: string[]; primitives: ManifestEntry[]; digest: string };
+export const EMBODIMENT_KINDS = [
+	"arm",
+	"dual_arm",
+	"mobile_manipulator",
+	"mobile_base",
+	"humanoid",
+	"quadruped",
+	"drone",
+	"multi_robot",
+] as const;
+const EMBODIMENT_BASES = ["none", "planar", "legged", "aerial"] as const;
+const EMBODIMENT_GRIPPERS = ["parallel", "dexterous", "suction", "none"] as const;
+const EMBODIMENT_DEPTH = ["all", "some", "none"] as const;
+const EMBODIMENT_MOTION = ["pose", "joint", "nav"] as const;
+const EMBODIMENT_KEYS = [
+	"kind",
+	"arms",
+	"grippers",
+	"base",
+	"cameras",
+	"depth",
+	"action",
+	"control_hz",
+	"cameras_from_config",
+];
+
+/**
+ * What the robot is (kind, arms, grippers, base), what it sees (cameras, depth) and how it is driven (the native
+ * step, the motion styles its primitives offer, the control rate). The env server answers `env.describe` with it.
+ */
+export type EmbodimentFields = {
+	kind: (typeof EMBODIMENT_KINDS)[number];
+	/** The arm names the tools take; empty when the robot has one unnamed arm or none. */
+	arms: string[];
+	grippers: (typeof EMBODIMENT_GRIPPERS)[number];
+	base: (typeof EMBODIMENT_BASES)[number];
+	cameras: string[];
+	depth: (typeof EMBODIMENT_DEPTH)[number];
+	action: { step: string | null; motion: (typeof EMBODIMENT_MOTION)[number][] };
+	control_hz: number | null;
+	/** A real robot: the cameras are the server config's, these are the example's. */
+	cameras_from_config?: boolean;
+};
+/** The manifest's block: the fields, and partial blocks by the value of the env meta field `variant_from`. */
+export type Embodiment = EmbodimentFields & {
+	variant_from?: string;
+	variants?: Record<string, Partial<EmbodimentFields>>;
+};
+
+export type Manifest = {
+	robot: string;
+	internal: string[];
+	primitives: ManifestEntry[];
+	digest: string;
+	embodiment?: Embodiment;
+};
+
+const isNames = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === "string" && x.length > 0);
+
+function checkEmbodimentFields(e: Record<string, unknown>, where: string, partial: boolean) {
+	if (typeof e !== "object" || e === null || Array.isArray(e)) throw new Error(`${where}: must be an object`);
+	const unknown = Object.keys(e).filter((k) => !EMBODIMENT_KEYS.includes(k));
+	if (unknown.length) throw new Error(`${where}: unknown field(s) ${unknown.sort().join(", ")}`);
+	const missing = EMBODIMENT_KEYS.filter((k) => k !== "cameras_from_config" && !(k in e));
+	if (!partial && missing.length) throw new Error(`${where}: missing field(s) ${missing.sort().join(", ")}`);
+	const oneOf: [string, readonly string[]][] = [
+		["kind", EMBODIMENT_KINDS],
+		["base", EMBODIMENT_BASES],
+		["grippers", EMBODIMENT_GRIPPERS],
+		["depth", EMBODIMENT_DEPTH],
+	];
+	for (const [key, allowed] of oneOf)
+		if (key in e && !allowed.includes(e[key] as string))
+			throw new Error(`${where}.${key}: must be one of ${allowed.join(", ")}`);
+	for (const key of ["arms", "cameras"])
+		if (key in e && !isNames(e[key])) throw new Error(`${where}.${key}: must be a list of names`);
+	if ("action" in e) {
+		const a = e.action as { step?: unknown; motion?: unknown } | null;
+		const ok =
+			typeof a === "object" &&
+			a !== null &&
+			Object.keys(a).sort().join() === "motion,step" &&
+			(a.step === null || (typeof a.step === "string" && a.step.length > 0)) &&
+			Array.isArray(a.motion) &&
+			a.motion.every((m) => (EMBODIMENT_MOTION as readonly string[]).includes(m));
+		if (!ok)
+			throw new Error(
+				`${where}.action: must be {step: text or null, motion: list of ${EMBODIMENT_MOTION.join(", ")}}`,
+			);
+	}
+	if ("control_hz" in e && e.control_hz !== null && !(typeof e.control_hz === "number" && e.control_hz > 0))
+		throw new Error(`${where}.control_hz: must be a positive number or null`);
+	if ("cameras_from_config" in e && typeof e.cameras_from_config !== "boolean")
+		throw new Error(`${where}.cameras_from_config: must be true or false`);
+}
+
+/** Check a manifest's `embodiment` block (the same rules as the services' `check_embodiment`). */
+export function checkEmbodiment(e: unknown, where: string): asserts e is Embodiment {
+	if (typeof e !== "object" || e === null || Array.isArray(e)) throw new Error(`${where}: must be an object`);
+	const { variant_from, variants, ...base } = e as Record<string, unknown>;
+	checkEmbodimentFields(base, where, false);
+	if ((variant_from === undefined) !== (variants === undefined))
+		throw new Error(`${where}: variant_from and variants go together`);
+	if (variants === undefined) return;
+	if (typeof variant_from !== "string" || !variant_from)
+		throw new Error(`${where}.variant_from: must name an env meta field`);
+	if (typeof variants !== "object" || variants === null || Array.isArray(variants) || !Object.keys(variants).length)
+		throw new Error(`${where}.variants: must be a non-empty object`);
+	for (const [name, v] of Object.entries(variants as Record<string, Record<string, unknown>>)) {
+		checkEmbodimentFields(v, `${where}.variants.${name}`, true);
+		if (!Object.keys(v).length) throw new Error(`${where}.variants.${name}: changes nothing`);
+	}
+}
+
+/**
+ * The embodiment a server with this manifest runs: the block, with the variant named by `meta[variant_from]` laid
+ * over it (`variant` is its name, or null for the base block). The services' `embodiment` computes the same.
+ */
+export function embodimentOf(
+	manifest: Manifest,
+	meta: Record<string, unknown> = {},
+): EmbodimentFields & { variant: string | null } {
+	const e = manifest.embodiment;
+	if (!e) throw new Error(`${manifest.robot}.json declares no embodiment`);
+	const { variant_from, variants, ...base } = e;
+	const name = variants && variant_from ? meta[variant_from] : undefined;
+	const variant = typeof name === "string" && variants && Object.hasOwn(variants, name) ? name : null;
+	return { ...base, ...(variant !== null && variants ? variants[variant] : {}), variant };
+}
 
 /** Robot variables a description or an enum refers to as `{{name}}`. */
 export type Vars = Record<string, string | number | readonly string[]>;
@@ -153,6 +281,7 @@ export function loadManifest(robot: string): Manifest {
 	const raw = readInto(new URL(`${robot}.json`, dir()), `${robot}.json`, files) as {
 		robot: string;
 		internal?: string[];
+		embodiment?: unknown;
 		primitives: (ManifestEntry | ({ use: string } & Partial<ManifestEntry>))[];
 	};
 	if (raw.robot !== robot) throw new Error(`${robot}.json names robot ${raw.robot}`);
@@ -166,7 +295,11 @@ export function loadManifest(robot: string): Manifest {
 		checkEntry(entry, `${robot}.json primitives[${i}] (${entry.name})`);
 		return entry;
 	});
-	const m = { robot, internal: raw.internal ?? [], primitives, digest: digestOf(files) };
+	const m: Manifest = { robot, internal: raw.internal ?? [], primitives, digest: digestOf(files) };
+	if (raw.embodiment !== undefined) {
+		checkEmbodiment(raw.embodiment, `${robot}.json embodiment`);
+		m.embodiment = raw.embodiment;
+	}
 	loaded.set(key, m);
 	return m;
 }

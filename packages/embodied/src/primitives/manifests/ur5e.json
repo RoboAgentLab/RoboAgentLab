@@ -1,5 +1,25 @@
 {
 	"robot": "ur5e",
+	"embodiment": {
+		"kind": "arm",
+		"arms": [],
+		"grippers": "parallel",
+		"base": "none",
+		"cameras": [
+			"wrist",
+			"front"
+		],
+		"depth": "some",
+		"action": {
+			"step": null,
+			"motion": [
+				"pose",
+				"joint"
+			]
+		},
+		"control_hz": null,
+		"cameras_from_config": true
+	},
 	"internal": [],
 	"primitives": [
 		{

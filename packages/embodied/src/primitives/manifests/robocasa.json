@@ -1,5 +1,25 @@
 {
 	"robot": "robocasa",
+	"embodiment": {
+		"kind": "mobile_manipulator",
+		"arms": [],
+		"grippers": "parallel",
+		"base": "planar",
+		"cameras": [
+			"agentview",
+			"navview",
+			"wrist"
+		],
+		"depth": "all",
+		"action": {
+			"step": "12-D: arm pose delta, gripper, base, torso and the base mode",
+			"motion": [
+				"pose",
+				"nav"
+			]
+		},
+		"control_hz": 20
+	},
 	"internal": [
 		"env.mm_observe",
 		"env.mm_run_step",
