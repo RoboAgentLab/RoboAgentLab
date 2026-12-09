@@ -60,6 +60,25 @@ after a colon, `obs/segmenter:sam3`; the module is the part before it.
 - An `evo` entry names the gate the paper itself uses before it keeps a change: `none`, `train_success`,
   `held_out`, `parent_vs_candidate`, `human`.
 
+## Evaluation suites
+
+`reproduce[].suite` names a file in `src/infra/modules/suites/`, so two works measured on one suite are measured on
+the same episodes:
+
+| suite | splits | episodes | score | counts from |
+| --- | --- | --- | --- | --- |
+| `libero` | the five task suites (130 tasks) | a result names its seeds | successes over episodes | LIBERO |
+| `libero-pro` | task and swap perturbations of Spatial, Object, Goal, Long (10 tasks x 10 seeds each) | 800 | successes over episodes | RPent's leaderboard |
+| `robotwin` | `demo_randomized`, 50 tasks x 5 seeds | 250 | successes over episodes | the eval script's seed file |
+| `robocasa` | Target50: atomic, composite seen, composite unseen | 340 | successes over episodes | the eval script's protocol file |
+| `robodojo` | Generalization (standard, random), Precision, Memory, Long-Horizon | 1,700 | equal-weight mean of the four dimensions | RPent's leaderboard |
+
+A suite gives its robot and env module, the eval script and flags that run it, the result field that says an episode
+succeeded, and per split the tasks, seeds and episodes. A count its source does not give is `null` and explained
+under `open`. `score(suite, results)` (`src/infra/modules/suites.ts`) combines per-split successes and episodes by
+the suite's rule. A declaration that names an unknown suite, or an episode count other than the suite's, fails the
+check; a test compares the RoboTwin and RoboCasa suites with the files their eval scripts read.
+
 ## The check
 
 ```bash

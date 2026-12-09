@@ -1,0 +1,27 @@
+{
+	"id": "robotwin",
+	"title": "RoboTwin, demo_randomized evaluation seeds",
+	"robot": "robotwin",
+	"env": "env/robotwin",
+	"source": "services/pi_embodied_services/robots/robotwin/eval/demo_randomized.json",
+	"metric": "success_rate",
+	"success": "eval_success",
+	"score": "episodes",
+	"eval": {
+		"script": "robots/robotwin/eval.sh",
+		"args": [
+			"<tasks|all>"
+		],
+		"flags": []
+	},
+	"splits": [
+		{
+			"id": "demo_randomized",
+			"select": "all",
+			"tasks": 50,
+			"seeds": 5,
+			"episodes": 250
+		}
+	],
+	"episodes": 250
+}

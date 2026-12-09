@@ -1,0 +1,84 @@
+{
+	"id": "libero-pro",
+	"title": "LIBERO-PRO, task and swap perturbations of the four suites",
+	"robot": "libero",
+	"env": "env/libero",
+	"source": "https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/performance.html",
+	"metric": "success_rate",
+	"success": "success",
+	"score": "episodes",
+	"eval": {
+		"script": "robots/libero/eval.sh",
+		"args": [
+			"<suite>",
+			"<tasks>",
+			"<seeds>"
+		],
+		"flags": [
+			"--libero-type",
+			"pro"
+		]
+	},
+	"splits": [
+		{
+			"id": "spatial_task",
+			"select": "libero_spatial_task",
+			"tasks": 10,
+			"seeds": 10,
+			"episodes": 100
+		},
+		{
+			"id": "spatial_swap",
+			"select": "libero_spatial_swap",
+			"tasks": 10,
+			"seeds": 10,
+			"episodes": 100
+		},
+		{
+			"id": "object_task",
+			"select": "libero_object_task",
+			"tasks": 10,
+			"seeds": 10,
+			"episodes": 100
+		},
+		{
+			"id": "object_swap",
+			"select": "libero_object_swap",
+			"tasks": 10,
+			"seeds": 10,
+			"episodes": 100
+		},
+		{
+			"id": "goal_task",
+			"select": "libero_goal_task",
+			"tasks": 10,
+			"seeds": 10,
+			"episodes": 100
+		},
+		{
+			"id": "goal_swap",
+			"select": "libero_goal_swap",
+			"tasks": 10,
+			"seeds": 10,
+			"episodes": 100
+		},
+		{
+			"id": "long_task",
+			"select": "libero_10_task",
+			"tasks": 10,
+			"seeds": 10,
+			"episodes": 100
+		},
+		{
+			"id": "long_swap",
+			"select": "libero_10_swap",
+			"tasks": 10,
+			"seeds": 10,
+			"episodes": 100
+		}
+	],
+	"episodes": 800,
+	"open": [
+		"Which ten seeds per task: the source gives 100 episodes per suite, not the seed ids."
+	]
+}

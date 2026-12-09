@@ -10,10 +10,16 @@
 
 import { readdirSync } from "node:fs";
 import { checkPapers, loadPapers, loadRegistry, missing, PAPERS_DIR, reverseIndex } from "../infra/modules/index.ts";
+import { checkReproduce, checkSuites, loadSuites, SUITES_DIR } from "../infra/modules/suites.ts";
 
 const registry = loadRegistry();
 const papers = loadPapers();
-const problems = checkPapers(papers, registry, readdirSync(PAPERS_DIR));
+const suites = loadSuites();
+const problems = [
+	...checkPapers(papers, registry, readdirSync(PAPERS_DIR)),
+	...checkSuites(suites, registry, readdirSync(SUITES_DIR)),
+	...checkReproduce(papers, suites),
+];
 const index = reverseIndex(papers, registry);
 if (process.argv.includes("--json")) {
 	console.log(
@@ -30,6 +36,8 @@ if (process.argv.includes("--json")) {
 	}
 	const unused = registry.filter((m) => m.state !== "planned" && index.get(m.id)?.length === 0).map((m) => m.id);
 	console.log(`${papers.length} declarations, ${registry.length} modules; present modules no declaration uses yet: ${unused.join(", ") || "none"}`);
+	for (const u of suites)
+		console.log(`suite ${u.id}: ${u.splits.length} split(s), ${u.episodes ?? "?"} episodes, ${u.eval.script}`);
 	for (const line of problems) console.error(line);
 }
 process.exit(problems.length ? 1 : 0);

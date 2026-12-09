@@ -1,0 +1,60 @@
+{
+	"id": "robodojo",
+	"title": "RoboDojo, four capability dimensions (Open excluded)",
+	"robot": "robodojo",
+	"env": "env/robodojo",
+	"source": "https://rpent.readthedocs.io/en/latest/rst_source/leaderboard/performance.html",
+	"metric": "success_rate",
+	"success": "success",
+	"score": "groups",
+	"eval": {
+		"script": "robots/robodojo/eval.sh",
+		"args": [
+			"<tasks>",
+			"<seeds>"
+		],
+		"flags": []
+	},
+	"splits": [
+		{
+			"id": "gen_standard",
+			"group": "generalization",
+			"tasks": null,
+			"seeds": null,
+			"episodes": 300
+		},
+		{
+			"id": "gen_random",
+			"group": "generalization",
+			"tasks": null,
+			"seeds": null,
+			"episodes": 300
+		},
+		{
+			"id": "precision",
+			"group": "precision",
+			"tasks": null,
+			"seeds": null,
+			"episodes": 400
+		},
+		{
+			"id": "memory",
+			"group": "memory",
+			"tasks": null,
+			"seeds": null,
+			"episodes": 300
+		},
+		{
+			"id": "long_horizon",
+			"group": "long_horizon",
+			"tasks": null,
+			"seeds": null,
+			"episodes": 400
+		}
+	],
+	"episodes": 1700,
+	"open": [
+		"The task names and seeds of each dimension: the source gives episode counts per dimension only.",
+		"Six RoboDojo tasks do not run on this platform's Isaac Sim build (services robots/robodojo/README.md)."
+	]
+}
