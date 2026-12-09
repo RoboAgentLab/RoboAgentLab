@@ -18,8 +18,8 @@
  * episode has left), one observation and one action per step, as lerobot-eval does. It stops when the
  * task succeeds or the episode ends. Each call starts the policy fresh (`policy.reset`: its action queue
  * and observation history), so the planner's own steps in between never meet a stale chunk. Each start
- * and each call is a `lerobot` session entry; the robot result carries the lerobot_* fields. Off (the
- * default), only the flags exist.
+ * and each call is a `lerobot` session entry, also a call an error or an interrupt ends (its steps moved
+ * the environment); the robot result carries the lerobot_* fields. Off (the default), only the flags exist.
  */
 
 import type { ChildProcess } from "node:child_process";
@@ -238,32 +238,47 @@ export function lerobot(pi: ExtensionAPI, spec: LeRobotSpec | (() => LeRobotSpec
 		let executed = 0;
 		let stop: LeRobotRun["stop_reason"] = "budget";
 		let policyMs = 0;
-		while (executed < budget) {
-			const why = s.over();
-			if (why) {
-				stop = why;
-				break;
+		let error: string | undefined;
+		try {
+			while (executed < budget) {
+				const why = s.over();
+				if (why) {
+					stop = why;
+					break;
+				}
+				if (signal?.aborted) throw new Error("lerobot_act interrupted");
+				const obs = await s.observe(signal);
+				const t0 = performance.now();
+				const raw = await rpc.call<unknown>("policy.select_action", {}, 120_000, [obs, task], signal);
+				policyMs += performance.now() - t0;
+				await s.act(actionValues(raw, size), signal);
+				executed++;
 			}
-			if (signal?.aborted) throw new Error("lerobot_act interrupted");
-			const obs = await s.observe(signal);
-			const t0 = performance.now();
-			const raw = await rpc.call<unknown>("policy.select_action", {}, 120_000, [obs, task], signal);
-			policyMs += performance.now() - t0;
-			await s.act(actionValues(raw, size), signal);
-			executed++;
+			if (stop === "budget" && s.over()) stop = s.over() as LeRobotRun["stop_reason"];
+		} catch (err) {
+			error = err instanceof Error ? err.message : String(err);
+			throw err;
+		} finally {
+			// The steps taken moved the environment, also when an error or an interrupt ended the call.
+			live.calls++;
+			live.steps += executed;
+			pi.appendEntry(LEROBOT_ENTRY, {
+				kind: "act",
+				requested_steps: budget,
+				executed_steps: executed,
+				stop_reason: error === undefined ? stop : "error",
+				policy_ms: Math.round(policyMs),
+				seed,
+				...(error === undefined ? {} : { error }),
+			});
 		}
-		if (stop === "budget" && s.over()) stop = s.over() as LeRobotRun["stop_reason"];
-		live.calls++;
-		live.steps += executed;
-		const done: LeRobotRun = {
+		return {
 			requested_steps: budget,
 			executed_steps: executed,
 			stop_reason: stop,
 			policy_ms: Math.round(policyMs),
 			seed,
 		};
-		pi.appendEntry(LEROBOT_ENTRY, { kind: "act", ...done });
-		return done;
 	}
 
 	/** Registered at the first start with a policy (off registers nothing). */

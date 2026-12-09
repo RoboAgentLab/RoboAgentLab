@@ -47,7 +47,9 @@ const INFO = {
 };
 const CHECKED = { ok: true, problems: [], provided: { "observation.image": [3, 96, 96], "observation.state": [2] } };
 
-async function fakeBridge(o: { meta?: Record<string, unknown>; solveAt?: number; endAt?: number } = {}) {
+async function fakeBridge(
+	o: { meta?: Record<string, unknown>; solveAt?: number; endAt?: number; onStep?: (n: number) => void } = {},
+) {
 	let steps = 0;
 	const packet = () => ({
 		state: { agent_pos: [256 + steps, 300] },
@@ -77,14 +79,17 @@ async function fakeBridge(o: { meta?: Record<string, unknown>; solveAt?: number;
 		if (c.method === "env.observation") return { pixels: rgb(2, 2), agent_pos: [256 + steps, 300] };
 		if (c.method === "env.step") {
 			steps++;
+			o.onStep?.(steps);
 			return [packet(), 0.1, false, false, {}];
 		}
 		return undefined;
 	});
 }
 
-/** A policy server: `policy.*` with `info` and `check` replies, an action that counts the calls. */
-async function fakePolicy(o: { info?: Record<string, unknown>; check?: Record<string, unknown> } = {}) {
+/** A policy server: `policy.*` with `info` and `check` replies, an action that counts the calls (`onAction` sees each). */
+async function fakePolicy(
+	o: { info?: Record<string, unknown>; check?: Record<string, unknown>; onAction?: (n: number) => void } = {},
+) {
 	let n = 0;
 	return fakeEnv((c: Call) => {
 		if (c.method === "policy.info") return { ...INFO, ...o.info };
@@ -92,6 +97,7 @@ async function fakePolicy(o: { info?: Record<string, unknown>; check?: Record<st
 		if (c.method === "policy.reset") return { ok: true };
 		if (c.method === "policy.select_action") {
 			n++;
+			o.onAction?.(n);
 			return nd("float32", [2], Buffer.from(Float32Array.from([100 + n, 200]).buffer));
 		}
 		return undefined;
@@ -123,7 +129,7 @@ test("parseRename takes a JSON object of names; actionValues takes finite number
 	assert.deepEqual(parseRename(' {"observation.obs": "observation.state"} '), {
 		"observation.obs": "observation.state",
 	});
-	for (const bad of ["[1]", '{"a": 1}', "null", "{"]) assert.throws(() => parseRename(bad), /--lerobot-rename/);
+	for (const bad of ["[1]", "[]", '{"a": 1}', "null", "{"]) assert.throws(() => parseRename(bad), /--lerobot-rename/);
 	assert.deepEqual(actionValues(NdArray.f32([1.5, 2]), 2), [1.5, 2]);
 	assert.deepEqual(actionValues([1, 2], 2), [1, 2]);
 	assert.throws(() => actionValues([1], 2), /no 2 finite action values/);
@@ -220,6 +226,57 @@ test("lerobot_act runs the policy in closed loop: one observation and one action
 	assert.ok(result.modules.includes("exec/policy:lerobot"), String(result.modules));
 });
 
+test("an interrupt stops the call between steps or in a step's call; the steps it took are counted", async (t) => {
+	// Between steps: the loop's own check. The signal turns aborted while the second env step runs, after that call
+	// passed its own check, and fires nothing, so the check between steps is what stops the call.
+	let stopped = false;
+	const quiet = {
+		get aborted() {
+			return stopped;
+		},
+		addEventListener() {},
+		removeEventListener() {},
+	} as unknown as AbortSignal;
+	const env = await fakeBridge({
+		solveAt: 50,
+		onStep: (n) => {
+			stopped = n >= 2;
+		},
+	});
+	t.after(env.close);
+	const policy = await fakePolicy();
+	t.after(policy.close);
+	const { s } = await start({ "env-url": env.url, "lerobot-url": policy.url });
+	process.exitCode = undefined;
+	await s.emit("agent_start");
+	await assert.rejects(s.run("lerobot_act", { steps: 10 }, quiet), /^Error: lerobot_act interrupted$/);
+	assert.equal(env.calls.filter((c) => c.method === "env.step").length, 2, "the second action was applied");
+	const entry = s.entries.filter((e) => e.type === LEROBOT_ENTRY).at(-1)?.data;
+	assert.deepEqual(
+		[entry.kind, entry.executed_steps, entry.stop_reason, entry.error, entry.seed],
+		["act", 2, "error", "lerobot_act interrupted", 0],
+	);
+	// In a step's call: the call in flight is cut (a message --replay reads as a cut call).
+	const ac = new AbortController();
+	const other = await fakeBridge({ solveAt: 50 });
+	t.after(other.close);
+	const inflight = await fakePolicy({ onAction: (n) => n === 3 && ac.abort() });
+	t.after(inflight.close);
+	const b = await start({ "env-url": other.url, "lerobot-url": inflight.url });
+	process.exitCode = undefined;
+	await b.s.emit("agent_start");
+	await assert.rejects(b.s.run("lerobot_act", { steps: 10 }, ac.signal), /^Error: policy\.select_action: aborted/);
+	const midEntry = b.s.entries.filter((e) => e.type === LEROBOT_ENTRY).at(-1)?.data;
+	assert.deepEqual([midEntry.executed_steps, midEntry.stop_reason], [2, "error"]);
+	// The next call is the episode's second: counted, and seeded past the cut one.
+	const next = await b.s.run("lerobot_act", { steps: 1 });
+	assert.equal(next.details.result.lerobot.seed, 1);
+	await b.s.run("finish", { status: "failure", summary: "cut" });
+	await b.s.emit("agent_end", { messages: [] });
+	const result = b.s.entries.find((e) => e.type === "robot_result")?.data;
+	assert.deepEqual([result.lerobot_calls, result.lerobot_steps], [2, 3]);
+});
+
 test("a call's budget defaults to what the episode has left and stops at its end", async (t) => {
 	const env = await fakeBridge({ endAt: 4 });
 	t.after(env.close);
@@ -242,6 +299,40 @@ test("a call's budget defaults to what the episode has left and stops at its end
 	// Ended: refused like step, before the policy is asked.
 	const over = await s.run("lerobot_act", { steps: 2 });
 	assert.match(over.details.result.error, /the episode is over \(truncated\); call finish/);
+});
+
+test("a budget that ends on the solving step stops with success; --gym-max-steps bounds the default budget", async (t) => {
+	const env = await fakeBridge({ meta: { max_steps: 10 }, solveAt: 2 });
+	t.after(env.close);
+	const policy = await fakePolicy();
+	t.after(policy.close);
+	const { s } = await start({ "env-url": env.url, "lerobot-url": policy.url, "gym-max-steps": "10" });
+	process.exitCode = undefined;
+	await s.emit("agent_start");
+	const r = await s.run("lerobot_act", { steps: 2 });
+	assert.deepEqual([r.details.result.lerobot.executed_steps, r.details.result.lerobot.stop_reason], [2, "success"]);
+	const late = await fakeBridge({ meta: { max_steps: 10 } });
+	t.after(late.close);
+	const b = await start({ "env-url": late.url, "lerobot-url": policy.url, "gym-max-steps": "10" });
+	process.exitCode = undefined;
+	await b.s.emit("agent_start");
+	await b.s.run("step", { action: [1, 1] });
+	assert.equal(
+		(await b.s.run("lerobot_act", {})).details.result.lerobot.requested_steps,
+		9,
+		"10 steps less the one taken",
+	);
+});
+
+test("a checkpoint whose action has the robot's size starts", async (t) => {
+	const box = { type: "box", size: 14, shape: [14], low: Array(14).fill(-1), high: Array(14).fill(1) };
+	const env = await fakeBridge({ meta: { action_space: box } });
+	t.after(env.close);
+	const policy = await fakePolicy({ info: { action: { shape: [14] } } });
+	t.after(policy.close);
+	const { s, lines } = await start({ "env-url": env.url, "lerobot-url": policy.url });
+	assert.ok(s.active().includes("lerobot_act"), lines.join(" | "));
+	process.exitCode = undefined;
 });
 
 test("a call's steps are a whole number from 1 to MAX_STEPS", async (t) => {
