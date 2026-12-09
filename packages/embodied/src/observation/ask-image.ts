@@ -18,8 +18,8 @@ import { askVlm, VLM_COST_EVENT, type VlmPrompt } from "../modes/units/vlm.ts";
 export const ASK_TOOL = "ask_image";
 export const ASK_ENTRY = "robot_ask_image";
 export const MAX_QUESTION = 500;
-/** Seconds one call may take. */
-const TIMEOUT_S = 60;
+/** Seconds one call may take in all (the planner waits for it). */
+export const TIMEOUT_S = 90;
 
 export type AskOptions = {
 	robot: string;
@@ -103,7 +103,7 @@ export function askImage(pi: ExtensionAPI, o: AskOptions) {
 						askPrompt(o.task(), question, images.length, wrists),
 						images,
 						signal ?? ctx.signal,
-						{ timeoutMs: TIMEOUT_S * 1000 },
+						{ deadlineMs: TIMEOUT_S * 1000 },
 					);
 					cost += r.cost;
 					pi.events.emit(VLM_COST_EVENT, r.cost);

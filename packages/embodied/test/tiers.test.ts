@@ -99,6 +99,7 @@ async function toy(
 		groundTruth?: boolean;
 		xpolicy?: boolean;
 		manifest?: string;
+		failedCall?: (details: Record<string, unknown>) => boolean;
 	} = {},
 ) {
 	const f = fakePi(flags);
@@ -130,6 +131,7 @@ async function toy(
 			...(o.groundTruth ? { groundTruth: async () => ({ poses: {} }) } : {}),
 			// Mounted without a policy: the module registers --xpolicy, and starts nothing while it is empty.
 			...(o.xpolicy ? { xpolicy: () => undefined } : {}),
+			...(o.failedCall ? { failedCall: o.failedCall } : {}),
 			...(o.code === false
 				? {}
 				: {
@@ -575,8 +577,38 @@ test("--preset reads as the repository's flags, records preset and axes, and ref
 	assert.deepEqual([rk.critic, rk.critic_calls, rk.params.critic], ["after_failure", 0, "after_failure"]);
 	assert.ok(rk.modules.includes("loop/critic"));
 	assert.match((await toy({ critic: "loud" })).refused ?? "", /--critic loud: must be one of after_failure/);
-	// --verify needs the robot's camera views, and stands down beside units mode's own check.
-	assert.equal((await toy({ verify: true }, { vdm: true })).refused, undefined);
+	// The robot's own failure reading reaches the critic: a result of one of its tools (units mode's `act`) that it
+	// calls failed is reviewed (no model answers here, so the review counts as an error); the task's success: false,
+	// or another tool's failure, is not.
+	const fc = await toy(
+		{ critic: "after_failure", units: "both" },
+		{ units: true, failedCall: (d) => d.plan === "failed" },
+	);
+	const said = (toolName: string, details: Record<string, unknown>) =>
+		fc.emit("tool_result", { toolName, isError: false, input: {}, content: [{ type: "text", text: "{}" }], details });
+	await said("act", { result: {}, success: false });
+	await said("act", { plan: "failed" });
+	await said("update_progress", { plan: "failed" });
+	const rfc = await result(fc);
+	assert.deepEqual([rfc.critic_calls, rfc.critic_errors], [1, 1]);
+	const reviewed = fc.entries.filter((e) => e.type === "robot_critic").map((e) => e.data);
+	assert.deepEqual(
+		reviewed.map((d) => [d.tool, typeof d.error]),
+		[["act", "string"]],
+	);
+	// --verify needs the robot's camera views, and stands down beside units mode's own check. A run with a finish
+	// check lists it among its modules whether or not it reached `finish` (as do units mode's own check and none).
+	const vr = await toy({ verify: true }, { vdm: true });
+	assert.equal(vr.refused, undefined);
+	const rv = await result(vr);
+	assert.equal(rv.finish_verified, undefined);
+	assert.ok(rv.modules.includes("loop/verifier"));
+	assert.ok(!rk.modules.includes("loop/verifier"));
+	const uv = await result(await toy({ preset: "showharness", "units-verify": "true" }, { units: true }));
+	assert.equal(uv.finish_verified, undefined);
+	assert.deepEqual(uv.modules, ["act/units", "env/toy", "loop/verifier", "mem/history", "obs/rgb"]);
+	// --units-verify alone, with units mode off, checks nothing.
+	assert.ok(!(await result(await toy({ "units-verify": "true" }, { units: true }))).modules.includes("loop/verifier"));
 	assert.match((await toy({ verify: true })).refused ?? "", /--verify needs toy to declare its camera views/);
 	assert.match(
 		(await toy({ verify: true, units: "true" }, { units: true, vdm: true })).refused ?? "",

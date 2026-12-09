@@ -15,7 +15,14 @@ function setup(flagValues: Record<string, unknown>, replies: Reply[] = [], over:
 	const handlers = new Map<string, ((event: unknown, ctx: unknown) => unknown)[]>();
 	const tools = new Map<string, any>();
 	const costs: number[] = [];
-	const asked: { system: string; texts: string[]; images: string[]; model: string; timeoutMs: unknown }[] = [];
+	const asked: {
+		system: string;
+		texts: string[];
+		images: string[];
+		model: string;
+		timeoutMs: unknown;
+		signal: unknown;
+	}[] = [];
 	const pi = {
 		on: (name: string, fn: (event: unknown, ctx: unknown) => unknown) =>
 			handlers.set(name, [...(handlers.get(name) ?? []), fn]),
@@ -41,7 +48,7 @@ function setup(flagValues: Record<string, unknown>, replies: Reply[] = [], over:
 			streamSimple: (
 				m: { provider: string; id: string },
 				c: { systemPrompt?: string; messages: { content: { type: string; text?: string; data?: string }[] }[] },
-				opts: { timeoutMs?: number },
+				opts: { timeoutMs?: number; signal?: AbortSignal },
 			) => ({
 				result: async () => {
 					const content = c.messages[0].content;
@@ -51,6 +58,7 @@ function setup(flagValues: Record<string, unknown>, replies: Reply[] = [], over:
 						images: content.filter((x) => x.type === "image").map((x) => x.data ?? ""),
 						model: `${m.provider}/${m.id}`,
 						timeoutMs: opts.timeoutMs,
+						signal: opts.signal,
 					});
 					const r = replies.shift() ?? new Error("no reply left");
 					if (r instanceof Error) throw r;
@@ -109,7 +117,9 @@ test("ask_image sends the question and the latest observation to the auxiliary m
 	const q = f.asked[0];
 	assert.deepEqual(q.images, ["a", "w"]);
 	assert.equal(q.model, "lab/eyes");
-	assert.equal(q.timeoutMs, 60000);
+	// The call is bounded by wall clock (TIMEOUT_S, a signal of its own), not by a pause in the stream.
+	assert.equal(q.timeoutMs, undefined);
+	assert.ok(q.signal instanceof AbortSignal);
 	assert.match(q.system, /Answer from the images only.*say that you cannot tell; do not guess/);
 	assert.deepEqual(q.texts, [
 		"TASK: close the drawer",

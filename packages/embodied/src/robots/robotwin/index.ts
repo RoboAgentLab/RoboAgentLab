@@ -644,6 +644,9 @@ export default function robotwin(pi: ExtensionAPI) {
 			...va.result(),
 		}),
 		status: () => ({ language, step: snapshots.length - 1, solved: success() }),
+		// A motion's report and a pixel lookup carry the call's own `success` (a plan that failed, a pixel off the
+		// view); the task's is `eval_success`.
+		failedCall: (d) => d.success === false,
 		// MotorMind mode (../../modes/motormind): the env server's mm RPCs. Every reply carries the robot
 		// state and episode status (`info`: success, the action count and budget); a segment's video
 		// frames come with it; `home` (--mm-home reset) is the episode reset.

@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type {
+	AssistantMessage,
 	ImageContent,
 	SimpleStreamOptions,
 	TextContent,
@@ -38,11 +39,14 @@ export type VlmPrompt = { system: string; content: (TextContent | ImageContent)[
 /**
  * pi-ai request options a caller may pass through (MotorMind's roles: temperature, the output cap,
  * the client's retries and timeout, and `onPayload` to write the request body); the default call sends none.
+ * `timeoutMs` bounds a pause in the reply's stream, not the whole reply: a model that keeps reasoning keeps
+ * the call open. `deadlineMs` bounds the whole call (wall clock); past it the call fails with
+ * "no answer within N s".
  */
 export type VlmOptions = Pick<
 	SimpleStreamOptions,
 	"temperature" | "maxTokens" | "maxRetries" | "timeoutMs" | "onPayload"
->;
+> & { deadlineMs?: number };
 
 /**
  * One user message (the prompt, then the images in order) to the model named `modelRef` ("provider/id",
@@ -63,28 +67,41 @@ export async function askVlm(
 	if (!model) throw new Error(modelRef ? `unknown model ${modelRef}` : "no model selected");
 	const content: (TextContent | ImageContent)[] =
 		typeof prompt === "string" ? [{ type: "text", text: prompt }, ...images] : [...prompt.content, ...images];
-	const reply = await ctx.modelRegistry
-		.streamSimple(
-			model,
-			{
-				...(typeof prompt === "string" ? {} : { systemPrompt: prompt.system }),
-				messages: [{ role: "user", content, timestamp: Date.now() }],
-			},
-			{
-				signal,
-				// A reasoning model that cannot turn reasoning off gets the lowest level (e.g. under replay/session);
-				// a caller's `onPayload` (MotorMind's faithful sampling) rewrites the request body after that.
-				...(reasoning && reasoning !== "off"
-					? { reasoning: reasoning as ThinkingLevel }
-					: model.reasoning
-						? { reasoning: "low" as ThinkingLevel }
-						: {}),
-				...options,
-			},
-		)
-		.result();
+	const { deadlineMs, ...stream } = options;
+	const late = new AbortController();
+	const timer = deadlineMs ? setTimeout(() => late.abort(), deadlineMs) : undefined;
+	const expired = () => late.signal.aborted && !signal?.aborted;
+	const missed = () => new Error(`no answer within ${Math.round((deadlineMs ?? 0) / 1000)} s`);
+	let reply: AssistantMessage;
+	try {
+		reply = await ctx.modelRegistry
+			.streamSimple(
+				model,
+				{
+					...(typeof prompt === "string" ? {} : { systemPrompt: prompt.system }),
+					messages: [{ role: "user", content, timestamp: Date.now() }],
+				},
+				{
+					signal: timer ? (signal ? AbortSignal.any([signal, late.signal]) : late.signal) : signal,
+					// A reasoning model that cannot turn reasoning off gets the lowest level (e.g. under replay/session);
+					// a caller's `onPayload` (MotorMind's faithful sampling) rewrites the request body after that.
+					...(reasoning && reasoning !== "off"
+						? { reasoning: reasoning as ThinkingLevel }
+						: model.reasoning
+							? { reasoning: "low" as ThinkingLevel }
+							: {}),
+					...stream,
+				},
+			)
+			.result();
+	} catch (err) {
+		if (expired()) throw missed();
+		throw err;
+	} finally {
+		clearTimeout(timer);
+	}
 	if (reply.stopReason === "error" || reply.stopReason === "aborted")
-		throw new Error(reply.errorMessage ?? reply.stopReason);
+		throw expired() ? missed() : new Error(reply.errorMessage ?? reply.stopReason);
 	const text = reply.content
 		.filter((c): c is TextContent => c.type === "text")
 		.map((c) => c.text)

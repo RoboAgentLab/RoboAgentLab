@@ -45,12 +45,13 @@ export type RunFacts = {
 	code?: unknown;
 	/** Units mode ran (the result has `units_plugins`). */
 	units: boolean;
-	/** The result's `vdm`, `privileged`, `anchor_image`, `xpolicy`, `motormind`, `finish_verified`. */
+	/** The result's `vdm`, `privileged`, `anchor_image`, `xpolicy`, `motormind`. */
 	vdm: boolean;
 	privileged: boolean;
 	anchored: boolean;
 	xpolicy: boolean;
 	motormind: boolean;
+	/** A finish check was on (--verify, or units mode's --units-verify), whether or not the episode reached `finish`. */
 	verified: boolean;
 	/** `--keep-images`, effective. */
 	keepImages: number;

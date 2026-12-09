@@ -3,10 +3,13 @@
  * the task, the call, what came back and the latest camera views, and its short diagnosis is appended to the
  * result the planner sees. The model is `--aux-model` / the deployment's `aux.verify`, else the session's.
  *
- * A failed call is one that ran and ended in an error, or whose result says so (`success: false`, `ok: false` or an
- * `error` text in its details). A call a gate refused never ran and is not criticised. The diagnosis is a model's
- * reading, marked as such; nothing is refused or retried on it. A critic call that fails adds nothing. At most
- * MAX_CRITIQUES run per episode, and each one's cost counts toward --max-cost.
+ * A failed call is one that ran and ended in an error, or whose details say the call failed: an `error` (a text or an
+ * object) or `ok: false`, at the top or in the method's `result`, or the robot's own reading (`failedCall`). A
+ * `success` field is not read: most robots report the task's success there (false until the task is done), and a
+ * robot whose tools report the call's own outcome in it says so with `failedCall`. A call a gate refused never ran and
+ * is not criticised. The diagnosis is a model's reading, marked as such; nothing is refused or retried on it. A critic
+ * call that fails, says nothing or takes longer than TIMEOUT_S adds nothing. At most MAX_CRITIQUES run per episode,
+ * and each one's cost counts toward --max-cost.
  *
  * A review before an action is the approval gate's job (`--approval reviewed`, ../capabilities/operator.ts).
  */
@@ -22,7 +25,8 @@ export const CRITIC_MODES = ["after_failure"] as const;
 export const MAX_CRITIQUES = 5;
 /** Characters of the call's arguments and of its result given to the critic. */
 const MAX_TEXT = 1500;
-const TIMEOUT_S = 60;
+/** Seconds a critic call may take in all (the planner waits for it). */
+export const TIMEOUT_S = 90;
 export const HEADER = "Critic (another model's reading of this failure, not a measurement):";
 
 export type CriticOptions = {
@@ -32,6 +36,8 @@ export type CriticOptions = {
 	tools: () => string[];
 	/** The task text. */
 	task: () => string;
+	/** Whether a result's details say the call failed in the robot's own terms (beyond an error or `ok: false`). */
+	failedCall?: (details: Record<string, unknown>) => boolean;
 };
 
 type ResultEvent = {
@@ -42,13 +48,24 @@ type ResultEvent = {
 	details?: unknown;
 };
 
-/** Whether a robot tool's result is a failure: it ended in an error, or its details say so. */
-export function failed(event: Pick<ResultEvent, "isError" | "details">): boolean {
+const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+/** An error worth the name: a text that is not blank, or an object or list that is not empty. */
+const said = (v: unknown) =>
+	typeof v === "string" ? v.trim().length > 0 : typeof v === "object" && v !== null && Object.keys(v).length > 0;
+
+/**
+ * Whether a robot tool's call failed: it ended in an error, or its details say the call failed (see above). `own` is
+ * the robot's `failedCall`.
+ */
+export function failed(
+	event: Pick<ResultEvent, "isError" | "details">,
+	own?: (details: Record<string, unknown>) => boolean,
+): boolean {
 	if (event.isError) return true;
 	const d = event.details;
-	if (typeof d !== "object" || d === null || Array.isArray(d)) return false;
-	const r = d as Record<string, unknown>;
-	return r.success === false || r.ok === false || (typeof r.error === "string" && r.error.length > 0);
+	if (!record(d)) return false;
+	const r = record(d.result) ? d.result : {};
+	return said(d.error) || said(r.error) || d.ok === false || r.ok === false || own?.(d) === true;
 }
 
 const clip = (s: string) => (s.length > MAX_TEXT ? `${s.slice(0, MAX_TEXT)} ... (cut)` : s);
@@ -90,7 +107,7 @@ export function critic(pi: ExtensionAPI, o: CriticOptions) {
 		if (!on() || !Array.isArray(event.content) || !o.tools().includes(event.toolName)) return undefined;
 		const shown = event.content.filter((c): c is ImageContent => c.type === "image");
 		if (shown.length && shown.length === o.views()?.views) images = shown;
-		if (!failed(event) || calls >= MAX_CRITIQUES) return undefined;
+		if (!failed(event, o.failedCall) || calls >= MAX_CRITIQUES) return undefined;
 		const said = event.content
 			.filter((c): c is TextContent => c.type === "text")
 			.map((c) => c.text)
@@ -106,7 +123,7 @@ export function critic(pi: ExtensionAPI, o: CriticOptions) {
 				criticPrompt(o.task(), event.toolName, event.input, said, images.length),
 				images,
 				ctx.signal,
-				{ timeoutMs: TIMEOUT_S * 1000 },
+				{ deadlineMs: TIMEOUT_S * 1000 },
 			);
 			cost += r.cost;
 			pi.events.emit(VLM_COST_EVENT, r.cost);
