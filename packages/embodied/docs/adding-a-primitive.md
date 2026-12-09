@@ -52,7 +52,9 @@ In `services/pi_embodied_services/robots/<robot>/env_server.py`:
 		"tool": "Push the TCP along a direction; refused beyond {{max_move}} m.",
 		"code": "Push the TCP along a direction.\n\nExample:\n    push([1, 0, 0], 0.05)"
 	},
-	"result": "motion"               // the tool's display: motion (new images and state) or read
+	"result": "motion",              // the tool's display: motion (new images and state) or read
+	"provides": ["exec/primitive"]   // optional: the registry modules it implements (src/infra/modules/registry.json);
+	                                 // a run that exposes it lists them among its `modules`
 }
 ```
 

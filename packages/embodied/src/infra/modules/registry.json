@@ -167,7 +167,7 @@
 		},
 		{
 			"id": "obs/detector",
-			"state": "planned",
+			"state": "partial",
 			"title": "open-vocabulary boxes",
 			"tier": "O2"
 		},
@@ -251,7 +251,7 @@
 		},
 		{
 			"id": "obs/env_source",
-			"state": "planned",
+			"state": "partial",
 			"title": "the environment's source code",
 			"tier": "O3"
 		},
@@ -338,7 +338,7 @@
 		},
 		{
 			"id": "exec/planner",
-			"state": "planned",
+			"state": "partial",
 			"title": "collision-aware motion planning"
 		},
 		{

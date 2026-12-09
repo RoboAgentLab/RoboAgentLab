@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Checks the paper declarations against the module registry (../infra/modules/index.ts) and prints, per paper, the
- * modules it still waits for, and per module, the papers that use it:
+ * Checks the paper declarations and the robot manifests' `provides` against the module registry
+ * (../infra/modules/index.ts) and prints, per paper, the modules it still waits for, and per module, the papers that
+ * use it:
  *
  *   node --experimental-strip-types packages/embodied/src/scripts/papers-check.mjs [--json]
  *
@@ -9,16 +10,29 @@
  */
 
 import { readdirSync } from "node:fs";
-import { checkPapers, loadPapers, loadRegistry, missing, PAPERS_DIR, reverseIndex } from "../infra/modules/index.ts";
+import {
+	checkPapers,
+	checkProvides,
+	loadPapers,
+	loadRegistry,
+	missing,
+	PAPERS_DIR,
+	reverseIndex,
+} from "../infra/modules/index.ts";
 import { checkReproduce, checkSuites, loadSuites, SUITES_DIR } from "../infra/modules/suites.ts";
+import { loadManifest } from "../primitives/manifest.ts";
 
 const registry = loadRegistry();
 const papers = loadPapers();
 const suites = loadSuites();
+const robots = readdirSync(new URL("../primitives/manifests/", import.meta.url))
+	.filter((f) => f.endsWith(".json"))
+	.map((f) => f.slice(0, -5));
 const problems = [
 	...checkPapers(papers, registry, readdirSync(PAPERS_DIR)),
 	...checkSuites(suites, registry, readdirSync(SUITES_DIR)),
 	...checkReproduce(papers, suites),
+	...checkProvides(robots.map(loadManifest), registry),
 ];
 const index = reverseIndex(papers, registry);
 if (process.argv.includes("--json")) {

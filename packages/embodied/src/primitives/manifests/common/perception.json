@@ -3,6 +3,7 @@
 	"primitives": [
 		{
 			"name": "detect",
+			"provides": ["obs/detector:sam3"],
 			"side": "env",
 			"method": "env.detect",
 			"tier": "low",

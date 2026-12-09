@@ -11,7 +11,9 @@
  * (one of high, low, raw, privileged); `mutating`; `requires` (capabilities the run must have: the
  * tool is not activated and the server leaves the code primitive out without them); `params`;
  * `doc.tool` / `doc.code` (the code doc's `Example:` section is dropped in the S4 tier); `result`
- * (the tool's display: motion or read). `{"use": "<file>/<name>", ...}` pulls a shared entry from
+ * (the tool's display: motion or read); `provides` (the registry modules the entry implements, e.g.
+ * `obs/back_project` or `exec/planner:curobo`: a run that exposes the entry lists them among its `modules`,
+ * ../infra/modules/run.ts). `{"use": "<file>/<name>", ...}` pulls a shared entry from
  * `common/<file>.json` and overrides the fields given. `{{var}}` in a description is filled from
  * the robot's variables (`vars` in its spec).
  */
@@ -54,6 +56,8 @@ export type ManifestEntry = {
 	result?: "motion" | "read";
 	/** A pi-side module registers this tool with its own schema (units, explore, operator, code, ...). */
 	module?: string;
+	/** The registry modules this entry implements (`<class>/<name>`, `:<implementation>` when it names one). */
+	provides?: string[];
 };
 
 /** `digest`: sha256 over the robot's file and the shared files it uses (the server computes the same). */
@@ -206,6 +210,7 @@ const ENTRY_KEYS = new Set([
 	"doc",
 	"result",
 	"module",
+	"provides",
 ]);
 
 function readInto(url: URL, name: string, files: Map<string, Buffer>) {
@@ -248,6 +253,9 @@ function common(
 	return structuredClone(e);
 }
 
+/** A module reference: a registry id, and the implementation after a colon when it names one. */
+export const MODULE_REF = /^[a-z]+\/[a-z0-9_-]+(?::[a-z0-9_.-]+)?$/;
+
 /** Throw when an entry does not follow the schema (the same checks as the Python loader). */
 export function checkEntry(e: ManifestEntry, where: string) {
 	for (const k of Object.keys(e)) if (!ENTRY_KEYS.has(k)) throw new Error(`${where}: unknown field ${k}`);
@@ -259,6 +267,8 @@ export function checkEntry(e: ManifestEntry, where: string) {
 	if (!e.doc || (!e.doc.tool && !e.doc.code)) throw new Error(`${where}: doc needs tool and/or code`);
 	if (e.side === "code" && e.doc.tool) throw new Error(`${where}: a code primitive has no tool doc`);
 	if (e.side === "ts" && e.doc.code) throw new Error(`${where}: a ts tool has no code doc`);
+	if (e.provides !== undefined && !(Array.isArray(e.provides) && e.provides.every((r) => MODULE_REF.test(r))))
+		throw new Error(`${where}: provides must be a list of module references (<class>/<name>[:<implementation>])`);
 }
 
 const loaded = new Map<string, Manifest>();

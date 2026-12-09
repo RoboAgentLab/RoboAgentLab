@@ -49,6 +49,7 @@
 		},
 		{
 			"name": "back_project_batch",
+			"provides": ["obs/back_project"],
 			"side": "ts",
 			"tier": "low",
 			"params": {
@@ -94,6 +95,7 @@
 		},
 		{
 			"name": "query_world_map",
+			"provides": ["obs/back_project"],
 			"side": "ts",
 			"tier": "low",
 			"params": {
@@ -596,6 +598,7 @@
 		},
 		{
 			"name": "check_success",
+			"provides": ["obs/success_query"],
 			"side": "code",
 			"method": "env.check_success",
 			"tier": "low",
@@ -605,6 +608,7 @@
 		},
 		{
 			"name": "get_success_criteria_text",
+			"provides": ["obs/env_source"],
 			"side": "code",
 			"method": "env.get_success_criteria_text",
 			"tier": "low",
@@ -734,6 +738,7 @@
 		},
 		{
 			"name": "get_task_progress",
+			"provides": ["obs/success_query"],
 			"side": "code",
 			"method": "env.get_task_progress",
 			"tier": "privileged",

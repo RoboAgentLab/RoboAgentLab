@@ -73,6 +73,7 @@
 		},
 		{
 			"name": "back_project",
+			"provides": ["obs/back_project"],
 			"side": "ts",
 			"tier": "low",
 			"params": {

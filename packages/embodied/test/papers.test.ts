@@ -3,6 +3,7 @@ import { readdirSync } from "node:fs";
 import { test } from "node:test";
 import {
 	checkPapers,
+	checkProvides,
 	implied,
 	loadPapers,
 	loadRegistry,
@@ -15,6 +16,7 @@ import {
 import { CAPABILITY_MODULES, cellOf, type RunFacts, runModules } from "../src/infra/modules/run.ts";
 import { PAPERS } from "../src/infra/setup/axes.ts";
 import { choose, PRESET_NAMES } from "../src/infra/tiers.ts";
+import { checkEntry, loadManifest, type ManifestEntry } from "../src/primitives/manifest.ts";
 
 const registry = loadRegistry();
 const papers = loadPapers();
@@ -259,11 +261,11 @@ test("a registry entry is <class>/<name>, once", () => {
 
 test("the reverse index and the waiting list follow the declarations", () => {
 	const p = base();
-	p.compose.obs.push("obs/detector:owlv2");
+	p.compose.obs.push("obs/pose6d:foundationpose");
 	const idx = reverseIndex([p], registry);
-	assert.deepEqual(idx.get("obs/detector"), ["toy"]);
+	assert.deepEqual(idx.get("obs/pose6d"), ["toy"]);
 	assert.deepEqual(idx.get("obs/segmenter"), []);
-	assert.deepEqual(missing(p, registry), ["obs/detector"]);
+	assert.deepEqual(missing(p, registry), ["obs/pose6d"]);
 	assert.deepEqual(missing(base(), registry), []);
 });
 
@@ -348,6 +350,17 @@ test("a run's modules follow what ran: the surface, the feedback, the capabiliti
 		["act/subgoal", "exec/vla:pi05"],
 	);
 	assert.ok(!runModules(facts({ tools: ["move_to"] })).includes("act/subgoal"));
+	// The modules the exposed entries provide, as they name them; a named implementation drops the bare module.
+	assert.deepEqual(
+		runModules(
+			facts({ provides: ["obs/back_project", "obs/back_project", "exec/planner:curobo", "obs/success_query"] }),
+		).filter((m) => m.startsWith("obs/") || m.startsWith("exec/")),
+		["exec/planner:curobo", "obs/back_project", "obs/rgb", "obs/success_query"],
+	);
+	assert.deepEqual(
+		runModules(facts({ provides: ["exec/planner", "exec/planner:curobo"] })).filter((m) => m.startsWith("exec/")),
+		["exec/planner:curobo"],
+	);
 	for (const [planner, module] of [
 		["finetuned", "loop/finetuned"],
 		["flash", "loop/replay"],
@@ -364,6 +377,92 @@ test("a run's modules follow what ran: the surface, the feedback, the capabiliti
 		runModules(facts({ planner: "fallback" })).filter((m) => m.startsWith("loop/")),
 		[],
 	);
+});
+
+test("the modules the robots' manifest entries provide are in the registry, and an entry names them well", () => {
+	const robots = readdirSync(new URL("../src/primitives/manifests/", import.meta.url))
+		.filter((f) => f.endsWith(".json"))
+		.map((f) => loadManifest(f.slice(0, -5)));
+	assert.deepEqual(checkProvides(robots, registry), []);
+	// Every robot that back-projects a pixel says so; RoboTwin's cuRobo motions are its motion planner.
+	const providing = (ref: string) =>
+		robots.filter((m) => m.primitives.some((e) => e.provides?.includes(ref))).map((m) => m.robot);
+	assert.deepEqual(providing("obs/back_project"), [
+		"behavior",
+		"dual_franka",
+		"franka",
+		"genesis",
+		"libero",
+		"metaworld",
+		"robocasa",
+		"robodojo",
+		"robosuite",
+		"robotwin",
+		"ur5e",
+	]);
+	assert.deepEqual(providing("exec/planner:curobo"), ["robotwin"]);
+	// The shared SAM 3 detect is the detector of every robot that uses it; the shared Molmo point tools have no
+	// capability to require (their module mounts them when services.molmo answers), so they say what they are.
+	assert.deepEqual(providing("obs/detector:sam3"), [
+		"behavior",
+		"genesis",
+		"libero",
+		"maniskill",
+		"metaworld",
+		"piper",
+		"robocasa",
+		"robodojo",
+		"robolab",
+		"robosuite",
+		"robotwin",
+		"ur5e",
+	]);
+	assert.deepEqual(providing("obs/pointing:molmo"), [
+		"dual_franka",
+		"franka",
+		"genesis",
+		"libero",
+		"maniskill",
+		"metaworld",
+		"piper",
+		"robocasa",
+		"robodojo",
+		"robolab",
+		"robosuite",
+		"robotwin",
+		"ur5e",
+	]);
+	// Every tool the pointing module mounts says so (LIBERO has both point and molmo_point).
+	for (const m of robots)
+		for (const e of m.primitives.filter((e) => e.module === "pointing"))
+			assert.deepEqual(e.provides, ["obs/pointing:molmo"], `${m.robot} ${e.name}`);
+	assert.deepEqual(
+		checkProvides(
+			[
+				{
+					robot: "toy",
+					primitives: [{ name: "fly", provides: ["exec/wings", "obs/back_project", "obs/pose6d:foundationpose"] }],
+				},
+			],
+			registry,
+		),
+		[
+			"toy.json fly: provides exec/wings, which is not in the module registry",
+			"toy.json fly: provides obs/pose6d:foundationpose, which the registry marks planned",
+		],
+	);
+	const entry = (provides: unknown) =>
+		({
+			name: "x",
+			side: "env",
+			method: "env.x",
+			tier: "low",
+			doc: { code: "x" },
+			provides,
+		}) as unknown as ManifestEntry;
+	checkEntry(entry(["obs/back_project", "exec/planner:curobo"]), "e");
+	for (const bad of ["obs/back_project", ["back_project"], ["obs/back_project:"], ["Obs/x"], ["obs/x\n"], [1]])
+		assert.throws(() => checkEntry(entry(bad), "e"), /provides must be a list of module references/, String(bad));
 });
 
 test("every module a run can record is in the registry, and the cell is the highest tier and level", () => {
@@ -395,6 +494,12 @@ test("every module a run can record is in the registry, and the cell is the high
 	assert.deepEqual(cellOf(runModules(facts({ units: true, requires: ["sam3"] })), registry), { o: "O2", a: "A1" });
 	assert.deepEqual(cellOf(runModules(facts({ code: "true", privileged: true })), registry), { o: "O3", a: "A3" });
 	assert.deepEqual(cellOf(runModules(facts({ code: "both" })), registry), { o: "O1", a: "A3" });
+	// A success query the program may call is privileged: RoboCasa's code runs that expose check_success are O3.
+	assert.deepEqual(cellOf(runModules(facts({ code: "true", provides: ["obs/success_query"] })), registry), {
+		o: "O3",
+		a: "A3",
+	});
+	assert.deepEqual(cellOf(runModules(facts({ provides: ["obs/back_project"] })), registry), { o: "O2", a: "A2" });
 	assert.deepEqual(cellOf(runModules(facts({ motormind: true, keepImages: 0 })), registry), { o: null, a: null });
 	assert.deepEqual(cellOf(["obs/telepathy", "act/units"], registry), { o: null, a: "A1" });
 });

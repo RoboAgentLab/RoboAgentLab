@@ -4,6 +4,7 @@
 	"primitives": [
 		{
 			"name": "move_to",
+			"provides": ["exec/planner"],
 			"side": "env",
 			"method": "env.move_to",
 			"tier": "high",

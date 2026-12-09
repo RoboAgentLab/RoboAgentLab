@@ -164,6 +164,30 @@ export function checkPapers(papers: PaperDeclaration[], registry: Module[], file
 	return out;
 }
 
+/**
+ * What is wrong with the manifests' `provides` (../../primitives/manifest.ts): a reference to a module the registry
+ * does not have, or marks planned (an entry that provides a module is that module, in part at least). One message per
+ * reference.
+ */
+export function checkProvides(
+	manifests: { robot: string; primitives: { name: string; provides?: string[] }[] }[],
+	registry: Module[],
+): string[] {
+	const state = new Map(registry.map((m) => [m.id, m.state]));
+	return manifests.flatMap((m) =>
+		m.primitives.flatMap((e) =>
+			(e.provides ?? []).flatMap((ref) => {
+				const s = state.get(moduleOf(ref));
+				if (s === undefined)
+					return [`${m.robot}.json ${e.name}: provides ${ref}, which is not in the module registry`];
+				if (s === "planned")
+					return [`${m.robot}.json ${e.name}: provides ${ref}, which the registry marks planned`];
+				return [];
+			}),
+		),
+	);
+}
+
 /** Per module: the papers that declare it. A module no paper declares has an empty list. */
 export function reverseIndex(papers: PaperDeclaration[], registry: Module[]): Map<string, string[]> {
 	const idx = new Map<string, string[]>(registry.map((m) => [m.id, []]));

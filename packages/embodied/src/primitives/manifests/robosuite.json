@@ -122,6 +122,7 @@
 		},
 		{
 			"name": "back_project",
+			"provides": ["obs/back_project"],
 			"side": "env",
 			"method": "env.back_project",
 			"tier": "low",
