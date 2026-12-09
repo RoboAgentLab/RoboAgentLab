@@ -105,6 +105,11 @@ FRAMEWORK_RPC = frozenset(
 )
 
 
+#: The env contract, version 1: the methods every env server serves, whatever its robot. `env.describe` reports
+#: the ones a server lacks (`contract.missing`); nothing refuses to start over them yet.
+CONTRACT_VERSION = 1
+REQUIRED_RPC = ("code.api", "env.describe", "env.get_env_meta", "env.reset")
+
 #: RPC methods a program must never reach, whatever a manifest says.
 NEVER_PRIMITIVES = frozenset(
     {
@@ -513,6 +518,11 @@ def serve_code_api(
                 "robot": manifest["robot"],
                 "manifest_digest": manifest["digest"],
                 **embodiment(manifest, meta if isinstance(meta, Mapping) else {}),
+                # Read at call time: a server may register methods after this one.
+                "contract": {
+                    "version": CONTRACT_VERSION,
+                    "missing": [m for m in REQUIRED_RPC if m not in facade._rpc],
+                },
             }
 
         # Not a read-only method: it asks the server's meta, so it waits its turn like any call.

@@ -142,7 +142,10 @@ drone | multi_robot, "arms": [the arm names the tools take; empty for one unname
 parallel | dexterous | suction | none, "base": none | planar | legged | aerial, "cameras": [names], "depth": all |
 some | none (which of the cameras give depth), "action": {"step": the native `env.step` in words or null when the
 server has none, "motion": [pose, joint, nav: the styles its primitives offer]}, "control_hz": number or null,
-"cameras_from_config": true on a real robot (the names are the example config's), "variant": name or null}`. The
+"cameras_from_config": true on a real robot (the names are the example config's), "variant": name or null,
+"contract": {"version": 1, "missing": [the methods of the env contract this server does not serve]}}`. The env
+contract, version 1, is `code.api`, `env.describe`, `env.get_env_meta` and `env.reset` (`REQUIRED_RPC`); a server
+that lacks one still starts, and says so here. The
 block is the manifest's; a manifest may give partial blocks under `variants`, chosen by the value of the env meta
 field `variant_from` (maniskill: `robot`, so `panda_pair` is two arms; piper: `arm`, `dual`; robosuite: `env`, the
 two-arm tasks and Wipe). pi resolves the same block from its copy of the manifest (`embodimentOf`). It is not a
