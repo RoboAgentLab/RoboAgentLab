@@ -1,0 +1,48 @@
+{
+	"id": "xpolicylab",
+	"paper": {
+		"name": "XPolicyLab",
+		"arxiv": "2608.09892",
+		"repo": "XPolicyLab/XPolicyLab",
+		"sha": "2efa7018",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "infrastructure",
+		"cell": "Evaluation"
+	},
+	"mode": "bridge",
+	"compose": {
+		"env": [
+			"env/robodojo",
+			"env/robotwin"
+		],
+		"obs": [
+			"obs/rgb",
+			"obs/rgbd",
+			"obs/proprio"
+		],
+		"act": [
+			"act/waypoint"
+		],
+		"exec": [
+			"exec/vla",
+			"exec/wam",
+			"exec/policy"
+		],
+		"loop": [],
+		"mem": [],
+		"infra": [
+			"infra/serve",
+			"infra/eval",
+			"infra/train"
+		],
+		"evo": []
+	},
+	"settings": [
+		{
+			"preset": "xpolicylab"
+		}
+	],
+	"reproduce": []
+}

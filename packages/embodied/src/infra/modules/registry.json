@@ -1,0 +1,640 @@
+{
+	"version": 1,
+	"modules": [
+		{
+			"id": "env/libero",
+			"state": "exists",
+			"title": "LIBERO"
+		},
+		{
+			"id": "env/libero-pro",
+			"state": "exists",
+			"title": "LIBERO-PRO"
+		},
+		{
+			"id": "env/libero-plus",
+			"state": "exists",
+			"title": "LIBERO-plus"
+		},
+		{
+			"id": "env/robotwin",
+			"state": "exists",
+			"title": "RoboTwin"
+		},
+		{
+			"id": "env/robodojo",
+			"state": "exists",
+			"title": "RoboDojo"
+		},
+		{
+			"id": "env/robocasa",
+			"state": "exists",
+			"title": "RoboCasa"
+		},
+		{
+			"id": "env/robosuite",
+			"state": "exists",
+			"title": "robosuite"
+		},
+		{
+			"id": "env/maniskill",
+			"state": "exists",
+			"title": "ManiSkill"
+		},
+		{
+			"id": "env/robolab",
+			"state": "exists",
+			"title": "RoboLab"
+		},
+		{
+			"id": "env/genesis",
+			"state": "exists",
+			"title": "Genesis"
+		},
+		{
+			"id": "env/metaworld",
+			"state": "exists",
+			"title": "Meta-World"
+		},
+		{
+			"id": "env/behavior",
+			"state": "exists",
+			"title": "BEHAVIOR-1K"
+		},
+		{
+			"id": "env/humanclaw",
+			"state": "exists",
+			"title": "HumanCLAW-Bench"
+		},
+		{
+			"id": "env/franka",
+			"state": "exists",
+			"title": "real Franka"
+		},
+		{
+			"id": "env/dual-franka",
+			"state": "exists",
+			"title": "two real Frankas"
+		},
+		{
+			"id": "env/piper",
+			"state": "exists",
+			"title": "real AgileX Piper"
+		},
+		{
+			"id": "env/ur5e",
+			"state": "exists",
+			"title": "real UR5e"
+		},
+		{
+			"id": "env/gym-bridge",
+			"state": "planned",
+			"title": "a repository's own simulator scene behind the env contract"
+		},
+		{
+			"id": "env/isaac-lab",
+			"state": "planned",
+			"title": "Isaac Lab, generic"
+		},
+		{
+			"id": "env/nav-sim",
+			"state": "planned",
+			"title": "navigation simulators (Habitat, AI2-THOR)"
+		},
+		{
+			"id": "env/ros2-bridge",
+			"state": "planned",
+			"title": "a ROS 2 or MCP robot, generic"
+		},
+		{
+			"id": "env/mock",
+			"state": "planned",
+			"title": "symbolic or mock world"
+		},
+		{
+			"id": "obs/rgb",
+			"state": "exists",
+			"title": "camera frames",
+			"tier": "O1"
+		},
+		{
+			"id": "obs/rgbd",
+			"state": "exists",
+			"title": "camera frames with metric depth",
+			"tier": "O1"
+		},
+		{
+			"id": "obs/proprio",
+			"state": "exists",
+			"title": "proprioception",
+			"tier": "O1"
+		},
+		{
+			"id": "obs/audio",
+			"state": "planned",
+			"title": "audio",
+			"tier": "O1"
+		},
+		{
+			"id": "obs/tactile",
+			"state": "planned",
+			"title": "tactile state",
+			"tier": "O1"
+		},
+		{
+			"id": "obs/lidar",
+			"state": "planned",
+			"title": "lidar scan",
+			"tier": "O1"
+		},
+		{
+			"id": "obs/segmenter",
+			"state": "exists",
+			"title": "masks from text, points or boxes",
+			"tier": "O2"
+		},
+		{
+			"id": "obs/vqa",
+			"state": "partial",
+			"title": "a vision-language model's answer about the frames",
+			"tier": "O2"
+		},
+		{
+			"id": "obs/back_project",
+			"state": "partial",
+			"title": "pixel or mask to a 3-D point",
+			"tier": "O2"
+		},
+		{
+			"id": "obs/detector",
+			"state": "planned",
+			"title": "open-vocabulary boxes",
+			"tier": "O2"
+		},
+		{
+			"id": "obs/grasp",
+			"state": "exists",
+			"title": "grasp candidates",
+			"tier": "O2"
+		},
+		{
+			"id": "obs/map",
+			"state": "planned",
+			"title": "semantic or topological map query",
+			"tier": "O2"
+		},
+		{
+			"id": "obs/keypoints",
+			"state": "planned",
+			"title": "proposed keypoints",
+			"tier": "O2"
+		},
+		{
+			"id": "obs/tracker",
+			"state": "planned",
+			"title": "masks tracked over frames",
+			"tier": "O2"
+		},
+		{
+			"id": "obs/depth",
+			"state": "exists",
+			"title": "estimated depth",
+			"tier": "O2"
+		},
+		{
+			"id": "obs/scene_graph",
+			"state": "planned",
+			"title": "scene graph from perception",
+			"tier": "O2"
+		},
+		{
+			"id": "obs/pointing",
+			"state": "exists",
+			"title": "a point for a described target",
+			"tier": "O2"
+		},
+		{
+			"id": "obs/pose6d",
+			"state": "planned",
+			"title": "object 6-D pose",
+			"tier": "O2"
+		},
+		{
+			"id": "obs/voxel_map",
+			"state": "planned",
+			"title": "value map over a voxel grid",
+			"tier": "O2"
+		},
+		{
+			"id": "obs/sim_state",
+			"state": "exists",
+			"title": "simulator state",
+			"tier": "O3"
+		},
+		{
+			"id": "obs/gt_poses",
+			"state": "exists",
+			"title": "ground-truth object poses",
+			"tier": "O3"
+		},
+		{
+			"id": "obs/success_query",
+			"state": "partial",
+			"title": "the environment's success or progress, asked by the planner",
+			"tier": "O3"
+		},
+		{
+			"id": "obs/gt_scene_graph",
+			"state": "planned",
+			"title": "ground-truth scene graph",
+			"tier": "O3"
+		},
+		{
+			"id": "obs/env_source",
+			"state": "planned",
+			"title": "the environment's source code",
+			"tier": "O3"
+		},
+		{
+			"id": "act/code",
+			"state": "exists",
+			"title": "a Python program over the primitive registry",
+			"level": "A3"
+		},
+		{
+			"id": "act/tools",
+			"state": "exists",
+			"title": "typed tool calls",
+			"level": "A2"
+		},
+		{
+			"id": "act/skills",
+			"state": "partial",
+			"title": "one skill from a fixed list per step",
+			"level": "A1"
+		},
+		{
+			"id": "act/subgoal",
+			"state": "exists",
+			"title": "a language instruction to a policy",
+			"level": "A1"
+		},
+		{
+			"id": "act/waypoint",
+			"state": "partial",
+			"title": "a pose target or a short pose list",
+			"level": "A1"
+		},
+		{
+			"id": "act/mcp",
+			"state": "exists",
+			"title": "the tools served to an external agent",
+			"level": "A2"
+		},
+		{
+			"id": "act/units",
+			"state": "exists",
+			"title": "discrete motion units",
+			"level": "A1"
+		},
+		{
+			"id": "act/reward",
+			"state": "planned",
+			"title": "a reward or cost function",
+			"level": "A3"
+		},
+		{
+			"id": "act/controller",
+			"state": "planned",
+			"title": "controller code run at control rate",
+			"level": "A3"
+		},
+		{
+			"id": "act/nav",
+			"state": "planned",
+			"title": "a navigation action or waypoint choice",
+			"level": "A1"
+		},
+		{
+			"id": "act/symbolic",
+			"state": "planned",
+			"title": "a PDDL problem or a behaviour tree",
+			"level": "A3"
+		},
+		{
+			"id": "exec/primitive",
+			"state": "partial",
+			"title": "scripted pick, place, push, open"
+		},
+		{
+			"id": "exec/ik",
+			"state": "exists",
+			"title": "inverse kinematics and position control"
+		},
+		{
+			"id": "exec/vla",
+			"state": "exists",
+			"title": "a vision-language-action model"
+		},
+		{
+			"id": "exec/planner",
+			"state": "planned",
+			"title": "collision-aware motion planning"
+		},
+		{
+			"id": "exec/nav",
+			"state": "planned",
+			"title": "navigation stack"
+		},
+		{
+			"id": "exec/policy",
+			"state": "partial",
+			"title": "a learned policy checkpoint (imitation or RL)"
+		},
+		{
+			"id": "exec/osc",
+			"state": "exists",
+			"title": "operational-space control"
+		},
+		{
+			"id": "exec/wam",
+			"state": "planned",
+			"title": "a world-action model"
+		},
+		{
+			"id": "exec/mpc",
+			"state": "planned",
+			"title": "model-predictive control"
+		},
+		{
+			"id": "exec/rl_train",
+			"state": "planned",
+			"title": "reinforcement-learning training"
+		},
+		{
+			"id": "exec/pddl",
+			"state": "planned",
+			"title": "symbolic planner"
+		},
+		{
+			"id": "exec/tamp",
+			"state": "planned",
+			"title": "task and motion planning"
+		},
+		{
+			"id": "exec/whole_body",
+			"state": "partial",
+			"title": "whole-body motion model"
+		},
+		{
+			"id": "exec/drone",
+			"state": "planned",
+			"title": "flight controller"
+		},
+		{
+			"id": "exec/safety",
+			"state": "partial",
+			"title": "limit and collision filter around an executor"
+		},
+		{
+			"id": "loop/turns",
+			"state": "exists",
+			"title": "single-shot or multi-turn budget"
+		},
+		{
+			"id": "loop/react",
+			"state": "exists",
+			"title": "tool loop with thoughts"
+		},
+		{
+			"id": "loop/verifier",
+			"state": "partial",
+			"title": "a check before the finish"
+		},
+		{
+			"id": "loop/hierarchy",
+			"state": "partial",
+			"title": "an upper and a lower model"
+		},
+		{
+			"id": "loop/host",
+			"state": "exists",
+			"title": "pi, or an external coding agent over MCP"
+		},
+		{
+			"id": "loop/finetuned",
+			"state": "exists",
+			"title": "a fine-tuned planner"
+		},
+		{
+			"id": "loop/human",
+			"state": "partial",
+			"title": "confirmation, correction or takeover by a person"
+		},
+		{
+			"id": "loop/replay",
+			"state": "exists",
+			"title": "a recorded plan, no model"
+		},
+		{
+			"id": "loop/critic",
+			"state": "planned",
+			"title": "a critic after a failure or before an action"
+		},
+		{
+			"id": "loop/demos",
+			"state": "partial",
+			"title": "in-context examples, fixed or retrieved"
+		},
+		{
+			"id": "loop/roles",
+			"state": "planned",
+			"title": "several agents with their own prompts and tools"
+		},
+		{
+			"id": "loop/search",
+			"state": "partial",
+			"title": "ensemble, sample-and-score or population search"
+		},
+		{
+			"id": "loop/monitor",
+			"state": "planned",
+			"title": "a check during execution"
+		},
+		{
+			"id": "mem/history",
+			"state": "exists",
+			"title": "window of turns and frames"
+		},
+		{
+			"id": "mem/skills",
+			"state": "exists",
+			"title": "callable programs or prompts"
+		},
+		{
+			"id": "mem/lessons",
+			"state": "exists",
+			"title": "cross-episode notes"
+		},
+		{
+			"id": "mem/summary",
+			"state": "partial",
+			"title": "compressed history"
+		},
+		{
+			"id": "mem/progress",
+			"state": "partial",
+			"title": "subtask list with done marks"
+		},
+		{
+			"id": "mem/episodes",
+			"state": "planned",
+			"title": "episodic store"
+		},
+		{
+			"id": "mem/retrieval",
+			"state": "planned",
+			"title": "retrieval over stored records"
+		},
+		{
+			"id": "mem/map",
+			"state": "planned",
+			"title": "map or scene graph kept across steps"
+		},
+		{
+			"id": "mem/preferences",
+			"state": "planned",
+			"title": "user preferences"
+		},
+		{
+			"id": "mem/archive",
+			"state": "planned",
+			"title": "candidates of a search"
+		},
+		{
+			"id": "infra/eval",
+			"state": "exists",
+			"title": "suite runner"
+		},
+		{
+			"id": "infra/collect",
+			"state": "exists",
+			"title": "trajectory collection"
+		},
+		{
+			"id": "infra/serve",
+			"state": "exists",
+			"title": "model serving"
+		},
+		{
+			"id": "infra/admit",
+			"state": "partial",
+			"title": "data admission filter"
+		},
+		{
+			"id": "infra/train",
+			"state": "partial",
+			"title": "training runs"
+		},
+		{
+			"id": "infra/annotate",
+			"state": "planned",
+			"title": "annotation or relabelling"
+		},
+		{
+			"id": "infra/diagnose",
+			"state": "planned",
+			"title": "failure diagnosis"
+		},
+		{
+			"id": "infra/dashboard",
+			"state": "exists",
+			"title": "live dashboard"
+		},
+		{
+			"id": "infra/gen_task",
+			"state": "planned",
+			"title": "task generation"
+		},
+		{
+			"id": "infra/gen_checker",
+			"state": "planned",
+			"title": "success-checker generation"
+		},
+		{
+			"id": "infra/gen_scene",
+			"state": "planned",
+			"title": "scene generation"
+		},
+		{
+			"id": "infra/gen_asset",
+			"state": "planned",
+			"title": "asset generation"
+		},
+		{
+			"id": "infra/gen_expert",
+			"state": "planned",
+			"title": "expert or demonstration generation"
+		},
+		{
+			"id": "infra/real2sim",
+			"state": "planned",
+			"title": "scans to a scene"
+		},
+		{
+			"id": "infra/reward_loop",
+			"state": "planned",
+			"title": "reward design loop"
+		},
+		{
+			"id": "infra/curriculum",
+			"state": "planned",
+			"title": "curriculum generation"
+		},
+		{
+			"id": "evo/gate",
+			"state": "planned",
+			"title": "the revision gate"
+		},
+		{
+			"id": "evo/memory",
+			"state": "partial",
+			"title": "retains memory or knowledge"
+		},
+		{
+			"id": "evo/skill",
+			"state": "partial",
+			"title": "retains a program or skill"
+		},
+		{
+			"id": "evo/weights",
+			"state": "partial",
+			"title": "retains model weights"
+		},
+		{
+			"id": "evo/harness",
+			"state": "planned",
+			"title": "retains a harness change"
+		},
+		{
+			"id": "evo/environment",
+			"state": "planned",
+			"title": "retains an environment or dataset"
+		},
+		{
+			"id": "evo/reward",
+			"state": "planned",
+			"title": "retains a reward"
+		},
+		{
+			"id": "evo/tool",
+			"state": "planned",
+			"title": "retains a tool"
+		},
+		{
+			"id": "evo/morphology",
+			"state": "planned",
+			"title": "retains a morphology"
+		}
+	]
+}

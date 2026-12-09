@@ -1,0 +1,103 @@
+{
+	"id": "rpent",
+	"paper": {
+		"name": "RPent",
+		"arxiv": "2607.08448",
+		"repo": "RLinf/RPent",
+		"sha": "4d8d37cd",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O1/A2",
+		"also": [
+			"evolver"
+		]
+	},
+	"mode": "native",
+	"compose": {
+		"env": [
+			"env/libero-pro",
+			"env/robocasa",
+			"env/robotwin",
+			"env/robodojo",
+			"env/robolab",
+			"env/franka"
+		],
+		"obs": [
+			"obs/rgbd",
+			"obs/proprio",
+			"obs/segmenter",
+			"obs/back_project",
+			"obs/pointing"
+		],
+		"act": [
+			"act/tools",
+			"act/mcp",
+			"act/subgoal"
+		],
+		"exec": [
+			"exec/vla",
+			"exec/primitive"
+		],
+		"loop": [
+			"loop/host",
+			"loop/react",
+			"loop/demos",
+			"loop/verifier",
+			"loop/human",
+			"loop/replay"
+		],
+		"mem": [
+			"mem/lessons",
+			"mem/episodes",
+			"mem/skills"
+		],
+		"infra": [
+			"infra/collect",
+			"infra/eval",
+			"infra/serve"
+		],
+		"evo": [
+			{
+				"module": "evo/memory",
+				"gate": "train_success"
+			},
+			{
+				"module": "evo/weights",
+				"gate": "none"
+			}
+		]
+	},
+	"settings": [
+		{
+			"preset": "rpent"
+		}
+	],
+	"reproduce": [
+		{
+			"suite": "libero-pro",
+			"setting": "Codex with GPT-6 Astra, low reasoning, all eight suites, with exploration memory",
+			"metric": "success_rate",
+			"episodes": 800,
+			"reported": {
+				"value": 0.9263,
+				"source": "README of RLinf/RPent at 4d8d37cd"
+			},
+			"level": "not_run",
+			"measured": null
+		},
+		{
+			"suite": "robotwin",
+			"setting": "C2R, API planner with DeepSeek V4.1 Flash",
+			"metric": "success_rate",
+			"episodes": 250,
+			"reported": {
+				"value": 0.656,
+				"source": "README of RLinf/RPent at 4d8d37cd"
+			},
+			"level": "not_run",
+			"measured": null
+		}
+	]
+}

@@ -1,0 +1,73 @@
+{
+	"id": "openeta",
+	"paper": {
+		"name": "OpenETA",
+		"arxiv": "2608.03924",
+		"repo": "OpenMOSS/OpenETA",
+		"sha": "a0994141",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O2/A2"
+	},
+	"mode": "native",
+	"compose": {
+		"env": [
+			"env/libero"
+		],
+		"obs": [
+			"obs/rgb",
+			"obs/proprio",
+			"obs/rgbd",
+			"obs/sim_state",
+			"obs/vqa"
+		],
+		"act": [
+			"act/waypoint",
+			"act/tools"
+		],
+		"exec": [
+			"exec/ik"
+		],
+		"loop": [
+			"loop/finetuned",
+			"loop/turns",
+			"loop/hierarchy",
+			"loop/demos",
+			"loop/verifier",
+			"loop/human"
+		],
+		"mem": [
+			"mem/history",
+			"mem/summary",
+			"mem/episodes",
+			"mem/skills"
+		],
+		"infra": [
+			"infra/eval",
+			"infra/serve",
+			"infra/diagnose"
+		],
+		"evo": []
+	},
+	"settings": [
+		{
+			"preset": "openeta"
+		}
+	],
+	"reproduce": [
+		{
+			"suite": "libero",
+			"setting": "Codex with OpenETA, gpt-5.6-sol at medium reasoning, all 130 tasks",
+			"metric": "pass_at_1",
+			"episodes": null,
+			"reported": {
+				"value": 0.708,
+				"source": "README of OpenMOSS/OpenETA at a0994141"
+			},
+			"level": "not_run",
+			"measured": null
+		}
+	]
+}
