@@ -323,3 +323,24 @@ def test_the_server_answers_env_describe_from_its_manifest_and_meta(tmp_path):
     f = _Facade()
     M.serve_code_api(f, M.load_manifest("bare", root), lambda _c: True)
     assert "env.describe" not in f._rpc
+
+
+def test_env_describe_reports_the_contract_methods_the_server_lacks(tmp_path):
+    root = write(
+        tmp_path, {"robot": "toy", "embodiment": EMBODIMENT, "primitives": [entry()]}
+    )
+    m = M.load_manifest("toy", root)
+    f = _Facade()
+    M.serve_code_api(f, m, lambda _c: True)
+    assert f._rpc["env.describe"]()["contract"] == {
+        "version": 1,
+        "missing": ["env.get_env_meta", "env.reset"],
+    }
+    # Methods registered after serve_code_api count: the list is read when asked.
+    f._rpc["env.get_env_meta"] = lambda: {}
+    assert f._rpc["env.describe"]()["contract"]["missing"] == ["env.reset"]
+    f._rpc["env.reset"] = lambda: None
+    assert f._rpc["env.describe"]()["contract"] == {"version": 1, "missing": []}
+    # Every required method is a framework method: a manifest never has to declare one.
+    assert set(M.REQUIRED_RPC) <= M.FRAMEWORK_RPC
+    assert list(M.REQUIRED_RPC) == sorted(M.REQUIRED_RPC)
