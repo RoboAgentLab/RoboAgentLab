@@ -1,5 +1,23 @@
 {
 	"robot": "robolab",
+	"embodiment": {
+		"kind": "arm",
+		"arms": [],
+		"grippers": "parallel",
+		"base": "none",
+		"cameras": [
+			"agentview",
+			"wrist"
+		],
+		"depth": "all",
+		"action": {
+			"step": "[dx, dy, dz, drx, dry, drz, gripper]",
+			"motion": [
+				"pose"
+			]
+		},
+		"control_hz": 15
+	},
 	"internal": [],
 	"primitives": [
 		{

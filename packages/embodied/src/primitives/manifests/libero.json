@@ -1,5 +1,23 @@
 {
 	"robot": "libero",
+	"embodiment": {
+		"kind": "arm",
+		"arms": [],
+		"grippers": "parallel",
+		"base": "none",
+		"cameras": [
+			"agentview",
+			"wrist"
+		],
+		"depth": "all",
+		"action": {
+			"step": "7-D operational-space delta: translation, rotation, gripper",
+			"motion": [
+				"pose"
+			]
+		},
+		"control_hz": 20
+	},
 	"internal": [
 		"env.raw_obs",
 		"env.plan_motion",

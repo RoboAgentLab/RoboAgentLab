@@ -1,5 +1,20 @@
 {
 	"robot": "humanclaw",
+	"embodiment": {
+		"kind": "humanoid",
+		"arms": [],
+		"grippers": "none",
+		"base": "legged",
+		"cameras": [
+			"ego"
+		],
+		"depth": "none",
+		"action": {
+			"step": "one motion skill with its condition (a 0.5 s chunk)",
+			"motion": []
+		},
+		"control_hz": null
+	},
 	"internal": [
 		"env.step",
 		"env.chunk_step",

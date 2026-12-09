@@ -1,5 +1,28 @@
 {
 	"robot": "robotwin",
+	"embodiment": {
+		"kind": "dual_arm",
+		"arms": [
+			"left",
+			"right"
+		],
+		"grippers": "parallel",
+		"base": "none",
+		"cameras": [
+			"head",
+			"left_wrist",
+			"right_wrist"
+		],
+		"depth": "all",
+		"action": {
+			"step": "14-D joint positions with grippers, or 16-D end-effector poses",
+			"motion": [
+				"pose",
+				"joint"
+			]
+		},
+		"control_hz": null
+	},
 	"internal": [
 		"env.mm_observe",
 		"env.mm_run_step"

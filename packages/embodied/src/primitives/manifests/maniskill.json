@@ -1,5 +1,43 @@
 {
 	"robot": "maniskill",
+	"embodiment": {
+		"kind": "arm",
+		"arms": [],
+		"grippers": "parallel",
+		"base": "none",
+		"cameras": [
+			"agentview",
+			"wrist"
+		],
+		"depth": "all",
+		"action": {
+			"step": "[dx, dy, dz, gripper] per arm",
+			"motion": [
+				"pose"
+			]
+		},
+		"control_hz": 20,
+		"variant_from": "robot",
+		"variants": {
+			"panda_pair": {
+				"kind": "dual_arm",
+				"arms": [
+					"left",
+					"right"
+				]
+			},
+			"panda_stick": {
+				"grippers": "none"
+			},
+			"widowx250s": {
+				"cameras": [
+					"agentview"
+				],
+				"depth": "none",
+				"control_hz": 5
+			}
+		}
+	},
 	"internal": ["env.mm_observe", "env.mm_run_step", "env.vla_observation", "env.vla_step"],
 	"primitives": [
 		{

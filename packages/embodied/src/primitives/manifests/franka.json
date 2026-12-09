@@ -1,5 +1,24 @@
 {
 	"robot": "franka",
+	"embodiment": {
+		"kind": "arm",
+		"arms": [],
+		"grippers": "parallel",
+		"base": "none",
+		"cameras": [
+			"wrist",
+			"third_person"
+		],
+		"depth": "some",
+		"action": {
+			"step": null,
+			"motion": [
+				"pose"
+			]
+		},
+		"control_hz": null,
+		"cameras_from_config": true
+	},
 	"internal": [
 		"env.chunk_step"
 	],

@@ -1,5 +1,28 @@
 {
 	"robot": "robodojo",
+	"embodiment": {
+		"kind": "dual_arm",
+		"arms": [
+			"left",
+			"right"
+		],
+		"grippers": "parallel",
+		"base": "none",
+		"cameras": [
+			"head",
+			"left_wrist",
+			"right_wrist"
+		],
+		"depth": "some",
+		"action": {
+			"step": "per arm: joint positions and gripper, or an end-effector pose",
+			"motion": [
+				"pose",
+				"joint"
+			]
+		},
+		"control_hz": 25
+	},
 	"internal": [
 		"env.set_recording"
 	],

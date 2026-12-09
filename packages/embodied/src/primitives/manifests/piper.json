@@ -1,5 +1,40 @@
 {
 	"robot": "piper",
+	"embodiment": {
+		"kind": "arm",
+		"arms": [],
+		"grippers": "parallel",
+		"base": "none",
+		"cameras": [
+			"front",
+			"wrist"
+		],
+		"depth": "none",
+		"action": {
+			"step": "translation, yaw and gripper of one arm",
+			"motion": [
+				"pose",
+				"joint"
+			]
+		},
+		"control_hz": null,
+		"cameras_from_config": true,
+		"variant_from": "arm",
+		"variants": {
+			"dual": {
+				"kind": "dual_arm",
+				"arms": [
+					"left",
+					"right"
+				],
+				"cameras": [
+					"front",
+					"wrist_left",
+					"wrist_right"
+				]
+			}
+		}
+	},
 	"internal": [
 		"env.step_pair",
 		"env.move_joints"

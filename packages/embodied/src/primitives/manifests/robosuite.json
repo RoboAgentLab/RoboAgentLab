@@ -1,5 +1,46 @@
 {
 	"robot": "robosuite",
+	"embodiment": {
+		"kind": "arm",
+		"arms": [
+			"robot0"
+		],
+		"grippers": "parallel",
+		"base": "none",
+		"cameras": [
+			"agentview",
+			"wrist"
+		],
+		"depth": "all",
+		"action": {
+			"step": "per arm: 6 operational-space deltas and the gripper",
+			"motion": [
+				"pose",
+				"joint"
+			]
+		},
+		"control_hz": 20,
+		"variant_from": "env",
+		"variants": {
+			"TwoArmLift": {
+				"kind": "dual_arm",
+				"arms": [
+					"robot0",
+					"robot1"
+				]
+			},
+			"TwoArmHandover": {
+				"kind": "dual_arm",
+				"arms": [
+					"robot0",
+					"robot1"
+				]
+			},
+			"Wipe": {
+				"grippers": "none"
+			}
+		}
+	},
 	"internal": [
 		"env.mm_observe",
 		"env.mm_run_step",

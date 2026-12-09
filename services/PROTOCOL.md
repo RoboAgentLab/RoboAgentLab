@@ -136,6 +136,18 @@ world frame, metres, rounded to 1e-5. The names are the simulator's own object l
 below); an unknown name is an error that lists them. humanclaw-env's has another shape (its
 section): the target instances' centres and the humanoid root, Habitat world frame, y up.
 
+`env.describe` (every env server whose manifest has an `embodiment` block: all of them): no args ->
+`{"robot", "manifest_digest", "kind": arm | dual_arm | mobile_manipulator | mobile_base | humanoid | quadruped |
+drone | multi_robot, "arms": [the arm names the tools take; empty for one unnamed arm or none], "grippers":
+parallel | dexterous | suction | none, "base": none | planar | legged | aerial, "cameras": [names], "depth": all |
+some | none (which of the cameras give depth), "action": {"step": the native `env.step` in words or null when the
+server has none, "motion": [pose, joint, nav: the styles its primitives offer]}, "control_hz": number or null,
+"cameras_from_config": true on a real robot (the names are the example config's), "variant": name or null}`. The
+block is the manifest's; a manifest may give partial blocks under `variants`, chosen by the value of the env meta
+field `variant_from` (maniskill: `robot`, so `panda_pair` is two arms; piper: `arm`, `dual`; robosuite: `env`, the
+two-arm tasks and Wipe). pi resolves the same block from its copy of the manifest (`embodimentOf`). It is not a
+read-only method: it asks `env.get_env_meta`, so it waits for a running call.
+
 `code.api` (read-only; every env server): derived from the robot's primitive manifest
 (`packages/embodied/src/primitives/manifests/<robot>.json`, read by `components/manifest.py`; pi
 reads the same file for its tool schemas and the code-mode prompt). kw `tier=null` (`"high"`: CaP-X's

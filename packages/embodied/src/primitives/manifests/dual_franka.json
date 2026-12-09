@@ -1,5 +1,29 @@
 {
 	"robot": "dual_franka",
+	"embodiment": {
+		"kind": "dual_arm",
+		"arms": [
+			"left",
+			"right"
+		],
+		"grippers": "parallel",
+		"base": "none",
+		"cameras": [
+			"base",
+			"left_wrist",
+			"right_wrist",
+			"d455"
+		],
+		"depth": "some",
+		"action": {
+			"step": null,
+			"motion": [
+				"pose"
+			]
+		},
+		"control_hz": null,
+		"cameras_from_config": true
+	},
 	"internal": [
 		"env.chunk_step",
 		"env.segment",

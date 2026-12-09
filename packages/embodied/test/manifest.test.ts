@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { SEARCH_TOOLS } from "../src/capabilities/memory/index.ts";
-import { loadManifest, toolSchema, tools } from "../src/primitives/manifest.ts";
+import { checkEmbodiment, embodimentOf, loadManifest, toolSchema, tools } from "../src/primitives/manifest.ts";
 import { codePrimitives } from "../src/primitives/registry.ts";
 import { SERVICES } from "../src/robot.ts";
 
@@ -181,4 +181,95 @@ test("pi-side tools (side ts: the VLA and skill loops) are tool-mode only: never
 		);
 		assert.deepEqual(leaked, [], `${robot}: pi-side tools in code.api`);
 	}
+});
+
+test("every manifest declares its embodiment, and a variant resolves here as on the server", () => {
+	// The env meta values that select each robot's variants, and one that selects none.
+	const metas: Record<string, unknown>[] = [{}, { robot: "unknown" }, { robot: ["panda_pair"] }];
+	for (const robot of ROBOTS) {
+		const e = loadManifest(robot).embodiment;
+		assert.ok(e, `${robot}.json declares an embodiment`);
+		for (const name of Object.keys(e.variants ?? {})) metas.push({ [e.variant_from as string]: name });
+	}
+	let python: Record<string, unknown[]> | undefined;
+	try {
+		python = JSON.parse(
+			execFileSync(
+				PYTHON,
+				[
+					"-c",
+					"import json, sys; from pi_embodied_services.components.manifest import load_manifest, embodiment; " +
+						"metas = json.loads(sys.argv[1]); " +
+						"print(json.dumps({r: [embodiment(load_manifest(r), m) for m in metas] for r in sys.argv[2:]}))",
+					JSON.stringify(metas),
+					...ROBOTS,
+				],
+				{ encoding: "utf8", env: { ...process.env, PYTHONPATH: SERVICES } },
+			),
+		);
+	} catch {
+		// No Python with the services' dependencies here: the TS side alone.
+	}
+	for (const robot of ROBOTS) {
+		const here = metas.map((m) => embodimentOf(loadManifest(robot), m));
+		assert.equal(here[0].variant, null);
+		if (python) assert.deepEqual(here, python[robot], `${robot}: pi and the server resolve one embodiment`);
+	}
+	const maniskill = loadManifest("maniskill");
+	assert.deepEqual(embodimentOf(maniskill, { robot: "panda_pair" }).arms, ["left", "right"]);
+	assert.equal(embodimentOf(maniskill, { robot: "panda_pair" }).kind, "dual_arm");
+	assert.equal(embodimentOf(maniskill, { robot: "panda" }).kind, "arm");
+	// A meta value that is an inherited property name selects no variant.
+	assert.equal(embodimentOf(maniskill, { robot: "constructor" }).variant, null);
+	assert.deepEqual(embodimentOf(loadManifest("robosuite"), { env: "TwoArmLift" }).arms, ["robot0", "robot1"]);
+	assert.deepEqual(embodimentOf(loadManifest("piper"), { arm: "dual" }).cameras, [
+		"front",
+		"wrist_left",
+		"wrist_right",
+	]);
+	assert.throws(
+		() => embodimentOf({ robot: "bare", internal: [], primitives: [], digest: "" }),
+		/bare.json declares no embodiment/,
+	);
+});
+
+test("an embodiment block is checked as the services check it", () => {
+	const good = {
+		kind: "arm",
+		arms: [],
+		grippers: "parallel",
+		base: "none",
+		cameras: ["agentview"],
+		depth: "all",
+		action: { step: null, motion: ["pose"] },
+		control_hz: null,
+	};
+	checkEmbodiment(good, "toy");
+	checkEmbodiment({ ...good, variant_from: "robot", variants: { pair: { arms: ["left", "right"] } } }, "toy");
+	const cases: [Record<string, unknown>, RegExp][] = [
+		[{ kind: "centaur" }, /toy.kind: must be one of arm, dual_arm/],
+		[{ base: "wheels" }, /toy.base: must be one of/],
+		[{ grippers: "claws" }, /toy.grippers: must be one of/],
+		[{ depth: true }, /toy.depth: must be one of/],
+		[{ arms: "left" }, /toy.arms: must be a list of names/],
+		[{ cameras: [""] }, /toy.cameras: must be a list of names/],
+		[{ action: { step: "", motion: [] } }, /toy.action: must be/],
+		[{ action: { step: null, motion: ["fly"] } }, /toy.action: must be/],
+		[{ action: { step: null } }, /toy.action: must be/],
+		[{ control_hz: 0 }, /toy.control_hz: must be a positive number or null/],
+		[{ control_hz: true }, /toy.control_hz: must be a positive number or null/],
+		[{ cameras_from_config: "yes" }, /toy.cameras_from_config: must be true or false/],
+		[{ legs: 4 }, /toy: unknown field\(s\) legs/],
+		[{ variant_from: "robot" }, /variant_from and variants go together/],
+		[{ variants: { a: { arms: [] } } }, /variant_from and variants go together/],
+		[{ variant_from: "robot", variants: {} }, /toy.variants: must be a non-empty object/],
+		[{ variant_from: "", variants: { a: { arms: [] } } }, /toy.variant_from: must name/],
+		[{ variant_from: "robot", variants: { a: {} } }, /toy.variants.a: changes nothing/],
+		[{ variant_from: "robot", variants: { a: { kind: "centaur" } } }, /toy.variants.a.kind: must be one of/],
+		[{ variant_from: "robot", variants: { a: { variants: {} } } }, /toy.variants.a: unknown field\(s\) variants/],
+	];
+	for (const [edit, why] of cases) assert.throws(() => checkEmbodiment({ ...good, ...edit }, "toy"), why);
+	const { depth: _depth, ...short } = good;
+	assert.throws(() => checkEmbodiment(short, "toy"), /toy: missing field\(s\) depth/);
+	assert.throws(() => checkEmbodiment([], "toy"), /toy: must be an object/);
 });

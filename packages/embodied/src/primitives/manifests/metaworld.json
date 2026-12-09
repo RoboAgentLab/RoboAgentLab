@@ -1,5 +1,23 @@
 {
 	"robot": "metaworld",
+	"embodiment": {
+		"kind": "arm",
+		"arms": [],
+		"grippers": "parallel",
+		"base": "none",
+		"cameras": [
+			"agentview",
+			"wrist"
+		],
+		"depth": "all",
+		"action": {
+			"step": "[dx, dy, dz, gripper]",
+			"motion": [
+				"pose"
+			]
+		},
+		"control_hz": null
+	},
 	"internal": [
 		"env.mm_observe",
 		"env.mm_run_step",
