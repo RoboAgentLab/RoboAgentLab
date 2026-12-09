@@ -23,10 +23,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-node
       - run: python3 -m pip install --user -q uv==0.12.17 # setup.sh's dry runs need uv
-      # Generates the model data from the catalog sources, as upstream's CI does. The pi.dev catalog pin in
-      # nix/model-catalog.json lags upstream's source (a revision is published only after main has used a new
-      # provider or model type), so build:offline on the pin can fail to type-check.
-      - run: npm run build
+      # Builds with the model data of upstream's pinned catalog revision (nix/model-catalog.json), so a model a
+      # provider adds or retires cannot break a commit that did not touch it. The pin moves with an upstream sync;
+      # when it is older than the source, the script warns and builds from the live catalog.
+      - run: scripts/build-pinned-models.sh
       - run: npm run check
       - name: Agent queue compatibility
         working-directory: packages/agent

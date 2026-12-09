@@ -64,8 +64,10 @@ git merge upstream/main
 
 - Lock files (`package-lock.json`, `packages/coding-agent/install-lock/package-lock.json`): take upstream's, then
   `npm install --package-lock-only --ignore-scripts` and `npm run install-lock:coding-agent`.
-- Generated model data is not committed; `npm run build` generates it from the catalog sources (the pi.dev catalog
-  pin in `nix/model-catalog.json` can lag upstream's source, so prefer `build` over `build:offline` after a sync).
+- Generated model data is not committed. CI builds with `scripts/build-pinned-models.sh`: the model data of the
+  pi.dev catalog revision pinned in `nix/model-catalog.json` (hash checked), which changes only with a sync, so a
+  model a provider retires no longer fails `npm run check` on an unrelated commit. The pin can lag upstream's
+  source; the script then warns and builds from the live catalog, as `npm run build` does.
 - Then `npm run check`, the suites in `fork-ci.yml`, and `services/test.sh`.
 - Upstream breaking changes that affected the fork so far: pi 1.5.0 moved tool schemas to `@earendil-works/pi-schema`
   (`packages/embodied/src/string-enum.ts` keeps a TypeBox `StringEnum`) and replaced `Harness.taskGraph()` with
