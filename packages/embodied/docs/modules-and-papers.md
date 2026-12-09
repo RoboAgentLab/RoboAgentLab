@@ -115,7 +115,8 @@ anchor image is on, `obs/vqa` with VDM or `--ask-image` (the planner's own quest
 an exposed manifest entry requires (an activated tool, or a code primitive of the run's tier), and the modules such an
 entry `provides` (every robot's back-projection tools provide `obs/back_project`, RoboTwin's cuRobo motions
 `exec/planner:curobo`, RoboCasa's `check_success` and `get_task_progress` `obs/success_query` and its
-`get_success_criteria_text` `obs/env_source`; `papers-check.mjs` refuses one the registry lacks or marks planned); `act/subgoal` and
+`get_success_criteria_text` `obs/env_source`, the shared SAM 3 `detect` `obs/detector:sam3`, the shared Molmo `point`
+and `molmo_point` `obs/pointing:molmo`; `papers-check.mjs` refuses one the registry lacks or marks planned); `act/subgoal` and
 `exec/vla` when a VLA skill is among the tools; the planner kind when it is a loop feature (`loop/finetuned`,
 `loop/replay`, `loop/human`, `loop/search:ensemble`); `loop/critic` with `--critic after_failure` (a model's diagnosis
 is appended to a failed robot call's result: one that ended in an error, or whose details report an error or

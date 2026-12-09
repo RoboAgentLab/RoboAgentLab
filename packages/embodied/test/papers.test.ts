@@ -261,11 +261,11 @@ test("a registry entry is <class>/<name>, once", () => {
 
 test("the reverse index and the waiting list follow the declarations", () => {
 	const p = base();
-	p.compose.obs.push("obs/detector:owlv2");
+	p.compose.obs.push("obs/pose6d:foundationpose");
 	const idx = reverseIndex([p], registry);
-	assert.deepEqual(idx.get("obs/detector"), ["toy"]);
+	assert.deepEqual(idx.get("obs/pose6d"), ["toy"]);
 	assert.deepEqual(idx.get("obs/segmenter"), []);
-	assert.deepEqual(missing(p, registry), ["obs/detector"]);
+	assert.deepEqual(missing(p, registry), ["obs/pose6d"]);
 	assert.deepEqual(missing(base(), registry), []);
 });
 
@@ -401,19 +401,54 @@ test("the modules the robots' manifest entries provide are in the registry, and 
 		"ur5e",
 	]);
 	assert.deepEqual(providing("exec/planner:curobo"), ["robotwin"]);
+	// The shared SAM 3 detect is the detector of every robot that uses it; the shared Molmo point tools have no
+	// capability to require (their module mounts them when services.molmo answers), so they say what they are.
+	assert.deepEqual(providing("obs/detector:sam3"), [
+		"behavior",
+		"genesis",
+		"libero",
+		"maniskill",
+		"metaworld",
+		"piper",
+		"robocasa",
+		"robodojo",
+		"robolab",
+		"robosuite",
+		"robotwin",
+		"ur5e",
+	]);
+	assert.deepEqual(providing("obs/pointing:molmo"), [
+		"dual_franka",
+		"franka",
+		"genesis",
+		"libero",
+		"maniskill",
+		"metaworld",
+		"piper",
+		"robocasa",
+		"robodojo",
+		"robolab",
+		"robosuite",
+		"robotwin",
+		"ur5e",
+	]);
+	// Every tool the pointing module mounts says so (LIBERO has both point and molmo_point).
+	for (const m of robots)
+		for (const e of m.primitives.filter((e) => e.module === "pointing"))
+			assert.deepEqual(e.provides, ["obs/pointing:molmo"], `${m.robot} ${e.name}`);
 	assert.deepEqual(
 		checkProvides(
 			[
 				{
 					robot: "toy",
-					primitives: [{ name: "fly", provides: ["exec/wings", "obs/back_project", "obs/detector:owl"] }],
+					primitives: [{ name: "fly", provides: ["exec/wings", "obs/back_project", "obs/pose6d:foundationpose"] }],
 				},
 			],
 			registry,
 		),
 		[
 			"toy.json fly: provides exec/wings, which is not in the module registry",
-			"toy.json fly: provides obs/detector:owl, which the registry marks planned",
+			"toy.json fly: provides obs/pose6d:foundationpose, which the registry marks planned",
 		],
 	);
 	const entry = (provides: unknown) =>

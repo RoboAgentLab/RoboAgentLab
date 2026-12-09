@@ -30,6 +30,7 @@
 		},
 		{
 			"name": "point",
+			"provides": ["obs/pointing:molmo"],
 			"side": "ts",
 			"tier": "low",
 			"module": "pointing",
@@ -39,6 +40,7 @@
 		},
 		{
 			"name": "molmo_point",
+			"provides": ["obs/pointing:molmo"],
 			"side": "ts",
 			"tier": "low",
 			"module": "pointing",

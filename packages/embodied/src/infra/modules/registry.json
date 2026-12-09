@@ -167,7 +167,7 @@
 		},
 		{
 			"id": "obs/detector",
-			"state": "planned",
+			"state": "partial",
 			"title": "open-vocabulary boxes",
 			"tier": "O2"
 		},
