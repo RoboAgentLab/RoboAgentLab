@@ -24,7 +24,8 @@ would close somewhere else. Then ``env.claim_waypoints`` fixes the whole path fr
 candidate (pre-grasp standoff, grasp, lift; or pre-place, place, retreat) and each leg runs as
 deltas of at most ``max_step`` metres holding the leg's gripper command; an in-place step closes
 or opens. A leg that ends further than ``tol_m`` from its waypoint, a move that errors, a stop or
-a solved task ends the chain (``stalled``). The motions expire the id either way.
+a solved task ends the chain (``stalled``). The motions expire the id either way. The legs run
+on utils/primitives.py's ``run_legs``, which push and pull share.
 """
 
 from __future__ import annotations
@@ -34,6 +35,9 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
+
+from pi_embodied_services.utils import primitives
+from pi_embodied_services.utils.primitives import split
 
 #: The steepest approach a fixed, downward gripper can take, rad (20 deg).
 MAX_TILT_RAD = 0.35
@@ -58,13 +62,6 @@ def yaw_gap(a: float, b: float) -> float:
     return min(d, math.pi - d)
 
 
-def split(start, target, step: float) -> list[np.ndarray]:
-    """A straight leg as equal deltas of at most ``step`` metres."""
-    d = np.asarray(target, dtype=np.float64) - np.asarray(start, dtype=np.float64)
-    n = max(1, math.ceil(float(np.linalg.norm(d)) / step - 1e-9))
-    return [d / n for _ in range(n)]
-
-
 def run_chain(
     kind: str,
     grasp_id: str,
@@ -86,7 +83,8 @@ def run_chain(
 
     ``move(delta, "open"|"close")`` is the robot's bounded move_delta (its result's ``error`` or
     ``cancelled`` ends the chain), ``gripper(command)`` closes or opens in place. Returns the
-    chain's report: ``legs`` (each ``to``, ``gripper``, ``final_dist_m``[, ``error``]),
+    chain's report: ``status`` (utils/primitives.py's ``run_legs``), ``legs`` (each ``to``,
+    ``gripper``, ``final_dist_m``[, ``error``]),
     ``stalled`` / ``error`` when a leg stopped short, ``refused`` for a tilted candidate,
     ``eef_yaw``, ``approach_tilt_deg``, ``expired_ids``, ``control_steps`` and ``frames``
     (the motions' frames, in order, where the robot's calls return them)."""
@@ -128,80 +126,44 @@ def run_chain(
             f"{grasp_id} is a {claim['kind']} id; use execute_{claim['kind']}"
         )
     waypoints = claim["waypoints"]
-    legs: list[dict] = []
-    frames: list = []
-    control_steps = 0
-    stalled = False
-
-    def absorb(r: dict) -> str | None:
-        nonlocal control_steps
-        frames.extend(r.get("frames") or [])
-        control_steps += int(r.get("control_steps") or r.get("steps_used") or 0)
-        if r.get("error"):
-            return str(r["error"])
-        if r.get("cancelled"):
-            return "stopped"
-        return None
-
-    for step in claim["steps"]:
-        g = "close" if (step.get("gripper") or -1) > 0 else "open"
-        if stop():
-            stalled = True
-            legs.append({"gripper": g, "error": "stopped"})
-            break
-        if not step.get("to"):
-            try:
-                error = absorb(gripper(g))
-            except Exception as exc:  # a refused call ends the chain, like the tool's
-                error = str(exc)
-            legs.append({"gripper": g, **({"error": error} if error else {})})
-            # Closed: the planner measures the grasp's height above its support now.
-            if g == "close" and not error and "env.note_grasp_closed" in rpc:
-                try:
-                    rpc["env.note_grasp_closed"]()
-                except Exception:  # noqa: BLE001 - a measurement, not the chain
-                    pass
-            if error:
-                stalled = True
-                break
-            continue
-        target = np.asarray(waypoints[step["to"]], dtype=np.float64)
-        error = None
-        for delta in split(current(), target, max_step):
-            try:
-                error = absorb(move(delta, g))
-            except Exception as exc:
-                error = str(exc)
-            if error or solved():
-                break
-        dist = float(np.linalg.norm(target - np.asarray(current(), dtype=np.float64)))
-        legs.append(
-            {
-                "to": step["to"],
-                "gripper": g,
-                "final_dist_m": round(dist, 4),
-                **({"error": error} if error else {}),
-            }
+    legs = [
+        primitives.Leg(
+            step.get("to") or ("close" if (step.get("gripper") or -1) > 0 else "open"),
+            tuple(float(v) for v in waypoints[step["to"]]) if step.get("to") else None,
+            "close" if (step.get("gripper") or -1) > 0 else "open",
         )
-        # A solved task ends the chain where it is: the rest of the path is moot.
-        if not error and solved():
-            break
-        if error or dist > tol_m:
-            stalled = True
-            break
-    out = {
+        for step in claim["steps"]
+    ]
+
+    def closed(g: str) -> None:
+        # Closed: the planner measures the grasp's height above its support now.
+        if g == "close" and "env.note_grasp_closed" in rpc:
+            try:
+                rpc["env.note_grasp_closed"]()
+            except Exception:  # noqa: BLE001 - a measurement, not the chain
+                pass
+
+    ran = primitives.run_legs(
+        name,
+        legs,
+        primitives.Mover(
+            current=current,
+            move=move,
+            gripper=gripper,
+            stop=stop,
+            solved=solved,
+            max_step=max_step,
+            tol_m=tol_m,
+        ),
+        after_gripper=closed,
+    )
+    return {
         **report,
-        "legs": legs,
+        **ran,
         "eef_yaw": claim.get("eef_yaw"),
         "approach_tilt_deg": round(math.degrees(t), 1),
         "expired_ids": claim.get("expired_ids") or [],
-        "control_steps": control_steps,
-        "frames": frames,
     }
-    if stalled:
-        out["stalled"] = True
-        out["error"] = "a leg stopped short; plan again from the new observation"
-    return out
 
 
 __all__ = [

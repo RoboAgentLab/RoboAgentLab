@@ -191,6 +191,23 @@ digest changes (the robot moved).
 | `env.grip_state` | kw `target_xyz`, `target_approach`, `target_jaw`, `tol_m=0.005`, `tol_rad=0.05` | `{"grip_xyz_m", "approach_world", "jaw_world", "gripper_width", "closed_on_nothing", "remaining_delta_mm", "remaining_distance_mm", "rotation_error_deg", "motion_status": "reached" \| "not_reached", "contacts": [{xyz_m, robot_geom, other_geom}]}` (simulation: the robot touching the world, at most 6), and `images` (the first camera with the contacts) when there are any |
 | `env.move_grip` | `env.grip_target`'s kw, `max_steps=200` | libero-env only (code mode): `grip_target`, the servo of position and orientation together, the gripper only when `motion_status` is `reached`, then `grip_state`'s fields; a preview answers `motion_status: "previewed"` |
 
+`--scripted` (libero-env, maniskill-env on one-arm robots; `utils/primitives.py`, the registry's
+`exec/primitive`) adds the methods below and their `code.api` primitives (low tier). Each is a path
+of straight legs computed from the call's geometry, run as the server's own bounded `env.move_delta`
+steps (LIBERO 0.10 m with the orientation held, ManiSkill 0.2 m) and gripper commands, so the robot's
+limits, reach checks, stop and success latch apply to every step. The hand first rises to the travel
+height when it is below it, then crosses above the path. The task's success ends a path at the step
+that reaches it (`solved`); a leg that ends more than 1 cm short of its point, a refused or failed move (the
+step limit: `the episode's step limit is reached ...`) or `stop` ends it (`stalled` / `stopped`, with
+`stalled: true` and `error`). LIBERO refuses unmoved a crossing to the path longer than 0.30 m in xy
+and, with `--ik`, a point the ik service cannot reach; maniskill-env refuses a robot with two arms.
+A program's travel cap counts the whole path.
+
+| method | args | result |
+|---|---|---|
+| `env.push` | `point` (xyz m: where the hand first touches the object), `direction` ([dx, dy] horizontal, or [dx, dy, dz]), `distance` (m, at most 0.30), kw `standoff=0.05` (at most 0.15), `hover=0.10` (at most 0.20) | the gripper closed (the fingers push; a stick pushes with its tip): `above` (`hover` over `pre`), `pre` (`standoff` behind `point`), `end` (`distance` past `point`), `lift` (`hover` over `end`); `{"status": "done" \| "solved" \| "stalled" \| "stopped", "legs": [{"to", "gripper", "final_dist_m", "error"?} or {"gripper", "error"?}], "waypoints": {leg: xyz}}` with the fields of the server's `env.move_delta` (libero-env: `name` the method's, `steps_used`, `eef_pos`, `terminated`, `truncated`; maniskill-env: `{result, frames, obs, info}`, the report in `result`) |
+| `env.pull` | `env.push`'s, kw `standoff=0.06`, `approach` `above` \| `front`, `hinge` ([x, y]: a door's vertical axis), `grip=true` | the gripper opened: `above`, `pre` (`standoff` above the handle, or in front of it along the pull), `handle`, close (`grip`; `grip=false` hooks it, the only pull of a robot without a gripper), `end` along `direction` (a drawer) or `swing1`..`end` (a door: chords of at most 10 degrees about `hinge`, starting along `direction`), open, then `lift` (from `above`) or `back` and `lift` (from `front`); refused: a hinge within 0.05 m of the handle, a direction within 30 degrees of the line from the hinge to the handle, a swing over 120 degrees |
+
 ### libero-env (`robots/libero/env_server.py`)
 
 | method | args | result |

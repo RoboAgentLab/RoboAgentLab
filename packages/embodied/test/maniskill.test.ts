@@ -8,6 +8,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { NdArray } from "../src/infra/rpc.ts";
 import { ground, MOVE_UNITS, UNITS_EVENT, type UnitsHandle } from "../src/modes/units/index.ts";
 import { loadManifest, toolSchema } from "../src/primitives/manifest.ts";
+import { RESULT_ENTRY } from "../src/robot.ts";
 import maniskill, {
 	calibrate,
 	ENV_IDS,
@@ -402,6 +403,24 @@ async function fakeEnv(
 					obs: obs(),
 					info: { is_grasped: false },
 				};
+			} else if (method === "env.push" || method === "env.pull") {
+				// The server's scripted path (utils/primitives.py over move_delta, tested in Python): two control
+				// steps here, the second one solving the task.
+				result = {
+					result: {
+						status: "solved",
+						legs: [{ to: "end", gripper: "close", final_dist_m: 0 }],
+						waypoints: { end: [0.2, 0, 0.02] },
+						env_steps: 2,
+						gripper: method === "env.push" ? "close" : "open",
+					},
+					frames: [
+						{ ...obs(), action: f32([0, 0, 0, -1]), success: false },
+						{ ...obs(), action: f32([0, 0, 0, -1]), success: true },
+					],
+					obs: obs(),
+					info: { success: true },
+				};
 			} else if (method === "code.run") {
 				tcp = [-0.4, 0, 0.3];
 				result = {
@@ -434,6 +453,34 @@ async function fakeEnv(
 	};
 	return { url, calls, close };
 }
+
+test("--scripted: push and pull run on the env server as move_delta does, and the run lists exec/primitive", async (t) => {
+	const env = await fakeEnv(undefined, VIEW_SETUP, true, "PushCube-v1");
+	t.after(env.close);
+	const off = stubPi({ "env-url": env.url, task: "PushCube-v1" });
+	maniskill(off.pi);
+	await off.emit("session_start");
+	process.exitCode = undefined;
+	assert.ok(!off.active().includes("push") && !off.active().includes("pull"), off.active().join(","));
+	const s = stubPi({ "env-url": env.url, task: "PushCube-v1", scripted: true });
+	maniskill(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	assert.ok(s.active().includes("push") && s.active().includes("pull"), s.active().join(","));
+	await s.emit("agent_start");
+	const r = await s.run("push", { point: [0.1, 0, 0.02], direction: [1, 0], distance: 0.1 });
+	const call = env.calls.find((c) => c.method === "env.push");
+	assert.deepEqual(call?.kwargs, { point: [0.1, 0, 0.02], direction: [1, 0], distance: 0.1 });
+	assert.equal(r.details.result.status, "solved");
+	assert.equal(r.details.step, 2, "the control steps it ran count as the episode's");
+	assert.equal(r.details.state.gripper_command, "close");
+	const p = await s.run("pull", { point: [0.1, 0, 0.05], direction: [-1, 0], distance: 0.05, grip: false });
+	assert.equal(p.details.state.gripper_command, "open");
+	await s.emit("session_shutdown");
+	const res = s.entries.find((e) => e.type === RESULT_ENTRY)?.data;
+	assert.equal(res.success, true, "the success in its frames is the episode's");
+	assert.ok(res.modules.includes("exec/primitive"), res.modules.join(","));
+});
 
 test("--arm widowxai: a wrist-less arm starts on its own server, observes the agentview alone and says so in the prompt", async (t) => {
 	const env = await fakeEnv("widowxai", ROBOTS.widowxai.setup, false);

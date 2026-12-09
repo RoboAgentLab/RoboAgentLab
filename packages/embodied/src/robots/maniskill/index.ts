@@ -59,6 +59,7 @@ import { detectionActive, detectionArgs, detectionTools, registerDetectionFlags 
 import { mountGraspTool } from "../../primitives/grasp.ts";
 import { ikArgs, type Reach, registerIkFlag } from "../../primitives/ik.ts";
 import { pointActive, pointTool, registerPointFlags } from "../../primitives/pointing.ts";
+import { scriptedArgs, scriptedOn, scriptedTools } from "../../primitives/scripted.ts";
 import {
 	adaptersFor,
 	embodimentMismatch,
@@ -730,6 +731,7 @@ export default function maniskill(pi: ExtensionAPI) {
 				unidepth: Boolean(String(pi.getFlag("depth") ?? "").trim()),
 				// env.preview_reach answers from an IK model the Panda and the xArm6 have (env server IK_MODELS).
 				ik: pi.getFlag("ik") === true && IK_ROBOTS.includes(flag("arm", "panda")),
+				scripted: scriptedOn(pi),
 			})[c] ?? false,
 		services: { models: [SAM3, MOLMO] },
 		task: ["task", "seed", "scene"],
@@ -958,12 +960,13 @@ export default function maniskill(pi: ExtensionAPI) {
 
 	/**
 	 * Run one move on the env server (env.move_delta: the ~2 cm waypoints, the gripper hold, the per-call cap,
-	 * stop and the latched success live there); every control step goes to the video and the Flywheel.
+	 * stop and the latched success live there; env.push and env.pull: their legs as such moves, --scripted);
+	 * every control step goes to the video and the Flywheel.
 	 * `retreat` (the units verifier's lift before its check) runs after the success too, which stays latched.
 	 * A two-arm robot moves `arm` (world frame), the other arm holding still.
 	 */
-	async function move(params: Json, signal: AbortSignal | undefined) {
-		const r = await env.call<MoveReturn>("env.move_delta", params, 300_000, [], signal);
+	async function move(params: Json, signal: AbortSignal | undefined, method = "env.move_delta") {
+		const r = await env.call<MoveReturn>(method, params, 300_000, [], signal);
 		// Flywheel: every control step the servo ran (a leg that ran none returns no action). Not a lift's steps after
 		// the success: the episode's transitions end at the first step that reports it.
 		let solved = success;
@@ -1176,6 +1179,10 @@ export default function maniskill(pi: ExtensionAPI) {
 
 	// The manifest's parameters go to the server as they are (manifests/maniskill.json: delta_xyz, gripper, arm).
 	robot.primitive("move_delta", async (params, signal) => observe(await move(params as Json, signal)));
+	// --scripted: push and pull, each run on the env server as move_delta calls (utils/primitives.py).
+	const scripted = scriptedTools(pi, (name) =>
+		robot.primitive(name, async (params, signal) => observe(await move(params as Json, signal, `env.${name}`))),
+	);
 
 	/** Show-Harness probe_move_axes: each unit PROBE_UNITS times from a fresh reset, no video. */
 	async function probeAxes(ctx: ExtensionContext) {
@@ -1264,6 +1271,7 @@ export default function maniskill(pi: ExtensionAPI) {
 					...(scene ? ["--scene", scene] : []),
 					...(robotId !== "panda" ? ["--robot", robotId] : []),
 					...ikArgs(pi),
+					...scriptedArgs(pi),
 					...detectionArgs(pi, { sam3: true }),
 					// MotorMind mode: its pose control, its home and its truth log.
 					...(mmOn() ? ["--mm", "--mm-home", mmHome()] : []),
@@ -1321,6 +1329,7 @@ export default function maniskill(pi: ExtensionAPI) {
 			"move_delta",
 			"finish",
 			...(pi.getFlag("ik") === true ? ["preview_reach"] : []),
+			...scripted(),
 			...detectionActive(pi, meta.capabilities?.perception),
 			...pointActive(pi),
 			...adapters.keys(),

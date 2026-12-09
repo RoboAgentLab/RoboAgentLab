@@ -157,6 +157,30 @@ async function fakeEnv(o: { chunk?: number; successAt?: number } = {}) {
 				for (let i = 0; i < n; i++) term.push(++s.steps >= (o.successAt ?? Infinity) ? 1 : 0);
 				const zeros = new Array(n).fill(0);
 				result = [Array.from({ length: n }, obs), f32(zeros), f32(term), f32(zeros), {}];
+			} else if (method === "env.push" || method === "env.pull") {
+				// The server's scripted path (utils/primitives.py over move_delta, tested in Python): two env steps
+				// here, each returned for pi's video and recorder.
+				const transitions = [0, 1].map(() => {
+					s.steps++;
+					return {
+						action: f32([0, 0, 0, 0, 0, 0, 1]),
+						obs: obs(),
+						reward: 0,
+						terminated: false,
+						truncated: false,
+					};
+				});
+				result = {
+					name: method.slice(4),
+					eef_pos: s.eef,
+					steps_used: transitions.length,
+					terminated: false,
+					truncated: false,
+					status: "done",
+					legs: [{ to: "end", gripper: "close", final_dist_m: 0 }],
+					waypoints: { end: [0.1, 0, 0.9] },
+					...(kwargs.tool_call ? { transitions } : {}),
+				};
 			} else if (method === "env.move_to") {
 				// The server's servo: one env step per 2.5 cm, each returned for pi's video and recorder.
 				const target = kwargs.xyz as number[];
@@ -318,6 +342,33 @@ test("--libero-prompt defaults to rpent: the session's system prompt is the fill
 	await s.emit("agent_start");
 	await s.emit("session_shutdown");
 	assert.equal(s.entries.find((e) => e.type === RESULT_ENTRY)?.data.libero_prompt, "rpent");
+});
+
+test("--scripted: push and pull are LIBERO tools run on the env server as move_to is, and the run lists exec/primitive", async (t) => {
+	const off = await session(t);
+	assert.ok(!off.active().includes("push") && !off.active().includes("pull"), off.active().join(","));
+	const s = await session(t, { scripted: true });
+	assert.ok(s.active().includes("push") && s.active().includes("pull"), s.active().join(","));
+	await s.emit("agent_start");
+	const o = text(await s.run("push", { point: [0.1, 0, 0.9], direction: [1, 0], distance: 0.05 }));
+	assert.deepEqual(s.env.kwargsOf["env.push"], {
+		point: [0.1, 0, 0.9],
+		direction: [1, 0],
+		distance: 0.05,
+		tool_call: true,
+	});
+	assert.deepEqual(o.result, {
+		name: "push",
+		final_eef_pos: [0, 0, 1],
+		status: "done",
+		steps_used: 2,
+		legs: [{ to: "end", gripper: "close", final_dist_m: 0 }],
+		waypoints: { end: [0.1, 0, 0.9] },
+	});
+	assert.equal(o.step, 2, "the env steps it ran count as the episode's");
+	await s.emit("session_shutdown");
+	const res = s.entries.find((e) => e.type === RESULT_ENTRY)?.data;
+	assert.ok(res.modules.includes("exec/primitive"), res.modules.join(","));
 });
 
 test("--ik: a LIBERO run names the ik service's planner, since its env server plans the moves through it", async (t) => {

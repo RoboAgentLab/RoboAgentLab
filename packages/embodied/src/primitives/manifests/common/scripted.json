@@ -1,0 +1,117 @@
+{
+	"internal": [],
+	"primitives": [
+		{
+			"name": "push",
+			"provides": ["exec/primitive"],
+			"side": "env",
+			"method": "env.push",
+			"tier": "low",
+			"mutating": true,
+			"requires": ["scripted"],
+			"params": {
+				"point": {
+					"type": "vec3",
+					"required": true,
+					"description": "Where the hand first touches the object: its near side, at the height to push at (m, the frame of the robot's poses)"
+				},
+				"direction": {
+					"type": "array",
+					"items": "number",
+					"minItems": 2,
+					"maxItems": 3,
+					"required": true,
+					"description": "The way to push: [dx, dy] (horizontal) or [dx, dy, dz]; only its direction counts"
+				},
+				"distance": {
+					"type": "number",
+					"minimum": 0,
+					"maximum": 0.3,
+					"required": true,
+					"description": "How far past the contact the hand pushes, m (more than 0); the object moves about this far"
+				},
+				"standoff": {
+					"type": "number",
+					"minimum": 0,
+					"maximum": 0.15,
+					"description": "How far behind the contact the hand comes down, m (default 0.05)"
+				},
+				"hover": {
+					"type": "number",
+					"minimum": 0,
+					"maximum": 0.2,
+					"description": "How far above its path the hand travels to the start and lifts after, m (default 0.10)"
+				}
+			},
+			"doc": {
+				"tool": "Push an object with the closed gripper (a gripperless tool as it is): the hand rises to travel height, comes down `standoff` behind `point` (where it first touches the object), moves `distance` past it along `direction`, then lifts. The run stops at the task's success, a stop, or a leg that ends short. Returns status (done, solved, stalled, stopped), the legs and the path's waypoints, and the new state.",
+				"code": "Push an object with the closed gripper: rise to travel height, come down `standoff` behind `point` (where the hand first touches the object: its near side, at the height to push at), move `distance` past it along `direction`, lift. The run stops at the task's success, a stop, or a leg that ends short (status stalled: plan again from the new state).\n\nReturns:\n    dict with status (done, solved, stalled, stopped), legs (each to and final_dist_m) and waypoints.\n\nExample:\n    r = push([0.10, -0.05, 0.03], [1, 0], 0.08)\n    print(r[\"status\"], r[\"waypoints\"][\"end\"])"
+			},
+			"result": "motion"
+		},
+		{
+			"name": "pull",
+			"provides": ["exec/primitive"],
+			"side": "env",
+			"method": "env.pull",
+			"tier": "low",
+			"mutating": true,
+			"requires": ["scripted"],
+			"params": {
+				"point": {
+					"type": "vec3",
+					"required": true,
+					"description": "The handle: where the gripper closes on it (m, the frame of the robot's poses)"
+				},
+				"direction": {
+					"type": "array",
+					"items": "number",
+					"minItems": 2,
+					"maxItems": 3,
+					"required": true,
+					"description": "The way to pull: [dx, dy] (horizontal) or [dx, dy, dz]; for a door, the way the handle starts to move"
+				},
+				"distance": {
+					"type": "number",
+					"minimum": 0,
+					"maximum": 0.3,
+					"required": true,
+					"description": "How far to pull the handle, m (more than 0; for a door, the arc it travels)"
+				},
+				"standoff": {
+					"type": "number",
+					"minimum": 0,
+					"maximum": 0.15,
+					"description": "How far from the handle the hand starts its approach and backs off to, m (default 0.06)"
+				},
+				"hover": {
+					"type": "number",
+					"minimum": 0,
+					"maximum": 0.2,
+					"description": "How far above its path the hand travels, m (default 0.10)"
+				},
+				"approach": {
+					"type": "enum",
+					"values": ["above", "front"],
+					"description": "Come to the handle from above (default) or from in front of it along the pull"
+				},
+				"hinge": {
+					"type": "array",
+					"items": "number",
+					"minItems": 2,
+					"maxItems": 2,
+					"description": "A door's vertical axis [x, y]: the handle swings about it (omit for a drawer)"
+				},
+				"grip": {
+					"type": "boolean",
+					"description": "Close on the handle (default true); false hooks it with the open gripper"
+				}
+			},
+			"doc": {
+				"tool": "Pull a handle: the gripper opens, comes to `point` from above (or from in front, `approach`), closes on it (`grip`), pulls it `distance` along `direction` (a drawer) or swings it that far round `hinge` (a door), opens and backs off. The run stops at the task's success, a stop, or a leg that ends short. Returns status (done, solved, stalled, stopped), the legs and the path's waypoints, and the new state.",
+				"code": "Pull a handle: open, come to `point` from above (or from in front, approach=\"front\"), close on it (grip=False hooks it), pull it `distance` along `direction` (a drawer) or swing it that far round the vertical axis through `hinge` [x, y] (a door), open, back off. The run stops at the task's success, a stop, or a leg that ends short.\n\nReturns:\n    dict with status (done, solved, stalled, stopped), legs and waypoints.\n\nExample:\n    r = pull([0.05, 0.20, 0.12], [-1, 0], 0.12)\n    r = pull([0.40, 0.10, 0.30], [-1, 0], 0.20, hinge=[0.40, 0.35])"
+			},
+			"result": "motion"
+		}
+	]
+}
