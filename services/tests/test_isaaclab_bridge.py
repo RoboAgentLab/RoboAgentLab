@@ -506,7 +506,9 @@ def server(monkeypatch):
     pins = []
     Recorder.made = []
     monkeypatch.setattr(gb, "GymBridgeFacade", Recorder)
-    monkeypatch.setattr(gb, "pin_isaac", lambda d: pins.append(("isaac", d)))
+    monkeypatch.setattr(gb, "pin_isaac", lambda d: pins.append(("isaac", d)) or d)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.delenv("OMNI_KIT_ACCEPT_EULA", raising=False)
     monkeypatch.setattr(gb, "pin_egl", lambda d: pins.append(("egl", d)))
     return pins
 
@@ -520,8 +522,13 @@ def test_the_isaaclab_backend_pins_isaac_and_passes_the_backend(server):
         Recorder.made[0]["backend"] == "isaaclab"
         and Recorder.made[0]["env"] == "Isaac-Reach-Franka"
     )
+    assert gb.os.environ["OMNI_KIT_ACCEPT_EULA"] == "YES"
+    assert "CUDA_VISIBLE_DEVICES" not in gb.os.environ, "pin_isaac's own"
     gb.main(["--env", "CartPole-v1"])
     assert server[1] == ("egl", None) and Recorder.made[1]["backend"] == "gym"
+    # No GPU named: Kit and CUDA on GPU 0 alone.
+    gb.main(["--backend", "isaaclab", "--env", "Isaac-Reach-Franka"])
+    assert server[2] == ("isaac", None) and gb.os.environ["CUDA_VISIBLE_DEVICES"] == "0"
     with pytest.raises(SystemExit):
         gb.main(["--backend", "mujoco", "--env", "x"])
 

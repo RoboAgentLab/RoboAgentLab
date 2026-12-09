@@ -1028,8 +1028,15 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = p.parse_args(argv)
     kwargs = parse_kwargs(args.kwargs)
     isaac = args.backend == "isaaclab"
-    # One GPU (utils/gpu.py): Kit, PhysX and CUDA see only it; else MuJoCo's EGL renderer and CUDA on it.
-    (pin_isaac if isaac else pin_egl)(args.cuda_device)
+    if isaac:
+        # One GPU visible (utils/gpu.py pin_isaac): Kit's renderer, PhysX and CUDA on its index 0; none named, GPU 0,
+        # so Kit does not spread onto the others. NVIDIA's EULA is accepted as RoboLab's env server accepts it.
+        os.environ.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
+        if pin_isaac(args.cuda_device) is None:
+            os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+    else:
+        # MuJoCo's EGL renderer and CUDA on one GPU (utils/gpu.py).
+        pin_egl(args.cuda_device)
     try:
         facade = GymBridgeFacade(
             env=args.env,
