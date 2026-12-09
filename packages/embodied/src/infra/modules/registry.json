@@ -251,7 +251,7 @@
 		},
 		{
 			"id": "obs/env_source",
-			"state": "planned",
+			"state": "partial",
 			"title": "the environment's source code",
 			"tier": "O3"
 		},

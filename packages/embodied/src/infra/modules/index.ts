@@ -166,18 +166,24 @@ export function checkPapers(papers: PaperDeclaration[], registry: Module[], file
 
 /**
  * What is wrong with the manifests' `provides` (../../primitives/manifest.ts): a reference to a module the registry
- * does not have. One message per reference.
+ * does not have, or marks planned (an entry that provides a module is that module, in part at least). One message per
+ * reference.
  */
 export function checkProvides(
 	manifests: { robot: string; primitives: { name: string; provides?: string[] }[] }[],
 	registry: Module[],
 ): string[] {
-	const ids = new Set(registry.map((m) => m.id));
+	const state = new Map(registry.map((m) => [m.id, m.state]));
 	return manifests.flatMap((m) =>
 		m.primitives.flatMap((e) =>
-			(e.provides ?? [])
-				.filter((ref) => !ids.has(moduleOf(ref)))
-				.map((ref) => `${m.robot}.json ${e.name}: provides ${ref}, which is not in the module registry`),
+			(e.provides ?? []).flatMap((ref) => {
+				const s = state.get(moduleOf(ref));
+				if (s === undefined)
+					return [`${m.robot}.json ${e.name}: provides ${ref}, which is not in the module registry`];
+				if (s === "planned")
+					return [`${m.robot}.json ${e.name}: provides ${ref}, which the registry marks planned`];
+				return [];
+			}),
 		),
 	);
 }

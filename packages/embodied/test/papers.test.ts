@@ -403,10 +403,18 @@ test("the modules the robots' manifest entries provide are in the registry, and 
 	assert.deepEqual(providing("exec/planner:curobo"), ["robotwin"]);
 	assert.deepEqual(
 		checkProvides(
-			[{ robot: "toy", primitives: [{ name: "fly", provides: ["exec/wings", "obs/back_project"] }] }],
+			[
+				{
+					robot: "toy",
+					primitives: [{ name: "fly", provides: ["exec/wings", "obs/back_project", "obs/detector:owl"] }],
+				},
+			],
 			registry,
 		),
-		["toy.json fly: provides exec/wings, which is not in the module registry"],
+		[
+			"toy.json fly: provides exec/wings, which is not in the module registry",
+			"toy.json fly: provides obs/detector:owl, which the registry marks planned",
+		],
 	);
 	const entry = (provides: unknown) =>
 		({
