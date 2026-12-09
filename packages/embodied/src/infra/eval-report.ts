@@ -1,0 +1,270 @@
+/**
+ * `infra/eval`'s record: an eval dir (the cells an eval script wrote, each with its result.json) as one `eval_report`
+ * (./records.ts). The report holds each episode's verdict and cost, the composition every episode ran under, the
+ * totals, and with a suite (../infra/modules/suites.ts) the per-split rates and the suite's score.
+ *
+ * The verdict is the eval script's `status`: `success` and `failure` are scored, anything else (env_error,
+ * planner_error, timeout, missing, duplicate_result, unstable) is an invalid episode, counted but not scored.
+ * The composition is what must be the same in every episode, or the report is refused as the eval scripts' summaries
+ * refuse a mixed out dir: the robot, the planner (model, thinking level, kind), the experiment flags (`params`, without
+ * the cell's own and the deployment's), the modules, the auxiliary models, the code-mode API and the prompt templates.
+ * The code version (`context_version.git_commit`) is listed, not compared: a resumed eval may span commits.
+ */
+
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
+import { type Suite, score } from "./modules/suites.ts";
+import { CELL_FLAGS, DEPLOYMENT, PI_FLAGS } from "./params.ts";
+import { type Artifact, canonical, makeArtifact } from "./records.ts";
+
+export type Composition = {
+	robot: string;
+	model: string | null;
+	thinking: string | null;
+	planner: string | null;
+	params: Record<string, unknown> | null;
+	modules: string[] | null;
+	aux_models: Record<string, unknown> | null;
+	code_api: string | null;
+	prompts: Record<string, unknown> | null;
+	/** The code versions the episodes ran (`<commit>` or `<commit>+dirty`), sorted; listed, not compared. */
+	code: string[];
+};
+
+/** The fields one report's episodes must agree on (every field but `code`). */
+export const COMPARED = [
+	"robot",
+	"model",
+	"thinking",
+	"planner",
+	"params",
+	"modules",
+	"aux_models",
+	"code_api",
+	"prompts",
+] as const;
+
+export type Episode = {
+	/** The cell's directory under the eval dir. */
+	id: string;
+	split: string | null;
+	status: string;
+	/** Whether a scored episode succeeded; null for an invalid one. */
+	success: boolean | null;
+	claimed: string | null;
+	env_steps: number | null;
+	turns: number | null;
+	tool_calls: number | null;
+	cost_usd: number | null;
+	tokens: { input: number; output: number } | null;
+	exit_code: number | null;
+};
+
+export type EvalReport = {
+	suite: string | null;
+	composition: Composition;
+	episodes: Episode[];
+	totals: {
+		episodes: number;
+		scored: number;
+		successes: number;
+		rate: number | null;
+		claimed_but_failed: number;
+		invalid: Record<string, number>;
+		cost_usd: number;
+		tokens: { input: number; output: number };
+		tool_calls: number;
+		env_steps: number;
+	};
+	/** With a suite: each split's scored episodes and successes. */
+	splits: Record<string, { episodes: number; successes: number; rate: number }>;
+	/** With a suite: its score over the splits that ran; null without one or when nothing was scored. */
+	score: number | null;
+	/** With a suite: the scored episodes no split of it claims (not in `score`). */
+	unassigned: string[];
+};
+
+const SCORED = new Set(["success", "failure"]);
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const str = (v: unknown) => (typeof v === "string" ? v : null);
+
+/** The cells under `out`: every result.json at most three levels down (RoboCasa nests `<split>/<cell>`), by path. */
+export function readResults(out: string): { id: string; result: Record<string, unknown> }[] {
+	const root = resolve(out);
+	if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error(`${out}: no such eval dir`);
+	const found: { id: string; result: Record<string, unknown> }[] = [];
+	const walk = (dir: string, depth: number) => {
+		for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+			if (!e.isDirectory()) continue;
+			const cell = join(dir, e.name);
+			if (existsSync(join(cell, "result.json"))) {
+				let result: unknown;
+				try {
+					result = JSON.parse(readFileSync(join(cell, "result.json"), "utf8"));
+				} catch (err) {
+					throw new Error(`${join(cell, "result.json")}: ${(err as Error).message}`);
+				}
+				if (!result || typeof result !== "object" || Array.isArray(result))
+					throw new Error(`${join(cell, "result.json")}: not a result object`);
+				found.push({ id: relative(root, cell).split(sep).join("/"), result: result as Record<string, unknown> });
+			} else if (depth < 3) walk(cell, depth + 1);
+		}
+	};
+	walk(root, 1);
+	if (!found.length) throw new Error(`${out}: no result.json in any cell`);
+	return found;
+}
+
+/** The experiment flags of a result without the cell's own, pi's and the deployment's. */
+function experimentParams(r: Record<string, unknown>): Record<string, unknown> | null {
+	const p = r.params;
+	if (!p || typeof p !== "object") return null;
+	return Object.fromEntries(
+		Object.entries(p as Record<string, unknown>).filter(
+			([k]) => !CELL_FLAGS.has(k) && !PI_FLAGS.has(k) && !DEPLOYMENT.has(k),
+		),
+	);
+}
+
+/** One result's composition; its `code` is the one version it ran. */
+function compositionOf(r: Record<string, unknown>): Composition {
+	const cv = (r.context_version ?? {}) as Record<string, unknown>;
+	const commit = str(cv.git_commit);
+	return {
+		robot: str(r.robot) ?? "",
+		model: str(r.model),
+		thinking: str(r.thinking),
+		planner: str(r.planner),
+		params: experimentParams(r),
+		modules: Array.isArray(r.modules) ? [...(r.modules as string[])].sort() : null,
+		aux_models: r.aux_models && typeof r.aux_models === "object" ? (r.aux_models as Record<string, unknown>) : null,
+		code_api: str(cv.code_api_digest) ?? str(r.code_api_digest),
+		prompts: cv.templates && typeof cv.templates === "object" ? (cv.templates as Record<string, unknown>) : null,
+		code: [commit ? `${commit}${cv.git_dirty === true ? "+dirty" : ""}` : "unknown"],
+	};
+}
+
+/** The keys whose values differ between two objects (one level), sorted. */
+const differing = (a: Record<string, unknown> | null, b: Record<string, unknown> | null) =>
+	[...new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])]
+		.filter((k) => canonical(a?.[k] ?? null) !== canonical(b?.[k] ?? null))
+		.sort();
+
+/**
+ * The fields where two compositions differ, each with what differs inside it (the flags of `params`, the modules,
+ * the auxiliary roles, the templates); `code` is compared as the sorted list of versions.
+ */
+export function compositionDiff(a: Composition, b: Composition, fields: readonly string[] = [...COMPARED, "code"]) {
+	const out: Record<string, string[]> = {};
+	for (const f of fields) {
+		const x = (a as Record<string, unknown>)[f] ?? null;
+		const y = (b as Record<string, unknown>)[f] ?? null;
+		if (canonical(x) === canonical(y)) continue;
+		if (f === "modules" || f === "code") {
+			const xs = new Set((x as string[] | null) ?? []);
+			const ys = new Set((y as string[] | null) ?? []);
+			out[f] = [
+				...[...xs].filter((m) => !ys.has(m)).map((m) => `-${m}`),
+				...[...ys].filter((m) => !xs.has(m)).map((m) => `+${m}`),
+			];
+		} else if (x && y && typeof x === "object" && typeof y === "object")
+			out[f] = differing(x as Record<string, unknown>, y as Record<string, unknown>);
+		else out[f] = [`${JSON.stringify(x)} -> ${JSON.stringify(y)}`];
+	}
+	return out;
+}
+
+/** The split of a suite an episode belongs to: the one whose id or selection is the result's suite or split. */
+export function splitOf(suite: Suite, r: Record<string, unknown>): string | null {
+	const names = [r.suite, r.split, r.evaluation_split].filter((v): v is string => typeof v === "string");
+	const hit = suite.splits.find((p) => names.includes(p.id) || (p.select !== undefined && names.includes(p.select)));
+	if (hit) return hit.id;
+	return suite.splits.length === 1 ? suite.splits[0].id : null;
+}
+
+/** The report of an eval dir; refused when its episodes ran under different compositions, or on another robot than the suite's. */
+export function buildReport(out: string, suite?: Suite): EvalReport {
+	const cells = readResults(out);
+	const comps = cells.map((c) => compositionOf(c.result));
+	const mixed: string[] = [];
+	for (const [i, c] of comps.entries())
+		for (const [f, what] of Object.entries(compositionDiff(comps[0], c, COMPARED)))
+			mixed.push(`${cells[i].id} differs from ${cells[0].id} in ${f}${what.length ? ` (${what.join(", ")})` : ""}`);
+	if (mixed.length)
+		throw new Error(
+			`${out} mixes compositions: ${mixed.slice(0, 5).join("; ")}${mixed.length > 5 ? `; and ${mixed.length - 5} more` : ""}`,
+		);
+	const composition: Composition = { ...comps[0], code: [...new Set(comps.flatMap((c) => c.code))].sort() };
+	if (suite && composition.robot !== suite.robot)
+		throw new Error(
+			`${out} ran ${composition.robot || "an unnamed robot"}, but the suite ${suite.id} is ${suite.robot}'s`,
+		);
+
+	const episodes: Episode[] = cells.map(({ id, result: r }) => {
+		const status = str(r.status) ?? "missing";
+		const tokens = r.planner_tokens as { input?: unknown; output?: unknown } | undefined;
+		return {
+			id,
+			split: suite ? splitOf(suite, r) : null,
+			status,
+			success: SCORED.has(status) ? status === "success" : null,
+			claimed: str(r.claimed),
+			env_steps: num(r.env_steps),
+			turns: num(r.turns),
+			tool_calls: num(r.tool_calls),
+			cost_usd: num(r.cost_usd),
+			tokens:
+				tokens && typeof tokens === "object"
+					? { input: num(tokens.input) ?? 0, output: num(tokens.output) ?? 0 }
+					: null,
+			exit_code: num(r.exit_code),
+		};
+	});
+	const scored = episodes.filter((e) => e.success !== null);
+	const successes = scored.filter((e) => e.success).length;
+	const invalid: Record<string, number> = {};
+	for (const e of episodes) if (e.success === null) invalid[e.status] = (invalid[e.status] ?? 0) + 1;
+	const sum = (f: (e: Episode) => number | null) => episodes.reduce((n, e) => n + (f(e) ?? 0), 0);
+	const splits: EvalReport["splits"] = {};
+	for (const e of scored) {
+		if (e.split === null) continue;
+		splits[e.split] ??= { episodes: 0, successes: 0, rate: 0 };
+		const s = splits[e.split];
+		s.episodes++;
+		if (e.success) s.successes++;
+	}
+	for (const s of Object.values(splits)) s.rate = s.successes / s.episodes;
+	return {
+		suite: suite?.id ?? null,
+		composition,
+		episodes,
+		totals: {
+			episodes: episodes.length,
+			scored: scored.length,
+			successes,
+			rate: scored.length ? successes / scored.length : null,
+			claimed_but_failed: scored.filter((e) => !e.success && e.claimed === "success").length,
+			invalid,
+			cost_usd: Math.round(sum((e) => e.cost_usd) * 1e6) / 1e6,
+			tokens: { input: sum((e) => e.tokens?.input ?? 0), output: sum((e) => e.tokens?.output ?? 0) },
+			tool_calls: sum((e) => e.tool_calls),
+			env_steps: sum((e) => e.env_steps),
+		},
+		splits,
+		score: suite ? score(suite, splits) : null,
+		unassigned: suite ? scored.filter((e) => e.split === null).map((e) => e.id) : [],
+	};
+}
+
+/** The report as an `eval_report` record of the pipeline `infra/eval`; `parents` are the records it evaluated. */
+export function reportRecord(out: string, report: EvalReport, parents: string[] = []): Artifact<EvalReport> {
+	return makeArtifact("eval_report", report, {
+		pipeline: "infra/eval",
+		params: { suite: report.suite },
+		run: resolve(out),
+		parents,
+	});
+}
+
+/** The rate a gate reads from a report: the suite's score when it has one, else the scored episodes' rate. */
+export const reportRate = (r: EvalReport) => r.score ?? r.totals.rate;

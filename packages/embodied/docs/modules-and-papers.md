@@ -79,6 +79,58 @@ under `open`. `score(suite, results)` (`src/infra/modules/suites.ts`) combines p
 the suite's rule. A declaration that names an unknown suite, or an episode count other than the suite's, fails the
 check; a test compares the RoboTwin and RoboCasa suites with the files their eval scripts read.
 
+## Records, eval reports and the revision gate
+
+What a pipeline makes is kept as a record (`src/infra/records.ts`): `{kind, id, digest, parents, produced_by:
+{pipeline, params, run}, created, body}`, with `kind` one of `asset`, `scene`, `task`, `checker`, `expert`,
+`trajectories`, `annotations`, `dataset`, `reward`, `checkpoint`, `eval_report`, `diagnosis`, `skill`, `memory`,
+`harness`. `digest` is the SHA-256 of the body's canonical JSON; `id` is `<kind>-<16 hex>` of the body with its
+parents, so the same content made from the same records has the same id. A store is a directory (`--store`, else
+`$PI_EMBODIED_DIRS_RECORDS`) holding `<kind>/<id>.json`; a record is never rewritten, and its parents must be there
+first.
+
+`infra/eval` turns an eval dir into an `eval_report`:
+
+```bash
+node packages/embodied/src/scripts/eval-report.mjs <out dir> --suite libero --parent <record> --store <dir>
+```
+
+The report holds each cell's verdict (the eval script's `status`: `success` and `failure` are scored, any other is an
+invalid episode), steps, turns, tool calls, cost and tokens; the totals; with a suite, each split's rate and the
+suite's score. It also holds the composition every episode ran under: the robot, the model, thinking level and
+planner kind, the experiment flags (`params` without the cell's and the deployment's), the modules, the auxiliary
+models, the code-mode API and the prompt templates. A dir whose episodes differ in any of these is refused, as the eval
+scripts' own summaries refuse it; the code versions are listed. `--parent` names the record the episodes ran with
+(a memory snapshot, a skill, a checkpoint).
+
+`evo/gate` (`src/infra/gate.ts`, `src/scripts/gate.mjs`) keeps a candidate only when its gate accepts it on stored
+reports:
+
+```bash
+node packages/embodied/src/scripts/gate.mjs propose --kind memory --parent <record> --candidate <record> \
+  --gate parent_vs_candidate --suite libero --episodes 50 --threshold 0 --store <dir>
+node packages/embodied/src/scripts/gate.mjs decide <revision> --evidence <report> --evidence <report> --store <dir>
+node packages/embodied/src/scripts/gate.mjs current --kind memory --store <dir>
+```
+
+| gate | accepted when |
+| --- | --- |
+| `none` | always, without evidence |
+| `train_success`, `held_out` | the candidate's rate on the gate's suite reaches the threshold |
+| `parent_vs_candidate` | over the same episodes and the same composition, the candidate's rate minus the parent's reaches the threshold |
+| `human` | a person accepts it (`judge --accept --by <name> --reason <text>`) |
+
+Every gate but `held_out` may name no suite; its reports are then of episodes run without one (a robot without a
+suite file, or the candidate's own training episodes). A report counts as evidence for the one record of the revision it names among its parents. A report with an invalid
+episode or fewer scored episodes than the gate's `episodes` decides nothing, and neither do reports of parent and
+candidate that differ in episodes or composition. Only what the revision's kind changes may differ: the model for
+`weights`; the code, flags, modules, prompts and code-mode API for `harness`; nothing for the others, unless the
+revision names the field (`--allow`). With `--regressions-suite` the candidate must also not score below its parent
+there. A decision is stored with its reason and evidence and is final (`decide` exits 0 accepted, 2 rejected, 1 when
+the evidence cannot decide). `current` gives the record a run of that kind reads: the accepted candidates followed
+from the parent (where two were accepted on one parent, the one decided last). Revisions are kept under
+`revisions/<id>.json` in the store.
+
 ## The check
 
 ```bash

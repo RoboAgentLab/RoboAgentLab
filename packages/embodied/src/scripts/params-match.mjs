@@ -15,12 +15,9 @@
  * stderr). The cell's own flags (task, seed, ...) are the directory's, not compared.
  */
 import { readFileSync } from "node:fs";
-import { argvFlags, DEPLOYMENT, INTRODUCED, providerDefault } from "../infra/params.ts";
+import { argvFlags, CELL_FLAGS as CELL, DEPLOYMENT, INTRODUCED, PI_FLAGS as PI, providerDefault } from "../infra/params.ts";
 import { choose } from "../infra/tiers.ts";
 
-const CELL = new Set(["task", "seed", "suite", "task-config", "split", "scene", "layout-set", "episode"]);
-// pi's own flags the eval scripts pass: not experiment parameters, never recorded.
-const PI = new Set(["model", "thinking", "provider", "api-key", "mode", "session-dir"]);
 
 const r = JSON.parse(readFileSync(process.argv[2], "utf8"));
 if (!r.params || !r.params_default) process.exit(0);

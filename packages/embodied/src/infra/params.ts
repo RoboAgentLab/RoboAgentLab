@@ -122,6 +122,28 @@ export const NUMERIC: Record<string, { min?: number; max?: number; integer?: boo
 	"curobo-batch-size": { min: 1, integer: true },
 };
 
+/** The flags that pick one episode of a suite (its task, seed, scene ...): an eval dir's cells differ in them. */
+export const CELL_FLAGS: ReadonlySet<string> = new Set([
+	"task",
+	"seed",
+	"suite",
+	"task-config",
+	"split",
+	"scene",
+	"layout-set",
+	"episode",
+]);
+
+/** pi's own flags the eval scripts pass: not experiment parameters, never recorded. */
+export const PI_FLAGS: ReadonlySet<string> = new Set([
+	"model",
+	"thinking",
+	"provider",
+	"api-key",
+	"mode",
+	"session-dir",
+]);
+
 /**
  * Flags that say where things run or land, not how the experiment runs: left out of `params`
  * (the rest of that kind is deployment config, ./config.ts).
