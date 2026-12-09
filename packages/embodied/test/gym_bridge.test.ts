@@ -18,6 +18,7 @@ const META = {
 	max_steps: null,
 	env_max_steps: 500,
 	success_rule: "auto",
+	success_doc: "the episode's return (its total reward) reaching 475 when the episode ends: keep acting until it ends",
 	reward_threshold: 475,
 	embodiment: "arm",
 	kwargs: {},
@@ -116,7 +117,10 @@ test("step and chunk_step run the env server's methods; the observation, its ima
 	);
 	const prompt = (await s.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
 	assert.match(prompt, /Task: balance the pole/);
-	assert.match(prompt, /Environment: CartPole-v1\. .*\(auto\)/);
+	assert.match(
+		prompt,
+		/Environment: CartPole-v1\. .* Success: the episode's return \(its total reward\) reaching 475 when the episode ends: keep acting until it ends\. The task/,
+	);
 	assert.match(prompt, /An action is one integer from 0 to 1 \(Discrete 2\)/);
 	assert.match(prompt, /\(at most 500 steps\)/);
 	assert.match(prompt, /\(render, wrist\)/);

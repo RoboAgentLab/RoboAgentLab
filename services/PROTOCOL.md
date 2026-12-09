@@ -551,7 +551,8 @@ a non-finite number is an error and nothing steps (inside the tolerance a Box ac
 never beyond it). Success is the environment's own signal by `--success` and latches for the
 episode: `auto` (the info's `success`, else `is_success`, else the episode's return against the
 registered `reward_threshold`, else unknown), `info:<key>`, `reward>=<x>` (one step's reward),
-`return>=<x>`, `terminated` or `none`. The episode ends when the environment terminates or truncates
+`return>=<x>`, `terminated` or `none`. A return (`return>=<x>` and `auto`'s threshold) is the
+episode's total reward and is judged on the step that ends the episode, never on the running sum. The episode ends when the environment terminates or truncates
 it, or at `--max-steps` (0: the environment's own limit); after that every stepping call is an
 error. Each observation is a packet `{"state", "reward", "return", "env_steps", "success",
 "success_known", "terminated", "truncated", "ended", "info"[, "images"]}`: `state` is the observation
@@ -565,7 +566,7 @@ action (`stopped: "cancelled"`).
 
 | method | args | result |
 |---|---|---|
-| `env.get_env_meta` | - | `{"task", "env", "seed", "instruction", "action_space" {"type": box \| discrete \| multi_discrete \| multi_binary, "size", ...}, "action_doc", "cameras", "state_keys", "max_steps" (null: the environment's own), "env_max_steps", "success_rule", "reward_threshold", "embodiment", "kwargs", "imports", "gym"}` |
+| `env.get_env_meta` | - | `{"task", "env", "seed", "instruction", "action_space" {"type": box \| discrete \| multi_discrete \| multi_binary, "size", ...}, "action_doc", "cameras", "state_keys", "max_steps" (null: the environment's own), "env_max_steps", "success_rule", "success_doc" (the rule in words, for the planner), "reward_threshold", "embodiment", "kwargs", "imports", "gym"}` |
 | `env.reset` | kw `seed=null` (default: the launch seed) | `[packet, {"seed", "instruction"}]`; the same seed gives the same start |
 | `env.step` | `action` (the space's) | `[packet, reward, terminated, truncated, info]` |
 | `env.chunk_step` | `actions` (1 to 200 actions), kw `return_all_frames=false` | `[packet or list[packet], rewards[n], terminated, truncated, {"executed", "info"[, "stopped": "success" \| "terminated" \| "truncated" \| "--max-steps N" \| "cancelled"]}]`, n = executed actions; every action is checked before the first steps |

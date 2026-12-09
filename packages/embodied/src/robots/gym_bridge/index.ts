@@ -67,6 +67,8 @@ type Meta = {
 	max_steps: number | null;
 	env_max_steps: number | null;
 	success_rule: string;
+	/** The success rule in words (env_server success_doc). */
+	success_doc: string;
 	reward_threshold: number | null;
 	embodiment: string;
 	kwargs: Record<string, unknown>;
@@ -227,7 +229,7 @@ export default function gymBridge(pi: ExtensionAPI) {
 			SYSTEM.replaceAll("{{task_language}}", meta.instruction)
 				.replaceAll("{{env}}", meta.task)
 				.replaceAll("{{action_doc}}", meta.action_doc)
-				.replaceAll("{{success_rule}}", meta.success_rule)
+				.replaceAll("{{success_doc}}", meta.success_doc)
 				.replaceAll("{{cameras}}", meta.cameras.length ? meta.cameras.join(", ") : "none")
 				.replaceAll(
 					"{{limit}}",

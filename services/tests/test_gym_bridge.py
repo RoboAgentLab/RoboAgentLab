@@ -210,12 +210,44 @@ def test_success_rules_parse_and_judge():
         False,
         "info:success",
     )
-    assert gb.judge(auto, {}, 1, 10, False, 10) == (True, "return>=10")
+    # A return is an episode's total: judged when the episode ends, never on the running sum.
+    assert gb.judge(auto, {}, 1, 10, False, 10) == (None, "return>=10")
+    assert gb.judge(auto, {}, 1, 10, False, 10, True) == (True, "return>=10")
+    assert gb.judge(auto, {}, -0.2, -0.2, False, -3.75) == (None, "return>=-3.75")
+    assert gb.judge(("return", 2.0), {}, 1, 3, False, None) == (None, "return>=2")
+    assert gb.judge(("return", 2.0), {}, 1, 1, False, None, True) == (
+        False,
+        "return>=2",
+    )
     assert gb.judge(auto, {}, 1, 9, False, None) == (None, "none")
     assert gb.judge(("info", "done"), {}, 1, 1, False, None) == (None, "info:done")
     assert gb.judge(("reward", 1.0), {}, None, 5, False, None) == (False, "reward>=1")
     assert gb.judge(("terminated", None), {}, 0, 0, True, None) == (True, "terminated")
     assert gb.judge(("none", None), {"success": True}, 9, 9, True, 0) == (False, "none")
+
+
+def test_the_success_rule_in_words():
+    auto = ("auto", None)
+    assert (
+        gb.success_doc(auto, None, "is_success")
+        == "the environment's info flag `is_success`"
+    )
+    assert gb.success_doc(auto, None, None).endswith("`is_success`, if it reports one")
+    assert gb.success_doc(auto, 475.0, None).endswith(
+        "else the episode's return (its total reward) reaching 475 when the episode ends: keep acting until it ends"
+    )
+    assert gb.success_doc(("return", -3.75), None, None).startswith(
+        "the episode's return (its total reward) reaching -3.75 when"
+    )
+    assert gb.success_doc(("reward", 1.0), None, None) == "one step's reward reaching 1"
+    assert (
+        gb.success_doc(("info", "goal"), None, None)
+        == "the environment's info flag `goal`"
+    )
+    assert "truncation is not success" in gb.success_doc(
+        ("terminated", None), None, None
+    )
+    assert gb.success_doc(("none", None), 1.0, "success").startswith("none (")
 
 
 # ---- the facade ----
@@ -236,6 +268,8 @@ def test_reset_names_cameras_and_state_keys_and_is_deterministic():
     assert meta["action_doc"].startswith(
         "2 numbers (Box [2], float32), each in [-1, 1]"
     )
+    # The stand-in reports `success` at reset: auto judges by it, and says so.
+    assert meta["success_doc"] == "the environment's info flag `success`"
     packet, info = f.reset()
     assert info["seed"] == 4 and env.calls[-1] == ("reset", 4)
     assert packet["images"]["render"].shape == (12, 20, 3), (
@@ -299,13 +333,10 @@ def test_the_classic_api_and_the_episode_end():
     assert f.get_env_meta()["cameras"] == ["render"]
     assert f.step([1])[0]["env_steps"] == 1
     packet, rewards, terminated, truncated, out = f.chunk_step([[0], [-1], [1]])
-    # The return reached 2 at the second step: success ends the chunk there.
-    assert (
-        out["executed"] == 1
-        and out["stopped"] == "success"
-        and packet["success"] is True
-    )
-    packet, _r, terminated, truncated, _i = f.step([0])
+    # The return passes 2 at the second step, but it is judged when the episode ends: the third
+    # step, a truncation, with a return of 3.
+    assert out["executed"] == 2 and out["stopped"] == "truncated"
+    assert packet["success"] is True and packet["success_known"] is True
     assert (terminated, truncated, packet["ended"]) == (False, True, "truncated")
     with pytest.raises(
         ValueError, match=r"the episode is over \(truncated\): call finish"
@@ -458,7 +489,12 @@ def test_real_gymnasium_discrete_and_box_environments():
     packet = f.step([1])[0]
     assert packet["env_steps"] == 1 and packet["reward"] == 1.0
     # CartPole reports no success key: auto judges by the registered reward threshold.
+    assert f.verdict()["known"] is False, "the return is judged when the episode ends"
+    assert "reaching 475 when the episode ends" in meta["success_doc"]
+    while not f.state()["ended"]:
+        f.step([0])
     assert f.verdict()["rule"] == "return>=475" and f.verdict()["success"] is False
+    assert f.verdict()["known"] is True, "a pole pushed one way falls long before 475"
     start = f.reset()[0]["state"]["obs"]
     assert (
         gb.GymBridgeFacade(env="CartPole-v1", seed=1).state()["state"]["obs"] == start

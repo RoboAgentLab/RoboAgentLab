@@ -35,9 +35,13 @@ environment's ``terminated`` / ``truncated``, or the bridge's ``--max-steps``) a
 Success is the environment's own signal and latches for the episode (``--success``):
 
 - ``auto`` (default): the info key ``success`` or ``is_success`` when the environment reports one,
-  else the episode return reaching the registered ``reward_threshold``, else no success signal;
-- ``info:<key>``: the info key; ``reward>=<x>``: one step's reward; ``return>=<x>``: the episode
+  else the episode's return reaching the registered ``reward_threshold``, else no success signal;
+- ``info:<key>``: the info key; ``reward>=<x>``: one step's reward; ``return>=<x>``: the episode's
   return; ``terminated``: the environment terminated the episode; ``none``: never.
+
+A return (``return>=<x>``, and ``auto``'s registered threshold) is an episode's total reward: it is
+judged when the episode ends, never on the running sum (an environment with negative rewards would
+pass its threshold on the first step).
 
 The agent's claim never decides it (``env.verdict``). An observation is split into numbers (the
 ``state``, large arrays summarised) and images: the ``render`` camera when the environment renders
@@ -513,25 +517,54 @@ def judge(
     episode_return: float,
     terminated: bool,
     threshold: float | None,
+    ended: bool = False,
 ) -> tuple[bool | None, str]:
-    """One step's verdict under ``rule`` and the rule that gave it (None: no signal this step)."""
+    """One step's verdict under ``rule`` and the rule that gave it (None: no signal this step). A
+    return is judged only on the step that ``ended`` the episode."""
     kind, arg = rule
     if kind == "auto":
         for key in AUTO_KEYS:
             if key in info:
                 return truthy(info[key]), f"info:{key}"
         if threshold is not None:
-            return episode_return >= threshold, f"return>={threshold:g}"
+            return (
+                episode_return >= threshold if ended else None
+            ), f"return>={threshold:g}"
         return None, "none"
     if kind == "info":
         return (truthy(info[arg]) if arg in info else None), f"info:{arg}"
     if kind == "reward":
         return (reward is not None and reward >= arg), f"reward>={arg:g}"
     if kind == "return":
-        return episode_return >= arg, f"return>={arg:g}"
+        return (episode_return >= arg if ended else None), f"return>={arg:g}"
     if kind == "terminated":
         return terminated, "terminated"
     return False, "none"
+
+
+def success_doc(
+    rule: tuple[str, Any], threshold: float | None, reported: str | None
+) -> str:
+    """The success rule in words, for the planner. ``reported``: the info key the environment
+    reported at reset (``auto`` then judges by it)."""
+    kind, arg = rule
+    ret = "the episode's return (its total reward) reaching {:g} when the episode ends: keep acting until it ends"
+    if kind == "auto":
+        if reported:
+            return f"the environment's info flag `{reported}`"
+        flag = "the environment's info flag `success` or `is_success`"
+        if threshold is None:
+            return f"{flag}, if it reports one"
+        return f"{flag} when it reports one, else {ret.format(threshold)}"
+    if kind == "info":
+        return f"the environment's info flag `{arg}`"
+    if kind == "reward":
+        return f"one step's reward reaching {arg:g}"
+    if kind == "return":
+        return ret.format(arg)
+    if kind == "terminated":
+        return "the environment terminating the episode (a truncation is not success)"
+    return "none (this run has no success signal: `success` stays false; finish when your best strategy is done)"
 
 
 # ---- the facade ----
@@ -617,6 +650,7 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             "max_steps": self._max_steps or None,
             "env_max_steps": self._env_limit,
             "success_rule": self._rule_text,
+            "success_doc": success_doc(self._rule, self._threshold, self._reported),
             "reward_threshold": self._threshold,
             "embodiment": self._embodiment,
             "kwargs": dict(self._kwargs),
@@ -638,10 +672,9 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         self._obs, self._info = obs, info
         # An info success key at reset says the signal exists; success itself needs a step.
         keys = {"auto": AUTO_KEYS, "info": (self._rule[1],)}.get(self._rule[0], ())
-        for key in keys:
-            if key in info:
-                self._known, self._judged_by = True, f"info:{key}"
-                break
+        self._reported = next((key for key in keys if key in info), None)
+        if self._reported:
+            self._known, self._judged_by = True, f"info:{self._reported}"
         self._renders = False
         if self._render:
             try:
@@ -770,18 +803,24 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             self._return += self._reward
         self._terminated, self._truncated = terminated, truncated
         self._obs, self._info = obs, info
-        verdict, by = judge(
-            self._rule, info, self._reward, self._return, terminated, self._threshold
-        )
-        if verdict is not None:
-            self._known, self._judged_by = True, by
-            self._success = self._success or bool(verdict)
         if terminated:
             self._ended = "terminated"
         elif truncated:
             self._ended = "truncated"
         elif self._max_steps and self._steps >= self._max_steps:
             self._truncated, self._ended = True, f"--max-steps {self._max_steps}"
+        verdict, by = judge(
+            self._rule,
+            info,
+            self._reward,
+            self._return,
+            terminated,
+            self._threshold,
+            self._ended is not None,
+        )
+        if verdict is not None:
+            self._known, self._judged_by = True, by
+            self._success = self._success or bool(verdict)
 
     def _images(self) -> dict:
         _, images = split_observation(self._obs)
