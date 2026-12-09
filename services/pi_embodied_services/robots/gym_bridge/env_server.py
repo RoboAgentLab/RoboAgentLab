@@ -215,6 +215,25 @@ def default_instruction(env: Any, spec: str) -> str:
     return f"Reach the success condition of the {spec} environment."
 
 
+def policy_task(env: Any, instruction: str) -> str:
+    """The task a learned policy gets (``env.get_env_meta``'s ``policy_task``), as lerobot-eval reads one:
+    ``--instruction`` when given, else the environment's ``task_description``, else its ``task``, else
+    none. Never the text naming the environment that the planner gets."""
+    if instruction.strip():
+        return instruction.strip()
+    base = getattr(env, "unwrapped", env)
+    for attr in ("task_description", "task"):
+        value = getattr(base, attr, None)
+        if callable(value):
+            try:
+                value = value()
+            except Exception:  # noqa: BLE001 - an accessor that fails names no task
+                value = None
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
 # ---- values ----
 
 
@@ -336,6 +355,24 @@ def split_observation(obs: Any) -> tuple[dict, dict]:
         else:
             state[str(key)] = summarize(value)
     return state, images
+
+
+def raw_observation(obs: Any) -> dict:
+    """The observation whole, for a policy (``env.observation``): a dict observation by key (nested
+    dicts kept, a tuple of parts by index), any other as ``obs``; arrays unsummarised, images as the
+    environment made them."""
+
+    def whole(value: Any) -> Any:
+        value = numpy_of(value)
+        if isinstance(value, Mapping):
+            return {str(k): whole(v) for k, v in value.items()}
+        if isinstance(value, tuple):
+            return {str(i): whole(v) for i, v in enumerate(value)}
+        return np.asarray(value)
+
+    if isinstance(obs, Mapping):
+        return {str(k): whole(v) for k, v in obs.items()}
+    return {"obs": whole(obs)}
 
 
 def info_view(info: Mapping[str, Any]) -> dict:
@@ -615,6 +652,7 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         limit = getattr(spec, "max_episode_steps", None) if spec else None
         self._env_limit = int(limit) if isinstance(limit, (int, np.integer)) else None
         self._instruction = instruction.strip() or default_instruction(self._env, env)
+        self._policy_task = policy_task(self._env, instruction)
         self._gym = gym_version()
         self._run_start, self._run_frames, self._in_run = 0, [], False
         # The cameras and the state's keys are the first observation's.
@@ -624,7 +662,8 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         super()._register_rpc()
         self._rpc["env.state"] = self.state
         self._rpc["env.verdict"] = self.verdict
-        self._readonly_methods.add("env.verdict")
+        self._rpc["env.observation"] = self.observation
+        self._readonly_methods.update(("env.verdict", "env.observation"))
         # The primitives are packages/embodied/src/primitives/manifests/gym_bridge.json (with pi);
         # code.api, the programs' whitelist and the startup self-check come from it.
         self._manifest_code_run(
@@ -643,6 +682,7 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             "env": self._spec,
             "seed": self._seed,
             "instruction": self._instruction,
+            "policy_task": self._policy_task,
             "action_space": dict(self._action),
             "action_doc": describe_space(self._action),
             "cameras": list(self._cameras),
@@ -751,6 +791,11 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
     def state(self) -> dict:
         """The observation's numbers, the reward, the return, the flags and the info; no images."""
         return self._packet(images=False)
+
+    def observation(self) -> dict:
+        """The environment's own observation, unsummarised (``raw_observation``): what a learned
+        policy reads, LeRobot's loader among them."""
+        return raw_observation(self._obs)
 
     def render_camera(self, camera_name: str = "render", depth: bool = False):
         if depth:

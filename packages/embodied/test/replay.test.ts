@@ -3002,6 +3002,7 @@ test("a call an abort cut while it ran is not sent again: the replay stops there
 		[{ error: "tool operation interrupted", ms: 40 }, "tool operation interrupted"],
 		[{ error: "interrupted", ms: 40 }, "interrupted"],
 		[{ error: "xpolicy_act interrupted", ms: 40 }, "xpolicy_act interrupted"],
+		[{ error: "lerobot_act interrupted", ms: 40 }, "lerobot_act interrupted"],
 		[{ error: "env.step: aborted", ms: 40 }, "env.step: aborted"],
 		[
 			{ error: "env.move_to: aborted; the server is still running it", ms: 40 },
@@ -3074,6 +3075,7 @@ test("a call an abort cut while it ran is not sent again: the replay stops there
 		"tool operation interrupted by x",
 		"no xpolicy_act interrupted",
 		"xpolicy_act interrupted here",
+		"lerobot_act interrupted after 3 steps",
 		"the env.step: aborted",
 		"env.move_to: aborted; the server is still running it now",
 		"env.step: aborted waiting for env.reset, which the server is still running now",

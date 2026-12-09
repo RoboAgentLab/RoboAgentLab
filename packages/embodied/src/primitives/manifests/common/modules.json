@@ -103,6 +103,16 @@
 			}
 		},
 		{
+			"name": "lerobot_act",
+			"side": "ts",
+			"tier": "low",
+			"module": "lerobot",
+			"provides": ["exec/policy:lerobot"],
+			"doc": {
+				"tool": "A LeRobot policy checkpoint's actions in closed loop (primitives/lerobot.ts)."
+			}
+		},
+		{
 			"name": "mm_observe",
 			"side": "ts",
 			"tier": "raw",

@@ -291,6 +291,12 @@ export const ROBOTS: Robot[] = [
 		needs: "the environment's Python (python.gym_bridge or PI_EMBODIED_GYM_PYTHON) with gymnasium and the environment's package; MuJoCo renders through EGL",
 		axes: GYM,
 		task: "--task CartPole-v1 --seed 0",
+		// LeRobot's own simulation and checkpoint: the diffusion policy on PushT, alone to the episode's end.
+		vlaAlone: {
+			flags: "--lerobot-policy lerobot/diffusion_pusht --vla-alone lerobot",
+			task: `--task gym_pusht/PushT-v0 --seed 0 --gym-import gym_pusht --gym-kwargs '{"obs_type":"pixels_agent_pos"}'`,
+			needs: "LeRobot's venv (services/setup.sh lerobot-policy: lerobot 0.7 with gym-pusht, found at services/.venv-lerobot-policy) and gym-pusht in the environment's Python (uv pip install gym-pusht into services/.venv-gym-bridge); a GPU",
+		},
 	},
 	{
 		id: "robocasa",

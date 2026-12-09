@@ -64,8 +64,8 @@ export function stubPi(values: Record<string, unknown> = {}) {
 		for (const fn of handlers.get(name) ?? []) result = (await fn({ type: name, ...event }, ctx)) ?? result;
 		return result;
 	}
-	const run = async (name: string, params: unknown) =>
-		(await tools.get(name).execute("id", params, undefined, undefined, ctx)) as any;
+	const run = async (name: string, params: unknown, signal?: AbortSignal) =>
+		(await tools.get(name).execute("id", params, signal, undefined, ctx)) as any;
 	/** Record a tool result on the branch, as pi does after execution. */
 	const record = (toolName: string, details: Record<string, unknown>, isError = false) =>
 		branch.push({ type: "message", message: { role: "toolResult", toolName, toolCallId: "id", details, isError } });

@@ -22,6 +22,7 @@ const MODULES: Record<string, string> = {
 	operator: "operator",
 	Flash: "flash-reanchor",
 	XPolicyLab: "xpolicy",
+	LeRobot: "lerobot-policy",
 	MotorMind: "mm",
 };
 

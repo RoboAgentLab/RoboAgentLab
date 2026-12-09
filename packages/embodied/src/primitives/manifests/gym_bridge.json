@@ -45,6 +45,7 @@
 	},
 	"internal": [
 		"env.get_camera_meta",
+		"env.observation",
 		"env.verdict"
 	],
 	"primitives": [
@@ -144,6 +145,9 @@
 		},
 		{
 			"use": "modules/run_code"
+		},
+		{
+			"use": "modules/lerobot_act"
 		},
 		{
 			"use": "modules/remember_object"

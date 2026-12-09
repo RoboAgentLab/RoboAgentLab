@@ -307,6 +307,57 @@ def test_steps_latch_success_and_report_the_reward_and_return():
     assert "images" not in f.state()
 
 
+def test_the_whole_observation_for_a_policy():
+    f = bridge(Reacher())
+    whole = f.observation()
+    # Unsummarised and unsplit: the 100-number array whole, the image as the environment made it.
+    assert sorted(whole) == ["big", "pos", "wrist"]
+    assert whole["big"].shape == (100,) and whole["big"][-1] == 99
+    assert whole["wrist"].dtype == np.uint8 and whole["wrist"].shape == (16, 16, 3)
+    assert f.state()["state"]["big"]["shape"] == [100], (
+        "the planner's state stays summarised"
+    )
+    f.step([0.4, 0.0])
+    assert f.observation()["pos"][0] == pytest.approx(f.state()["state"]["pos"][0])
+    # Any other observation is `obs`; nested dicts stay dicts, a tuple's parts go by index.
+    assert gb.raw_observation(np.array([1.0, 2.0]))["obs"].tolist() == [1.0, 2.0]
+    nested = gb.raw_observation({"a": {"b": [1, 2]}, "t": (np.zeros(2), 3)})
+    assert nested["a"]["b"].tolist() == [1, 2] and nested["t"]["0"].shape == (2,)
+    assert nested["t"]["1"].shape == ()
+    assert bridge(Classic())._rpc["env.observation"]()["obs"].tolist() == [0.0]
+
+
+def test_the_policy_task_is_what_lerobot_eval_reads():
+    # The stand-in's `instruction` is the planner's; lerobot-eval reads `task_description`, then `task`:
+    # none here, so the policy gets none.
+    meta = bridge(Reacher()).get_env_meta()
+    assert meta["instruction"] == "move the point to the goal"
+    assert meta["policy_task"] == ""
+    # Without even that, the planner gets a sentence naming the environment; the policy still none.
+    nameless = Reacher()
+    nameless.instruction = None
+    meta = bridge(nameless).get_env_meta()
+    assert meta["instruction"].startswith("Reach the success condition")
+    assert meta["policy_task"] == ""
+    assert (
+        bridge(Reacher(), instruction="reach the goal").get_env_meta()["policy_task"]
+        == "reach the goal"
+    )
+
+    class Described(Reacher):
+        task = "put the block in the bin"
+
+        def task_description(self):
+            return "stack the blocks"
+
+    assert bridge(Described()).get_env_meta()["policy_task"] == "stack the blocks"
+
+    class Tasked(Reacher):
+        task = "put the block in the bin"
+
+    assert bridge(Tasked()).get_env_meta()["policy_task"] == "put the block in the bin"
+
+
 def test_a_chunk_checks_every_action_first_and_stops_at_success():
     env = Reacher()
     f = bridge(env)

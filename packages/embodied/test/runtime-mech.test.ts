@@ -321,6 +321,9 @@ test("--approval standard asks only about high-risk motions in simulation", asyn
 	assert.equal(highRisk("move_delta", { delta_xyz: [0.05, 0, 0] }, false, 0.1), false);
 	assert.equal(highRisk("move_delta", { delta_xyz: [0.05, 0, 0] }, true, 0.1), true, "real: every motion");
 	assert.equal(highRisk("run_code", { code: "" }, false, 0.1), true);
+	// A learned policy's closed loop: how far it moves is not bounded per call.
+	for (const tool of ["xpolicy_act", "lerobot_act"])
+		assert.equal(highRisk(tool, { steps: 5 }, false, 0.1), true, tool);
 	// Stage B's names: move_grip is a move to a target, the renamed gripper tools are not high risk in simulation.
 	assert.equal(highRisk("move_grip", { xyz: [0.1, 0, 0.3] }, false, 0.1), true);
 	for (const tool of ["set_gripper", "open_gripper", "close_gripper"])

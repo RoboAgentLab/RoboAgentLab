@@ -115,6 +115,8 @@ const VLA_ALONE: [string, string[], string, Record<string, string> | undefined, 
 			] as [string, string[], string, Record<string, string> | undefined, string],
 	),
 	["robocasa", ["target"], "target/OpenDrawer_m0", { TASKS: "OpenDrawer", SCENES: "0" }, "rldx"],
+	// The gym bridge's VLA alone: the LeRobot checkpoint of --lerobot-policy.
+	["gym_bridge", ["gym_pusht/PushT-v0", "0"], "gym_pusht_PushT-v0_s0", undefined, "lerobot"],
 ];
 for (const [robot, positional, cell, env, vla] of VLA_ALONE) {
 	test(`${robot}/eval.sh ${positional[0]} records a --vla-alone ${vla} run from the robot's stderr line and never mixes it with planner runs`, () => {
