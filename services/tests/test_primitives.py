@@ -207,6 +207,7 @@ class Robot:
         self.stop_at: int | None = None
         self.solve_at: int | None = None
         self.has_gripper = gripper
+        self.reach = 1.0  # the share of each move the hand covers
 
     def moves(self) -> int:
         return sum(1 for c in self.calls if c[0] == "move")
@@ -215,7 +216,7 @@ class Robot:
         self.calls.append(("move", np.asarray(delta).copy(), g))
         if self.cancel_at is not None and self.moves() >= self.cancel_at:
             return {"cancelled": True, "control_steps": 1}
-        target = self.pos + delta
+        target = self.pos + np.asarray(delta) * self.reach
         if self.block_below is not None:
             target[2] = max(target[2], self.block_below)
         self.pos = target
@@ -275,6 +276,44 @@ def test_a_leg_that_ends_short_stalls_the_run_where_it_is():
     assert out["legs"][-1]["to"] == "pre"
     assert out["legs"][-1]["final_dist_m"] == pytest.approx(0.06)
     assert robot.pos[2] == pytest.approx(0.08)
+
+
+def one_leg(reach):
+    """A 0.12 m leg in moves of at most 0.05 m (three planned) by a hand covering ``reach`` of each."""
+    robot = Robot()
+    robot.reach = reach
+    out = P.run_legs(
+        "move", [P.Leg("to", (0.12, 0.0, 0.3), "open")], robot.mover(max_step=0.05)
+    )
+    return out, [d for c, d, _g in (c for c in robot.calls if c[0] == "move")]
+
+
+def test_a_hand_that_moves_as_told_makes_the_planned_moves_and_no_more():
+    out, deltas = one_leg(1.0)
+    assert out["status"] == "done" and out["legs"][0]["final_dist_m"] == 0
+    assert np.concatenate(deltas).tolist() == pytest.approx([0.04, 0, 0] * 3)
+
+
+def test_each_move_aims_from_where_the_hand_is_and_a_leg_left_short_gets_corrections():
+    # A real arm can cut a move short (its step budget, slow tracking near the workspace's
+    # edge): the next move aims at the leg's point from where the hand is, and past the
+    # planned moves up to CORRECTIONS more close the gap.
+    out, deltas = one_leg(0.7)
+    assert out["status"] == "done" and "stalled" not in out
+    assert len(deltas) == 3 + P.CORRECTIONS == 5
+    assert deltas[1].tolist() == pytest.approx([(0.12 - 0.028) / 2, 0, 0])
+    assert out["legs"][0]["final_dist_m"] == pytest.approx(0.0035, abs=1e-4)
+    # A hand that overshoots into the tolerance gets no correction.
+    out, deltas = one_leg(1.1)
+    assert out["status"] == "done" and len(deltas) == 3
+    assert out["legs"][0]["final_dist_m"] == pytest.approx(0.0034, abs=1e-4)
+
+
+def test_a_hand_that_does_not_move_stalls_after_the_planned_moves_and_the_corrections():
+    out, deltas = one_leg(0.0)
+    assert out["status"] == "stalled" and out["error"] == P.SHORT
+    assert len(deltas) == 3 + P.CORRECTIONS
+    assert out["legs"][0]["final_dist_m"] == pytest.approx(0.12)
 
 
 def test_a_refused_move_a_failed_gripper_and_a_cancel_end_the_run():
