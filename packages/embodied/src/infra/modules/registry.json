@@ -269,7 +269,7 @@
 		},
 		{
 			"id": "act/skills",
-			"state": "partial",
+			"state": "exists",
 			"title": "one skill from a fixed list per step",
 			"level": "A1"
 		},
