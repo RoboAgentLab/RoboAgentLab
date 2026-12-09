@@ -537,6 +537,14 @@ test("--preset reads as the repository's flags, records preset and axes, and ref
 	assert.equal(rs.params.tier, "");
 	// The modules the run used: the units surface, not the tools it replaced; the frames; the env.
 	assert.deepEqual(rs.modules, ["act/units", "env/toy", "mem/history", "obs/rgb"]);
+	// --progress adds the planner's subtask list next to the robot's tools, and the run records it.
+	const pg = await toy({ progress: true });
+	assert.ok(pg.active().includes("update_progress"));
+	const rp = await result(pg);
+	assert.deepEqual(rp.extras, ["progress"]);
+	assert.deepEqual(rp.progress, { subtasks: [], done: 0, updates: 0 });
+	assert.ok(rp.modules.includes("mem/progress"));
+	assert.equal(rs.progress, undefined);
 	const oe = await toy({ preset: "openeta" }, { vdm: true });
 	assert.equal(oe.refused, undefined);
 	assert.equal(oe.pi.getFlag("vdm"), true);

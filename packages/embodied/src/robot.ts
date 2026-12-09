@@ -19,6 +19,7 @@ import { type FlywheelSpec, flywheel } from "./capabilities/flywheel.ts";
 import { type MemoryOptions, memory } from "./capabilities/memory/index.ts";
 import { objectMemory } from "./capabilities/objects.ts";
 import { approval, operator } from "./capabilities/operator.ts";
+import { progress } from "./capabilities/progress.ts";
 import { probePerception, registerSkillFlags, type SkillState, withSkillsOff } from "./capabilities/skills.ts";
 import { webTools } from "./capabilities/web.ts";
 import { robotCheck } from "./infra/check.ts";
@@ -573,6 +574,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	human(pi);
 	// --web-tools keeps the pi packages' web_search / web_fetch active (./web.ts); --object-memory (./objects.ts).
 	const web = webTools(pi);
+	// --progress: the planner's subtask list (./capabilities/progress.ts).
+	const prog = progress(pi);
 	const objs = objectMemory(pi, {
 		robot: name,
 		scene: () => task,
@@ -951,7 +954,17 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			// MotorMind mode activates its two tools and finish, nothing else.
 			activated = mmOn
 				? own
-				: [...new Set([...own, ...xpTools, ...op.tools(), ...groundTruth(), ...web.tools(), ...objs.tools()])];
+				: [
+						...new Set([
+							...own,
+							...xpTools,
+							...op.tools(),
+							...groundTruth(),
+							...web.tools(),
+							...objs.tools(),
+							...prog.tools(),
+						]),
+					];
 			pi.setActiveTools(activated);
 			ready = true;
 		} catch (err) {
@@ -1336,6 +1349,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...(api ? { code_api_digest: api.digest, code_api_tier: api.tier } : {}),
 						...ap.result(),
 						...loop.result(),
+						...prog.result(),
 						tool_calls: toolCalls,
 						planner_tokens: { ...tokens },
 						max_tool_calls: Number(pi.getFlag("max-tool-calls")) || 0,
@@ -1383,6 +1397,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				verified: done.finish_verified === true,
 				keepImages: Number(pi.getFlag("keep-images")) || 0,
 				memory: mem?.section() !== undefined,
+				progress: prog.on(),
 				planner: String(done.planner),
 				requires: exposed.flatMap((e) => (available(e, has) ? (e.requires ?? []) : [])),
 				tools: activated,
