@@ -307,6 +307,26 @@ def test_steps_latch_success_and_report_the_reward_and_return():
     assert "images" not in f.state()
 
 
+def test_the_whole_observation_for_a_policy():
+    f = bridge(Reacher())
+    whole = f.observation()
+    # Unsummarised and unsplit: the 100-number array whole, the image as the environment made it.
+    assert sorted(whole) == ["big", "pos", "wrist"]
+    assert whole["big"].shape == (100,) and whole["big"][-1] == 99
+    assert whole["wrist"].dtype == np.uint8 and whole["wrist"].shape == (16, 16, 3)
+    assert f.state()["state"]["big"]["shape"] == [100], (
+        "the planner's state stays summarised"
+    )
+    f.step([0.4, 0.0])
+    assert f.observation()["pos"][0] == pytest.approx(f.state()["state"]["pos"][0])
+    # Any other observation is `obs`; nested dicts stay dicts, a tuple's parts go by index.
+    assert gb.raw_observation(np.array([1.0, 2.0]))["obs"].tolist() == [1.0, 2.0]
+    nested = gb.raw_observation({"a": {"b": [1, 2]}, "t": (np.zeros(2), 3)})
+    assert nested["a"]["b"].tolist() == [1, 2] and nested["t"]["0"].shape == (2,)
+    assert nested["t"]["1"].shape == ()
+    assert bridge(Classic())._rpc["env.observation"]()["obs"].tolist() == [0.0]
+
+
 def test_a_chunk_checks_every_action_first_and_stops_at_success():
     env = Reacher()
     f = bridge(env)

@@ -338,6 +338,24 @@ def split_observation(obs: Any) -> tuple[dict, dict]:
     return state, images
 
 
+def raw_observation(obs: Any) -> dict:
+    """The observation whole, for a policy (``env.observation``): a dict observation by key (nested
+    dicts kept, a tuple of parts by index), any other as ``obs``; arrays unsummarised, images as the
+    environment made them."""
+
+    def whole(value: Any) -> Any:
+        value = numpy_of(value)
+        if isinstance(value, Mapping):
+            return {str(k): whole(v) for k, v in value.items()}
+        if isinstance(value, tuple):
+            return {str(i): whole(v) for i, v in enumerate(value)}
+        return np.asarray(value)
+
+    if isinstance(obs, Mapping):
+        return {str(k): whole(v) for k, v in obs.items()}
+    return {"obs": whole(obs)}
+
+
 def info_view(info: Mapping[str, Any]) -> dict:
     """The info as the planner sees it: at most INFO_KEYS entries, small arrays whole, no
     ``_``-prefixed masks."""
@@ -624,7 +642,8 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         super()._register_rpc()
         self._rpc["env.state"] = self.state
         self._rpc["env.verdict"] = self.verdict
-        self._readonly_methods.add("env.verdict")
+        self._rpc["env.observation"] = self.observation
+        self._readonly_methods.update(("env.verdict", "env.observation"))
         # The primitives are packages/embodied/src/primitives/manifests/gym_bridge.json (with pi);
         # code.api, the programs' whitelist and the startup self-check come from it.
         self._manifest_code_run(
@@ -751,6 +770,11 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
     def state(self) -> dict:
         """The observation's numbers, the reward, the return, the flags and the info; no images."""
         return self._packet(images=False)
+
+    def observation(self) -> dict:
+        """The environment's own observation, unsummarised (``raw_observation``): what a learned
+        policy reads, LeRobot's loader among them."""
+        return raw_observation(self._obs)
 
     def render_camera(self, camera_name: str = "render", depth: bool = False):
         if depth:

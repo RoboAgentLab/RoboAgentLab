@@ -1,0 +1,324 @@
+/**
+ * LeRobot policy checkpoints (github.com/huggingface/lerobot) as one robot tool, `lerobot_act`: the
+ * `exec/policy` loader.
+ *
+ *   pi -e packages/embodied/src/robots/gym_bridge --task gym_pusht/PushT-v0 --gym-import gym_pusht \
+ *      --gym-kwargs '{"obs_type": "pixels_agent_pos"}' --lerobot-policy lerobot/diffusion_pusht ...
+ *
+ * The services' `lerobot_policy_server` loads the checkpoint with LeRobot's own code (the policy class,
+ * the processors saved with it, the observation conversion of LeRobot's gym evaluation) and answers
+ * `policy.*`. This module starts it with python.lerobot_policy of the deployment config (else
+ * $PI_EMBODIED_LEROBOT_PYTHON) in the services dir, or attaches to a running one (--lerobot-url). The
+ * session start fails closed unless the robot's observation feeds the checkpoint (`policy.check`) and its
+ * action has the checkpoint's size. A robot opts in with `lerobot` in its defineRobot spec: its
+ * observation in the environment's own keys, one action applied, and whether the episode is over.
+ *
+ * `lerobot_act` runs the policy in closed loop for at most `steps` env steps (default: the steps the
+ * episode has left), one observation and one action per step, as lerobot-eval does. It stops when the
+ * task succeeds or the episode ends. Each call starts the policy fresh (`policy.reset`: its action queue
+ * and observation history), so the planner's own steps in between never meet a stale chunk. Each start
+ * and each call is a `lerobot` session entry; the robot result carries the lerobot_* fields. Off (the
+ * default), only the flags exist.
+ */
+
+import type { ChildProcess } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AgentToolResult } from "@earendil-works/pi-agent-core";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { cudaDevice, python, servicesDir } from "../infra/config.ts";
+import { NdArray, RpcClient } from "../infra/rpc.ts";
+import { startService } from "../infra/service-process.ts";
+import { type Json, servicesEnv, shutdown } from "../robot.ts";
+import type { RobotTool } from "./xpolicy.ts";
+
+/** Session entry per start and per `lerobot_act`. */
+export const LEROBOT_ENTRY = "lerobot";
+/** The most env steps one `lerobot_act` may run. */
+export const MAX_STEPS = 1000;
+/** What a robot supplies (see the module comment). */
+export type LeRobotSpec = {
+	/** The environment's own observation, unsummarised (the gym bridge's `env.observation`). */
+	observe: (signal?: AbortSignal) => Promise<Json>;
+	/** Apply one action the policy chose; throws when the environment refuses it. */
+	act: (action: number[], signal?: AbortSignal) => Promise<void>;
+	/** Why the policy must stop now (`success`, `episode_over`), else undefined. */
+	over: () => "success" | "episode_over" | undefined;
+	/** Env steps the episode has left: a call's default budget. */
+	remaining: () => number;
+	/** The size of one action the robot executes. */
+	actionSize: () => number;
+	/** The policy's task: the episode's instruction. */
+	instruction: () => string;
+	/** The tool's result after a run: the robot's observation with `extra` added. */
+	present: (extra: Json) => Promise<AgentToolResult<unknown>>;
+};
+/** `policy.info` (services lerobot_policy_server). */
+export type LeRobotInfo = {
+	service: string;
+	model: string;
+	revision: string | null;
+	rename: Record<string, string>;
+	type: string;
+	lerobot: string;
+	device: string;
+	inputs: Record<string, { type: string; shape: number[] }>;
+	action: { shape: number[] };
+	n_action_steps: number | null;
+};
+/** One `lerobot_act` run. */
+export type LeRobotRun = {
+	requested_steps: number;
+	executed_steps: number;
+	stop_reason: "success" | "episode_over" | "budget";
+	policy_ms: number;
+};
+
+const DESCRIPTION =
+	"Run this run's learned LeRobot policy (--lerobot-policy) in closed loop: each step it reads the observation and applies the policy's action, for at most `steps` env steps (default: the steps the episode has left). It stops when the task succeeds or the episode ends, and shows the new observation. The policy starts fresh at each call.";
+
+/** `--lerobot-rename`: a JSON object of feature names (LeRobot's rename_map). */
+export function parseRename(text: string): Record<string, string> {
+	let value: unknown;
+	try {
+		value = JSON.parse(text.trim() || "{}");
+	} catch (err) {
+		throw new Error(`--lerobot-rename is not JSON: ${(err as Error).message}`);
+	}
+	if (
+		typeof value !== "object" ||
+		value === null ||
+		Array.isArray(value) ||
+		!Object.values(value).every((v) => typeof v === "string")
+	)
+		throw new Error('--lerobot-rename must be a JSON object of names, e.g. {"observation.obs": "observation.state"}');
+	return value as Record<string, string>;
+}
+
+/** One action off the wire: finite numbers (the server sends float32 [action_dim]). */
+export function actionValues(raw: unknown, size: number): number[] {
+	const values = raw instanceof NdArray ? raw.toArray() : Array.isArray(raw) ? raw.map(Number) : undefined;
+	if (!values || values.length !== size || !values.every(Number.isFinite))
+		throw new Error(`the policy returned no ${size} finite action values`);
+	return values;
+}
+
+const sameRename = (a: Record<string, string>, b: Record<string, string>) =>
+	JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+
+export function lerobot(pi: ExtensionAPI, spec: LeRobotSpec | (() => LeRobotSpec | undefined), tool: RobotTool) {
+	pi.registerFlag("lerobot-policy", {
+		type: "string",
+		default: "",
+		description:
+			"LeRobot policy checkpoint (a Hugging Face repo id or a local pretrained_model dir): adds lerobot_act (empty = off)",
+	});
+	pi.registerFlag("lerobot-revision", {
+		type: "string",
+		default: "",
+		description: "Hub commit of --lerobot-policy (default: its main branch; the result records the commit)",
+	});
+	pi.registerFlag("lerobot-rename", {
+		type: "string",
+		default: "",
+		description: "JSON object renaming the observation's features for the checkpoint (LeRobot's rename_map)",
+	});
+	pi.registerFlag("lerobot-device", {
+		type: "string",
+		default: "",
+		description: "torch device of the policy (default: the checkpoint's, cuda when there is one)",
+	});
+	pi.registerFlag("lerobot-url", {
+		type: "string",
+		default: "",
+		description: "Attach to a running lerobot_policy_server (http endpoint) instead of starting one",
+	});
+	const current = () => (typeof spec === "function" ? spec() : spec);
+	const flag = (key: string) => String(pi.getFlag(key) ?? "").trim();
+	const on = () => flag("lerobot-policy") !== "" || flag("lerobot-url") !== "";
+	let server: { rpc: RpcClient; key: string; proc?: ChildProcess; log?: string } | undefined;
+	let stopping = false;
+	let session: { info: LeRobotInfo; calls: number; steps: number } | undefined;
+
+	/** The policy server for these flags: attached, the one already started for them, or a new one. */
+	async function ensureServer(rename: Record<string, string>): Promise<RpcClient> {
+		const url = flag("lerobot-url");
+		if (url) {
+			if (server?.key !== `url ${url}`) {
+				server = { rpc: new RpcClient(url), key: `url ${url}` };
+				await server.rpc.ready(60_000);
+			}
+			return server.rpc;
+		}
+		const args = [
+			"-m",
+			"pi_embodied_services.components.lerobot_policy_server",
+			"--policy",
+			flag("lerobot-policy"),
+			...(flag("lerobot-revision") ? ["--revision", flag("lerobot-revision")] : []),
+			...(Object.keys(rename).length ? ["--rename", JSON.stringify(rename)] : []),
+			...(flag("lerobot-device") ? ["--device", flag("lerobot-device")] : []),
+			// The deployment's GPU (PI_EMBODIED_CUDA_DEVICE, else its cuda_device), as the env servers get it.
+			...(cudaDevice(pi) ? ["--cuda-device", cudaDevice(pi)] : []),
+		];
+		const key = JSON.stringify(args);
+		const live = server?.proc && server.proc.exitCode === null && server.proc.signalCode === null;
+		if (live && server && server.key === key) return server.rpc;
+		if (server?.proc) await shutdown(server.proc, server.rpc);
+		const root = servicesDir(pi);
+		const owned = startService({
+			python: python(pi, "lerobot_policy", ["PI_EMBODIED_LEROBOT_PYTHON"]),
+			args,
+			cwd: root,
+			env: servicesEnv({ root, python: "" }),
+			log: (port) => join(tmpdir(), `pi-embodied-lerobot-${port}.log`),
+			// A first run downloads the checkpoint and builds the policy on the GPU.
+			readyMs: 900_000,
+		});
+		server = { rpc: owned.rpc, key, proc: owned.proc };
+		if (!stopping) {
+			stopping = true;
+			// A child with open pipes keeps pi's event loop alive, so pi would never exit without this.
+			pi.on("session_shutdown", async () => {
+				const s = server;
+				server = undefined;
+				if (s?.proc) await shutdown(s.proc, s.rpc);
+			});
+		}
+		server.log = await owned.ready;
+		return owned.rpc;
+	}
+
+	/** `lerobot_act`'s loop for at most `steps` env steps (default: the steps the episode has left). */
+	async function run(steps?: number, signal?: AbortSignal): Promise<LeRobotRun> {
+		const s = current();
+		const rpc = server?.rpc;
+		if (!session || !s || !rpc) throw new Error("lerobot_act needs --lerobot-policy (see the session start)");
+		const live = session;
+		const budget = steps ?? Math.min(s.remaining(), MAX_STEPS);
+		if (!(budget > 0)) throw new Error("the episode has no env step left for the policy");
+		const size = s.actionSize();
+		const task = s.instruction();
+		await rpc.call("policy.reset", {}, 30_000, [], signal);
+		let executed = 0;
+		let stop: LeRobotRun["stop_reason"] = "budget";
+		let policyMs = 0;
+		while (executed < budget) {
+			const why = s.over();
+			if (why) {
+				stop = why;
+				break;
+			}
+			if (signal?.aborted) throw new Error("lerobot_act interrupted");
+			const obs = await s.observe(signal);
+			const t0 = performance.now();
+			const raw = await rpc.call<unknown>("policy.select_action", {}, 120_000, [obs, task], signal);
+			policyMs += performance.now() - t0;
+			await s.act(actionValues(raw, size), signal);
+			executed++;
+		}
+		if (stop === "budget" && s.over()) stop = s.over() as LeRobotRun["stop_reason"];
+		live.calls++;
+		live.steps += executed;
+		const done: LeRobotRun = {
+			requested_steps: budget,
+			executed_steps: executed,
+			stop_reason: stop,
+			policy_ms: Math.round(policyMs),
+		};
+		pi.appendEntry(LEROBOT_ENTRY, { kind: "act", ...done });
+		return done;
+	}
+
+	/** Registered at the first start with a policy (off registers nothing). */
+	let registered = false;
+	const register = () =>
+		tool(
+			"lerobot_act",
+			DESCRIPTION,
+			Type.Object({
+				steps: Type.Optional(
+					Type.Integer({
+						minimum: 1,
+						maximum: MAX_STEPS,
+						description: "Env steps at most (default: the steps the episode has left)",
+					}),
+				),
+			}),
+			async ({ steps }, signal) => {
+				const done = await run(steps, signal);
+				// `run` throws without a spec: one is there.
+				return (current() as LeRobotSpec).present({ lerobot: done });
+			},
+		);
+
+	return {
+		/** Start or attach the policy server (with a policy) and name the tool to activate. Throws when it cannot run. */
+		async start(): Promise<string[]> {
+			session = undefined;
+			const rename = parseRename(flag("lerobot-rename"));
+			if (!on()) {
+				const stray = ["lerobot-revision", "lerobot-rename", "lerobot-device"].filter((f) => flag(f));
+				if (stray.length)
+					throw new Error(`${stray.map((f) => `--${f}`).join(", ")} configure --lerobot-policy: it needs one`);
+				return [];
+			}
+			const s = current();
+			if (!s) throw new Error("--lerobot-policy: this robot has no LeRobot observation");
+			if (!registered) {
+				registered = true;
+				register();
+			}
+			const rpc = await ensureServer(rename);
+			const info = await rpc.call<LeRobotInfo>("policy.info", {}, 30_000);
+			// An attached server must be the checkpoint the flags name.
+			const named = flag("lerobot-policy");
+			const differs = [
+				named && info.model !== named ? `policy ${info.model} (flags: ${named})` : "",
+				flag("lerobot-revision") && info.revision !== flag("lerobot-revision")
+					? `revision ${info.revision} (flags: ${flag("lerobot-revision")})`
+					: "",
+				!sameRename(info.rename ?? {}, rename) ? `rename ${JSON.stringify(info.rename)}` : "",
+			].filter(Boolean);
+			if (differs.length)
+				throw new Error(`the LeRobot policy server runs ${differs.join(", ")}, not what the flags ask for`);
+			const want = info.action.shape.reduce((a, b) => a * b, 1);
+			if (want !== s.actionSize())
+				throw new Error(
+					`${info.model} predicts ${want} action values, but this robot's action has ${s.actionSize()}: it was trained for another environment`,
+				);
+			const check = await rpc.call<{ ok: boolean; problems: string[]; provided: Record<string, number[]> }>(
+				"policy.check",
+				{ obs: await s.observe() },
+				60_000,
+			);
+			if (!check.ok) {
+				const provided = Object.entries(check.provided)
+					.map(([k, v]) => `${k} [${v.join(", ")}]`)
+					.join(", ");
+				throw new Error(
+					`the observation does not fit ${info.model}: ${check.problems.join("; ")}. The environment gives ${provided || "nothing"}; --lerobot-rename maps names.`,
+				);
+			}
+			session = { info, calls: 0, steps: 0 };
+			pi.appendEntry(LEROBOT_ENTRY, { kind: "start", ...info, ...(server?.log ? { server_log: server.log } : {}) });
+			return ["lerobot_act"];
+		},
+		run,
+		/** Whether this episode has a policy (--lerobot-policy, after `start`). */
+		connected: () => session !== undefined,
+		/** The robot result's lerobot fields (none without a policy). */
+		result: (): Json =>
+			session
+				? {
+						lerobot: session.info.model,
+						lerobot_revision: session.info.revision,
+						lerobot_type: session.info.type,
+						lerobot_version: session.info.lerobot,
+						lerobot_calls: session.calls,
+						lerobot_steps: session.steps,
+					}
+				: {},
+	};
+}

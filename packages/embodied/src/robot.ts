@@ -65,6 +65,7 @@ import {
 import { verify } from "./planner/verify.ts";
 import { strayArguments, strayRefusal, toolArguments } from "./primitives/arguments.ts";
 import { ikBackend } from "./primitives/ik.ts";
+import { type LeRobotSpec, lerobot } from "./primitives/lerobot.ts";
 import {
 	available,
 	loadManifest,
@@ -295,6 +296,12 @@ export type RobotSpec = {
 	 * manifest declares there (`modules/xpolicy_act`, its `requires` gating the tool).
 	 */
 	xpolicy?: XPolicySpec | (() => XPolicySpec | undefined);
+	/**
+	 * Mount the LeRobot policy loader (../lerobot.ts, `--lerobot-policy <checkpoint>`): the robot's
+	 * observation in the environment's own keys and one action applied; it adds `lerobot_act`, which a
+	 * robot with a manifest declares there (`modules/lerobot_act`).
+	 */
+	lerobot?: LeRobotSpec | (() => LeRobotSpec | undefined);
 	/**
 	 * Simulation only (CaP-X's S1 tier): the env call behind `ground_truth_poses` (the server's
 	 * `env.ground_truth_poses`). It registers `--privileged`; real robots leave it unset, so they have no such flag.
@@ -889,6 +896,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			)
 		: undefined;
 	const xp = spec.xpolicy ? xpolicy(pi, spec.xpolicy, tool, name, () => task) : undefined;
+	const lr = spec.lerobot ? lerobot(pi, spec.lerobot, tool) : undefined;
 	// --verify: a success finish is judged from the latest camera views first (./planner/verify.ts). Units mode has
 	// its own check.
 	const vf = verify(pi, {
@@ -1001,6 +1009,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			// --xpolicy connects the policy server for this episode (fails closed) and adds xpolicy_act,
 			// as far as the manifest's `requires` for it are met.
 			const xpTools = servable((await xp?.start()) ?? []);
+			// --lerobot-policy starts (or attaches) the policy server, checks the robot feeds it and adds lerobot_act.
+			const lrTools = servable((await lr?.start()) ?? []);
 			// MotorMind mode: one observation under the robot lock proves the env server's mm RPCs and base frame.
 			const mmOn = mm?.on() === true;
 			if (mm && mmOn) await exclusive(undefined, () => mm.started());
@@ -1023,6 +1033,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...new Set([
 							...own,
 							...xpTools,
+							...lrTools,
 							...op.tools(),
 							...groundTruth(),
 							...web.tools(),
@@ -1412,6 +1423,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...co?.result(),
 						...vd?.result(),
 						...xp?.result(),
+						...lr?.result(),
 						// With --fallback-model: the turns each planner model planned (../fallback.ts).
 						...fb?.result(),
 						...en?.result(),
@@ -1621,6 +1633,17 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		 * The XPolicyLab policy this episode is connected to (`xpolicy` in the spec, --xpolicy), for a run
 		 * without the planner: `run` is `xpolicy_act`'s loop for `chunks` chunks and at most `limit` actions.
 		 */
+		/**
+		 * The LeRobot policy this episode loaded (`lerobot` in the spec, --lerobot-policy), for a run without
+		 * the planner: `run` is `lerobot_act`'s loop for at most `steps` env steps (default: the rest of the episode).
+		 */
+		lerobot: {
+			connected: () => lr?.connected() === true,
+			run: (steps?: number) => {
+				if (!lr) throw new Error("this robot mounts no LeRobot policy");
+				return lr.run(steps, signal);
+			},
+		},
 		xpolicy: {
 			connected: () => xp?.connected() === true,
 			run: (chunks: number, limit?: number) => {

@@ -6,6 +6,8 @@
  *   pi -e packages/embodied/src/robots/gym_bridge --task FetchReach-v4 --gym-import gymnasium_robotics
  *   pi -e packages/embodied/src/robots/gym_bridge --task my_pkg.envs:make_env --gym-kwargs '{"level": 2}' --gym-success info:is_success
  *   pi -e packages/embodied/src/robots/gym_bridge --task CartPole-v1 --code=true    (run_code over step, chunk_step, state)
+ *   pi -e packages/embodied/src/robots/gym_bridge --task gym_pusht/PushT-v0 --gym-import gym_pusht \
+ *      --gym-kwargs '{"obs_type": "pixels_agent_pos"}' --lerobot-policy lerobot/diffusion_pusht [--vla-alone lerobot]
  *
  * `--task` names the environment: a registered id (`--gym-import` names the modules that register it), or
  * `module:callable` returning it (called with `--gym-kwargs`). The env server
@@ -17,7 +19,9 @@
  * is the environment's own signal (`--gym-success`: auto, info:<key>, reward>=<x>, return>=<x>, terminated or none),
  * latched for the episode and recorded with the rule that gave it. Tools and code primitives:
  * ../../primitives/manifests/gym_bridge.json (the env server reads it too); `--gym-embodiment` declares what the
- * environment drives (the manifest's variants, `env.describe`).
+ * environment drives (the manifest's variants, `env.describe`). `--lerobot-policy` loads a LeRobot checkpoint
+ * (../../primitives/lerobot.ts) that reads the environment's own observation (`env.observation`) and steps it through
+ * `env.step`: `lerobot_act` for the planner, or `--vla-alone lerobot` to run it alone to the episode's end.
  */
 
 import { tmpdir } from "node:os";
@@ -30,6 +34,8 @@ import { trackFlags } from "../../infra/params.ts";
 import { encodePng } from "../../infra/png.ts";
 import type { NdArray, RpcClient } from "../../infra/rpc.ts";
 import { template } from "../../planner/context-version.ts";
+import { vlaAlone } from "../../planner/vla-alone.ts";
+import { MAX_STEPS as POLICY_MAX_STEPS } from "../../primitives/lerobot.ts";
 import { EMBODIMENT_KINDS } from "../../primitives/manifest.ts";
 import { attach, defineRobot, type Json } from "../../robot.ts";
 import { StringEnum } from "../../string-enum.ts";
@@ -43,6 +49,8 @@ export const EMBODIMENTS = EMBODIMENT_KINDS;
 export const TOOLS = ["view_env_state", "step", "chunk_step", "finish"] as const;
 /** At most this many actions per `chunk_step` (env_server MAX_CHUNK; the manifest's maxItems). */
 export const MAX_CHUNK = 200;
+/** `--vla-alone lerobot`: the name of the bridge's VLA alone, the LeRobot policy of --lerobot-policy. */
+export const LEROBOT_ALONE = "lerobot";
 
 /** The action space as the env server describes it (env_server space_info). */
 export type Space = {
@@ -224,6 +232,22 @@ export default function gymBridge(pi: ExtensionAPI) {
 				return observe({ name: "run_code", status: r.status, env_steps: Number(r.steps) || 0 }, false);
 			},
 		},
+		// A LeRobot checkpoint (--lerobot-policy): the environment's own observation, one action per env step.
+		lerobot: {
+			observe: (signal) => env.call<Json>("env.observation", {}, 60_000, [], signal),
+			act: async (action, signal) => {
+				const [p] = await env.call<Stepped>("env.step", { action }, 300_000, [], signal);
+				packet = p;
+				const first = Object.values(p.images ?? {})[0];
+				if (first) robot.video.frame(first);
+			},
+			over: () => (packet?.success ? "success" : packet?.ended ? "episode_over" : undefined),
+			remaining: () => Math.max(0, (meta.max_steps || meta.env_max_steps || POLICY_MAX_STEPS) - packet.env_steps),
+			actionSize: () => meta.action_space.size,
+			instruction: () => meta.instruction,
+			// Each step already added its frame to the video.
+			present: async (extra) => observe(extra, false),
+		},
 		start: startEpisode,
 		prompt: () =>
 			SYSTEM.replaceAll("{{task_language}}", meta.instruction)
@@ -250,6 +274,7 @@ export default function gymBridge(pi: ExtensionAPI) {
 			ended: packet?.ended ?? null,
 			embodiment: meta?.embodiment ?? flag("gym-embodiment", "arm"),
 			gym: meta?.gym ?? null,
+			...va.result(),
 		}),
 		status: () => ({ language: meta.instruction, step: packet.env_steps, solved: packet.success }),
 		finish: {
@@ -264,6 +289,26 @@ export default function gymBridge(pi: ExtensionAPI) {
 				details: params,
 			}),
 		},
+	});
+
+	// The policy alone (--vla-alone lerobot, with --lerobot-policy): it runs the episode to its end, no planner.
+	const va = vlaAlone(pi, {
+		ready: () => robot.ready,
+		mounted: () => [],
+		skills: [LEROBOT_ALONE],
+		run: async (_name, steps) => {
+			const before = packet.env_steps;
+			const r = await robot.lerobot.run(steps || undefined);
+			return {
+				tool: "lerobot_act",
+				instruction: meta.instruction,
+				steps_budget: r.requested_steps,
+				env_steps: packet.env_steps - before,
+				stop_reason: r.stop_reason,
+				success: packet.success,
+			};
+		},
+		ran: robot.ranWithoutPlanner,
 	});
 
 	/** Why no action may run now, else undefined. */
@@ -341,6 +386,14 @@ export default function gymBridge(pi: ExtensionAPI) {
 		const maxSteps = flag("gym-max-steps", "0").trim();
 		if (!/^\d+$/.test(maxSteps)) throw new Error(`--gym-max-steps must be a whole number, not ${maxSteps}`);
 		const embodiment = flag("gym-embodiment", "arm").trim();
+		// --vla-alone lerobot has nothing to run without a checkpoint: refused before the environment starts.
+		const alone = va.configError({
+			[LEROBOT_ALONE]: {
+				on: flag("lerobot-policy", "").trim() !== "" || flag("lerobot-url", "").trim() !== "",
+				reason: "not named: pass --lerobot-policy <checkpoint>",
+			},
+		});
+		if (alone) throw new Error(alone);
 		if (!(EMBODIMENTS as readonly string[]).includes(embodiment))
 			throw new Error(`unknown --gym-embodiment ${embodiment}; one of ${EMBODIMENTS.join(", ")}`);
 		const instruction = flag("gym-instruction", "").trim();

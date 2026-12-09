@@ -1,0 +1,222 @@
+# Copyright 2026 The pi-embodied Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The LeRobot policy loader (components/lerobot_policy_server.py) without LeRobot: the feature
+names LeRobot's gym conversion gives an observation, the checkpoint check, and the facade over a
+stand-in runtime. LeRobot itself is exercised on a GPU host (the PR's lab runs)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from pi_embodied_services.components import lerobot_policy_server as lp
+
+PUSHT_INPUTS = {
+    "observation.image": {"type": "VISUAL", "shape": [3, 96, 96]},
+    "observation.state": {"type": "STATE", "shape": [2]},
+}
+
+
+def pusht_obs(h: int = 96, w: int = 96) -> dict:
+    return {
+        "pixels": np.zeros((h, w, 3), dtype=np.uint8),
+        "agent_pos": np.array([256.0, 300.0], dtype=np.float64),
+    }
+
+
+class Stand:
+    """A loaded checkpoint as the facade sees it: records what it was given."""
+
+    def __init__(
+        self,
+        inputs=PUSHT_INPUTS,
+        action_dim: int = 2,
+        reply=None,
+        empty_cameras: int = 0,
+    ):
+        self.inputs = inputs
+        self.action_dim = action_dim
+        self.empty_cameras = empty_cameras
+        self.info = {
+            "type": "diffusion",
+            "lerobot": "0.7.0",
+            "device": "cpu",
+            "inputs": inputs,
+        }
+        self.reply = reply
+        self.calls: list[tuple[dict, str]] = []
+        self.resets = 0
+
+    def reset(self) -> None:
+        self.resets += 1
+
+    def act(self, obs: dict, task: str) -> np.ndarray:
+        self.calls.append((obs, task))
+        if self.reply is not None:
+            return self.reply
+        return np.random.uniform(size=(1, self.action_dim))
+
+
+def facade(runtime=None, rename=None) -> lp.LeRobotPolicyFacade:
+    return lp.LeRobotPolicyFacade(
+        runtime or Stand(),
+        model="lerobot/diffusion_pusht",
+        revision="abc",
+        rename=rename or {},
+    )
+
+
+def test_converted_names_follow_lerobots_gym_conversion():
+    obs = {
+        "pixels": {
+            "top": np.zeros((48, 64, 3), np.uint8),
+            "wrist": np.zeros((1, 8, 8, 3), np.uint8),
+        },
+        "agent_pos": np.zeros(14),
+        "environment_state": np.zeros((1, 6)),
+        "goal": [0.1, 0.2, 0.3],
+        "steps": np.float32(3),
+        "robot_state": {"joints": np.zeros(7)},
+    }
+    assert lp.converted(lp.as_arrays(obs), {}) == {
+        "observation.images.top": (3, 48, 64),
+        "observation.images.wrist": (3, 8, 8),
+        "observation.state": (14,),
+        "observation.environment_state": (6,),
+        "observation.goal": (3,),
+        "observation.robot_state": (),
+    }
+    # One image is observation.image; a renamed name is what the checkpoint sees.
+    single = lp.converted(pusht_obs(), {"observation.image": "observation.images.top"})
+    assert single == {"observation.images.top": (3, 96, 96), "observation.state": (2,)}
+    # A Box observation (the gym bridge's `obs`) maps to a state by --rename only.
+    assert lp.converted(
+        {"obs": np.zeros(4)}, {"observation.obs": "observation.state"}
+    ) == {"observation.state": (4,)}
+    with pytest.raises(ValueError, match="uint8 channel-last"):
+        lp.converted({"pixels": np.zeros((3, 96, 96), np.uint8)}, {})
+    with pytest.raises(ValueError, match=r"pixels\.top: .*float64"):
+        lp.converted({"pixels": {"top": np.zeros((8, 8, 3))}}, {})
+
+
+def test_problems_apply_lerobots_own_admission_rule():
+    assert (
+        lp.problems(
+            PUSHT_INPUTS, {"observation.image": (3, 64, 80), "observation.state": (2,)}
+        )
+        == []
+    )
+    found = lp.problems(
+        PUSHT_INPUTS, {"observation.image": (1, 96, 96), "observation.state": (3,)}
+    )
+    assert found == [
+        "observation.image: the checkpoint takes [3, 96, 96], the observation gives [1, 96, 96]",
+        "observation.state: the checkpoint takes [2], the observation gives [3]",
+    ]
+    assert lp.problems(PUSHT_INPUTS, {"observation.state": (2,)}) == [
+        "observation.image [3, 96, 96] is missing"
+    ]
+    # A nested dict cannot be sized: present is enough. The policy's placeholder cameras are never asked for.
+    inputs = {
+        "observation.robot_state": {"type": "STATE", "shape": [7]},
+        "observation.images.empty_camera_0": {"type": "VISUAL", "shape": [3, 8, 8]},
+    }
+    assert lp.problems(inputs, {"observation.robot_state": ()}, empty_cameras=1) == []
+    assert lp.problems(inputs, {"observation.robot_state": ()}) == [
+        "observation.images.empty_camera_0 [3, 8, 8] is missing"
+    ]
+
+
+def test_the_facade_checks_runs_and_resets():
+    stand = Stand()
+    f = facade(stand)
+    info = f.info()
+    assert (
+        info["service"] == "lerobot-policy"
+        and info["model"] == "lerobot/diffusion_pusht"
+    )
+    assert (info["revision"], info["type"], info["rename"]) == ("abc", "diffusion", {})
+    assert f.check(pusht_obs()) == {
+        "ok": True,
+        "problems": [],
+        "provided": {"observation.image": [3, 96, 96], "observation.state": [2]},
+    }
+    assert f.check({"agent_pos": [1, 2, 3]})["problems"] == [
+        "observation.image [3, 96, 96] is missing",
+        "observation.state: the checkpoint takes [2], the observation gives [3]",
+    ]
+    action = f.select_action(pusht_obs(), "push the T")
+    assert action.dtype == np.float32 and action.shape == (2,)
+    obs, task = stand.calls[-1]
+    assert task == "push the T" and obs["pixels"].dtype == np.uint8
+    assert f.reset() == {"ok": True} and stand.resets == 1
+
+
+def test_select_action_refuses_what_does_not_fit_before_the_policy_runs():
+    stand = Stand()
+    f = facade(stand)
+    with pytest.raises(
+        ValueError,
+        match=r"does not fit lerobot/diffusion_pusht: observation\.image .* is missing",
+    ):
+        f.select_action({"agent_pos": [1.0, 2.0]}, "push")
+    with pytest.raises(ValueError, match="task must be a string"):
+        f.select_action(pusht_obs(), ["push"])
+    assert stand.calls == []
+    with pytest.raises(
+        RuntimeError, match=r"expected 2 finite action values, got \(3,\)"
+    ):
+        facade(Stand(reply=np.zeros(3))).select_action(pusht_obs(), "push")
+    with pytest.raises(RuntimeError, match="finite"):
+        facade(Stand(reply=np.array([[0.0, np.nan]]))).select_action(
+            pusht_obs(), "push"
+        )
+    # A renamed observation fits a checkpoint that names its features otherwise.
+    renamed = facade(
+        Stand(inputs={"observation.state": {"type": "STATE", "shape": [4]}}),
+        {"observation.obs": "observation.state"},
+    )
+    assert renamed.select_action({"obs": [0.0, 0.1, 0.2, 0.3]}, "").shape == (2,)
+
+
+def test_a_seed_makes_a_sampling_policy_repeat_itself():
+    f = facade(Stand())
+    a = f.select_action(pusht_obs(), "push", {"seed": 7})
+    b = f.select_action(pusht_obs(), "push", {"seed": 7})
+    c = f.select_action(pusht_obs(), "push", {"seed": 8})
+    assert np.array_equal(a, b) and not np.array_equal(a, c)
+    with pytest.raises(ValueError, match="seed must be"):
+        f.select_action(pusht_obs(), "push", {"seed": -1})
+
+
+def test_rename_and_resolve(tmp_path, monkeypatch):
+    assert lp.parse_rename("") == {}
+    assert lp.parse_rename('{"a": "b"}') == {"a": "b"}
+    for bad in ("[1]", '{"a": 1}', "{"):
+        with pytest.raises(ValueError, match="--rename"):
+            lp.parse_rename(bad)
+    # A local checkpoint is used as it is: its revision is what the flags say.
+    assert lp.resolve(str(tmp_path), None) == (str(tmp_path), None)
+    # A Hub checkpoint resolves to its cache snapshot, whose path names the commit.
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    monkeypatch.setattr(
+        lp, "snapshot", lambda repo, rev: f"/cache/models--lerobot--x/snapshots/{sha}"
+    )
+    assert lp.resolve("lerobot/x", None) == (
+        f"/cache/models--lerobot--x/snapshots/{sha}",
+        sha,
+    )
+    monkeypatch.setattr(lp, "snapshot", lambda repo, rev: "/elsewhere/x")
+    assert lp.resolve("lerobot/x", "v1") == ("/elsewhere/x", "v1")
