@@ -535,6 +535,8 @@ test("--preset reads as the repository's flags, records preset and axes, and ref
 	assert.equal(rs.params.preset, "showharness");
 	assert.equal(rs.params.units, "true");
 	assert.equal(rs.params.tier, "");
+	// The modules the run used: the units surface, not the tools it replaced; the frames; the env.
+	assert.deepEqual(rs.modules, ["act/units", "env/toy", "mem/history", "obs/rgb"]);
 	const oe = await toy({ preset: "openeta" }, { vdm: true });
 	assert.equal(oe.refused, undefined);
 	assert.equal(oe.pi.getFlag("vdm"), true);
@@ -543,6 +545,7 @@ test("--preset reads as the repository's flags, records preset and axes, and ref
 	assert.equal(ro.preset, "openeta");
 	assert.equal(ro.vdm, true);
 	assert.equal(ro.anchor_image, true);
+	assert.deepEqual(ro.modules, ["act/tools", "env/toy", "mem/history", "obs/rgb", "obs/vqa"]);
 	assert.deepEqual(ro.axes, { turns: "multi", feedback: "image+vdm", api: "low", privileged: false });
 	// capx-S3 is the S3 tier, recorded as such; the messages name the spelling given.
 	const capx = await toy({ preset: "capx-S3" });

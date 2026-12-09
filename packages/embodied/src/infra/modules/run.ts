@@ -1,0 +1,105 @@
+/**
+ * The modules a run used, for its result entry (`modules`): the env, the action surface, what the planner was fed
+ * back, what its tools and code primitives stood on, the planner kind and the memory. Read from the result's own
+ * fields and from the manifest entries the run exposed, so it records what ran, not what a flag asked for.
+ *
+ * A reference is a registry id (./registry.json), with the implementation after a colon when the run names one
+ * (`obs/segmenter:sam3`). `cellOf` is the O and A tier the list amounts to.
+ */
+
+import { VLA_SKILLS } from "../tiers.ts";
+import type { Module } from "./index.ts";
+
+/** A capability a manifest entry requires (`requires`), as the module that serves it. */
+export const CAPABILITY_MODULES: Record<string, string> = {
+	sam3: "obs/segmenter:sam3",
+	robot_sam3: "obs/segmenter:sam3",
+	molmo: "obs/pointing:molmo",
+	unidepth: "obs/depth:unidepth",
+	geometry: "obs/back_project",
+	grasp: "obs/grasp",
+	grasp_advisor: "obs/grasp",
+	ik: "exec/ik",
+	joints: "exec/ik",
+	vla: "exec/vla",
+	pi0: "exec/vla:pi05",
+	rldx: "exec/vla:rldx",
+	lingbot: "exec/vla:lingbot",
+	xpolicy: "exec/policy:xpolicylab",
+	privileged: "obs/gt_poses",
+};
+
+/** The planner kinds (../../planner/kind.ts) that are a loop feature of their own. */
+const PLANNER_MODULES: Record<string, string> = {
+	finetuned: "loop/finetuned",
+	flash: "loop/replay",
+	replay: "loop/replay",
+	human: "loop/human",
+	ensemble: "loop/search:ensemble",
+};
+
+export type RunFacts = {
+	/** The result's `robot`. */
+	robot: string;
+	/** The result's `code` (`true`, `both`), when code mode ran. */
+	code?: unknown;
+	/** Units mode ran (the result has `units_plugins`). */
+	units: boolean;
+	/** The result's `vdm`, `privileged`, `anchor_image`, `xpolicy`, `motormind`, `finish_verified`. */
+	vdm: boolean;
+	privileged: boolean;
+	anchored: boolean;
+	xpolicy: boolean;
+	motormind: boolean;
+	verified: boolean;
+	/** `--keep-images`, effective. */
+	keepImages: number;
+	/** Memory's section was in the prompt. */
+	memory: boolean;
+	/** The result's `planner`. */
+	planner: string;
+	/** The `requires` of every manifest entry the run exposed: an activated tool, or a code primitive of its tier. */
+	requires: string[];
+	/** The tools the session activated. */
+	tools: string[];
+};
+
+/** The run's modules, sorted, each once. */
+export function runModules(f: RunFacts): string[] {
+	const out = new Set<string>([`env/${f.robot.replaceAll("_", "-")}`, "mem/history"]);
+	const code = f.code === "true" || f.code === "both";
+	if (code) out.add("act/code");
+	if (f.units) out.add("act/units");
+	// Tools are the surface unless a mode with its own tools replaced them (--code=true, --units=true, MotorMind).
+	if (!f.motormind && (f.code === "both" || !(code || f.units))) out.add("act/tools");
+	if (f.keepImages > 0 || f.anchored) out.add("obs/rgb");
+	if (f.vdm) out.add("obs/vqa");
+	if (f.privileged) out.add("obs/gt_poses");
+	if (f.xpolicy) out.add("exec/policy:xpolicylab");
+	if (f.memory) out.add("mem/lessons");
+	if (f.verified) out.add("loop/verifier");
+	for (const cap of f.requires) if (CAPABILITY_MODULES[cap]) out.add(CAPABILITY_MODULES[cap]);
+	if (f.tools.some((t) => VLA_SKILLS.has(t))) {
+		out.add("act/subgoal");
+		if (![...out].some((m) => m.startsWith("exec/vla"))) out.add("exec/vla");
+	}
+	if (PLANNER_MODULES[f.planner]) out.add(PLANNER_MODULES[f.planner]);
+	// An implementation named makes the bare module redundant.
+	for (const m of [...out]) if (m.includes(":")) out.delete(m.split(":")[0]);
+	return [...out].sort();
+}
+
+/**
+ * The cell the modules amount to: the highest observation tier and the highest action level among them, by the
+ * registry's `tier` and `level`. A module the registry does not know counts for nothing.
+ */
+export function cellOf(modules: string[], registry: Module[]): { o: string | null; a: string | null } {
+	const by = new Map(registry.map((m) => [m.id, m]));
+	const top = (values: (string | undefined)[]) =>
+		values
+			.filter((v): v is string => !!v)
+			.sort()
+			.at(-1) ?? null;
+	const known = modules.map((m) => by.get(m.split(":")[0]));
+	return { o: top(known.map((m) => m?.tier)), a: top(known.map((m) => m?.level)) };
+}

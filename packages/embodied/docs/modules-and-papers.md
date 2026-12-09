@@ -79,3 +79,20 @@ and requires a declaration for every preset.
    module to the registry as `planned` in the same change.
 2. If the paper runs here, add its preset (`src/infra/tiers.ts`) and name it under `settings`.
 3. Run the check.
+
+## What a run records
+
+A result entry carries `modules`: the registry ids of what the run used, sorted, with the implementation after a
+colon where the run names one.
+
+```json
+"modules": ["act/tools", "env/libero", "exec/ik", "mem/history", "mem/lessons", "obs/rgb", "obs/segmenter:sam3"]
+```
+
+It is read from what ran (`src/infra/modules/run.ts`): the env; the action surface (`act/code`, `act/units`, or
+`act/tools` unless a mode with its own tools replaced them); the feedback (`obs/rgb` when frames are kept or the
+anchor image is on, `obs/vqa` with VDM, `obs/gt_poses` with `--privileged`); the module behind each capability that
+an exposed manifest entry requires (an activated tool, or a code primitive of the run's tier); `act/subgoal` and
+`exec/vla` when a VLA skill is among the tools; the planner kind when it is a loop feature (`loop/finetuned`,
+`loop/replay`, `loop/human`, `loop/search:ensemble`); `mem/lessons` when memory's section was in the prompt. `cellOf`
+gives the observation tier and action level the list amounts to. A run that failed to start records none.
