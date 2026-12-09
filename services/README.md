@@ -125,6 +125,9 @@ uv pip install -e "services[genesis]"
 # PI_EMBODIED_GYM_PYTHON at its Python and PI_EMBODIED_GYM_PATH at its source directories)
 uv venv services/.venv-gym-bridge --python 3.11 && source services/.venv-gym-bridge/bin/activate
 uv pip install -e "services[gym-bridge]"
+# gymnasium-robotics (Fetch, ...; --gym-import gymnasium_robotics): its 1.4.2 ran with mujoco 3.3.7 and failed with
+# 3.17 and 4.1 (an assertion on joint types while it builds the scene)
+uv pip install gymnasium-robotics "mujoco<3.4"
 
 # RoboTwin (SAPIEN 3.0.0b1, LingBot runtime, cuRobo built from GitHub against torch==2.7.1)
 uv venv services/.venv-robotwin --python 3.11 && source services/.venv-robotwin/bin/activate
