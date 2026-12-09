@@ -545,6 +545,14 @@ test("--preset reads as the repository's flags, records preset and axes, and ref
 	assert.deepEqual(rp.progress, { subtasks: [], done: 0, updates: 0 });
 	assert.ok(rp.modules.includes("mem/progress"));
 	assert.equal(rs.progress, undefined);
+	// --ask-image adds the question tool, and the run records it as its VQA module.
+	const ai = await toy({ "ask-image": true }, { vdm: true });
+	assert.ok(ai.active().includes("ask_image"));
+	const ra = await result(ai);
+	assert.deepEqual(ra.extras, ["ask-image"]);
+	assert.deepEqual([ra.ask_image_calls, ra.ask_image_errors], [0, 0]);
+	assert.ok(ra.modules.includes("obs/vqa"));
+	assert.match((await toy({ "ask-image": true })).refused ?? "", /--ask-image needs toy to declare its camera views/);
 	// --verify needs the robot's camera views, and stands down beside units mode's own check.
 	assert.equal((await toy({ verify: true }, { vdm: true })).refused, undefined);
 	assert.match((await toy({ verify: true })).refused ?? "", /--verify needs toy to declare its camera views/);

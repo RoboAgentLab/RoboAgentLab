@@ -155,7 +155,7 @@
 		},
 		{
 			"id": "obs/vqa",
-			"state": "partial",
+			"state": "exists",
 			"title": "a vision-language model's answer about the frames",
 			"tier": "O2"
 		},

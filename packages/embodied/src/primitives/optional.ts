@@ -9,9 +9,17 @@ import type { ToolDef } from "./steps.ts";
 
 /**
  * The extras' flags, as the result records them: OpenETA's (./waypoints.ts, ./wrist.ts, ./advisor.ts, ../objects.ts,
- * ../web.ts) and the progress list (../capabilities/progress.ts).
+ * ../web.ts), the progress list (../capabilities/progress.ts) and the question tool (../observation/ask-image.ts).
  */
-export const EXTRAS = ["waypoints", "align-wrist", "grasp-advisor", "object-memory", "web-tools", "progress"] as const;
+export const EXTRAS = [
+	"waypoints",
+	"align-wrist",
+	"grasp-advisor",
+	"object-memory",
+	"web-tools",
+	"progress",
+	"ask-image",
+] as const;
 
 const pureFlag = (v: unknown) => v === true || v === "true" || v === "pure";
 

@@ -110,7 +110,7 @@ colon where the run names one.
 
 It is read from what ran (`src/infra/modules/run.ts`): the env; the action surface (`act/code`, `act/units`, or
 `act/tools` unless a mode with its own tools replaced them); the feedback (`obs/rgb` when frames are kept or the
-anchor image is on, `obs/vqa` with VDM, `obs/gt_poses` with `--privileged`); the module behind each capability that
+anchor image is on, `obs/vqa` with VDM or `--ask-image` (the planner's own question about the views), `obs/gt_poses` with `--privileged`); the module behind each capability that
 an exposed manifest entry requires (an activated tool, or a code primitive of the run's tier); `act/subgoal` and
 `exec/vla` when a VLA skill is among the tools; the planner kind when it is a loop feature (`loop/finetuned`,
 `loop/replay`, `loop/human`, `loop/search:ensemble`); `loop/verifier` when a success finish was checked (`--verify`

@@ -37,6 +37,7 @@ import { motormindProvider } from "./modes/motormind/provider.ts";
 import { type UnitsSpec, units } from "./modes/units/index.ts";
 import { HELD_EVENT } from "./modes/units/types.ts";
 import { VLM_COST_EVENT } from "./modes/units/vlm.ts";
+import { askImage } from "./observation/ask-image.ts";
 import { type VdmSpec, vdm } from "./observation/vdm.ts";
 import { episodeVideo } from "./observation/video.ts";
 import { type ViserSpec, viserView } from "./observation/viser.ts";
@@ -886,6 +887,17 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		},
 		ownCheck: () => (un?.mode() ? "--units" : mm?.on() ? "--mm" : undefined),
 	});
+	// --ask-image: the planner's question about the latest camera views (./observation/ask-image.ts).
+	const ask = askImage(pi, {
+		robot: name,
+		views: () => (typeof spec.vdm === "function" ? spec.vdm() : spec.vdm),
+		tools: () => [...robotTools, "reset", "request_scene_reset"],
+		task: () =>
+			spec.status?.().language ||
+			Object.entries(task)
+				.map(([k, v]) => `${k} ${v}`)
+				.join(", "),
+	});
 	let groundTruthRegistered = false;
 	/** `--privileged`: register `ground_truth_poses` at the first start that asks for it (off registers nothing), and name it. */
 	function groundTruth(): string[] {
@@ -932,6 +944,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				mm?.configError(ctx) ??
 				ap.configError(ctx.hasUI) ??
 				vf.configError() ??
+				ask.configError() ??
 				extrasInPureMode(pi);
 			if (misconfigured) throw new Error(misconfigured);
 			api = undefined;
@@ -982,6 +995,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 							...web.tools(),
 							...objs.tools(),
 							...prog.tools(),
+							...ask.tools(),
 						]),
 					];
 			pi.setActiveTools(activated);
@@ -1370,6 +1384,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...loop.result(),
 						...prog.result(),
 						...vf.result(),
+						...ask.result(),
 						tool_calls: toolCalls,
 						planner_tokens: { ...tokens },
 						max_tool_calls: Number(pi.getFlag("max-tool-calls")) || 0,
@@ -1409,7 +1424,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				robot: name,
 				code: done.code,
 				units: done.units_plugins !== undefined,
-				vdm: done.vdm === true,
+				vdm: done.vdm === true || ask.on(),
 				privileged: privileged(),
 				anchored: anchored(),
 				xpolicy: typeof done.xpolicy === "string",
