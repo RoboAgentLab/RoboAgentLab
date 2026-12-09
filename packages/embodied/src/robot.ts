@@ -64,6 +64,7 @@ import {
 } from "./planner/replay-thinking.ts";
 import { verify } from "./planner/verify.ts";
 import { strayArguments, strayRefusal, toolArguments } from "./primitives/arguments.ts";
+import { ikBackend } from "./primitives/ik.ts";
 import {
 	available,
 	loadManifest,
@@ -239,6 +240,11 @@ export type RobotSpec = {
 	 * the task's success there).
 	 */
 	failedCall?: (details: Record<string, unknown>) => boolean;
+	/**
+	 * Whether, under --ik, the env server plans the robot's moves through the ik service (the services'
+	 * utils/motion.py): the run then lists that service's planner, `exec/planner:<backend>` (./infra/modules/run.ts).
+	 */
+	ikPlansMoves?: boolean;
 	/** The `finish` tool: status/summary parameters and the result text. It always ends the episode. */
 	finish: { description: string; parameters: TSchema; result: (params: Claim) => Result };
 	/** Mount memory (../memory): the cell and the primitives that make up its recipe. */
@@ -412,6 +418,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	let failed: string | undefined;
 	/** The perception servers that were off at this session's start (capabilities/skills.ts). */
 	let perceptionOff: Record<string, SkillState> = {};
+	/** The ik service's backend (--ik, ./primitives/ik.ts), asked once the env server is up. */
+	let ikService: string | undefined;
 	/** The episode's primitive registry, when the robot declares `codeApi` and its server serves one. */
 	let api: CodeApi | undefined;
 	/** The robot broke during the episode: its env server exited, or a service stopped answering. */
@@ -539,6 +547,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		// registered defaults of the flags they name, unless given (a fallback/ or ensemble/ model is its own provider).
 		tracked.provider = ctx.model?.provider;
 		perceptionOff = {};
+		ikService = undefined;
 		ready = ran = ended = reported = finishing = false;
 		failed = broken = claimed = started = plannerError = outOfBudget = actedBy = unparsed = unparsedBy = undefined;
 		timedOut = false;
@@ -976,6 +985,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			const probed = await probePerception(pi, servable(await spec.start(ctx)));
 			const tools = only.filter(name, probed.keep);
 			perceptionOff = probed.off;
+			ikService = await ikBackend(pi);
 			refreshPrimitives();
 			// The robot's configuration (its cameras) is known now: the units read its wrist view again.
 			un?.started(ctx);
@@ -1355,6 +1365,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			...(privileged() ? { privileged: true } : {}),
 			...(anchored() ? { anchor_image: true } : {}),
 			...(extras.length ? { extras } : {}),
+			// The ik service's backend (--ik): a curobo run is not comparable with a pyroki one.
+			...(ikService ? { ik_backend: ikService } : {}),
 		};
 		// What the planner's context was built from (./context-version.ts): data, not configuration.
 		const context_version = {
@@ -1462,6 +1474,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				planner: String(done.planner),
 				requires: exposed.flatMap((e) => (available(e, has) ? (e.requires ?? []) : [])),
 				provides: exposed.flatMap((e) => (available(e, has) ? (e.provides ?? []) : [])),
+				ikPlanner: spec.ikPlansMoves ? ikService : undefined,
 				tools: activated,
 			});
 		}

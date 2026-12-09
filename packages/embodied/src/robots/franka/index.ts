@@ -332,6 +332,8 @@ export default function franka(pi: ExtensionAPI) {
 	const judgedSuccess = () => (op.result() as Json).operator_verdict === "success";
 	const robot = defineRobot(pi, {
 		name: "franka",
+		// Under --ik the env server plans its moves through the ik service (utils/motion.py require_planned).
+		ikPlansMoves: true,
 		// Tools and code primitives: ../../primitives/manifests/franka.json (the env server reads it too).
 		manifest: "franka",
 		// The shared grasp entries' enums: the planner's cameras; one arm (no `arm` parameter).

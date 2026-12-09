@@ -3,13 +3,15 @@
  * env server asks whether a target is reachable (`env.preview_reach`), plans collision-free paths
  * with (`env.plan_motion`, refused when none exists) and checks the arm against the scene with
  * before each servo segment (`env.check_motion`, utils/motion.py). The ik server's `--backend`
- * (pyroki, or curobo for collision-free trajectory optimisation) is chosen where it is started.
+ * (pyroki, or curobo for collision-free trajectory optimisation) is chosen where it is started;
+ * `ikBackend` asks the service which one it runs, for the run's record.
  * Off by default; the robot then behaves as before.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type TSchema, Type } from "typebox";
 import { requireService } from "../infra/config.ts";
+import { parseEndpoint, RpcClient } from "../infra/rpc.ts";
 import type { Json } from "../robot.ts";
 
 /** `env.preview_reach`: `unknown` means the check could not run, which is not approval. */
@@ -54,6 +56,30 @@ export function ikArgs(pi: ExtensionAPI): string[] {
 	const s = requireService(pi, "ik", "--ik");
 	if ("error" in s) throw new Error(s.error);
 	return ["--ik", s.url];
+}
+
+/** How long the run waits for the ik service to name its backend. */
+export const BACKEND_TIMEOUT_MS = 10_000;
+
+/**
+ * The backend the ik service runs (`ik.robots`: `pyroki` or `curobo`) with --ik on, else undefined; undefined too when
+ * the service does not answer in time or names none in the module-reference form (the env server reports an
+ * unreachable service itself). The services' `utils/motion.py` `ik_backend` asks the same.
+ */
+export async function ikBackend(pi: ExtensionAPI): Promise<string | undefined> {
+	if (pi.getFlag("ik") !== true) return undefined;
+	const s = requireService(pi, "ik", "--ik");
+	if ("error" in s) return undefined;
+	const { url, token } = parseEndpoint(s.url);
+	const rpc = new RpcClient(url, { graceMs: BACKEND_TIMEOUT_MS });
+	if (token) rpc.token = token;
+	try {
+		const r = await rpc.call<{ backend?: unknown } | null>("ik.robots", {}, BACKEND_TIMEOUT_MS);
+		const b = r?.backend;
+		return typeof b === "string" && /^[a-z0-9_.-]+$/.test(b) ? b : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** The refusal a motion tool returns instead of moving, or undefined when the target may be tried. */

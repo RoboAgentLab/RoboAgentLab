@@ -25,7 +25,9 @@ import {
 	unsupported,
 } from "../src/infra/tiers.ts";
 import type { UnitsSpec } from "../src/modes/units/index.ts";
+import { registerIkFlag } from "../src/primitives/ik.ts";
 import { codeApiReply } from "./helpers/code-api.ts";
+import { fakeIk } from "./helpers/fake-ik.ts";
 
 // The toy robot's primitive manifests (./fixtures/manifests/toy.json: high and low tiers; toylow.json: low only).
 process.env.PI_EMBODIED_MANIFESTS = new URL("./fixtures/manifests/", import.meta.url).pathname;
@@ -100,9 +102,12 @@ async function toy(
 		xpolicy?: boolean;
 		manifest?: string;
 		failedCall?: (details: Record<string, unknown>) => boolean;
+		/** Register --ik; `plans`: the env server plans the moves through the ik service (RobotSpec.ikPlansMoves). */
+		ik?: "plans" | "reach";
 	} = {},
 ) {
 	const f = fakePi(flags);
+	if (o.ik) registerIkFlag(f.pi);
 	const calls: { method: string; kwargs: Record<string, unknown> }[] = [];
 	const rpc = {
 		interrupt: async () => {},
@@ -132,6 +137,7 @@ async function toy(
 			// Mounted without a policy: the module registers --xpolicy, and starts nothing while it is empty.
 			...(o.xpolicy ? { xpolicy: () => undefined } : {}),
 			...(o.failedCall ? { failedCall: o.failedCall } : {}),
+			...(o.ik === "plans" ? { ikPlansMoves: true } : {}),
 			...(o.code === false
 				? {}
 				: {
@@ -163,6 +169,33 @@ async function result(f: Awaited<ReturnType<typeof toy>>) {
 	await f.emit("session_shutdown");
 	return f.entries.find((e) => e.type === RESULT_ENTRY)?.data;
 }
+
+test("--ik: the run records the ik service's backend, and its planner when the env server plans through it", async () => {
+	const ik = await fakeIk("curobo");
+	const plans = await result(await toy({ ik: ik.url }, { code: false, ik: "plans" }));
+	assert.equal(plans.ik_backend, "curobo");
+	// The toy's move_to provides the bare module; the planner that ran names it.
+	assert.deepEqual(
+		plans.modules.filter((m: string) => m.startsWith("exec/")),
+		["exec/planner:curobo"],
+	);
+	const reach = await result(await toy({ ik: ik.url }, { code: false, ik: "reach" }));
+	assert.equal(reach.ik_backend, "curobo");
+	assert.deepEqual(
+		reach.modules.filter((m: string) => m.startsWith("exec/")),
+		["exec/planner"],
+	);
+	const off = await result(await toy({}, { code: false, ik: "plans" }));
+	assert.equal(off.ik_backend, undefined);
+	assert.deepEqual(
+		off.modules.filter((m: string) => m.startsWith("exec/")),
+		["exec/planner"],
+	);
+	assert.deepEqual(
+		ik.calls.map((c) => c.method),
+		["ik.robots", "ik.robots"],
+	);
+});
 
 test("the eight CaP-X tiers expand to the flags of their four axes", () => {
 	assert.deepEqual(TIER_NAMES, ["S1", "S2", "S3", "S4", "M1", "M2", "M3", "M4"]);

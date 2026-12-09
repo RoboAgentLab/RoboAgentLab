@@ -601,6 +601,8 @@ export default function libero(pi: ExtensionAPI) {
 	const skills: Record<string, SkillState> = {};
 	const robot = defineRobot(pi, {
 		name: "libero",
+		// Under --ik the env server plans move_to and the grasp legs through the ik service (env.plan_motion).
+		ikPlansMoves: true,
 		// Tools and code primitives: ../../primitives/manifests/libero.json (the env server reads it too).
 		manifest: "libero",
 		vars: () => ({ cameras: ["agentview", "wrist"], arms: [] }),

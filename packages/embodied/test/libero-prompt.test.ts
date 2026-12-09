@@ -12,6 +12,7 @@ import { generateFlashPlan } from "../src/robots/libero/flash-generate.ts";
 import libero, { GUIDES, packDepth, renderRpent, unpackDepth, vlaAloneSteps } from "../src/robots/libero/index.ts";
 import { codeApiReply } from "./helpers/code-api.ts";
 import { deployFlags } from "./helpers/deployment.ts";
+import { fakeIk } from "./helpers/fake-ik.ts";
 
 type Handler = (event: any, ctx: any) => unknown;
 const src = (path: string) => readFileSync(new URL(`../src/robots/libero/${path}`, import.meta.url), "utf8");
@@ -317,6 +318,16 @@ test("--libero-prompt defaults to rpent: the session's system prompt is the fill
 	await s.emit("agent_start");
 	await s.emit("session_shutdown");
 	assert.equal(s.entries.find((e) => e.type === RESULT_ENTRY)?.data.libero_prompt, "rpent");
+});
+
+test("--ik: a LIBERO run names the ik service's planner, since its env server plans the moves through it", async (t) => {
+	const ik = await fakeIk("curobo");
+	const s = await session(t, { ik: ik.url });
+	await s.emit("agent_start");
+	await s.emit("session_shutdown");
+	const r = s.entries.find((e) => e.type === RESULT_ENTRY)?.data;
+	assert.equal(r.ik_backend, "curobo");
+	assert.ok(r.modules.includes("exec/planner:curobo"), r.modules.join(","));
 });
 
 test("--libero-prompt compact keeps the short prompt; an unknown variant fails the start", async (t) => {

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	ikArgs,
+	ikBackend,
 	type MotionPlan,
 	planRefusal,
 	type Reach,
@@ -10,6 +11,7 @@ import {
 	registerIkFlag,
 } from "../src/primitives/ik.ts";
 import { useDeployment } from "./helpers/deployment.ts";
+import { fakeIk } from "./helpers/fake-ik.ts";
 
 test("--ik is off by default; on, it passes services.ik, and it fails closed without one", () => {
 	const flags: Record<string, unknown> = {};
@@ -26,6 +28,29 @@ test("--ik is off by default; on, it passes services.ik, and it fails closed wit
 	assert.deepEqual(ikArgs(pi(true)), ["--ik", "http://127.0.0.1:18400"]);
 	useDeployment({});
 	assert.throws(() => ikArgs(pi(true)), /--ik needs services.ik/);
+});
+
+test("ikBackend names the ik service's backend with --ik on; nothing when off, unanswered or oddly named", async () => {
+	const pi = (ik: unknown) => ({ getFlag: (n: string) => (n === "ik" ? ik : undefined) }) as unknown as ExtensionAPI;
+	const cu = await fakeIk("curobo");
+	useDeployment({ services: { ik: cu.url } });
+	assert.equal(await ikBackend(pi(false)), undefined);
+	assert.deepEqual(cu.calls, []);
+	assert.equal(await ikBackend(pi(true)), "curobo");
+	assert.deepEqual(cu.calls, [{ method: "ik.robots" }]);
+	// A server that requires its RPC token is named URL#token=HEX; the token goes with the call.
+	useDeployment({ services: { ik: `${cu.url}#token=0123abcd` } });
+	assert.equal(await ikBackend(pi(true)), "curobo");
+	assert.deepEqual(cu.calls.at(-1), { method: "ik.robots", token: "0123abcd" });
+	for (const odd of ["Cu Robo", "curobo\n", "", 3, null]) {
+		useDeployment({ services: { ik: (await fakeIk(odd)).url } });
+		assert.equal(await ikBackend(pi(true)), undefined, JSON.stringify(odd));
+	}
+	// Nothing listens there, or no endpoint at all: no backend, and no throw.
+	useDeployment({ services: { ik: "http://127.0.0.1:9" } });
+	assert.equal(await ikBackend(pi(true)), undefined);
+	useDeployment({});
+	assert.equal(await ikBackend(pi(true)), undefined);
 });
 
 test("only an unreachable preview refuses a move; unknown is not approval but does not block", () => {

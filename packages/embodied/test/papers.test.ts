@@ -340,6 +340,11 @@ test("a run's modules follow what ran: the surface, the feedback, the capabiliti
 			"obs/segmenter:sam3",
 		],
 	);
+	// The ik service's planner, by its backend, when the env server planned the robot's moves through it.
+	assert.deepEqual(
+		runModules(facts({ ikPlanner: "curobo", provides: ["exec/planner"] })).filter((m) => m.startsWith("exec/")),
+		["exec/planner:curobo"],
+	);
 	// A VLA skill among the tools is a language subgoal to a policy; the named model replaces the bare module.
 	assert.deepEqual(
 		runModules(facts({ tools: ["move_to", "vla_grasp"] })).filter((m) => /subgoal|vla/.test(m)),

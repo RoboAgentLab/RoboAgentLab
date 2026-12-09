@@ -6,9 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { RESULT_ENTRY } from "../src/robot.ts";
 import franka, { DETECTIONS_ENTRY } from "../src/robots/franka/index.ts";
 import { codeApiReply } from "./helpers/code-api.ts";
 import { deployFlags } from "./helpers/deployment.ts";
+import { fakeIk } from "./helpers/fake-ik.ts";
 
 /** A stub pi that only records registrations (no robot starts: tools are inspected, not run). */
 function fakePi() {
@@ -236,6 +238,22 @@ test("franka --code: the server enforces pi's limits, every program is confirmed
 	const no = await f.run("run_code", { code: "move_delta([0, 0, 0.02])" });
 	assert.match(no.content[0].text, /operator declined/);
 	assert.equal(env.calls.filter((c) => c.method === "code.run").length, 1);
+});
+
+test("franka --ik: the run names the ik service's planner, since its env server plans the moves through it", async (t) => {
+	const env = await fakeFranka();
+	t.after(env.close);
+	const ik = await fakeIk("pyroki");
+	const dir = mkdtempSync(join(tmpdir(), "franka-py-"));
+	const f = operatorPi({ ...CODE_FLAGS, "env-url": env.url, python: fakePython(dir), out: dir, ik: ik.url }, [true]);
+	franka(f.pi);
+	await f.emit("session_start");
+	process.exitCode = undefined;
+	await f.emit("agent_start");
+	await f.emit("session_shutdown");
+	const r = f.entries.find((e) => e.type === RESULT_ENTRY)?.data;
+	assert.equal(r?.ik_backend, "pyroki");
+	assert.ok(r.modules.includes("exec/planner:pyroki"), r.modules.join(","));
 });
 
 test("franka --code: a server that would refuse every program fails the start before the operator confirms or the arm resets", async (t) => {

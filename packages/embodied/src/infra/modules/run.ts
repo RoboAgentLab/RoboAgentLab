@@ -60,6 +60,8 @@ export type RunFacts = {
 	memory: boolean;
 	/** `--progress` was on: the planner kept a subtask list. */
 	progress?: boolean;
+	/** The ik service's backend when the env server planned the robot's moves through it (--ik, `RobotSpec.ikPlansMoves`). */
+	ikPlanner?: string;
 	/** `--only-tools` narrowed the robot's tools to a fixed skill list. */
 	skills?: boolean;
 	/** `--critic` was on. */
@@ -92,6 +94,7 @@ export function runModules(f: RunFacts): string[] {
 	if (f.critic) out.add("loop/critic");
 	for (const cap of f.requires) if (CAPABILITY_MODULES[cap]) out.add(CAPABILITY_MODULES[cap]);
 	for (const ref of f.provides ?? []) out.add(ref);
+	if (f.ikPlanner) out.add(`exec/planner:${f.ikPlanner}`);
 	if (f.tools.some((t) => VLA_SKILLS.has(t))) {
 		out.add("act/subgoal");
 		if (![...out].some((m) => m.startsWith("exec/vla"))) out.add("exec/vla");
