@@ -73,6 +73,7 @@ import {
 	toolSchema,
 	type Vars,
 } from "./primitives/manifest.ts";
+import { onlyTools } from "./primitives/only-tools.ts";
 import { EXTRAS, extrasInPureMode } from "./primitives/optional.ts";
 import { CODE_API_ENTRY, CODE_API_EVENT, type CodeApi, fetchCodeApi } from "./primitives/registry.ts";
 import { type XPolicySpec, xpolicy } from "./primitives/xpolicy.ts";
@@ -577,6 +578,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	human(pi);
 	// --web-tools keeps the pi packages' web_search / web_fetch active (./web.ts); --object-memory (./objects.ts).
 	const web = webTools(pi);
+	// --only-tools: a fixed skill list (./primitives/only-tools.ts).
+	const only = onlyTools(pi);
 	// --progress: the planner's subtask list (./capabilities/progress.ts).
 	const prog = progress(pi);
 	const objs = objectMemory(pi, {
@@ -957,13 +960,14 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				vf.configError() ??
 				ask.configError() ??
 				cr.configError() ??
+				only.configError() ??
 				extrasInPureMode(pi);
 			if (misconfigured) throw new Error(misconfigured);
 			api = undefined;
 			await models?.start();
 			// A perception tool whose server does not answer stays inactive (capabilities/skills.ts).
 			const probed = await probePerception(pi, servable(await spec.start(ctx)));
-			const tools = probed.keep;
+			const tools = only.filter(name, probed.keep);
 			perceptionOff = probed.off;
 			refreshPrimitives();
 			// The robot's configuration (its cameras) is known now: the units read its wrist view again.
@@ -1447,6 +1451,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				memory: mem?.section() !== undefined,
 				progress: prog.on(),
 				critic: cr.on(),
+				skills: only.on(),
 				planner: String(done.planner),
 				requires: exposed.flatMap((e) => (available(e, has) ? (e.requires ?? []) : [])),
 				tools: activated,

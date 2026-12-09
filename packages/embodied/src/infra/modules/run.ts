@@ -58,6 +58,8 @@ export type RunFacts = {
 	memory: boolean;
 	/** `--progress` was on: the planner kept a subtask list. */
 	progress?: boolean;
+	/** `--only-tools` narrowed the robot's tools to a fixed skill list. */
+	skills?: boolean;
 	/** `--critic` was on. */
 	critic?: boolean;
 	/** The result's `planner`. */
@@ -75,7 +77,7 @@ export function runModules(f: RunFacts): string[] {
 	if (code) out.add("act/code");
 	if (f.units) out.add("act/units");
 	// Tools are the surface unless a mode with its own tools replaced them (--code=true, --units=true, MotorMind).
-	if (!f.motormind && (f.code === "both" || !(code || f.units))) out.add("act/tools");
+	if (!f.motormind && (f.code === "both" || !(code || f.units))) out.add(f.skills ? "act/skills" : "act/tools");
 	if (f.keepImages > 0 || f.anchored) out.add("obs/rgb");
 	if (f.vdm) out.add("obs/vqa");
 	if (f.privileged) out.add("obs/gt_poses");

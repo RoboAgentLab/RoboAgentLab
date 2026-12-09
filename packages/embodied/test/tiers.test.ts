@@ -553,6 +553,23 @@ test("--preset reads as the repository's flags, records preset and axes, and ref
 	assert.deepEqual([ra.ask_image_calls, ra.ask_image_errors], [0, 0]);
 	assert.ok(ra.modules.includes("obs/vqa"));
 	assert.match((await toy({ "ask-image": true })).refused ?? "", /--ask-image needs toy to declare its camera views/);
+	// --only-tools: the run is a skills run; a tool the robot does not offer in this run (here: its server does not
+	// answer) refuses the start, as does a mode with its own tools.
+	const sk = await toy({ "only-tools": "move_to" });
+	assert.equal(sk.refused, undefined);
+	assert.deepEqual(sk.active(), ["move_to"]);
+	const rsk = await result(sk);
+	assert.ok(rsk.modules.includes("act/skills") && !rsk.modules.includes("act/tools"));
+	assert.equal(rsk.params["only-tools"], "move_to");
+	assert.match(
+		(await toy({ "only-tools": "move_to, segment" })).refused ?? "",
+		/--only-tools: toy does not offer segment in this run \(its tools: move_to\)/,
+	);
+	assert.match((await toy({ "only-tools": "finish" })).refused ?? "", /finish is always available; leave it out/);
+	assert.match(
+		(await toy({ "only-tools": "move_to", units: "true" }, { units: true })).refused ?? "",
+		/--only-tools cannot run in pure --units mode/,
+	);
 	// --critic after_failure is recorded with its counts and as a module; another value is refused.
 	const rk = await result(await toy({ critic: "after_failure" }));
 	assert.deepEqual([rk.critic, rk.critic_calls, rk.params.critic], ["after_failure", 0, "after_failure"]);
