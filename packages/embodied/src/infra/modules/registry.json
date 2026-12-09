@@ -483,7 +483,7 @@
 		},
 		{
 			"id": "mem/progress",
-			"state": "partial",
+			"state": "exists",
 			"title": "subtask list with done marks"
 		},
 		{

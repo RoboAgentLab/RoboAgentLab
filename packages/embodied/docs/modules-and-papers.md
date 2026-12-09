@@ -113,5 +113,7 @@ It is read from what ran (`src/infra/modules/run.ts`): the env; the action surfa
 anchor image is on, `obs/vqa` with VDM, `obs/gt_poses` with `--privileged`); the module behind each capability that
 an exposed manifest entry requires (an activated tool, or a code primitive of the run's tier); `act/subgoal` and
 `exec/vla` when a VLA skill is among the tools; the planner kind when it is a loop feature (`loop/finetuned`,
-`loop/replay`, `loop/human`, `loop/search:ensemble`); `mem/lessons` when memory's section was in the prompt. `cellOf`
+`loop/replay`, `loop/human`, `loop/search:ensemble`); `mem/lessons` when memory's section was in the prompt;
+`mem/progress` with `--progress` (the planner keeps a subtask list with `update_progress`; the result's `progress` has
+the final list). `cellOf`
 gives the observation tier and action level the list amounts to. A run that failed to start records none.

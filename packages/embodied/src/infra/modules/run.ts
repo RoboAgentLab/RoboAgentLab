@@ -56,6 +56,8 @@ export type RunFacts = {
 	keepImages: number;
 	/** Memory's section was in the prompt. */
 	memory: boolean;
+	/** `--progress` was on: the planner kept a subtask list. */
+	progress?: boolean;
 	/** The result's `planner`. */
 	planner: string;
 	/** The `requires` of every manifest entry the run exposed: an activated tool, or a code primitive of its tier. */
@@ -77,6 +79,7 @@ export function runModules(f: RunFacts): string[] {
 	if (f.privileged) out.add("obs/gt_poses");
 	if (f.xpolicy) out.add("exec/policy:xpolicylab");
 	if (f.memory) out.add("mem/lessons");
+	if (f.progress) out.add("mem/progress");
 	if (f.verified) out.add("loop/verifier");
 	for (const cap of f.requires) if (CAPABILITY_MODULES[cap]) out.add(CAPABILITY_MODULES[cap]);
 	if (f.tools.some((t) => VLA_SKILLS.has(t))) {

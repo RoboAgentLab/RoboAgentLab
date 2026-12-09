@@ -7,8 +7,11 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ToolDef } from "./steps.ts";
 
-/** The OpenETA extras' flags (./waypoints.ts, ./wrist.ts, ./advisor.ts, ../objects.ts, ../web.ts), as the result records them. */
-export const EXTRAS = ["waypoints", "align-wrist", "grasp-advisor", "object-memory", "web-tools"] as const;
+/**
+ * The extras' flags, as the result records them: OpenETA's (./waypoints.ts, ./wrist.ts, ./advisor.ts, ../objects.ts,
+ * ../web.ts) and the progress list (../capabilities/progress.ts).
+ */
+export const EXTRAS = ["waypoints", "align-wrist", "grasp-advisor", "object-memory", "web-tools", "progress"] as const;
 
 const pureFlag = (v: unknown) => v === true || v === "true" || v === "pure";
 
