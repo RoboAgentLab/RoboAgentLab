@@ -72,6 +72,12 @@ def entry(**kw):
         (entry(extra=1), "unknown field"),
         (entry(params={"x": {"type": "tensor"}}), "type must be one of"),
         (entry(params={"x": {"type": "enum"}}), "enum needs values"),
+        (entry(provides="obs/back_project"), "provides must be a list of module"),
+        (entry(provides=["back_project"]), "provides must be a list of module"),
+        (entry(provides=["obs/back_project:"]), "provides must be a list of module"),
+        (entry(provides=["Obs/back_project"]), "provides must be a list of module"),
+        (entry(provides=["obs/back_project\n"]), "provides must be a list of module"),
+        (entry(provides=[1]), "provides must be a list of module"),
         (
             {
                 "name": "t",
@@ -88,6 +94,12 @@ def test_the_loader_refuses_what_the_schema_forbids(tmp_path, bad, match):
     root = write(tmp_path, {"robot": "r", "primitives": [bad]})
     with pytest.raises(M.ManifestError, match=match):
         M.load_manifest("r", root)
+
+
+def test_an_entry_names_the_modules_it_provides(tmp_path):
+    refs = ["obs/back_project", "exec/planner:curobo"]
+    root = write(tmp_path, {"robot": "r", "primitives": [entry(provides=refs)]})
+    assert M.load_manifest("r", root)["primitives"][0]["provides"] == refs
 
 
 def test_shared_entries_resolve_with_overrides_and_bring_their_internal_methods(

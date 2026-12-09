@@ -1,7 +1,8 @@
 /**
  * The modules a run used, for its result entry (`modules`): the env, the action surface, what the planner was fed
- * back, what its tools and code primitives stood on, the planner kind and the memory. Read from the result's own
- * fields and from the manifest entries the run exposed, so it records what ran, not what a flag asked for.
+ * back, what its tools and code primitives stood on or implement, the planner kind and the memory. Read from the
+ * result's own fields and from the manifest entries the run exposed (their `requires` and `provides`), so it
+ * records what ran, not what a flag asked for.
  *
  * A reference is a registry id (./registry.json), with the implementation after a colon when the run names one
  * (`obs/segmenter:sam3`). `cellOf` is the O and A tier the list amounts to.
@@ -67,6 +68,8 @@ export type RunFacts = {
 	planner: string;
 	/** The `requires` of every manifest entry the run exposed: an activated tool, or a code primitive of its tier. */
 	requires: string[];
+	/** The `provides` of those entries: the modules they implement (a back-projection tool, a motion planner). */
+	provides?: string[];
 	/** The tools the session activated. */
 	tools: string[];
 };
@@ -88,6 +91,7 @@ export function runModules(f: RunFacts): string[] {
 	if (f.verified) out.add("loop/verifier");
 	if (f.critic) out.add("loop/critic");
 	for (const cap of f.requires) if (CAPABILITY_MODULES[cap]) out.add(CAPABILITY_MODULES[cap]);
+	for (const ref of f.provides ?? []) out.add(ref);
 	if (f.tools.some((t) => VLA_SKILLS.has(t))) {
 		out.add("act/subgoal");
 		if (![...out].some((m) => m.startsWith("exec/vla"))) out.add("exec/vla");

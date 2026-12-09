@@ -338,7 +338,7 @@
 		},
 		{
 			"id": "exec/planner",
-			"state": "planned",
+			"state": "partial",
 			"title": "collision-aware motion planning"
 		},
 		{

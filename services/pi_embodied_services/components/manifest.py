@@ -36,6 +36,7 @@ import hashlib
 import inspect
 import json
 import os
+import re
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -77,7 +78,10 @@ ENTRY_KEYS = {
     "doc",
     "result",
     "module",
+    "provides",
 }
+#: A module reference in ``provides``: a registry id, and the implementation after a colon when it names one.
+MODULE_REF = re.compile(r"[a-z]+/[a-z0-9_-]+(?::[a-z0-9_.-]+)?")
 PARAM_KEYS = {
     "type",
     "required",
@@ -198,6 +202,14 @@ def check_entry(e: Mapping[str, Any], where: str) -> None:
         raise ManifestError(f"{where}: a ts tool has no code doc")
     if not isinstance(e.get("requires", []), list):
         raise ManifestError(f"{where}: requires must be a list")
+    provides = e.get("provides", [])
+    if not isinstance(provides, list) or not all(
+        isinstance(r, str) and MODULE_REF.fullmatch(r) for r in provides
+    ):
+        raise ManifestError(
+            f"{where}: provides must be a list of module references"
+            " (<class>/<name>[:<implementation>])"
+        )
     for k, p in (e.get("params") or {}).items():
         if not k.isidentifier():
             raise ManifestError(f"{where}: parameter {k!r} is not an identifier")

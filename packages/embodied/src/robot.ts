@@ -1461,6 +1461,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				skills: only.on(),
 				planner: String(done.planner),
 				requires: exposed.flatMap((e) => (available(e, has) ? (e.requires ?? []) : [])),
+				provides: exposed.flatMap((e) => (available(e, has) ? (e.provides ?? []) : [])),
 				tools: activated,
 			});
 		}

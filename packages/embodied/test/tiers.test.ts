@@ -562,6 +562,10 @@ test("--preset reads as the repository's flags, records preset and axes, and ref
 	assert.deepEqual(sk.active(), ["move_to"]);
 	const rsk = await result(sk);
 	assert.ok(rsk.modules.includes("act/skills") && !rsk.modules.includes("act/tools"));
+	// The exposed tool's manifest entry provides a module (the toy's move_to: exec/planner), and the run lists it; a
+	// pure units run exposes no move_to and lists none (above).
+	assert.ok(rsk.modules.includes("exec/planner"));
+	assert.ok(!rs.modules.includes("exec/planner"));
 	assert.equal(rsk.params["only-tools"], "move_to");
 	assert.match(
 		(await toy({ "only-tools": "move_to, segment" })).refused ?? "",
@@ -622,7 +626,7 @@ test("--preset reads as the repository's flags, records preset and axes, and ref
 	assert.equal(ro.preset, "openeta");
 	assert.equal(ro.vdm, true);
 	assert.equal(ro.anchor_image, true);
-	assert.deepEqual(ro.modules, ["act/tools", "env/toy", "mem/history", "obs/rgb", "obs/vqa"]);
+	assert.deepEqual(ro.modules, ["act/tools", "env/toy", "exec/planner", "mem/history", "obs/rgb", "obs/vqa"]);
 	assert.deepEqual(ro.axes, { turns: "multi", feedback: "image+vdm", api: "low", privileged: false });
 	// capx-S3 is the S3 tier, recorded as such; the messages name the spelling given.
 	const capx = await toy({ preset: "capx-S3" });
