@@ -70,7 +70,7 @@ A result's `robot_task` carries the new names (`task`, not `task-name` / `env-id
 refuse every old flag above before any cell runs (`src/scripts/old-flags.sh`).
 
 The OpenETA extras keep their switches (`--waypoints`, `--align-wrist`, `--grasp-advisor`, `--object-memory`, `--web-tools`;
-the result records them as `extras`, as it does `--progress`, the planner's subtask list) and `--grasp-advisor-model` stays suggest_grasp's own override of `--aux-model`.
+the result records them as `extras`, as it does `--progress`, the planner's subtask list, and `--ask-image`, its question about the camera views) and `--grasp-advisor-model` stays suggest_grasp's own override of `--aux-model`.
 `--object-memory-dir` changes what the robot remembers and is a parameter; `--asset-references-dir` is a location and,
 like the removed directory flags, is left out of `params`.
 
