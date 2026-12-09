@@ -60,6 +60,7 @@ import {
 	registerIkFlag,
 } from "../../primitives/ik.ts";
 import { pointActive, pointTool, registerPointFlags } from "../../primitives/pointing.ts";
+import { scriptedArgs, scriptedOn, scriptedTools } from "../../primitives/scripted.ts";
 import {
 	adaptersFor,
 	baseSuite,
@@ -617,6 +618,7 @@ export default function libero(pi: ExtensionAPI) {
 				grasp: graspActive(pi).length > 0,
 				place: placeOn(pi),
 				geometry: pi.getFlag("geometry") === true,
+				scripted: scriptedOn(pi),
 				// The OpenETA extras (their flags).
 				waypoints: pi.getFlag("waypoints") === true,
 				align_wrist: pi.getFlag("align-wrist") === true,
@@ -1411,6 +1413,26 @@ export default function libero(pi: ExtensionAPI) {
 		};
 	});
 
+	// --scripted: push and pull run on the env server like move_to (utils/primitives.py over its move_delta).
+	const scripted = scriptedTools(pi, (name) =>
+		tool(name, "", Type.Object({}), async (params: Json) => {
+			const r = await serverMotion(`env.${name}`, params);
+			return {
+				name,
+				...final(r),
+				...(r.refused
+					? { steps_used: 0 }
+					: {
+							status: r.status,
+							steps_used: r.steps_used,
+							legs: r.legs,
+							waypoints: r.waypoints,
+							...(r.error ? { error: r.error } : {}),
+						}),
+			};
+		}),
+	);
+
 	tool(
 		"preview_reach",
 		"",
@@ -2065,6 +2087,7 @@ export default function libero(pi: ExtensionAPI) {
 					// --sam3 goes to the server already (above).
 					...detectionArgs(pi, { sam3: false }),
 					...geometryArgs(pi),
+					...scriptedArgs(pi),
 					// MotorMind's scene; in MotorMind mode its home, its truth log, and its debug RPCs only for a
 					// privileged run (the interface checks).
 					...(side === "true" ? ["--side-camera"] : []),
@@ -2099,6 +2122,7 @@ export default function libero(pi: ExtensionAPI) {
 			...detectionActive(pi, perception),
 			...pointActive(pi, "molmo_point"),
 			...geometry(),
+			...scripted(),
 			...adapters.keys(),
 			...extra,
 		];

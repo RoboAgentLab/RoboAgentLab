@@ -39,6 +39,7 @@ from pi_embodied_services.utils import (
     ground_truth,
     motion,
     object_pose,
+    primitives,
     reach,
 )
 from pi_embodied_services.utils.code_exec import CodeRunMixin
@@ -92,6 +93,8 @@ CODE_MAX_FRAMES = 32
 #: The longest horizontal move one move_to (or an executor's first leg) makes: a longer one
 #: sweeps low over the scene; split it into waypoints at carry height.
 MAX_XY_MOVE_M = 0.30
+#: move_delta's longest step, m.
+MAX_DELTA_M = 0.10
 #: The grasp planner keeps grasp and place candidates approaching at most this far from straight
 #: down (--max-approach-tilt-deg): GraspGenX, GSNet and AnyPlace often rank side-on candidates
 #: first, which the executors' top-down servo stalls short of.
@@ -131,6 +134,8 @@ TOOL_MOTIONS = (
     "env.close_gripper",
     "env.mm_run_step",
 )
+#: --scripted: the scripted primitives (utils/primitives.py), run like the motions above.
+SCRIPTED_MOTIONS = ("env.push", "env.pull")
 #: Zero-action steps RLinf's LiberoEnv.reset takes inside (gripper open): robosuite counts them
 #: toward its horizon, RLinf's truncation does not.
 RLINF_RESET_STEPS = 15
@@ -850,6 +855,7 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
         ik_reach: reach.ReachPreview | None = None,
         ik_motion: motion.MotionPlanner | None = None,
         geometry: bool = False,
+        scripted: bool = False,
         align_wrist: bool = False,
         side_camera: bool = False,
         settle_ticks: int = 0,
@@ -939,6 +945,8 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
         self._mm_home = mm_home
         self._mm_truth = mm_truth
         self._privileged = bool(privileged)
+        # --scripted: env.push / env.pull (utils/primitives.py, the registry's exec/primitive).
+        self._scripted_on = bool(scripted)
         self._mm_reset_state()
         super().__init__()
 
@@ -996,6 +1004,9 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
                 "env.mm_run_step": self.mm_run_step,
             }
         )
+        if self._scripted_on:
+            self._rpc["env.push"] = self.push
+            self._rpc["env.pull"] = self.pull
         if self._privileged:
             # MotorMind's interface checks: ground truth, segmentation, forced failures. Never
             # in an observation; only a test's own client calls them.
@@ -1008,7 +1019,7 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
                     "env.mm_debug_set_body": self.mm_debug_set_body,
                 }
             )
-        for name in TOOL_MOTIONS:
+        for name in TOOL_MOTIONS + (SCRIPTED_MOTIONS if self._scripted_on else ()):
             self._rpc[name] = self._for_tools(
                 name.removeprefix("env."), self._rpc[name]
             )
@@ -1048,6 +1059,7 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
             "grasp": grasp is not None,
             "place": grasp is not None and bool(grasp.capabilities().get("place")),
             "geometry": self._geometry is not None,
+            "scripted": self._scripted_on,
             "align_wrist": self._aligner is not None,
             "unidepth": "env.enhance_depth" in self._rpc,
             "privileged": True,
@@ -1343,6 +1355,11 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
         if method in ("env.move_to", "env.move_pose"):
             target = np.asarray(kwargs["xyz"], dtype=np.float64).reshape(3)
             return float(np.linalg.norm(target - self._eef()))
+        if method in ("env.push", "env.pull"):
+            # The path the call runs: the travel up, across, the push or pull and the way back.
+            return primitives.path_length(
+                self._eef(), primitives.legs_for(method, self._eef(), kwargs)
+            )
         if method == "env.move_delta":
             d = np.asarray(kwargs["dxyz"], dtype=np.float64).reshape(3)
             return float(np.linalg.norm(d))
@@ -1857,7 +1874,7 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
         """Move the end effector by a world-frame offset (at most 0.10 m), holding its
         orientation; ``moved_m`` well below the command means the move was blocked."""
         d = _finite("dxyz", dxyz).reshape(3)
-        if np.linalg.norm(d) > 0.10 + 1e-9:
+        if np.linalg.norm(d) > MAX_DELTA_M + 1e-9:
             raise ValueError(
                 "move_delta moves at most 0.10 m per call; split the motion"
             )
@@ -2181,6 +2198,112 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
             str(place_id), float(_finite("standoff", standoff)), 0.0
         )
         return self._execute_claim(claim, max_steps, "execute_place")
+
+    # ---- scripted push and pull (--scripted; utils/primitives.py) ----
+
+    def _mover(self) -> primitives.Mover:
+        """The hand's bounded move_delta (orientation held) and the closing that waits for the
+        fingers, as utils/primitives.py runs them. Only LIBERO's success solves the run; the
+        episode's step limit ends it with the step-limit error."""
+
+        def ended(r: dict) -> dict:
+            if self._truncated and not self._terminated:
+                return {**r, "error": primitives.STEP_LIMIT}
+            return r
+
+        def move(delta, g):
+            return ended(
+                self.move_delta(
+                    [float(v) for v in delta],
+                    None if g is None else (1 if g == "close" else -1),
+                )
+            )
+
+        return primitives.Mover(
+            current=self._eef,
+            move=move,
+            gripper=lambda g: ended(self._actuate(1.0 if g == "close" else -1.0)),
+            stop=self.stop_requested,
+            solved=lambda: self._terminated,
+            max_step=MAX_DELTA_M,
+        )
+
+    def _scripted(self, method: str, kwargs: dict) -> dict:
+        """Refuse unmoved a path whose crossing to its start is longer than ``MAX_XY_MOVE_M``
+        in xy, or with a point the ik service cannot reach (--ik); then run it."""
+        mover = self._mover()
+        legs = primitives.legs_for(method, mover.current(), kwargs)
+        name = method.removeprefix("env.")
+        above = next(leg for leg in legs if leg.name == "above")
+        self._check_xy(above.to, f"{name}'s approach")
+        for leg in legs:
+            if leg.to is not None:
+                self._require_reachable(np.asarray(leg.to, dtype=np.float64), name)
+        out = primitives.run(name, legs, mover)
+        steps = out.pop("control_steps", 0)
+        for key in ("name", "frames"):
+            out.pop(key, None)
+        return self._motion_result(name, steps, out.get("status") == "stopped", **out)
+
+    def push(
+        self,
+        point,
+        direction,
+        distance: float,
+        standoff: float = primitives.PUSH_STANDOFF_M,
+        hover: float = primitives.HOVER_M,
+    ) -> dict:
+        """Push an object along ``direction`` (world [dx, dy] or [dx, dy, dz]): close the hand,
+        rise to ``hover`` above its path, come down ``standoff`` behind ``point`` (the contact on
+        the object's near side, at the height to push at), push ``distance`` past it, lift.
+
+        Returns:
+            dict with ``status`` (done, solved, stalled, stopped), ``legs``, ``waypoints``,
+            ``eef_pos``, ``terminated``; ``error`` and ``stalled`` when a leg stopped short.
+        """
+        return self._scripted(
+            "env.push",
+            {
+                "point": point,
+                "direction": direction,
+                "distance": distance,
+                "standoff": standoff,
+                "hover": hover,
+            },
+        )
+
+    def pull(
+        self,
+        point,
+        direction,
+        distance: float,
+        standoff: float = primitives.PULL_STANDOFF_M,
+        hover: float = primitives.HOVER_M,
+        approach: str = "above",
+        hinge=None,
+        grip: bool = True,
+    ) -> dict:
+        """Pull a handle at ``point``: open, come to it from ``standoff`` above (``approach``
+        "above") or in front of it along the pull ("front"), close on it (``grip``; false hooks
+        it), pull ``distance`` along ``direction`` (a drawer) or swing it ``distance`` of arc about
+        the vertical axis through ``hinge`` [x, y] (a door), open, back off.
+
+        Returns:
+            as ``push``.
+        """
+        return self._scripted(
+            "env.pull",
+            {
+                "point": point,
+                "direction": direction,
+                "distance": distance,
+                "standoff": standoff,
+                "hover": hover,
+                "approach": approach,
+                "hinge": hinge,
+                "grip": grip,
+            },
+        )
 
     # ---- CaP-X's high tier (FrankaLiberoApi) and its privileged variant ------------------------
     #
@@ -3425,6 +3548,11 @@ def main():
         help="serve the geometric toolset: point-cloud views, marked points, grip-site targets",
     )
     p.add_argument(
+        "--scripted",
+        action="store_true",
+        help="serve the scripted push and pull (utils/primitives.py)",
+    )
+    p.add_argument(
         "--parent-watch",
         action="store_true",
         help="watch parent process via stdin pipe and exit when it dies",
@@ -3503,6 +3631,7 @@ def main():
         sam3=args.sam3,
         grasp=urls_from_args(args),
         geometry=args.geometry,
+        scripted=args.scripted,
         align_wrist=args.align_wrist,
         side_camera=args.side_camera,
         settle_ticks=args.settle_ticks,

@@ -82,6 +82,12 @@
 				"open_gripper": {
 					"approval_mode": "prompt"
 				},
+				"pull": {
+					"approval_mode": "prompt"
+				},
+				"push": {
+					"approval_mode": "prompt"
+				},
 				"recover_joint_posture": {
 					"approval_mode": "prompt"
 				},

@@ -116,7 +116,8 @@ an exposed manifest entry requires (an activated tool, or a code primitive of th
 entry `provides` (every robot's back-projection tools provide `obs/back_project`, RoboTwin's cuRobo motions
 `exec/planner:curobo`, RoboCasa's `check_success` and `get_task_progress` `obs/success_query` and its
 `get_success_criteria_text` `obs/env_source`, the shared SAM 3 `detect` `obs/detector:sam3`, the shared Molmo `point`
-and `molmo_point` `obs/pointing:molmo`; `papers-check.mjs` refuses one the registry lacks or marks planned);
+and `molmo_point` `obs/pointing:molmo`, the scripted `push` and `pull` of `--scripted` (LIBERO, ManiSkill)
+`exec/primitive`; `papers-check.mjs` refuses one the registry lacks or marks planned);
 `exec/planner:<backend>` when the env server planned the robot's moves through the ik service (`--ik` on LIBERO or
 Franka; the backend is the one the service names, `pyroki` or `curobo`, also recorded as the result's `ik_backend` on
 every robot run with `--ik`); `act/subgoal` and

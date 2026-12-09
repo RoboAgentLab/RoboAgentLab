@@ -829,6 +829,12 @@
 			}
 		},
 		{
+			"use": "scripted/push"
+		},
+		{
+			"use": "scripted/pull"
+		},
+		{
 			"use": "sim/ground_truth_poses"
 		},
 		{

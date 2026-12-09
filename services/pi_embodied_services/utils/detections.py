@@ -134,6 +134,8 @@ MOTION_METHODS = (
     "env.execute_grasp",
     "env.execute_place",
     "env.move_grip",
+    "env.push",
+    "env.pull",
     "code.run",
 )
 
