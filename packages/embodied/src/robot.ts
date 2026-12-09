@@ -24,6 +24,7 @@ import { webTools } from "./capabilities/web.ts";
 import { robotCheck } from "./infra/check.ts";
 import { auxModels, configProblem, deploymentRecord, registerConfig, servicesDir } from "./infra/config.ts";
 import { type ModelServicesSpec, modelServices } from "./infra/model-services.ts";
+import { runModules } from "./infra/modules/run.ts";
 import { params, paramsError, trackFlags } from "./infra/params.ts";
 import { forgetUnresponsive, NdArray, type RpcClient, RpcUnavailable } from "./infra/rpc.ts";
 import { type ServiceOptions, shutdown, startService } from "./infra/service-process.ts";
@@ -613,6 +614,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 
 	/** Every tool registered with `tool` (the robot's own and the units'): ../gumi holds them all during a takeover. */
 	const robotTools: string[] = [];
+	/** The tools the session's start activated (the result's `modules` reads the manifest entries behind them). */
+	let activated: string[] = [];
 	const defs = new Map<string, { description: string; parameters: TSchema; call: Call }>();
 	let sessionCtx: ExtensionContext | undefined;
 	/**
@@ -946,11 +949,10 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 					? [...unitTools, ...coded, ...memTools, "finish"]
 					: [...tools, ...(mem?.tools ?? []), ...(mode === "both" ? [...unitTools, ...coded] : [])];
 			// MotorMind mode activates its two tools and finish, nothing else.
-			pi.setActiveTools(
-				mmOn
-					? own
-					: [...new Set([...own, ...xpTools, ...op.tools(), ...groundTruth(), ...web.tools(), ...objs.tools()])],
-			);
+			activated = mmOn
+				? own
+				: [...new Set([...own, ...xpTools, ...op.tools(), ...groundTruth(), ...web.tools(), ...objs.tools()])];
+			pi.setActiveTools(activated);
 			ready = true;
 		} catch (err) {
 			// Without a robot there is nothing to act on: no tools, and a non-interactive run exits. The env
@@ -1361,6 +1363,31 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						env_error: broken !== undefined,
 						...(broken !== undefined ? { error: broken } : {}),
 					};
+		// The modules the run used (./infra/modules/run.ts): from the fields above and the manifest entries it exposed.
+		if (failed === undefined) {
+			const done = r as Json;
+			const exposed = (manifest?.primitives ?? []).filter((e) =>
+				e.side === "code"
+					? (api?.available.includes(e.name) ?? false) && co?.mode() !== undefined
+					: activated.includes(e.name),
+			);
+			done.modules = runModules({
+				robot: name,
+				code: done.code,
+				units: done.units_plugins !== undefined,
+				vdm: done.vdm === true,
+				privileged: privileged(),
+				anchored: anchored(),
+				xpolicy: typeof done.xpolicy === "string",
+				motormind: mm?.on() === true,
+				verified: done.finish_verified === true,
+				keepImages: Number(pi.getFlag("keep-images")) || 0,
+				memory: mem?.section() !== undefined,
+				planner: String(done.planner),
+				requires: exposed.flatMap((e) => (available(e, has) ? (e.requires ?? []) : [])),
+				tools: activated,
+			});
+		}
 		try {
 			if (failed === undefined) pi.appendEntry(CONTEXT_VERSION_ENTRY, context_version);
 			pi.appendEntry(RESULT_ENTRY, r);

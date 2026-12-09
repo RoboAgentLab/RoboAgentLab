@@ -12,6 +12,7 @@ import {
 	type PaperDeclaration,
 	reverseIndex,
 } from "../src/infra/modules/index.ts";
+import { CAPABILITY_MODULES, cellOf, type RunFacts, runModules } from "../src/infra/modules/run.ts";
 import { PAPERS } from "../src/infra/setup/axes.ts";
 import { choose, PRESET_NAMES } from "../src/infra/tiers.ts";
 
@@ -264,4 +265,136 @@ test("the reverse index and the waiting list follow the declarations", () => {
 	assert.deepEqual(idx.get("obs/segmenter"), []);
 	assert.deepEqual(missing(p, registry), ["obs/detector"]);
 	assert.deepEqual(missing(base(), registry), []);
+});
+
+const facts = (over: Partial<RunFacts> = {}): RunFacts => ({
+	robot: "libero",
+	units: false,
+	vdm: false,
+	privileged: false,
+	anchored: false,
+	xpolicy: false,
+	motormind: false,
+	verified: false,
+	keepImages: 2,
+	memory: false,
+	planner: "model",
+	requires: [],
+	tools: [],
+	...over,
+});
+
+test("a run's modules follow what ran: the surface, the feedback, the capabilities behind its tools", () => {
+	assert.deepEqual(runModules(facts()), ["act/tools", "env/libero", "mem/history", "obs/rgb"]);
+	// A mode with its own tools replaces the tool surface; --code=both keeps both.
+	assert.deepEqual(runModules(facts({ code: "true", keepImages: 0 })), ["act/code", "env/libero", "mem/history"]);
+	assert.deepEqual(
+		runModules(facts({ code: "both" })).filter((m) => m.startsWith("act/")),
+		["act/code", "act/tools"],
+	);
+	assert.deepEqual(
+		runModules(facts({ units: true })).filter((m) => m.startsWith("act/")),
+		["act/units"],
+	);
+	assert.deepEqual(
+		runModules(facts({ units: true, code: "both" })).filter((m) => m.startsWith("act/")),
+		["act/code", "act/tools", "act/units"],
+	);
+	assert.deepEqual(
+		runModules(facts({ motormind: true })).filter((m) => m.startsWith("act/")),
+		[],
+	);
+	// No frame reaches the planner with --keep-images 0 and no anchor image.
+	assert.ok(!runModules(facts({ keepImages: 0 })).includes("obs/rgb"));
+	assert.ok(runModules(facts({ keepImages: 0, anchored: true })).includes("obs/rgb"));
+	assert.deepEqual(
+		runModules(
+			facts({ vdm: true, privileged: true, memory: true, verified: true, xpolicy: true, robot: "dual_franka" }),
+		),
+		[
+			"act/tools",
+			"env/dual-franka",
+			"exec/policy:xpolicylab",
+			"loop/verifier",
+			"mem/history",
+			"mem/lessons",
+			"obs/gt_poses",
+			"obs/rgb",
+			"obs/vqa",
+		],
+	);
+	// The capabilities the exposed manifest entries require, each as its module; an unknown one adds nothing.
+	assert.deepEqual(
+		runModules(
+			facts({ requires: ["sam3", "sam3", "ik", "molmo", "unidepth", "geometry", "grasp", "web", "fingers"] }),
+		).filter((m) => m.startsWith("obs/") || m.startsWith("exec/")),
+		[
+			"exec/ik",
+			"obs/back_project",
+			"obs/depth:unidepth",
+			"obs/grasp",
+			"obs/pointing:molmo",
+			"obs/rgb",
+			"obs/segmenter:sam3",
+		],
+	);
+	// A VLA skill among the tools is a language subgoal to a policy; the named model replaces the bare module.
+	assert.deepEqual(
+		runModules(facts({ tools: ["move_to", "vla_grasp"] })).filter((m) => /subgoal|vla/.test(m)),
+		["act/subgoal", "exec/vla"],
+	);
+	assert.deepEqual(
+		runModules(facts({ tools: ["pi0_pick"], requires: ["pi0", "vla"] })).filter((m) => /subgoal|vla/.test(m)),
+		["act/subgoal", "exec/vla:pi05"],
+	);
+	assert.ok(!runModules(facts({ tools: ["move_to"] })).includes("act/subgoal"));
+	for (const [planner, module] of [
+		["finetuned", "loop/finetuned"],
+		["flash", "loop/replay"],
+		["replay", "loop/replay"],
+		["human", "loop/human"],
+		["ensemble", "loop/search:ensemble"],
+	])
+		assert.ok(runModules(facts({ planner })).includes(module), planner);
+	assert.deepEqual(
+		runModules(facts({ planner: "model" })).filter((m) => m.startsWith("loop/")),
+		[],
+	);
+	assert.deepEqual(
+		runModules(facts({ planner: "fallback" })).filter((m) => m.startsWith("loop/")),
+		[],
+	);
+});
+
+test("every module a run can record is in the registry, and the cell is the highest tier and level", () => {
+	const ids = new Set(registry.map((m) => m.id));
+	const all = runModules(
+		facts({
+			code: "both",
+			units: true,
+			vdm: true,
+			privileged: true,
+			xpolicy: true,
+			memory: true,
+			verified: true,
+			requires: Object.keys(CAPABILITY_MODULES),
+			tools: ["pi0_pick"],
+			planner: "ensemble",
+		}),
+	);
+	assert.deepEqual(
+		all.filter((m) => !ids.has(m.split(":")[0])),
+		[],
+	);
+	for (const planner of ["finetuned", "flash", "human"])
+		assert.deepEqual(
+			runModules(facts({ planner })).filter((m) => !ids.has(m.split(":")[0])),
+			[],
+		);
+	assert.deepEqual(cellOf(runModules(facts()), registry), { o: "O1", a: "A2" });
+	assert.deepEqual(cellOf(runModules(facts({ units: true, requires: ["sam3"] })), registry), { o: "O2", a: "A1" });
+	assert.deepEqual(cellOf(runModules(facts({ code: "true", privileged: true })), registry), { o: "O3", a: "A3" });
+	assert.deepEqual(cellOf(runModules(facts({ code: "both" })), registry), { o: "O1", a: "A3" });
+	assert.deepEqual(cellOf(runModules(facts({ motormind: true, keepImages: 0 })), registry), { o: null, a: null });
+	assert.deepEqual(cellOf(["obs/telepathy", "act/units"], registry), { o: null, a: "A1" });
 });

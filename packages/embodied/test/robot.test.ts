@@ -744,6 +744,8 @@ test("finish ends the episode, terminates its batch, and yields exactly one resu
 				planner_error: null,
 				planner_unparsed_call: false,
 				env_error: false,
+				// The modules the run used (../src/infra/modules/run.ts): tools, the kept frames, no manifest.
+				modules: ["act/tools", "env/toy", "mem/history", "obs/rgb"],
 			},
 		],
 	);
