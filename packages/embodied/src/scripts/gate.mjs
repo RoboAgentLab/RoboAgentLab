@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+/**
+ * gate.mjs: the revision gate (src/infra/gate.ts) over a record store (--store, else $PI_EMBODIED_DIRS_RECORDS).
+ *
+ *   gate.mjs propose --kind <kind> --candidate <record> [--parent <record>] --gate <type> [--suite <id>]
+ *                    [--episodes <n>] [--threshold <x>] [--regressions-suite <id>] [--feedback <run>]... [--allow <field>]...
+ *   gate.mjs decide <revision> [--evidence <eval_report>]...      exit 0 accepted, 2 rejected, 1 not decided
+ *   gate.mjs judge <revision> (--accept | --reject) --by <name> --reason <text> [--evidence <record>]...
+ *   gate.mjs show <revision>
+ *   gate.mjs list [--kind <kind>] [--decision pending|accepted|rejected]
+ *   gate.mjs current --kind <kind> [--root <record>]               the record a run of that kind reads
+ *   gate.mjs used <revision> <run>
+ *
+ * Each prints the revision (or list) as JSON; a refusal goes to stderr with exit 1.
+ */
+import { parseArgs } from "node:util";
+import { current, decide, judge, listRevisions, markUsed, propose, readRevision } from "../infra/gate.ts";
+import { loadSuites } from "../infra/modules/suites.ts";
+import { storeDir } from "../infra/records.ts";
+
+const number = (name, v) => {
+	if (v === undefined) return undefined;
+	const n = Number(v);
+	if (v.trim() === "" || !Number.isFinite(n)) throw new Error(`--${name} ${v} is not a number`);
+	return n;
+};
+const print = (v) => console.log(JSON.stringify(v, null, 2));
+
+try {
+	const { values: o, positionals } = parseArgs({
+		allowPositionals: true,
+		options: {
+			store: { type: "string" },
+			kind: { type: "string" },
+			candidate: { type: "string" },
+			parent: { type: "string" },
+			gate: { type: "string" },
+			suite: { type: "string" },
+			episodes: { type: "string" },
+			threshold: { type: "string" },
+			"regressions-suite": { type: "string" },
+			feedback: { type: "string", multiple: true },
+			allow: { type: "string", multiple: true },
+			evidence: { type: "string", multiple: true },
+			accept: { type: "boolean" },
+			reject: { type: "boolean" },
+			by: { type: "string" },
+			reason: { type: "string" },
+			decision: { type: "string" },
+			root: { type: "string" },
+		},
+	});
+	const [command, ...rest] = positionals;
+	const store = storeDir(o.store);
+	const one = () => {
+		if (rest.length !== 1) throw new Error(`${command} takes one revision id`);
+		return rest[0];
+	};
+	switch (command) {
+		case "propose":
+			if (!o.kind || !o.candidate || !o.gate) throw new Error("propose needs --kind, --candidate and --gate");
+			print(
+				propose(
+					store,
+					{
+						kind: o.kind,
+						candidate: o.candidate,
+						parent: o.parent ?? null,
+						feedback: o.feedback,
+						allowed_diff: o.allow,
+						gate: {
+							type: o.gate,
+							suite: o.suite,
+							episodes: number("episodes", o.episodes),
+							threshold: number("threshold", o.threshold),
+							regressions_suite: o["regressions-suite"],
+						},
+					},
+					{ suites: loadSuites().map((s) => s.id) },
+				),
+			);
+			break;
+		case "decide": {
+			const r = decide(store, one(), o.evidence ?? []);
+			print(r);
+			process.exitCode = r.decision === "accepted" ? 0 : 2;
+			break;
+		}
+		case "judge":
+			if (o.accept === o.reject) throw new Error("judge takes one of --accept and --reject");
+			print(judge(store, one(), { accept: !!o.accept, by: o.by ?? "", reason: o.reason ?? "", evidence: o.evidence }));
+			break;
+		case "show":
+			print(readRevision(store, one()));
+			break;
+		case "list":
+			print(
+				listRevisions(store).filter(
+					(r) => (!o.kind || r.kind === o.kind) && (!o.decision || r.decision === o.decision),
+				),
+			);
+			break;
+		case "current":
+			if (!o.kind) throw new Error("current needs --kind");
+			print(current(store, o.kind, o.root));
+			break;
+		case "used":
+			if (rest.length !== 2) throw new Error("used takes a revision id and a run");
+			print(markUsed(store, rest[0], rest[1]));
+			break;
+		default:
+			throw new Error(`the commands are propose, decide, judge, show, list, current, used${command ? `, not ${command}` : ""}`);
+	}
+} catch (e) {
+	console.error(`gate: ${e instanceof Error ? e.message : e}`);
+	process.exit(1);
+}

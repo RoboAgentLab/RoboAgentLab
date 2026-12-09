@@ -1,0 +1,433 @@
+/**
+ * The revision gate (`evo/gate`): a candidate artifact (a memory snapshot, a skill, a checkpoint, a harness change)
+ * replaces its parent only once its gate accepted it on stored evidence, and only accepted candidates are what
+ * `current` hands to the run that reads that kind. The protocol of evaluating retained improvements, made executable.
+ *
+ *   Revision { id, kind, parent, candidate, feedback, gate: {type, suite, episodes, threshold, regressions_suite},
+ *              allowed_diff, evidence, decision: pending | accepted | rejected, reason, decided, decided_by, used_by }
+ *
+ * Gates (`type`):
+ * - `none`: accepted when decided, without evidence (a paper whose own gate is none is reproduced with none).
+ * - `train_success`, `held_out`: the candidate's report on `suite` (its training tasks, or tasks it was not built on)
+ *   reaches `threshold`.
+ * - `parent_vs_candidate`: the reports of parent and candidate on `suite`, over the same episodes and under the same
+ *   composition but for what the revision's kind changes (`ALLOWED_DIFF`, widened per revision by `allowed_diff`):
+ *   accepted when the candidate's rate minus the parent's reaches `threshold`.
+ * Every gate but `held_out` may name no suite: then its reports are of episodes run without one (a robot with no suite
+ * file, or the candidate's own training episodes).
+ * - `human`: a person decides (`judge`), never `decide`.
+ * With `regressions_suite` the candidate must also not score below its parent there (same checks).
+ *
+ * A report evaluated the record its `parents` name (eval-report.mjs --parent). A report with an invalid episode,
+ * fewer scored episodes than the gate's `episodes`, or evaluating both or neither is no evidence: the revision stays
+ * pending and the refusal says why. A decision is final; `used_by` lists the runs that used an accepted candidate.
+ * Revisions live in the record store under `revisions/<id>.json`.
+ */
+
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { COMPARED, compositionDiff, type EvalReport, reportRate } from "./eval-report.ts";
+import { GATES } from "./modules/index.ts";
+import { canonical, hasArtifact, type Kind, kindOfId, readArtifact } from "./records.ts";
+
+export const REVISION_KINDS = [
+	"memory",
+	"skill",
+	"weights",
+	"harness",
+	"environment",
+	"dataset",
+	"reward",
+	"tool",
+	"morphology",
+] as const;
+export type RevisionKind = (typeof REVISION_KINDS)[number];
+export type GateType = (typeof GATES)[number];
+export type Decision = "pending" | "accepted" | "rejected";
+
+/** The record kinds a revision of each kind may propose as its candidate (and name as its parent). */
+export const CANDIDATE_KINDS: Record<RevisionKind, Kind[]> = {
+	memory: ["memory"],
+	skill: ["skill"],
+	weights: ["checkpoint"],
+	harness: ["harness"],
+	environment: ["scene", "task", "asset", "checker", "expert"],
+	dataset: ["dataset"],
+	reward: ["reward"],
+	tool: ["harness"],
+	morphology: ["asset"],
+};
+
+/**
+ * The composition fields a revision of each kind changes by its nature, so its parent's and candidate's reports may
+ * differ there (eval-report.ts COMPARED, and `code`); the others must be the same unless the revision allows them.
+ */
+export const ALLOWED_DIFF: Record<RevisionKind, string[]> = {
+	memory: [],
+	skill: [],
+	weights: ["model"],
+	harness: ["code", "params", "modules", "prompts", "code_api"],
+	environment: [],
+	dataset: [],
+	reward: [],
+	tool: [],
+	morphology: [],
+};
+const FIELDS: readonly string[] = [...COMPARED, "code"];
+
+export type Gate = {
+	type: GateType;
+	suite: string | null;
+	episodes: number | null;
+	threshold: number | null;
+	regressions_suite: string | null;
+};
+
+export type Revision = {
+	id: string;
+	kind: RevisionKind;
+	parent: string | null;
+	candidate: string;
+	feedback: string[];
+	gate: Gate;
+	allowed_diff: string[];
+	evidence: string[];
+	decision: Decision;
+	reason: string | null;
+	decided: string | null;
+	decided_by: string | null;
+	used_by: string[];
+	created: string;
+};
+
+export type Proposal = {
+	kind: string;
+	candidate: string;
+	parent?: string | null;
+	feedback?: string[];
+	gate: Omit<Partial<Gate>, "type"> & { type: string };
+	allowed_diff?: string[];
+};
+
+const dirOf = (store: string) => join(store, "revisions");
+const pathOf = (store: string, id: string) => {
+	if (!/^revision-[0-9a-f]{16}$/.test(id)) throw new Error(`${id} is not a revision id (revision-<16 hex>)`);
+	return join(dirOf(store), `${id}.json`);
+};
+
+/** What is wrong with a gate for a revision with or without a parent, or undefined. */
+export function gateError(
+	g: Omit<Partial<Gate>, "type"> & { type: string },
+	hasParent: boolean,
+	suites?: string[],
+): string | undefined {
+	if (!(GATES as readonly string[]).includes(g.type)) return `gate ${g.type} is not one of ${GATES.join(", ")}`;
+	const given = (k: keyof Gate) => g[k] !== undefined && g[k] !== null;
+	if (g.type === "none" || g.type === "human") {
+		const extra = (["suite", "episodes", "threshold", "regressions_suite"] as const).filter(given);
+		return extra.length ? `a ${g.type} gate takes no ${extra.join(", ")}` : undefined;
+	}
+	if (g.type === "parent_vs_candidate" && !hasParent) return "a parent_vs_candidate gate needs the parent";
+	if (given("regressions_suite") && !hasParent)
+		return "regressions_suite compares the candidate with its parent: name the parent";
+	if (!given("suite") && g.type === "held_out") return "a held_out gate needs its suite (the tasks held out)";
+	for (const s of [g.suite, g.regressions_suite])
+		if (s !== undefined && s !== null && suites && !suites.includes(s))
+			return `suite ${s} is not one of ${suites.join(", ")}`;
+	if (!Number.isInteger(g.episodes) || (g.episodes as number) < 1)
+		return `a ${g.type} gate needs episodes, a whole number of at least 1`;
+	const t = g.threshold;
+	const [lo, hi] = g.type === "parent_vs_candidate" ? [-1, 1] : [0, 1];
+	if (typeof t !== "number" || !Number.isFinite(t) || t < lo || t > hi)
+		return `a ${g.type} gate needs a threshold from ${lo} to ${hi}${g.type === "parent_vs_candidate" ? " (the candidate's rate minus the parent's)" : " (the candidate's rate)"}`;
+	return undefined;
+}
+
+export function readRevision(store: string, id: string): Revision {
+	const path = pathOf(store, id);
+	if (!existsSync(path)) throw new Error(`${id}: no such revision in ${store}`);
+	const r = JSON.parse(readFileSync(path, "utf8")) as Revision;
+	if (r.id !== id) throw new Error(`${path} holds ${r.id}, not ${id}`);
+	return r;
+}
+
+export function listRevisions(store: string): Revision[] {
+	if (!existsSync(dirOf(store))) return [];
+	return readdirSync(dirOf(store))
+		.filter((f) => /^revision-[0-9a-f]{16}\.json$/.test(f))
+		.map((f) => readRevision(store, f.slice(0, -5)))
+		.sort((a, b) => (a.created === b.created ? (a.id < b.id ? -1 : 1) : a.created < b.created ? -1 : 1));
+}
+
+function save(store: string, r: Revision) {
+	mkdirSync(dirOf(store), { recursive: true });
+	const path = pathOf(store, r.id);
+	const tmp = `${path}.${process.pid}.tmp`;
+	writeFileSync(tmp, `${JSON.stringify(r, null, 2)}\n`);
+	renameSync(tmp, path);
+}
+
+/** Run `f` holding the revision's lock (an exclusively created file): two gate commands never update one revision at once. */
+function locked<T>(store: string, id: string, f: () => T): T {
+	mkdirSync(dirOf(store), { recursive: true });
+	const lock = `${pathOf(store, id)}.lock`;
+	try {
+		writeFileSync(lock, `${process.pid}\n`, { flag: "wx" });
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "EEXIST")
+			throw new Error(`${id}: another gate command holds ${lock} (remove it if none runs)`);
+		throw e;
+	}
+	try {
+		return f();
+	} finally {
+		rmSync(lock, { force: true });
+	}
+}
+
+/** Store a pending revision; proposing the same one again returns it. */
+export function propose(store: string, p: Proposal, o: { suites?: string[]; now?: string } = {}): Revision {
+	if (!(REVISION_KINDS as readonly string[]).includes(p.kind))
+		throw new Error(`kind ${p.kind} is not one of ${REVISION_KINDS.join(", ")}`);
+	const kind = p.kind as RevisionKind;
+	const parent = p.parent ?? null;
+	for (const [role, id] of [
+		["candidate", p.candidate],
+		["parent", parent],
+	] as const) {
+		if (id === null) continue;
+		const k = kindOfId(id);
+		if (!k || !CANDIDATE_KINDS[kind].includes(k))
+			throw new Error(
+				`the ${role} ${id} is not a record of ${CANDIDATE_KINDS[kind].join(" or ")}, which a ${kind} revision changes`,
+			);
+		if (!hasArtifact(store, id)) throw new Error(`the ${role} ${id} is not in ${store}`);
+	}
+	if (parent === p.candidate) throw new Error("the candidate is its own parent");
+	const gate: Gate = {
+		type: p.gate.type as GateType,
+		suite: p.gate.suite ?? null,
+		episodes: p.gate.episodes ?? null,
+		threshold: p.gate.threshold ?? null,
+		regressions_suite: p.gate.regressions_suite ?? null,
+	};
+	const bad = gateError(gate, parent !== null, o.suites);
+	if (bad) throw new Error(bad);
+	const allowed = [...new Set(p.allowed_diff ?? [])].sort();
+	const unknown = allowed.filter((f) => !FIELDS.includes(f));
+	if (unknown.length)
+		throw new Error(`allowed_diff ${unknown.join(", ")}: the composition fields are ${FIELDS.join(", ")}`);
+	const feedback = [...new Set(p.feedback ?? [])].sort();
+	const key = { kind, parent, candidate: p.candidate, feedback, gate, allowed_diff: allowed };
+	const id = `revision-${createHash("sha256").update(canonical(key)).digest("hex").slice(0, 16)}`;
+	if (existsSync(pathOf(store, id))) return readRevision(store, id);
+	const r: Revision = {
+		id,
+		...key,
+		evidence: [],
+		decision: "pending",
+		reason: null,
+		decided: null,
+		decided_by: null,
+		used_by: [],
+		created: o.now ?? new Date().toISOString(),
+	};
+	save(store, r);
+	return r;
+}
+
+type Report = { id: string; report: EvalReport; evaluated: string };
+
+/** The evidence's reports, each with the one record of the revision it evaluated. */
+function evidenceOf(store: string, r: Revision, ids: string[]): Report[] {
+	return [...new Set(ids)].map((id) => {
+		if (kindOfId(id) !== "eval_report") throw new Error(`evidence ${id} is not an eval_report record`);
+		const a = readArtifact<EvalReport>(store, id);
+		const of = [r.candidate, r.parent].filter((x): x is string => x !== null && a.parents.includes(x));
+		if (of.length !== 1)
+			throw new Error(
+				`evidence ${id} evaluated ${of.length ? "both the parent and the candidate" : "neither the parent nor the candidate"} (its parents: ${a.parents.join(", ") || "none"})`,
+			);
+		return { id, report: a.body, evaluated: of[0] };
+	});
+}
+
+/** The one usable report of `record` on `suite` among the evidence. */
+function reportOf(reports: Report[], record: string, suite: string | null, episodes: number, role: string): Report {
+	const hits = reports.filter((x) => x.evaluated === record && x.report.suite === suite);
+	const on = suite ? `on ${suite}` : "without a suite";
+	if (hits.length !== 1)
+		throw new Error(
+			`the evidence holds ${hits.length ? "more than one report" : "no report"} of the ${role} ${record} ${on}`,
+		);
+	const t = hits[0].report.totals;
+	const invalid = Object.entries(t.invalid);
+	if (invalid.length)
+		throw new Error(
+			`${hits[0].id} (the ${role} ${on}) has invalid episodes (${invalid.map(([s, n]) => `${s} ${n}`).join(", ")}): rerun them first`,
+		);
+	if (t.scored < episodes)
+		throw new Error(`${hits[0].id} (the ${role} ${on}) scored ${t.scored} episodes; the gate needs ${episodes}`);
+	if (reportRate(hits[0].report) === null) throw new Error(`${hits[0].id} (the ${role} ${on}) has no rate`);
+	return hits[0];
+}
+
+/** Parent and candidate reports of one suite: the same episodes, and the same composition but for what may differ. */
+function comparable(r: Revision, p: Report, c: Report) {
+	const ids = (x: Report) => canonical(x.report.episodes.map((e) => e.id).sort());
+	if (ids(p) !== ids(c)) throw new Error(`${p.id} and ${c.id} ran different episodes`);
+	const allowed = new Set([...ALLOWED_DIFF[r.kind], ...r.allowed_diff]);
+	const diff = Object.entries(compositionDiff(p.report.composition, c.report.composition, FIELDS)).filter(
+		([f]) => !allowed.has(f),
+	);
+	if (diff.length)
+		throw new Error(
+			`${p.id} and ${c.id} ran under different compositions: ${diff.map(([f, w]) => `${f}${w.length ? ` (${w.join(", ")})` : ""}`).join("; ")}; a ${r.kind} revision may differ in ${[...allowed].join(", ") || "nothing"}`,
+		);
+}
+
+const pct = (v: number) => `${(100 * v).toFixed(1)}%`;
+
+/**
+ * Decide a pending revision from the evidence (eval_report ids). Accepted or rejected, the decision, its reason and
+ * the reports it read are stored and final; when the evidence cannot decide it, this throws and the revision stays
+ * pending.
+ */
+export function decide(store: string, id: string, evidence: string[], o: { now?: string } = {}): Revision {
+	return locked(store, id, () => {
+		const r = readRevision(store, id);
+		if (r.decision !== "pending") throw new Error(`${id} was ${r.decision} already (${r.reason})`);
+		const g = r.gate;
+		if (g.type === "human") throw new Error(`${id} has a human gate: a person decides it (judge)`);
+		let accepted = true;
+		const reasons: string[] = [];
+		const used: string[] = [];
+		if (g.type === "none") reasons.push("gate none: accepted without evaluation");
+		else {
+			const reports = evidenceOf(store, r, evidence);
+			const n = g.episodes as number;
+			const t = g.threshold as number;
+			const cand = reportOf(reports, r.candidate, g.suite, n, "candidate");
+			used.push(cand.id);
+			const cr = reportRate(cand.report) as number;
+			const on = g.suite ?? "without a suite";
+			if (g.type === "parent_vs_candidate") {
+				const par = reportOf(reports, r.parent as string, g.suite, n, "parent");
+				used.push(par.id);
+				comparable(r, par, cand);
+				const pr = reportRate(par.report) as number;
+				accepted = cr - pr >= t - 1e-12;
+				reasons.push(
+					`${on}: candidate ${pct(cr)} vs parent ${pct(pr)}, ${accepted ? "at least" : "less than"} the margin ${t >= 0 ? "+" : ""}${pct(t)}`,
+				);
+			} else {
+				accepted = cr >= t - 1e-12;
+				reasons.push(
+					`${on} (${g.type}): candidate ${pct(cr)}, ${accepted ? "at least" : "below"} the threshold ${pct(t)}`,
+				);
+			}
+			if (g.regressions_suite) {
+				const par = reportOf(reports, r.parent as string, g.regressions_suite, n, "parent");
+				const cnd = reportOf(reports, r.candidate, g.regressions_suite, n, "candidate");
+				used.push(par.id, cnd.id);
+				comparable(r, par, cnd);
+				const [pr, cr2] = [reportRate(par.report) as number, reportRate(cnd.report) as number];
+				const held = cr2 >= pr - 1e-12;
+				reasons.push(
+					`${g.regressions_suite} (regressions): candidate ${pct(cr2)} vs parent ${pct(pr)}, ${held ? "no regression" : "a regression"}`,
+				);
+				accepted &&= held;
+			}
+		}
+		const done: Revision = {
+			...r,
+			evidence: [...new Set(used)],
+			decision: accepted ? "accepted" : "rejected",
+			reason: reasons.join("; "),
+			decided: o.now ?? new Date().toISOString(),
+			decided_by: "gate",
+		};
+		save(store, done);
+		return done;
+	});
+}
+
+/** A person's decision of a pending revision with a human gate, with their name, reason and any reports they read. */
+export function judge(
+	store: string,
+	id: string,
+	j: { accept: boolean; by: string; reason: string; evidence?: string[] },
+	o: { now?: string } = {},
+): Revision {
+	return locked(store, id, () => {
+		const r = readRevision(store, id);
+		if (r.decision !== "pending") throw new Error(`${id} was ${r.decision} already (${r.reason})`);
+		if (r.gate.type !== "human") throw new Error(`${id} has a ${r.gate.type} gate: its evidence decides it (decide)`);
+		if (!j.by.trim() || !j.reason.trim()) throw new Error("a person's decision needs their name and a reason");
+		const evidence = [...new Set(j.evidence ?? [])];
+		for (const e of evidence) readArtifact(store, e);
+		const done: Revision = {
+			...r,
+			evidence,
+			decision: j.accept ? "accepted" : "rejected",
+			reason: j.reason.trim(),
+			decided: o.now ?? new Date().toISOString(),
+			decided_by: j.by.trim(),
+		};
+		save(store, done);
+		return done;
+	});
+}
+
+/** Record that `run` used the accepted candidate of revision `id`. */
+export function markUsed(store: string, id: string, run: string): Revision {
+	return locked(store, id, () => {
+		const r = readRevision(store, id);
+		if (r.decision !== "accepted") throw new Error(`${id} is ${r.decision}: only an accepted candidate is used`);
+		if (r.used_by.includes(run)) return r;
+		const done = { ...r, used_by: [...r.used_by, run] };
+		save(store, done);
+		return done;
+	});
+}
+
+/**
+ * The record of `kind` a run reads: from `root` (else from the accepted revisions without a parent) along accepted
+ * revisions, child after parent. Where a record has more than one accepted child, the one decided last is taken and
+ * the others are listed in `forks`. `root` itself when nothing was accepted on it; null with no root and no
+ * accepted parentless revision.
+ */
+export function current(
+	store: string,
+	kind: RevisionKind,
+	root?: string,
+): { head: string | null; path: string[]; forks: string[] } {
+	if (!(REVISION_KINDS as readonly string[]).includes(kind))
+		throw new Error(`kind ${kind} is not one of ${REVISION_KINDS.join(", ")}`);
+	const accepted = listRevisions(store).filter((r) => r.kind === kind && r.decision === "accepted");
+	const latest = (rs: Revision[]) => [...rs].sort((a, b) => ((a.decided ?? "") < (b.decided ?? "") ? -1 : 1)).at(-1);
+	const forks: string[] = [];
+	const path: string[] = [];
+	let head: string | null = root ?? null;
+	const step = (rs: Revision[]) => {
+		const next = latest(rs) as Revision;
+		for (const x of rs) if (x !== next) forks.push(x.id);
+		path.push(next.id);
+		head = next.candidate;
+	};
+	if (head === null) {
+		const roots = accepted.filter((r) => r.parent === null);
+		if (!roots.length) return { head: null, path, forks };
+		step(roots);
+	}
+	const seen = new Set<string>();
+	for (;;) {
+		const at = head as string;
+		if (seen.has(at)) throw new Error(`the accepted ${kind} revisions loop at ${at}`);
+		seen.add(at);
+		const next = accepted.filter((r) => r.parent === at);
+		if (!next.length) return { head, path, forks };
+		step(next);
+	}
+}

@@ -1,0 +1,294 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { buildReport, type Composition, compositionDiff, readResults, reportRecord } from "../src/infra/eval-report.ts";
+import { loadSuites, type Suite } from "../src/infra/modules/suites.ts";
+import {
+	artifactError,
+	canonical,
+	digestOf,
+	listArtifacts,
+	makeArtifact,
+	readArtifact,
+	recordPath,
+	storeDir,
+	writeArtifact,
+} from "../src/infra/records.ts";
+import { evalDir, result } from "./helpers/results.ts";
+
+const suite = (id: string) => loadSuites().find((s) => s.id === id) as Suite;
+const SCRIPTS = fileURLToPath(new URL("../src/scripts/", import.meta.url));
+const tmp = () => mkdtempSync(join(tmpdir(), "records-"));
+
+test("canonical JSON sorts every object's keys and refuses what is not JSON", () => {
+	assert.equal(canonical({ b: [{ d: 1, c: 2 }], a: null }), '{"a":null,"b":[{"c":2,"d":1}]}');
+	assert.equal(canonical({ b: 1, a: 2 }), canonical({ a: 2, b: 1 }));
+	for (const bad of [undefined, Number.NaN, Number.POSITIVE_INFINITY, { a: undefined }, [() => 1]])
+		assert.throws(() => canonical(bad), /is not JSON/);
+});
+
+test("a record's digest is its body's, its id its body's with its parents, and the store keeps the first of an id", () => {
+	const store = tmp();
+	const body = { files: { "a.md": "1" } };
+	const a = makeArtifact("memory", body, { pipeline: "evo/memory", created: "2026-12-10T00:00:00.000Z" });
+	assert.equal(a.digest, createHash("sha256").update('{"files":{"a.md":"1"}}').digest("hex"));
+	assert.match(a.id, /^memory-[0-9a-f]{16}$/);
+	assert.equal(artifactError(a), undefined);
+	assert.deepEqual(writeArtifact(store, a), { record: a, existed: false });
+	assert.ok(existsSync(join(store, "memory", `${a.id}.json`)));
+	assert.equal(recordPath(store, a.id), join(store, "memory", `${a.id}.json`));
+	// The same body again: the same id, and the first record (its time) stays.
+	const again = makeArtifact(
+		"memory",
+		{ files: { "a.md": "1" } },
+		{ pipeline: "other", created: "2027-01-01T00:00:00.000Z" },
+	);
+	assert.equal(again.id, a.id);
+	assert.deepEqual(writeArtifact(store, again), { record: a, existed: true });
+	// Another parent: the same digest, another record.
+	const child = makeArtifact("memory", body, {
+		pipeline: "evo/memory",
+		parents: [a.id, a.id],
+		created: "2026-12-11T00:00:00.000Z",
+	});
+	assert.deepEqual(child.parents, [a.id]);
+	assert.equal(child.digest, a.digest);
+	assert.notEqual(child.id, a.id);
+	writeArtifact(store, child);
+	assert.deepEqual(readArtifact(store, child.id), child);
+	assert.deepEqual(
+		listArtifacts(store).map((r) => r.id),
+		[a.id, child.id],
+	);
+	assert.deepEqual(listArtifacts(store, "skill"), []);
+});
+
+test("a record that does not hold is refused: a missing parent, an edited body, a file under another id, an unknown kind", () => {
+	const store = tmp();
+	const orphan = makeArtifact("skill", { code: "x" }, { pipeline: "evo/skill", parents: ["memory-0123456789abcdef"] });
+	assert.throws(() => writeArtifact(store, orphan), /parent memory-0123456789abcdef is not in/);
+	const a = makeArtifact("skill", { code: "x" }, { pipeline: "evo/skill" });
+	writeArtifact(store, a);
+	const path = recordPath(store, a.id);
+	writeFileSync(path, JSON.stringify({ ...a, body: { code: "y" } }));
+	assert.throws(() => readArtifact(store, a.id), /digest .* is not its body's/);
+	const b = makeArtifact("skill", { code: "z" }, { pipeline: "evo/skill" });
+	writeFileSync(path, JSON.stringify(b));
+	assert.throws(() => readArtifact(store, a.id), new RegExp(`holds ${b.id}, not ${a.id}`));
+	assert.match(String(artifactError({ ...b, kind: "policy" })), /kind "policy" is not one of/);
+	assert.match(String(artifactError({ ...b, id: "skill-0000000000000000" })), /id skill-0000000000000000 is not/);
+	assert.match(String(artifactError({ ...b, produced_by: { params: {} } })), /needs a pipeline/);
+	assert.throws(() => readArtifact(store, "skill-0000000000000000"), /no such record/);
+	assert.throws(() => recordPath(store, "notes-0123"), /is not a record id/);
+});
+
+test("the store a script uses: --store, else PI_EMBODIED_DIRS_RECORDS; neither is refused", () => {
+	const saved = process.env.PI_EMBODIED_DIRS_RECORDS;
+	try {
+		process.env.PI_EMBODIED_DIRS_RECORDS = "/env/store";
+		assert.equal(storeDir("/flag/store"), "/flag/store");
+		assert.equal(storeDir(undefined), "/env/store");
+		delete process.env.PI_EMBODIED_DIRS_RECORDS;
+		assert.throws(() => storeDir(" "), /no record store/);
+	} finally {
+		if (saved === undefined) delete process.env.PI_EMBODIED_DIRS_RECORDS;
+		else process.env.PI_EMBODIED_DIRS_RECORDS = saved;
+	}
+});
+
+test("an eval dir's report: verdicts, totals, the composition without the cell's flags, and the suite's splits and score", () => {
+	const out = evalDir({
+		libero_spatial_t0_s0: result(),
+		libero_spatial_t1_s0: result({ task: 1, status: "failure", terminated: false, claimed: "success" }),
+		libero_object_t0_s0: result({ suite: "libero_object", cost_usd: 0.02, planner_tokens: { input: 10, output: 1 } }),
+		libero_object_t1_s0: result({
+			suite: "libero_object",
+			status: "failure",
+			claimed: null,
+			context_version: { git_commit: "def456", git_dirty: true, templates: { "closed-loop.md": "d89" } },
+		}),
+		libero_object_t2_s0: result({ suite: "libero_object", status: "env_error", env_steps: null }),
+	});
+	const r = buildReport(out, suite("libero"));
+	assert.equal(r.suite, "libero");
+	assert.deepEqual(r.composition, {
+		robot: "libero",
+		model: "selfhost/qwen3.5-4b",
+		thinking: "low",
+		planner: "model",
+		params: { "max-turns": "30", "keep-images": "1" },
+		modules: ["act/tools", "env/libero", "mem/history"],
+		aux_models: { vdm: null, verify: null, attach: null },
+		code_api: null,
+		prompts: { "closed-loop.md": "d89" },
+		code: ["abc123", "def456+dirty"],
+	});
+	assert.deepEqual(
+		r.episodes.map((e) => [e.id, e.split, e.status, e.success]),
+		[
+			["libero_object_t0_s0", "libero_object", "success", true],
+			["libero_object_t1_s0", "libero_object", "failure", false],
+			["libero_object_t2_s0", "libero_object", "env_error", null],
+			["libero_spatial_t0_s0", "libero_spatial", "success", true],
+			["libero_spatial_t1_s0", "libero_spatial", "failure", false],
+		],
+	);
+	assert.deepEqual(r.totals, {
+		episodes: 5,
+		scored: 4,
+		successes: 2,
+		rate: 0.5,
+		claimed_but_failed: 1,
+		invalid: { env_error: 1 },
+		cost_usd: 0.06,
+		tokens: { input: 4010, output: 401 },
+		tool_calls: 50,
+		env_steps: 400,
+	});
+	assert.deepEqual(r.splits, {
+		libero_object: { episodes: 2, successes: 1, rate: 0.5 },
+		libero_spatial: { episodes: 2, successes: 1, rate: 0.5 },
+	});
+	assert.equal(r.score, 0.5);
+	assert.deepEqual(r.unassigned, []);
+	// Without a suite: no splits, no score, the scored episodes' rate.
+	const bare = buildReport(out);
+	assert.deepEqual(
+		[bare.suite, bare.score, bare.splits, bare.episodes[0].split, bare.totals.rate],
+		[null, null, {}, null, 0.5],
+	);
+});
+
+test("a report refuses an eval dir that mixes compositions, or ran another robot than the suite's", () => {
+	const mixes = (over: Record<string, unknown>, what: RegExp) => {
+		const out = evalDir({ a_t0_s0: result(), a_t1_s0: result({ task: 1, ...over }) });
+		assert.throws(() => buildReport(out), what);
+	};
+	mixes(
+		{ params: { ...(result().params as object), "max-turns": "40" } },
+		/a_t1_s0 differs from a_t0_s0 in params \(max-turns\)/,
+	);
+	mixes({ modules: ["env/libero", "act/tools", "mem/history", "exec/vla"] }, /in modules \(\+exec\/vla\)/);
+	mixes({ model: "selfhost/other" }, /in model/);
+	mixes({ aux_models: { vdm: "x", verify: null, attach: null } }, /in aux_models \(vdm\)/);
+	mixes(
+		{ context_version: { git_commit: "abc123", templates: { "closed-loop.md": "e00" } } },
+		/in prompts \(closed-loop.md\)/,
+	);
+	// The cell's own flags and the deployment differ by design.
+	const out = evalDir({
+		a: result(),
+		b: result({ params: { ...(result().params as object), task: "7", deployment: "other" } }),
+	});
+	assert.equal(buildReport(out).totals.episodes, 2);
+	assert.throws(
+		() => buildReport(evalDir({ a: result({ robot: "robocasa" }) }), suite("libero")),
+		/ran robocasa, but the suite libero is libero's/,
+	);
+});
+
+test("cells nested a level deeper are found, an episode's split comes from its suite or split field, and unclaimed episodes are unassigned", () => {
+	const rc = evalDir({
+		"atomic/PickPlace_s0": result({ robot: "robocasa", suite: undefined, evaluation_split: "atomic" }),
+		"composite_seen/Make_s0": result({
+			robot: "robocasa",
+			suite: undefined,
+			split: "composite_seen",
+			status: "failure",
+		}),
+		"composite_seen/Make_s0/session": { not: "a cell" },
+	});
+	assert.deepEqual(
+		readResults(rc).map((c) => c.id),
+		["atomic/PickPlace_s0", "composite_seen/Make_s0"],
+	);
+	const r = buildReport(rc, suite("robocasa"));
+	assert.deepEqual(
+		r.episodes.map((e) => e.split),
+		["atomic", "composite_seen"],
+	);
+	assert.equal(r.score, 0.5);
+	const lost = buildReport(evalDir({ a: result(), b: result({ suite: "libero_unknown" }) }), suite("libero"));
+	assert.deepEqual([lost.unassigned, lost.score, lost.totals.rate], [["b"], 1, 1]);
+	// A suite scored by groups: the mean of the groups' rates.
+	const dojo = evalDir({
+		a: result({ robot: "robodojo", suite: undefined, split: "gen_standard", status: "failure" }),
+		b: result({ robot: "robodojo", suite: undefined, split: "gen_random" }),
+		c: result({ robot: "robodojo", suite: undefined, split: "gen_random" }),
+		d: result({ robot: "robodojo", suite: undefined, split: "gen_standard" }),
+		e: result({ robot: "robodojo", suite: undefined, split: "precision", status: "failure" }),
+	});
+	assert.equal(buildReport(dojo, suite("robodojo")).score, (3 / 4 + 0) / 2);
+	// A suite of one split takes every episode.
+	const rt = buildReport(
+		evalDir({ a: result({ robot: "robotwin", suite: undefined, task_config: "x" }) }),
+		suite("robotwin"),
+	);
+	assert.deepEqual([rt.episodes[0].split, rt.score], ["demo_randomized", 1]);
+	assert.throws(() => readResults(tmp()), /no result.json in any cell/);
+	const broken = evalDir({ a: result() });
+	writeFileSync(join(broken, "a", "result.json"), "{");
+	assert.throws(() => readResults(broken), /a\/result.json: /);
+});
+
+test("compositionDiff names what differs inside each field", () => {
+	const base = buildReport(evalDir({ a: result() })).composition;
+	const other: Composition = {
+		...base,
+		model: "selfhost/other",
+		modules: ["env/libero", "mem/history", "exec/vla"],
+		params: { ...(base.params as object), "keep-images": "2" },
+		code: ["fff"],
+	};
+	assert.deepEqual(compositionDiff(base, other), {
+		model: ['"selfhost/qwen3.5-4b" -> "selfhost/other"'],
+		params: ["keep-images"],
+		modules: ["-act/tools", "+exec/vla"],
+		code: ["-abc123", "+fff"],
+	});
+	assert.deepEqual(compositionDiff(base, other, ["robot", "thinking"]), {});
+});
+
+test("eval-report.mjs prints the record, stores it once with --store, and refuses an unknown suite or a parent not stored", () => {
+	const out = evalDir({
+		libero_spatial_t0_s0: result(),
+		libero_spatial_t1_s0: result({ task: 1, status: "failure" }),
+	});
+	const store = tmp();
+	const run = (...args: string[]) =>
+		spawnSync(process.execPath, [join(SCRIPTS, "eval-report.mjs"), ...args], {
+			encoding: "utf8",
+			env: { ...process.env, PI_EMBODIED_DIRS_RECORDS: "" },
+		});
+	const printed = run(out, "--suite", "libero");
+	assert.equal(printed.status, 0, printed.stderr);
+	const record = JSON.parse(printed.stdout);
+	assert.equal(artifactError(record), undefined);
+	assert.deepEqual(
+		[record.kind, record.produced_by.pipeline, record.body.score, record.parents],
+		["eval_report", "infra/eval", 0.5, []],
+	);
+	assert.equal(existsSync(join(store, "eval_report")), false);
+	const stored = run(out, "--suite", "libero", "--store", store);
+	assert.equal(stored.status, 0, stored.stderr);
+	assert.match(stored.stderr, new RegExp(`^stored ${record.id} in `));
+	assert.equal(JSON.parse(readFileSync(recordPath(store, record.id), "utf8")).id, record.id);
+	assert.match(run(out, "--suite", "libero", "--store", store).stderr, /^already stored /);
+	const m = makeArtifact("memory", { files: {} }, { pipeline: "evo/memory" });
+	const missing = run(out, "--store", store, "--parent", m.id);
+	assert.equal(missing.status, 1);
+	assert.match(missing.stderr, new RegExp(`parent ${m.id} is not in`));
+	writeArtifact(store, m);
+	const linked = run(out, "--store", store, "--parent", m.id);
+	assert.equal(linked.status, 0, linked.stderr);
+	assert.deepEqual(JSON.parse(linked.stdout).parents, [m.id]);
+	assert.match(run(out, "--suite", "nope").stderr, /--suite nope: the suites are libero, libero-pro/);
+	assert.match(run().stderr, /usage: eval-report.mjs/);
+	assert.equal(digestOf(record.body), record.digest);
+	assert.deepEqual(reportRecord(out, record.body).body, record.body);
+});
