@@ -553,6 +553,11 @@ test("--preset reads as the repository's flags, records preset and axes, and ref
 	assert.deepEqual([ra.ask_image_calls, ra.ask_image_errors], [0, 0]);
 	assert.ok(ra.modules.includes("obs/vqa"));
 	assert.match((await toy({ "ask-image": true })).refused ?? "", /--ask-image needs toy to declare its camera views/);
+	// --critic after_failure is recorded with its counts and as a module; another value is refused.
+	const rk = await result(await toy({ critic: "after_failure" }));
+	assert.deepEqual([rk.critic, rk.critic_calls, rk.params.critic], ["after_failure", 0, "after_failure"]);
+	assert.ok(rk.modules.includes("loop/critic"));
+	assert.match((await toy({ critic: "loud" })).refused ?? "", /--critic loud: must be one of after_failure/);
 	// --verify needs the robot's camera views, and stands down beside units mode's own check.
 	assert.equal((await toy({ verify: true }, { vdm: true })).refused, undefined);
 	assert.match((await toy({ verify: true })).refused ?? "", /--verify needs toy to declare its camera views/);

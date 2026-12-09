@@ -438,7 +438,7 @@
 		},
 		{
 			"id": "loop/critic",
-			"state": "planned",
+			"state": "partial",
 			"title": "a critic after a failure or before an action"
 		},
 		{

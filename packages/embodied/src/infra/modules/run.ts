@@ -58,6 +58,8 @@ export type RunFacts = {
 	memory: boolean;
 	/** `--progress` was on: the planner kept a subtask list. */
 	progress?: boolean;
+	/** `--critic` was on. */
+	critic?: boolean;
 	/** The result's `planner`. */
 	planner: string;
 	/** The `requires` of every manifest entry the run exposed: an activated tool, or a code primitive of its tier. */
@@ -81,6 +83,7 @@ export function runModules(f: RunFacts): string[] {
 	if (f.memory) out.add("mem/lessons");
 	if (f.progress) out.add("mem/progress");
 	if (f.verified) out.add("loop/verifier");
+	if (f.critic) out.add("loop/critic");
 	for (const cap of f.requires) if (CAPABILITY_MODULES[cap]) out.add(CAPABILITY_MODULES[cap]);
 	if (f.tools.some((t) => VLA_SKILLS.has(t))) {
 		out.add("act/subgoal");
