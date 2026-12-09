@@ -24,8 +24,7 @@
 # params-match.mjs compares: an out dir never mixes them either.
 # --vla-alone lerobot runs the LeRobot checkpoint of --lerobot-policy instead of the planner (the VLA-alone baseline;
 # recorded as vla_alone_adapter), e.g.
-#   eval.sh runs/pusht gym_pusht/PushT-v0 0-49 --gym-import gym_pusht --gym-kwargs '{"obs_type": "pixels_agent_pos"}' \
-#     --lerobot-policy lerobot/diffusion_pusht --vla-alone lerobot
+#   eval.sh runs/pusht gym_pusht/PushT-v0 0-49 --gym-import gym_pusht --gym-kwargs '{"obs_type": "pixels_agent_pos"}' --lerobot-policy lerobot/diffusion_pusht --vla-alone lerobot
 set -uo pipefail
 out=$1 tasks=$2 seeds=$3
 [ "$tasks" = - ] && tasks=CartPole-v1

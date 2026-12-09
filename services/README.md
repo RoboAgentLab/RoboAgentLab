@@ -169,6 +169,8 @@ uv pip install -e "services[openvla]"       # or [openvla-oft] (Python 3.10/3.11
 # gym bridge can run LeRobot's own simulations from it. LeRobot's default torch wheel can need a newer driver than
 # the host's (on a CUDA 12.8 driver torch then sees no GPU and runs on the CPU): install a torch for the driver
 # first, e.g. torch==2.11.0 torchvision==0.26.0 from https://download.pytorch.org/whl/cu128; setup.sh checks.
+# A server tunes its GPU kernels at its first action chunk (about 15 s for diffusion_pusht on an L40S); pi starts one
+# per episode, or attaches to one started for a whole evaluation (--lerobot-url).
 services/setup.sh lerobot-policy && source services/.venv-lerobot-policy/pi-embodied.env
 PI_EMBODIED_GYM_PYTHON=$PI_EMBODIED_LEROBOT_PYTHON pi -e packages/embodied/src/robots/gym_bridge \
   --task gym_pusht/PushT-v0 --gym-import gym_pusht \

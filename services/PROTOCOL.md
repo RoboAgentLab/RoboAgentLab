@@ -944,7 +944,9 @@ its config names and the pre- and post-processors saved with it. An observation 
 evaluation converts one (`pixels` to `observation.image`, or `observation.images.<camera>` for a dict of them,
 `agent_pos` to `observation.state`, `environment_state` to `observation.environment_state`, any other array to
 `observation.<key>`), then renamed by `--rename` (a JSON object, LeRobot's `rename_map`). It runs with lerobot-eval's
-numerics (cuDNN autotuning, TF32 matmuls and convolutions). A robot's `lerobot_act` tool runs it in closed loop: one
+numerics (cuDNN autotuning, TF32 matmuls and convolutions) and answers every call on one thread: torch keeps the
+tuned kernels per thread, so a server tunes them once, at its first action chunk (about 15 s for a diffusion policy on
+an L40S), not at every chunk. A robot's `lerobot_act` tool runs it in closed loop: one
 `policy.reset` with the episode's seed plus the call's index, then per step one `env.observation`, one
 `policy.select_action` (the task: the gym bridge's `policy_task`) and one `env.step`.
 
