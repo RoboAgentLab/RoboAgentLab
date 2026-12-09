@@ -545,6 +545,13 @@ test("--preset reads as the repository's flags, records preset and axes, and ref
 	assert.deepEqual(rp.progress, { subtasks: [], done: 0, updates: 0 });
 	assert.ok(rp.modules.includes("mem/progress"));
 	assert.equal(rs.progress, undefined);
+	// --verify needs the robot's camera views, and stands down beside units mode's own check.
+	assert.equal((await toy({ verify: true }, { vdm: true })).refused, undefined);
+	assert.match((await toy({ verify: true })).refused ?? "", /--verify needs toy to declare its camera views/);
+	assert.match(
+		(await toy({ verify: true, units: "true" }, { units: true, vdm: true })).refused ?? "",
+		/--verify cannot run with --units/,
+	);
 	const oe = await toy({ preset: "openeta" }, { vdm: true });
 	assert.equal(oe.refused, undefined);
 	assert.equal(oe.pi.getFlag("vdm"), true);

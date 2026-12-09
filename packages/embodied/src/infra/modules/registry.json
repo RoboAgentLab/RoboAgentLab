@@ -408,7 +408,7 @@
 		},
 		{
 			"id": "loop/verifier",
-			"state": "partial",
+			"state": "exists",
 			"title": "a check before the finish"
 		},
 		{

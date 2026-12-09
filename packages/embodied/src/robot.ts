@@ -60,6 +60,7 @@ import {
 	replayThinking,
 	replayThinkingError,
 } from "./planner/replay-thinking.ts";
+import { verify } from "./planner/verify.ts";
 import { strayArguments, strayRefusal, toolArguments } from "./primitives/arguments.ts";
 import {
 	available,
@@ -868,6 +869,23 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			)
 		: undefined;
 	const xp = spec.xpolicy ? xpolicy(pi, spec.xpolicy, tool, name, () => task) : undefined;
+	// --verify: a success finish is judged from the latest camera views first (./planner/verify.ts). Units mode has
+	// its own check.
+	const vf = verify(pi, {
+		robot: name,
+		views: () => (typeof spec.vdm === "function" ? spec.vdm() : spec.vdm),
+		tools: () => [...robotTools, "reset", "request_scene_reset"],
+		task: () =>
+			spec.status?.().language ||
+			Object.entries(task)
+				.map(([k, v]) => `${k} ${v}`)
+				.join(", "),
+		arms: () => {
+			const a = spec.units?.arms;
+			return (typeof a === "function" ? a() : a) ?? manifest?.embodiment?.arms ?? [];
+		},
+		ownCheck: () => (un?.mode() ? "--units" : mm?.on() ? "--mm" : undefined),
+	});
 	let groundTruthRegistered = false;
 	/** `--privileged`: register `ground_truth_poses` at the first start that asks for it (off registers nothing), and name it. */
 	function groundTruth(): string[] {
@@ -913,6 +931,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				co?.configError() ??
 				mm?.configError(ctx) ??
 				ap.configError(ctx.hasUI) ??
+				vf.configError() ??
 				extrasInPureMode(pi);
 			if (misconfigured) throw new Error(misconfigured);
 			api = undefined;
@@ -1350,6 +1369,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...ap.result(),
 						...loop.result(),
 						...prog.result(),
+						...vf.result(),
 						tool_calls: toolCalls,
 						planner_tokens: { ...tokens },
 						max_tool_calls: Number(pi.getFlag("max-tool-calls")) || 0,
