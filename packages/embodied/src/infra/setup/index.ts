@@ -309,6 +309,16 @@ export const ROBOTS: Robot[] = [
 		task: "--task Isaac-Reach-Franka --gym-backend isaaclab --seed 0",
 	},
 	{
+		// A navigation episode (ObjectNav, PointNav) in an AI2-THOR home.
+		id: "nav-sim",
+		kind: "sim",
+		label: "AI2-THOR navigation",
+		extension: "src/robots/nav_sim/index.ts",
+		needs: "NVIDIA GPU with Vulkan on Linux (AI2-THOR's headless build; about 1 GB downloaded at the first start); AI2-THOR's Python (python.nav_sim or PI_EMBODIED_NAV_PYTHON)",
+		axes: GYM,
+		task: "--task objectnav --scene FloorPlan_Train1_1 --seed 0",
+	},
+	{
 		id: "robocasa",
 		kind: "sim",
 		flash: true,

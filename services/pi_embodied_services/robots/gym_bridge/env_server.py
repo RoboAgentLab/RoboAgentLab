@@ -629,6 +629,8 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
     PyBullet renderer keeps its GL context there)."""
 
     SERVICE_NAME = "gym-bridge-env"
+    #: The primitive manifest (packages/embodied/src/primitives/manifests/<name>.json) code mode serves.
+    MANIFEST = "gym_bridge"
 
     def __init__(
         self,
@@ -674,8 +676,8 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         )
         limit = getattr(spec, "max_episode_steps", None) if spec else None
         self._env_limit = int(limit) if isinstance(limit, (int, np.integer)) else None
-        self._instruction = instruction.strip() or default_instruction(self._env, env)
-        self._policy_task = policy_task(self._env, instruction)
+        # --instruction; without it the environment's own task text, read after each reset (reset).
+        self._given = instruction.strip()
         self._gym = gym_version()
         self._run_start, self._run_frames, self._in_run = 0, [], False
         # The cameras and the state's keys are the first observation's.
@@ -687,10 +689,10 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         self._rpc["env.verdict"] = self.verdict
         self._rpc["env.observation"] = self.observation
         self._readonly_methods.update(("env.verdict", "env.observation"))
-        # The primitives are packages/embodied/src/primitives/manifests/gym_bridge.json (with pi);
+        # The primitives are packages/embodied/src/primitives/manifests/<MANIFEST>.json (with pi);
         # code.api, the programs' whitelist and the startup self-check come from it.
         self._manifest_code_run(
-            "gym_bridge",
+            self.MANIFEST,
             have=lambda _capability: False,
             reply=self._code_reply,
             begin=self._begin_run,
@@ -729,6 +731,9 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         """Reset to ``seed`` (default: the launch seed); the same seed gives the same start."""
         seed = self._seed if seed is None else int(seed)
         obs, info = reset_env(self._env, seed)
+        # An environment may draw its task at reset (a navigation episode's target): its text is read after it.
+        self._instruction = self._given or default_instruction(self._env, self._spec)
+        self._policy_task = policy_task(self._env, self._given)
         self._steps, self._return, self._reward = 0, 0.0, None
         self._terminated = self._truncated = False
         self._ended: str | None = None

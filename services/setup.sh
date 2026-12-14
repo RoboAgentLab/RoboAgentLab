@@ -26,6 +26,8 @@
 #                   package into the venv, or point python.gym_bridge / PI_EMBODIED_GYM_PYTHON at its Python)
 #   isaaclab        Isaac Sim 6.1 venv with Isaac Lab 3.0 and its tasks for the gym bridge's --gym-backend isaaclab
 #                   (robots/gym_bridge/install_isaaclab.sh)
+#   nav-sim         [nav-sim] py3.11 (AI2-THOR 5.0 for the navigation robot; its Unity build, about 1 GB, is
+#                   downloaded at the first start and renders through Vulkan on Linux)
 #   robolab         Isaac Sim 6.1 venv + patched RoboLab (robots/robolab/install_isaac61.sh)
 #   robodojo        Isaac Sim 6.1 venv + patched RoboDojo + its cuRobo v2 fork (robots/robodojo/install_isaac61.sh);
 #                   Assets/ (~41 GB) under the weights dir unless --no-assets
@@ -97,6 +99,7 @@ maniskill) extra=maniskill py=3.11 ;;
 metaworld) extra=metaworld py=3.11 ;;
 genesis) extra=genesis py=3.11 ;;
 gym-bridge) extra=gym-bridge py=3.11 ;;
+nav-sim) extra=nav-sim py=3.11 ;;
 robosuite) extra=robosuite py=3.11 ;;
 graspnet1b) extra=graspnet1b py=3.11 ;;
 flywheel) extra=flywheel py=3.11 ;;
@@ -386,6 +389,9 @@ assert v == "v3.0", f"lerobot writes {v}, the Flywheel export needs v3.0 (lerobo
 	gym-bridge)
 		export_env PI_EMBODIED_GYM_PYTHON "$PY"
 		;;
+	nav-sim)
+		export_env PI_EMBODIED_NAV_PYTHON "$PY"
+		;;
 	lerobot-policy)
 		# LeRobot's default torch wheel can be built for a newer CUDA than the host's driver: torch then sees no
 		# GPU and LeRobot quietly runs every checkpoint on the CPU. Refused here, where another torch can go in.
@@ -418,6 +424,7 @@ case $target in
 franka-polymetis) robot=franka ;;
 dual-franka) robot=dual_franka ;;
 gym-bridge) robot=gym_bridge ;;
+nav-sim) robot=nav_sim ;;
 isaaclab) robot="gym_bridge --gym-backend isaaclab" ;;
 libero-pro | libero-plus) robot=libero ;;
 finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy) robot="" ;;

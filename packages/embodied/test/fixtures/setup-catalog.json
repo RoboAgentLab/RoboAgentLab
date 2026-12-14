@@ -877,6 +877,54 @@
 			}
 		},
 		{
+			"id": "nav-sim",
+			"label": "AI2-THOR navigation",
+			"kind": "sim",
+			"cells": [
+				{
+					"cell": "O1/A2",
+					"flags": "",
+					"settings": []
+				},
+				{
+					"cell": "O1/A3",
+					"flags": "--code=true",
+					"settings": []
+				}
+			],
+			"mounts": {
+				"units": false,
+				"code": true,
+				"code_tiers": [
+					"low",
+					"raw"
+				],
+				"vdm": false,
+				"ground_truth": false,
+				"memory": true,
+				"motormind": false,
+				"xpolicy": false,
+				"flash": false,
+				"vla_skills": [],
+				"vla_adapters": []
+			},
+			"vla_alone": {
+				"mounted": false
+			},
+			"fine_tuned_units_adapter": null,
+			"example_task_flags": "--task objectnav --scene FloorPlan_Train1_1 --seed 0",
+			"eval": {
+				"script": "packages/embodied/src/robots/nav_sim/eval.sh",
+				"usage": [
+					"eval.sh <out-dir> <scenes> <seeds> [pi args...]      (scenes \"-\" = FloorPlan_Train1_1, the default scene)",
+					"eval.sh runs/objectnav FloorPlan_Val1_1,FloorPlan_Val2_1 0-9 --model <provider/model> --thinking low",
+					"eval.sh runs/pointnav FloorPlan_Train1_1 0-4 --task pointnav --model <provider/model>",
+					"eval.sh runs/nav-code - 0-9 --code=true --code-api=low --model <provider/model>"
+				],
+				"env": []
+			}
+		},
+		{
 			"id": "robocasa",
 			"label": "RoboCasa365",
 			"kind": "sim",

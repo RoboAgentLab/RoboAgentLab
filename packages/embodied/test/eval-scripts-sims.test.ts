@@ -17,6 +17,7 @@ const CELLS: [string, string[], string][] = [
 	["genesis", ["cube_pick", "0"], "cube_pick_s0"],
 	["behavior", ["turning_on_radio", "0"], "turning_on_radio_s0"],
 	["gym_bridge", ["CartPole-v1", "0"], "CartPole-v1_s0"],
+	["nav_sim", ["FloorPlan_Train1_1", "0"], "FloorPlan_Train1_1_s0"],
 ];
 
 /** Run `<robot>/eval.sh <out> ...positional` with a stand-in pi that records its argv and fails. */
@@ -132,6 +133,13 @@ for (const [robot, positional, cell] of CELLS) {
 test("gym_bridge/eval.sh names a callable's cell safely, passes it as --task, and never mixes the bridge's flags", () => {
 	// "-" is CartPole-v1.
 	assert.ok(run("gym_bridge", ["-", "0"], "CartPole-v1_s0", []).result);
+	// Navigation: "-" is the default scene; the scene and the seed go to pi as its flags.
+	const nav = run("nav_sim", ["-", "3"], "FloorPlan_Train1_1_s3", ["--task", "pointnav"]);
+	assert.ok(nav.result);
+	const navArgv = nav.argv ?? [];
+	assert.equal(navArgv[navArgv.indexOf("--scene") + 1], "FloorPlan_Train1_1");
+	assert.equal(navArgv[navArgv.indexOf("--seed") + 1], "3");
+	assert.equal(navArgv[navArgv.indexOf("--task") + 1], "pointnav");
 	const on = run("gym_bridge", ["my_pkg.envs:make_env", "2"], "my_pkg.envs_make_env_s2", []);
 	assert.ok(on.result, on.stderr);
 	const argv = on.argv ?? [];
@@ -221,7 +229,7 @@ for (const [robot, positional, cell] of [
 }
 
 for (const [robot, positional, cell] of [
-	...CELLS.filter(([r]) => r === "genesis" || r === "behavior" || r === "gym_bridge"),
+	...CELLS.filter(([r]) => r === "genesis" || r === "behavior" || r === "gym_bridge" || r === "nav_sim"),
 	["robodojo", ["stack_bowls", "0"], "stack_bowls_s0"] as [string, string[], string],
 ]) {
 	test(`${robot}/eval.sh records --code, --code-api and --code-oracle and never mixes code mode with tool runs`, () => {

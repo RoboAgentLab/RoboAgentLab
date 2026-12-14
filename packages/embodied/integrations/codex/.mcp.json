@@ -58,6 +58,9 @@
 				"home_pose": {
 					"approval_mode": "prompt"
 				},
+				"move_ahead": {
+					"approval_mode": "prompt"
+				},
 				"move_base": {
 					"approval_mode": "prompt"
 				},
@@ -116,6 +119,15 @@
 					"approval_mode": "prompt"
 				},
 				"step": {
+					"approval_mode": "prompt"
+				},
+				"stop_here": {
+					"approval_mode": "prompt"
+				},
+				"tilt_camera": {
+					"approval_mode": "prompt"
+				},
+				"turn": {
 					"approval_mode": "prompt"
 				},
 				"reset": {

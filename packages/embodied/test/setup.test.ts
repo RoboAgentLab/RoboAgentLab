@@ -467,6 +467,23 @@ test("setup.sh isaaclab installs Isaac Lab for the gym bridge and preflights the
 	assert.ok(pins("gym_bridge/install_isaaclab.sh").every(Boolean));
 });
 
+test("setup.sh nav-sim installs AI2-THOR for the navigation robot and preflights it", () => {
+	const script = join(PKG, "../../services/setup.sh");
+	const home = mkdtempSync(join(tmpdir(), "pi-embodied-home-"));
+	const out = execFileSync("bash", [script, "nav-sim", "--dry-run", "--venv", join(home, "v")], {
+		env: { ...process.env, HOME: home },
+		encoding: "utf8",
+	});
+	assert.match(out, /pip install .*services\\\[nav-sim\\\]/);
+	assert.match(out, /^export PI_EMBODIED_NAV_PYTHON=\S*\/v\/bin\/python$/m);
+	assert.match(out, /check\.ts nav_sim$/m);
+	// The extra pins the simulator the env server was written against.
+	assert.match(
+		readFileSync(join(PKG, "../../services/pyproject.toml"), "utf8"),
+		/^nav-sim = \[\n(.*\n)*?\s+"ai2thor==5\.0\.0",$/m,
+	);
+});
+
 test("setup.sh libero links LIBERO's scene assets; libero-pro links its own tree for standard LIBERO too", () => {
 	const script = join(PKG, "../../services/setup.sh");
 	const home = mkdtempSync(join(tmpdir(), "pi-embodied-home-"));
@@ -665,9 +682,10 @@ test("the grid: every robot has O1 × A2, only simulators have O3, only robots w
 		const col = r.id === "humanclaw" ? "A1M" : "A2";
 		assert.ok(supported(r.axes, cell("O1", col)), `${r.id}: the robot's defaults`);
 		// The gym bridge (Isaac Lab's tasks too) serves an environment's own observation: it has no ground truth to add.
+		// Navigation's ground truth would be the way to the goal, which no run is given.
 		assert.equal(
 			supported(r.axes, cell("O3", col)),
-			r.kind === "sim" && r.extension !== "src/robots/gym_bridge/index.ts",
+			r.kind === "sim" && !["src/robots/gym_bridge/index.ts", "src/robots/nav_sim/index.ts"].includes(r.extension),
 			`${r.id}: ground truth is a simulator's`,
 		);
 		assert.equal(
@@ -681,6 +699,8 @@ test("the grid: every robot has O1 × A2, only simulators have O3, only robots w
 	// The gym bridge: the environment's observation, its native tools or a program over them.
 	assert.deepEqual(supportedCells(robot("gym-bridge").axes), [cell("O1", "A2"), cell("O1", "A3")]);
 	assert.equal(cellFlags(robot("gym-bridge").axes, cell("O1", "A3")), "--code=true");
+	// Navigation: the camera and the pose, its navigation tools or a program over them.
+	assert.deepEqual(supportedCells(robot("nav-sim").axes), [cell("O1", "A2"), cell("O1", "A3")]);
 	assert.equal(cellFlags(robot("libero").axes, cell("O2", "A1M")), "--require-skills pi0 --detections");
 	assert.equal(cellFlags(robot("libero").axes, cell("O3", "A1C")), "--units=true --privileged");
 	assert.equal(cellFlags(robot("libero").axes, cell("O1", "A2")), "");

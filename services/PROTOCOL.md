@@ -588,6 +588,39 @@ exit code 1.
 | `env.get_task_language` | - | str: `--instruction`, else the environment's own (`instruction`, `task_description`, `language_instruction`), else its name |
 | `code.api` | kw `tier=null` | from the robot's manifest (`code.api`, above) |
 
+### nav-sim-env (`robots/nav_sim/env_server.py`)
+
+One navigation episode in AI2-THOR (`robots/nav_sim/ai2thor_env.py`): ObjectNav (find an object of the target type)
+or PointNav (reach a goal point). RoboTHOR's LoCoBot in a RoboTHOR scene, iTHOR's agent in the others; 0.25 m moves
+and 30 degree turns and tilts, off the simulator's grid and with the LoCoBot's action noise off, so a move follows
+the heading exactly and a seed replays. The episode is drawn from `--seed`: the
+start among the reachable positions with a path of at least 1 m to the goal, the heading in 30 degree steps, and
+ObjectNav's target type among the RoboTHOR challenge's types the scene has unless `--target` names it. The server is
+the gym bridge's facade over that environment (`env.reset`, `env.step` and `env.chunk_step` over the six action
+indices, `env.state`, `env.verdict` and code mode are the bridge's) with the navigation methods below. Success is
+judged by the simulator at `env.stop_here` and nowhere else: an object of the type visible within 1 m (ObjectNav),
+within 0.2 m of the goal (PointNav). The episode also ends, as a failure, after `--max-steps` actions (500).
+
+The observation is the camera's RGB image (`rgb`) and the numbers `pose` (metres to the right of the start heading,
+metres ahead of the start, degrees turned right), `horizon` (the camera tilt, down positive) and, for PointNav,
+`pointgoal` (metres to the goal, degrees to turn right to face it). The info carries `last_action_success` and
+`collided`. Nothing an observation or a program receives tells how far the goal is; the ending step's info and
+`env.nav_metrics` carry the record.
+
+| Method | Arguments | Returns |
+|---|---|---|
+| `env.get_env_meta` | - | the bridge's meta with `"task"` (objectnav or pointnav), `"scene"`, `"target"` (the episode's type; "" for PointNav), `"backend"` (ai2thor), `"success_distance"`, `"step_m"`, `"turn_deg"`, `"look_deg"`, `"fov_deg"`, `"simulator"` |
+| `env.move_ahead` | `distance` (metres, a multiple of 0.25, at most 5; default 0.25) | `[observation, rewards, terminated, truncated, {"executed", "stopped"?, "info"}]`; stops at the first blocked step (`stopped: "collided"`) |
+| `env.turn` | `direction` (left or right), `degrees` (a multiple of 30, at most 180; default 30) | as `env.move_ahead` |
+| `env.tilt_camera` | `direction` (up or down) | as `env.move_ahead`; a tilt past the camera's limit fails (`last_action_success: false`) |
+| `env.stop_here` | - | as `env.move_ahead`: the episode ends (`stopped: "terminated"`), the observation's `success` is the verdict |
+| `env.render_camera` | `camera_name` (rgb), `depth` | the RGB image, uint8 `[H, W, 3]`, or the depth along the view axis in metres, float32 `[H, W]` |
+| `env.get_camera_meta` | `camera_name` (rgb) | `{"camera_name", "height", "width", "intrinsic_K", "extrinsic_cam2world", "depth": true, "fov_deg"}`; the pose is in the episode's frame: x right of the start heading, y ahead of it, z up from the start |
+| `env.nav_metrics` | - | `{"success", "spl", "path_length", "shortest_path_length", "distance_to_goal"}`: pi's record of the episode (SPL: success weighted by the shortest path's length over the longer of it and the path taken); not a program's primitive |
+
+A named GPU (`--cuda-device`, else the deployment's) is AI2-THOR's `gpu_device`, which it maps to its Vulkan device
+with `vulkaninfo`; `CUDA_VISIBLE_DEVICES` is cleared for the Unity process.
+
 ### robosuite-env (`robots/robosuite/env_server.py`)
 
 CaP-X's seven robosuite tasks (`robots/robosuite/tasks.py`: `Lift`, `Stack`, `Restack`, `Wipe`,

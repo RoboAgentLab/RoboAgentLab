@@ -16,6 +16,7 @@ import humanclaw from "../src/robots/humanclaw/index.ts";
 import libero from "../src/robots/libero/index.ts";
 import maniskill from "../src/robots/maniskill/index.ts";
 import metaworld from "../src/robots/metaworld/index.ts";
+import navSim from "../src/robots/nav_sim/index.ts";
 import piperDual from "../src/robots/piper/dual.ts";
 import piper from "../src/robots/piper/index.ts";
 import robocasa from "../src/robots/robocasa/index.ts";
@@ -52,6 +53,7 @@ const ROBOTS: Record<string, (pi: ExtensionAPI) => unknown> = {
 	libero,
 	maniskill,
 	metaworld,
+	nav_sim: navSim,
 	piper,
 	piper_dual: piperDual,
 	robocasa,
