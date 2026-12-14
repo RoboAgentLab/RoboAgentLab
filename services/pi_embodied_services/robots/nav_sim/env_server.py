@@ -151,7 +151,6 @@ class NavSimFacade(GymBridgeFacade):
         self._rpc["env.tilt_camera"] = self.tilt_camera
         self._rpc["env.stop_here"] = self.stop_episode
         self._rpc["env.nav_metrics"] = self.nav_metrics
-        self._readonly_methods.add("env.nav_metrics")
 
     # ---- the contract ----
 

@@ -353,3 +353,20 @@ test("--code=true: run_code runs on the env server; its observation and the reco
 	assert.deepEqual([result.success, result.env_steps, result.code, result.spl], [true, 3, "true", 0.8]);
 	assert.ok(result.modules.includes("act/code") && result.modules.includes("env/ai2-thor"), String(result.modules));
 });
+
+test("a run that takes no action still records the episode's shortest path", async (t) => {
+	const env = await fakeNav();
+	t.after(env.close);
+	const s = stubPi({ "env-url": env.url });
+	navSim(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	await s.emit("agent_start");
+	await s.run("finish", { status: "failure", summary: "nothing to do" });
+	await s.emit("agent_end", { messages: [] });
+	const result = s.entries.find((e) => e.type === "robot_result")?.data;
+	assert.deepEqual(
+		[result.success, result.env_steps, result.path_length, result.shortest_path_length],
+		[false, 0, 0, 2],
+	);
+});

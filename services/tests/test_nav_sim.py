@@ -710,3 +710,55 @@ def test_the_bridge_reads_an_environments_task_after_its_reset():
         gb.GymBridgeFacade.MANIFEST == "gym_bridge"
         and ns.NavSimFacade.MANIFEST == "nav_sim"
     )
+
+
+def test_a_reset_starts_the_count_and_the_verdict_again():
+    env = nav(target="Television", max_steps=3)
+    env.reset(seed=1)
+    goto(env, 2.0, 2.0, 45.0)
+    _, _, terminated, _, info = env.step(ae.STOP)
+    assert terminated and info["success"] is True and env.metrics()["success"] is True
+    env.reset(seed=1)
+    assert env.metrics()["success"] is False
+    # The step limit counts from the reset: three more actions fit.
+    flags = [env.step(ae.LEFT)[2:4] for _ in range(3)]
+    assert flags == [(False, False), (False, False), (False, True)]
+
+
+def test_the_start_heading_is_drawn_too():
+    env = nav(target="Television")
+    yaws = set()
+    for seed in range(12):
+        env.reset(seed=seed)
+        yaws.add(env.episode.yaw)
+        assert env.episode.yaw % ae.TURN_DEG == 0 and 0 <= env.episode.yaw < 360
+    assert len(yaws) > 3
+
+
+def test_only_the_rgb_camera_exists():
+    f = facade(width=64, height=48)
+    for call in (
+        lambda: f.render_camera("wrist"),
+        lambda: f.render_camera("wrist", depth=True),
+        lambda: f.get_camera_meta("wrist"),
+    ):
+        with pytest.raises(ValueError, match="rgb"):
+            call()
+
+
+def test_a_given_instruction_stays_the_bridges_after_a_reset():
+    from pi_embodied_services.robots.gym_bridge import env_server as gb
+
+    env = nav(target="Television")
+    f = gb.GymBridgeFacade(
+        env="stand-in",
+        make=lambda *_a: env,
+        instruction=" go to the TV ",
+        success="info:success",
+    )
+    assert f._instruction == "go to the TV"
+    f.reset()
+    assert (
+        f._instruction == "go to the TV"
+        and f.get_env_meta()["instruction"] == "go to the TV"
+    )

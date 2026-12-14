@@ -133,6 +133,13 @@ for (const [robot, positional, cell] of CELLS) {
 test("gym_bridge/eval.sh names a callable's cell safely, passes it as --task, and never mixes the bridge's flags", () => {
 	// "-" is CartPole-v1.
 	assert.ok(run("gym_bridge", ["-", "0"], "CartPole-v1_s0", []).result);
+	// Navigation: "-" is the default scene; the scene and the seed go to pi as its flags.
+	const nav = run("nav_sim", ["-", "3"], "FloorPlan_Train1_1_s3", ["--task", "pointnav"]);
+	assert.ok(nav.result);
+	const navArgv = nav.argv ?? [];
+	assert.equal(navArgv[navArgv.indexOf("--scene") + 1], "FloorPlan_Train1_1");
+	assert.equal(navArgv[navArgv.indexOf("--seed") + 1], "3");
+	assert.equal(navArgv[navArgv.indexOf("--task") + 1], "pointnav");
 	const on = run("gym_bridge", ["my_pkg.envs:make_env", "2"], "my_pkg.envs_make_env_s2", []);
 	assert.ok(on.result, on.stderr);
 	const argv = on.argv ?? [];
