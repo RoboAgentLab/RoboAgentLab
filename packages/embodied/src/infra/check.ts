@@ -159,6 +159,12 @@ export const SPECS: Record<string, RobotCheckSpec> = {
 		endpoints: [{ service: "sam3", why: "SAM3 (segment)", toolsOnly: true }],
 		gpu: true,
 	},
+	// AI2-THOR's Python (setup.sh nav-sim); its Unity build renders through Vulkan on Linux.
+	nav_sim: {
+		python: PY("nav_sim", "PI_EMBODIED_NAV_PYTHON"),
+		imports: [ENV_SERVER("nav_sim"), "ai2thor", "gymnasium"],
+		gpu: true,
+	},
 	// The environment's own Python: the services' env server and gymnasium (a classic-gym or module:callable
 	// environment may run without it; this checks the installed default, setup.sh gym-bridge).
 	gym_bridge: {

@@ -50,6 +50,7 @@ const CELLS: [string, string[], string, Record<string, string>?][] = [
 	["genesis", ["cube_pick", "0"], "cube_pick_s0"],
 	["behavior", ["turning_on_radio", "0"], "turning_on_radio_s0"],
 	["gym_bridge", ["CartPole-v1", "0"], "CartPole-v1_s0"],
+	["nav_sim", ["FloorPlan_Train1_1", "0"], "FloorPlan_Train1_1_s0"],
 	[
 		"humanclaw",
 		["--episodes", "sceneA_ep1_cup", "--mode", "pi", "--model", "p/m"],

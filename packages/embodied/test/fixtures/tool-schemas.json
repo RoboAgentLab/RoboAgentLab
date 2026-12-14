@@ -4765,6 +4765,124 @@
 				}
 			}
 		],
+		"nav_sim": [
+			{
+				"name": "reset",
+				"description": "Exploration only. Abandon the current episode and restore the same initial scene. Archive the failed attempt first and state which strategy lever changes in the next attempt.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"reason"
+					],
+					"properties": {
+						"reason": {
+							"type": "string",
+							"description": "Why this episode is unrecoverable and what will change"
+						}
+					}
+				}
+			},
+			{
+				"name": "finish",
+				"description": "End the run after checking the latest view. Success is the simulator's verdict at `stop_here`, not this call: an episode that never stopped is a failure.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"status",
+						"summary"
+					],
+					"properties": {
+						"status": {
+							"type": "string",
+							"enum": [
+								"success",
+								"failure"
+							]
+						},
+						"summary": {
+							"type": "string"
+						}
+					}
+				}
+			},
+			{
+				"name": "view_env_state",
+				"description": "The current view (the camera's RGB image), the pose relative to the start, the camera tilt, the step count and the last action's outcome.",
+				"parameters": {
+					"type": "object",
+					"properties": {}
+				}
+			},
+			{
+				"name": "move_ahead",
+				"description": "Move forward in 0.25 m steps and show the new view. It stops at the first step an obstacle blocks (`stopped: collided`); the pose shows how far you got.",
+				"parameters": {
+					"type": "object",
+					"properties": {
+						"distance": {
+							"type": "number",
+							"description": "Metres forward, a multiple of 0.25 (default 0.25)",
+							"minimum": 0.25,
+							"maximum": 5
+						}
+					}
+				}
+			},
+			{
+				"name": "turn",
+				"description": "Turn in place, 30 degrees at a time, and show the new view.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"direction"
+					],
+					"properties": {
+						"direction": {
+							"type": "string",
+							"enum": [
+								"left",
+								"right"
+							],
+							"description": "Which way to turn"
+						},
+						"degrees": {
+							"type": "integer",
+							"description": "How far, a multiple of 30 (default 30)",
+							"minimum": 30,
+							"maximum": 180
+						}
+					}
+				}
+			},
+			{
+				"name": "tilt_camera",
+				"description": "Tilt the camera 30 degrees up or down and show the new view (the tilt has limits; a tilt past them fails and the info says so).",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"direction"
+					],
+					"properties": {
+						"direction": {
+							"type": "string",
+							"enum": [
+								"up",
+								"down"
+							],
+							"description": "Tilt the camera up or down"
+						}
+					}
+				}
+			},
+			{
+				"name": "stop_here",
+				"description": "Declare that you have arrived: the episode ends here and the simulator judges success at once. Nothing moves after it.",
+				"parameters": {
+					"type": "object",
+					"properties": {}
+				}
+			}
+		],
 		"piper": [
 			{
 				"name": "request_operator_verdict",

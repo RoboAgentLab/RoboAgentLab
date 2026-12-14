@@ -25,6 +25,7 @@ const ROBOTS: Record<string, () => Promise<{ default: (pi: ExtensionAPI) => unkn
 	humanclaw: () => import("../src/robots/humanclaw/index.ts"),
 	libero: () => import("../src/robots/libero/index.ts"),
 	maniskill: () => import("../src/robots/maniskill/index.ts"),
+	nav_sim: () => import("../src/robots/nav_sim/index.ts"),
 	metaworld: () => import("../src/robots/metaworld/index.ts"),
 	piper: () => import("../src/robots/piper/index.ts"),
 	piper_dual: () => import("../src/robots/piper/dual.ts"),

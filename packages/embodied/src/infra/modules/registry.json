@@ -98,8 +98,13 @@
 		},
 		{
 			"id": "env/nav-sim",
-			"state": "planned",
-			"title": "navigation simulators (Habitat, AI2-THOR)"
+			"state": "exists",
+			"title": "navigation simulators (AI2-THOR; Habitat planned)"
+		},
+		{
+			"id": "env/ai2-thor",
+			"state": "exists",
+			"title": "AI2-THOR (RoboTHOR, iTHOR)"
 		},
 		{
 			"id": "env/ros2-bridge",
@@ -311,7 +316,7 @@
 		},
 		{
 			"id": "act/nav",
-			"state": "planned",
+			"state": "exists",
 			"title": "a navigation action or waypoint choice",
 			"level": "A1"
 		},

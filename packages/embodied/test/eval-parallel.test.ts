@@ -512,6 +512,27 @@ test("robosuite '-' runs the seven CaP-X tasks; genesis and behavior are support
 	assert.match(gym.stderr, /gym_bridge is a light job/);
 	const gymArgv = readFileSync(join(s.dir, "gym/my_pkg.envs_make_env_s1/argv"), "utf8").split("\n");
 	assert.equal(gymArgv[gymArgv.indexOf("--task") + 1], "my_pkg.envs:make_env");
+	// Navigation: scenes by seeds, "-" the default scene; a light job (a renderer per episode).
+	const nav = s.run(
+		["nav_sim", join(s.dir, "nav"), "FloorPlan_Val1_1,FloorPlan_Val2_1", "0-1", "--task", "pointnav"],
+		{
+			LOCK: join(s.dir, "gpu.lock"),
+		},
+	);
+	assert.equal(nav.status, 0, nav.stdout + nav.stderr);
+	assert.deepEqual(Object.keys(cells(join(s.dir, "nav"))).sort(), [
+		"FloorPlan_Val1_1_s0",
+		"FloorPlan_Val1_1_s1",
+		"FloorPlan_Val2_1_s0",
+		"FloorPlan_Val2_1_s1",
+	]);
+	assert.match(nav.stderr, /nav_sim is a light job/);
+	const navArgv = readFileSync(join(s.dir, "nav/FloorPlan_Val2_1_s1/argv"), "utf8").split("\n");
+	assert.equal(navArgv[navArgv.indexOf("--scene") + 1], "FloorPlan_Val2_1");
+	assert.equal(navArgv[navArgv.indexOf("--task") + 1], "pointnav");
+	const navDefault = s.run(["nav_sim", join(s.dir, "nav-default"), "-", "0"]);
+	assert.equal(navDefault.status, 0, navDefault.stdout + navDefault.stderr);
+	assert.deepEqual(Object.keys(cells(join(s.dir, "nav-default"))), ["FloorPlan_Train1_1_s0"]);
 	const cart = s.run(["gym_bridge", join(s.dir, "gym-default"), "-", "0"]);
 	assert.equal(cart.status, 0, cart.stdout + cart.stderr);
 	assert.deepEqual(Object.keys(cells(join(s.dir, "gym-default"))), ["CartPole-v1_s0"]);

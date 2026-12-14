@@ -17,6 +17,7 @@ const CELLS: [string, string[], string][] = [
 	["genesis", ["cube_pick", "0"], "cube_pick_s0"],
 	["behavior", ["turning_on_radio", "0"], "turning_on_radio_s0"],
 	["gym_bridge", ["CartPole-v1", "0"], "CartPole-v1_s0"],
+	["nav_sim", ["FloorPlan_Train1_1", "0"], "FloorPlan_Train1_1_s0"],
 ];
 
 /** Run `<robot>/eval.sh <out> ...positional` with a stand-in pi that records its argv and fails. */
@@ -221,7 +222,7 @@ for (const [robot, positional, cell] of [
 }
 
 for (const [robot, positional, cell] of [
-	...CELLS.filter(([r]) => r === "genesis" || r === "behavior" || r === "gym_bridge"),
+	...CELLS.filter(([r]) => r === "genesis" || r === "behavior" || r === "gym_bridge" || r === "nav_sim"),
 	["robodojo", ["stack_bowls", "0"], "stack_bowls_s0"] as [string, string[], string],
 ]) {
 	test(`${robot}/eval.sh records --code, --code-api and --code-oracle and never mixes code mode with tool runs`, () => {

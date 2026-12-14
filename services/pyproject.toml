@@ -209,6 +209,11 @@ lerobot-policy = [
     # driver than the host's: setup.sh lerobot-policy checks that torch sees the GPU.
     "lerobot[diffusion,pusht,aloha]==0.7.0",
 ]
+nav-sim = [
+    # Navigation episodes in AI2-THOR (robots/nav_sim): the Unity build is downloaded at the first start.
+    "ai2thor==5.0.0",
+    "gymnasium>=1.0",
+]
 piper = [
     # AgileX Piper over ROS topics (Show-Harness's Cobot Magic stack); ROS itself
     # (rospy, the piper_msgs packages) comes from the host's ROS Noetic install.
