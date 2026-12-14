@@ -4881,6 +4881,41 @@
 					"type": "object",
 					"properties": {}
 				}
+			},
+			{
+				"name": "go_to",
+				"description": "Walk to a point of the map along the shortest path the map has (through unseen space when it must), turning and moving with the episode's own actions, and show the new view. A blocked move or a newly seen obstacle makes it plan again. The result says whether it arrived, where it is, the cell it aimed at (the free cell nearest an occupied point) and why it stopped otherwise: no_path, blocked, max_actions or the episode's end.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"right",
+						"ahead"
+					],
+					"properties": {
+						"right": {
+							"type": "number",
+							"description": "Metres to the right of the start heading (negative: to its left), as in the pose and the map"
+						},
+						"ahead": {
+							"type": "number",
+							"description": "Metres ahead of the start (negative: behind it)"
+						},
+						"max_actions": {
+							"type": "integer",
+							"description": "The most actions this call may take (default 60); each counts toward the episode's limit",
+							"minimum": 1,
+							"maximum": 200
+						}
+					}
+				}
+			},
+			{
+				"name": "view_map",
+				"description": "The floor map of the episode so far, built from what the camera has seen: a picture from above with the start heading up (free floor white, obstacles black, unseen grey, your trail blue, you red with a line along your heading, the start ringed, frontiers green, a darker line every metre), and its numbers: your cell, the map's extent, and the frontiers (free floor next to unseen space, largest first) as points you can give `go_to`. It moves nothing.",
+				"parameters": {
+					"type": "object",
+					"properties": {}
+				}
 			}
 		],
 		"piper": [

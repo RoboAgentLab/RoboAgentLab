@@ -40,6 +40,7 @@ export const NON_MOTION: ReadonlySet<string> = new Set([
 	"sample_grasp_pose",
 	...OBSERVE,
 	"get_robot_position",
+	"view_map",
 	"view_camera_meta",
 	"view_perception_setup",
 	"describe_dual_franka_setup",

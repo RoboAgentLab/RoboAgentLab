@@ -46,6 +46,9 @@
 				"go_home": {
 					"approval_mode": "prompt"
 				},
+				"go_to": {
+					"approval_mode": "prompt"
+				},
 				"goto_pose": {
 					"approval_mode": "prompt"
 				},
