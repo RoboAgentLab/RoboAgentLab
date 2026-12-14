@@ -20,7 +20,7 @@ any environment).
 
 The agent is RoboTHOR's LoCoBot in a RoboTHOR scene (``FloorPlan_Train*``, ``FloorPlan_Val*``) and iTHOR's default
 agent in the others. It moves 0.25 m and turns and tilts its camera 30 degrees (the RoboTHOR ObjectNav challenge's
-settings, without the LoCoBot's motion noise so that a seed replays), sees RGB and metric depth, and knows its pose
+settings, with the LoCoBot's action noise off so that a seed replays), sees RGB and metric depth, and knows its pose
 relative to its start (``pose``: metres to the right, metres forward, degrees turned right): Habitat's GPS and
 compass.
 
@@ -181,19 +181,19 @@ class AI2ThorNav:
             scene=scene,
             agentMode="locobot" if self.robothor else "default",
             gridSize=STEP_M,
-            rotateStepDegrees=TURN_DEG,
             # An object counts as visible within this distance: ObjectNav's success distance.
             visibilityDistance=self.success_distance if task == "objectnav" else 1.5,
             renderDepthImage=True,
             width=self.width,
             height=self.height,
             fieldOfView=self.fov,
+            # 30 degree turns: on the grid a move follows the nearest of the four axes, not the heading.
+            snapToGrid=False,
         )
         if self.robothor:
-            init.update(movementGaussianSigma=0.0, rotateGaussianSigma=0.0)
-        else:
-            # 30 degree turns: iTHOR's grid snapping allows 90 only.
-            init.update(snapToGrid=False)
+            # The LoCoBot's motion noise is off so that a seed replays. Its Gaussian settings at 0 still leave a
+            # drift of a few tenths of a degree a turn; this switch is exact.
+            init.update(applyActionNoise=False)
         self._controller = (controller or make_controller)(**init)
         self.action_space = gym.spaces.Discrete(len(ACTIONS))
         spaces = {
@@ -255,7 +255,7 @@ class AI2ThorNav:
         if a == STOP:
             self._success = self._judge(self._event)
         else:
-            self._event = self._controller.step(**command(a))
+            self._event = self._controller.step(**command(a, self.robothor))
             ok = bool(self._event.metadata.get("lastActionSuccess", False))
             # The path taken: every place the agent's position changed to.
             pos = self._event.metadata["agent"]["position"]
@@ -380,9 +380,7 @@ class AI2ThorNav:
             ev = self._query(
                 action="GetShortestPathToPoint",
                 position=dict(start),
-                x=goal["x"],
-                y=goal["y"],
-                z=goal["z"],
+                target={k: goal[k] for k in "xyz"},
             )
         if not ev.metadata.get("lastActionSuccess", False):
             return None
@@ -473,12 +471,17 @@ class AI2ThorNav:
         }
 
 
-def command(a: int) -> dict:
-    """The AI2-THOR action of action index ``a`` (not Stop, which the episode judges itself)."""
+def command(a: int, locobot: bool = False) -> dict:
+    """The AI2-THOR action of action index ``a`` (not Stop, which the episode judges itself). The LoCoBot's camera
+    tilts by its own fixed step, 30 degrees, and refuses a named angle."""
     if a == MOVE:
         return {"action": "MoveAhead", "moveMagnitude": STEP_M}
     if a in (LEFT, RIGHT):
         return {"action": ACTIONS[a], "degrees": TURN_DEG}
     if a in (UP, DOWN):
-        return {"action": ACTIONS[a], "degrees": LOOK_DEG}
+        return (
+            {"action": ACTIONS[a]}
+            if locobot
+            else {"action": ACTIONS[a], "degrees": LOOK_DEG}
+        )
     raise ValueError(f"no simulator action for {ACTIONS[a]}")

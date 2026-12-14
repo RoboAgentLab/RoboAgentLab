@@ -105,7 +105,7 @@ test("the gym bridge under --gym-backend isaaclab is checked in Isaac Lab's Pyth
 	assert.deepEqual(nav?.python, { venv: "nav_sim", env: ["PI_EMBODIED_NAV_PYTHON"] });
 	assert.deepEqual(nav?.imports?.slice(1), ["ai2thor", "gymnasium"]);
 	assert.match(String(nav?.imports?.[0]), /robots\.nav_sim\.env_server$/);
-	assert.equal(nav?.gpu, true);
+	assert.equal(nav?.gpu, process.platform === "linux", "headless Vulkan on Linux, Metal on macOS");
 });
 
 test("/robot-check on the gym bridge looks for the Python its --gym-backend runs", async () => {

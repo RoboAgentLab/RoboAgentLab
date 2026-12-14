@@ -108,7 +108,10 @@ class Thor:
             self.yaw = (self.yaw + sign * kw["degrees"]) % 360
             return self._event()
         if action in ("LookUp", "LookDown"):
-            new = self.horizon + (1 if action == "LookDown" else -1) * kw["degrees"]
+            if self.init["agentMode"] == "locobot" and "degrees" in kw:
+                return self._event(ok=False, error="Must have degrees == 0 for now.")
+            step = kw.get("degrees", 30)
+            new = self.horizon + (1 if action == "LookDown" else -1) * step
             if abs(new) > 30:
                 return self._event(ok=False, error="tilt limit")
             self.horizon = new
@@ -121,8 +124,11 @@ class Thor:
                 ret={"corners": [dict(kw["position"]), {"x": x, "y": 0.9, "z": z}]}
             )
         if action == "GetShortestPathToPoint":
-            goal = {"x": kw["x"], "y": kw["y"], "z": kw["z"]}
-            return self._event(ret={"corners": [dict(kw["position"]), goal]})
+            # The real action's arguments: `position` and `target`, nothing else.
+            assert set(kw) == {"position", "target"}, kw
+            return self._event(
+                ret={"corners": [dict(kw["position"]), dict(kw["target"])]}
+            )
         raise AssertionError(action)
 
     def stop(self):
@@ -174,16 +180,29 @@ def test_the_controller_is_made_as_the_challenge_sets_it():
     env = nav()
     init = env._controller.init
     assert init["agentMode"] == "locobot" and init["gridSize"] == 0.25
-    assert init["rotateStepDegrees"] == 30 and init["visibilityDistance"] == 1.0
+    assert init["visibilityDistance"] == 1.0
     assert init["renderDepthImage"] is True and init["fieldOfView"] == 60.0
-    assert init["movementGaussianSigma"] == 0.0 and init["rotateGaussianSigma"] == 0.0
-    assert (init["width"], init["height"]) == (400, 300) and "snapToGrid" not in init
+    # Off the grid, or a move follows an axis instead of the heading; no noise, or a seed does not replay.
+    assert init["snapToGrid"] is False and init["applyActionNoise"] is False
+    # The 5.0 build never answers an Initialize that names a turn step with the LoCoBot and depth.
+    assert (init["width"], init["height"]) == (400, 300)
+    assert "rotateStepDegrees" not in init
     # An iTHOR scene: the default agent, free of the 90 degree grid, placed standing.
     ithor = nav(scene="FloorPlan1", width=64, height=48)
     init = ithor._controller.init
     assert init["agentMode"] == "default" and init["snapToGrid"] is False
-    assert init["fieldOfView"] == 90.0 and "movementGaussianSigma" not in init
+    assert init["fieldOfView"] == 90.0 and "applyActionNoise" not in init
+    assert "rotateStepDegrees" not in init
     ithor.reset(seed=0)
+    # iTHOR's agent tilts by the angle named; the LoCoBot refuses one and tilts its own 30 degrees.
+    ithor.step(ae.DOWN)
+    assert ithor._controller.calls[-1] == ("LookDown", {"degrees": 30})
+    env.reset(seed=0)
+    obs, _, _, _, info = env.step(ae.DOWN)
+    assert env._controller.calls[-1] == ("LookDown", {})
+    assert info["last_action_success"] is True and obs["horizon"].tolist() == [30.0]
+    env.step(ae.RIGHT)
+    assert env._controller.calls[-1] == ("RotateRight", {"degrees": 30})
     tp = [kw for name, kw in ithor._controller.calls if name == "Teleport"][-1]
     assert tp["standing"] is True
     env.reset(seed=0)

@@ -163,7 +163,8 @@ export const SPECS: Record<string, RobotCheckSpec> = {
 	nav_sim: {
 		python: PY("nav_sim", "PI_EMBODIED_NAV_PYTHON"),
 		imports: [ENV_SERVER("nav_sim"), "ai2thor", "gymnasium"],
-		gpu: true,
+		// Headless Vulkan on Linux; on macOS the simulator renders through Metal, without an NVIDIA GPU.
+		gpu: process.platform === "linux",
 	},
 	// The environment's own Python: the services' env server and gymnasium (a classic-gym or module:callable
 	// environment may run without it; this checks the installed default, setup.sh gym-bridge).

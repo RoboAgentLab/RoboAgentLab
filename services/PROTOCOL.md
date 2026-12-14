@@ -592,7 +592,8 @@ exit code 1.
 
 One navigation episode in AI2-THOR (`robots/nav_sim/ai2thor_env.py`): ObjectNav (find an object of the target type)
 or PointNav (reach a goal point). RoboTHOR's LoCoBot in a RoboTHOR scene, iTHOR's agent in the others; 0.25 m moves
-and 30 degree turns and tilts, without motion noise, so a seed replays. The episode is drawn from `--seed`: the
+and 30 degree turns and tilts, off the simulator's grid and with the LoCoBot's action noise off, so a move follows
+the heading exactly and a seed replays. The episode is drawn from `--seed`: the
 start among the reachable positions with a path of at least 1 m to the goal, the heading in 30 degree steps, and
 ObjectNav's target type among the RoboTHOR challenge's types the scene has unless `--target` names it. The server is
 the gym bridge's facade over that environment (`env.reset`, `env.step` and `env.chunk_step` over the six action

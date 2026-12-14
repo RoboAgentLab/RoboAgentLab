@@ -137,7 +137,7 @@ pi -e packages/embodied/src/robots/gym_bridge --task Isaac-Reach-Franka --gym-ba
 
 # Navigation (AI2-THOR 5.0: ObjectNav and PointNav in RoboTHOR and iTHOR scenes). The Unity build, about 1 GB, is
 # downloaded to ~/.ai2thor at the first start; on Linux it renders headless through Vulkan (an NVIDIA GPU and the
-# Vulkan loader, libvulkan1; naming a GPU also needs vulkaninfo, from vulkan-tools)
+# Vulkan loader, libvulkan1; naming a GPU also needs vulkaninfo, from vulkan-tools), on macOS in a window
 services/setup.sh nav-sim && source services/.venv-nav-sim/pi-embodied.env
 pi -e packages/embodied/src/robots/nav_sim --task objectnav --scene FloorPlan_Train1_1 --seed 0
 
