@@ -246,6 +246,11 @@ export type RobotSpec = {
 	 * utils/motion.py): the run then lists that service's planner, `exec/planner:<backend>` (./infra/modules/run.ts).
 	 */
 	ikPlansMoves?: boolean;
+	/**
+	 * The simulators the env server runs beyond the robot's own env module, as registry ids, asked at the episode's
+	 * end (the gym bridge's Isaac Lab backend: `env/isaac-lab`; ./infra/modules/run.ts).
+	 */
+	envModules?: () => string[];
 	/** The `finish` tool: status/summary parameters and the result text. It always ends the episode. */
 	finish: { description: string; parameters: TSchema; result: (params: Claim) => Result };
 	/** Mount memory (../memory): the cell and the primitives that make up its recipe. */
@@ -1489,6 +1494,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				requires: exposed.flatMap((e) => (available(e, has) ? (e.requires ?? []) : [])),
 				provides: exposed.flatMap((e) => (available(e, has) ? (e.provides ?? []) : [])),
 				ikPlanner: spec.ikPlansMoves ? ikService : undefined,
+				env: spec.envModules?.() ?? [],
 				tools: activated,
 			});
 		}

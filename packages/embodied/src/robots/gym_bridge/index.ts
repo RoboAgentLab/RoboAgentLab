@@ -22,6 +22,14 @@
  * environment drives (the manifest's variants, `env.describe`). `--lerobot-policy` loads a LeRobot checkpoint
  * (../../primitives/lerobot.ts) that reads the environment's own observation (`env.observation`) and steps it through
  * `env.step`: `lerobot_act` for the planner, or `--vla-alone lerobot` to run it alone to the episode's end.
+ *
+ *   pi -e packages/embodied/src/robots/gym_bridge --task Isaac-Reach-Franka --gym-backend isaaclab
+ *
+ * `--gym-backend isaaclab` serves one environment of an Isaac Lab task (services/.../gym_bridge/isaaclab_backend.py)
+ * from Isaac Lab's Python: the deployment's `python.isaaclab`, else $PI_EMBODIED_ISAACLAB_PYTHON (services/setup.sh
+ * isaaclab). Kit starts headless on the run's GPU ($PI_EMBODIED_KIT_ARGS adds Kit arguments), `--gym-kwargs` set fields
+ * of the task's config, the termination terms are the info (a `success` term is the auto success) and the action
+ * terms are described in words; the run records `env/isaac-lab`.
  */
 
 import { tmpdir } from "node:os";
@@ -51,6 +59,8 @@ export const TOOLS = ["view_env_state", "step", "chunk_step", "finish"] as const
 export const MAX_CHUNK = 200;
 /** `--vla-alone lerobot`: the name of the bridge's VLA alone, the LeRobot policy of --lerobot-policy. */
 export const LEROBOT_ALONE = "lerobot";
+/** What serves the environment (`--gym-backend`; env_server BACKENDS). */
+export const BACKENDS = ["gym", "isaaclab"] as const;
 
 /** The action space as the env server describes it (env_server space_info). */
 export type Space = {
@@ -83,6 +93,8 @@ type Meta = {
 	embodiment: string;
 	kwargs: Record<string, unknown>;
 	imports: string[];
+	/** What serves the environment (absent on a server older than the backends: gym). */
+	backend?: string;
 	gym: string | null;
 };
 /** One observation (env_server `_packet`): the numbers, the step's reward, the episode's flags, the images. */
@@ -175,6 +187,11 @@ export default function gymBridge(pi: ExtensionAPI) {
 		description:
 			"Show the environment's rendered frames (--gym-render=false: its numbers and image observations only)",
 	});
+	pi.registerFlag("gym-backend", {
+		type: "string",
+		default: "gym",
+		description: `What serves the environment: ${BACKENDS.join(" or ")} (an Isaac Lab task; --gym-kwargs set fields of its config)`,
+	});
 	pi.registerFlag("env-url", {
 		type: "string",
 		description: "Attach to a running env server instead of starting one",
@@ -193,6 +210,8 @@ export default function gymBridge(pi: ExtensionAPI) {
 		// Tools and code primitives: ../../primitives/manifests/gym_bridge.json (the env server reads it too).
 		manifest: "gym_bridge",
 		capabilities: () => false,
+		// The simulator under the bridge, as the env server reports it.
+		envModules: () => (meta?.backend === "isaaclab" ? ["env/isaac-lab"] : []),
 		task: ["task", "seed"],
 		keepImages: 4,
 		video: true,
@@ -395,6 +414,10 @@ export default function gymBridge(pi: ExtensionAPI) {
 		const maxSteps = flag("gym-max-steps", "0").trim();
 		if (!/^\d+$/.test(maxSteps)) throw new Error(`--gym-max-steps must be a whole number, not ${maxSteps}`);
 		const embodiment = flag("gym-embodiment", "arm").trim();
+		const backend = flag("gym-backend", "gym").trim();
+		if (!(BACKENDS as readonly string[]).includes(backend))
+			throw new Error(`unknown --gym-backend ${backend}; one of ${BACKENDS.join(", ")}`);
+		const isaac = backend === "isaaclab";
 		// --vla-alone lerobot has nothing to run without a checkpoint: refused before the environment starts.
 		const alone = va.configError({
 			[LEROBOT_ALONE]: {
@@ -412,7 +435,9 @@ export default function gymBridge(pi: ExtensionAPI) {
 			const services = servicesDir(pi);
 			const paths = (process.env.PI_EMBODIED_GYM_PATH ?? "").split(delimiter).filter(Boolean);
 			env = await robot.serve({
-				python: python(pi, "gym_bridge", ["PI_EMBODIED_GYM_PYTHON"]),
+				python: isaac
+					? python(pi, "isaaclab", ["PI_EMBODIED_ISAACLAB_PYTHON"])
+					: python(pi, "gym_bridge", ["PI_EMBODIED_GYM_PYTHON"]),
 				args: [
 					...["-m", "pi_embodied_services.robots.gym_bridge.env_server"],
 					...["--env", task, "--seed", seed, "--kwargs", JSON.stringify(kwargs)],
@@ -420,6 +445,7 @@ export default function gymBridge(pi: ExtensionAPI) {
 					...["--success", rule, "--max-steps", maxSteps, "--embodiment", embodiment],
 					...(instruction ? ["--instruction", instruction] : []),
 					...(pi.getFlag("gym-render") === false ? ["--no-render"] : []),
+					...(isaac ? ["--backend", backend] : []),
 				],
 				cwd: services,
 				env: {
@@ -427,6 +453,8 @@ export default function gymBridge(pi: ExtensionAPI) {
 					PYTHONPATH: [services, ...paths].join(delimiter),
 					// MuJoCo renders headless through EGL on Linux unless the caller picks another backend (osmesa).
 					...(process.platform === "linux" && !process.env.MUJOCO_GL ? { MUJOCO_GL: "egl" } : {}),
+					// Isaac Sim asks to accept NVIDIA's EULA at its first start; the other Isaac robots accept it too.
+					...(isaac ? { OMNI_KIT_ACCEPT_EULA: "YES" } : {}),
 				},
 				log: (port) => join(tmpdir(), `pi-embodied-gym-${safeName(task)}-s${seed}-${port}.log`),
 				// A repository's simulator may compile or download its assets on the first make.
@@ -444,6 +472,7 @@ export default function gymBridge(pi: ExtensionAPI) {
 			JSON.stringify(meta.kwargs) !== JSON.stringify(kwargs) && `--gym-kwargs ${JSON.stringify(meta.kwargs)}`,
 			JSON.stringify(meta.imports) !== JSON.stringify(imports) && `--gym-import ${meta.imports.join(",")}`,
 			instruction && meta.instruction !== instruction && `the instruction "${meta.instruction}"`,
+			(meta.backend ?? "gym") !== backend && `--gym-backend ${meta.backend ?? "gym"}`,
 		].filter(Boolean);
 		if (differs.length) throw new Error(`the env server runs ${differs.join(", ")}, not what the flags ask for`);
 		const [p] = await env.call<[Packet, unknown]>("env.reset", {}, 300_000);

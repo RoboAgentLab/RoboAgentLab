@@ -24,6 +24,8 @@
 #                   on sm_120 install a cu128 torch into the venv first)
 #   gym-bridge      [gym-bridge] py3.11 (gymnasium with classic-control and MuJoCo; install the environment's own
 #                   package into the venv, or point python.gym_bridge / PI_EMBODIED_GYM_PYTHON at its Python)
+#   isaaclab        Isaac Sim 6.1 venv with Isaac Lab 3.0 and its tasks for the gym bridge's --gym-backend isaaclab
+#                   (robots/gym_bridge/install_isaaclab.sh)
 #   robolab         Isaac Sim 6.1 venv + patched RoboLab (robots/robolab/install_isaac61.sh)
 #   robodojo        Isaac Sim 6.1 venv + patched RoboDojo + its cuRobo v2 fork (robots/robodojo/install_isaac61.sh);
 #                   Assets/ (~41 GB) under the weights dir unless --no-assets
@@ -103,7 +105,7 @@ franka | dual-franka) extra=franka,sam3 py=3.11 ;;
 franka-polymetis) extra=franka-polymetis py=3.10 ;;
 piper) extra=piper py=system ;;
 ur5e) extra=ur5e py=3.11 ;;
-robolab | robodojo | behavior | finetuned | llamafactory | humanclaw) extra="" py="" ;;
+isaaclab | robolab | robodojo | behavior | finetuned | llamafactory | humanclaw) extra="" py="" ;;
 *) die "unknown target '$target' (see --help)" ;;
 esac
 # pi-embodied.env is sourced from any directory: every path in it is absolute.
@@ -265,6 +267,12 @@ humanclaw)
 	run bash "$SERVICES/pi_embodied_services/robots/humanclaw/install.sh" "$venv" "$root" ${HSSD_ROOT:-}
 	export_env HUMANCLAW_PYTHON "$venv/bin/python"
 	;;
+isaaclab)
+	run bash "$SERVICES/pi_embodied_services/robots/gym_bridge/install_isaaclab.sh" "$venv"
+	export_env PI_EMBODIED_ISAACLAB_PYTHON "$venv/bin/python"
+	export_env OMNI_KIT_ACCEPT_EULA YES
+	note "run an Isaac Lab task with: pi -e <gym_bridge> --gym-backend isaaclab --task Isaac-Reach-Franka"
+	;;
 robolab)
 	root=${ROBOLAB_ROOT:-$HOME/RoboLab}
 	run bash "$SERVICES/pi_embodied_services/robots/robolab/install_isaac61.sh" "$venv" "$root"
@@ -410,6 +418,7 @@ case $target in
 franka-polymetis) robot=franka ;;
 dual-franka) robot=dual_franka ;;
 gym-bridge) robot=gym_bridge ;;
+isaaclab) robot="gym_bridge --gym-backend isaaclab" ;;
 libero-pro | libero-plus) robot=libero ;;
 finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy) robot="" ;;
 *) robot=$target ;;

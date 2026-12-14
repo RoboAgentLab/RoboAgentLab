@@ -564,9 +564,19 @@ that is one such array is the camera `obs`), as RGB; `info` keeps up to
 drives for `env.describe` (the manifest's variants). `stop` interrupts `env.chunk_step` before each
 action (`stopped: "cancelled"`).
 
+`--backend isaaclab` serves one environment of an Isaac Lab task instead (`robots/gym_bridge/isaaclab_backend.py`).
+The Kit app starts first, headless on the one visible GPU (cameras, and Isaac Lab 3's Kit viewport visualizer, when it
+renders; `PI_EMBODIED_KIT_ARGS` adds Kit arguments); `isaaclab_tasks` and `--import` register the ids; `--env` is the
+task, made with one environment; `--kwargs` set fields of its config (nested objects for nested fields;
+`scene.num_envs` stays 1). The observation, the reward and the flags are the environment's own in numpy; the info is
+the termination terms (all false at a reset; a `success` term is `auto`'s success); `action_doc` adds the action
+terms in words; `env_max_steps` is the task's episode length in steps; the `render` frame is the viewport camera. Isaac Lab resets an environment inside the step that ends
+its episode, so that step's observation is the next episode's first. A failure once Kit is up ends the server with
+exit code 1.
+
 | method | args | result |
 |---|---|---|
-| `env.get_env_meta` | - | `{"task", "env", "seed", "instruction", "policy_task" (the task a learned policy gets, as lerobot-eval reads it: `--instruction`, else the environment's `task_description`, else its `task`, else ""), "action_space" {"type": box \| discrete \| multi_discrete \| multi_binary, "size", ...}, "action_doc", "cameras", "state_keys", "max_steps" (null: the environment's own), "env_max_steps", "success_rule", "success_doc" (the rule in words, for the planner), "reward_threshold", "embodiment", "kwargs", "imports", "gym"}` |
+| `env.get_env_meta` | - | `{"task", "env", "seed", "instruction", "policy_task" (the task a learned policy gets, as lerobot-eval reads it: `--instruction`, else the environment's `task_description`, else its `task`, else ""), "action_space" {"type": box \| discrete \| multi_discrete \| multi_binary, "size", ...}, "action_doc", "cameras", "state_keys", "max_steps" (null: the environment's own), "env_max_steps", "success_rule", "success_doc" (the rule in words, for the planner), "reward_threshold", "embodiment", "kwargs", "imports", "backend" (gym or isaaclab), "gym"}` |
 | `env.reset` | kw `seed=null` (default: the launch seed) | `[packet, {"seed", "instruction"}]`; the same seed gives the same start |
 | `env.step` | `action` (the space's) | `[packet, reward, terminated, truncated, info]` |
 | `env.chunk_step` | `actions` (1 to 200 actions), kw `return_all_frames=false` | `[packet or list[packet], rewards[n], terminated, truncated, {"executed", "info"[, "stopped": "success" \| "terminated" \| "truncated" \| "--max-steps N" \| "cancelled"]}]`, n = executed actions; every action is checked before the first steps |

@@ -62,6 +62,8 @@ export type RunFacts = {
 	progress?: boolean;
 	/** The ik service's backend when the env server planned the robot's moves through it (--ik, `RobotSpec.ikPlansMoves`). */
 	ikPlanner?: string;
+	/** The simulators under the robot's own env module (`RobotSpec.envModules`, e.g. `env/isaac-lab`). */
+	env?: string[];
 	/** `--only-tools` narrowed the robot's tools to a fixed skill list. */
 	skills?: boolean;
 	/** `--critic` was on. */
@@ -78,7 +80,7 @@ export type RunFacts = {
 
 /** The run's modules, sorted, each once. */
 export function runModules(f: RunFacts): string[] {
-	const out = new Set<string>([`env/${f.robot.replaceAll("_", "-")}`, "mem/history"]);
+	const out = new Set<string>([`env/${f.robot.replaceAll("_", "-")}`, ...(f.env ?? []), "mem/history"]);
 	const code = f.code === "true" || f.code === "both";
 	if (code) out.add("act/code");
 	if (f.units) out.add("act/units");

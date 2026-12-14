@@ -288,6 +288,11 @@ const facts = (over: Partial<RunFacts> = {}): RunFacts => ({
 
 test("a run's modules follow what ran: the surface, the feedback, the capabilities behind its tools", () => {
 	assert.deepEqual(runModules(facts()), ["act/tools", "env/libero", "mem/history", "obs/rgb"]);
+	// The simulator under a robot's own env module (the gym bridge's Isaac Lab backend) is listed too.
+	assert.deepEqual(
+		runModules(facts({ robot: "gym_bridge", env: ["env/isaac-lab"] })).filter((m) => m.startsWith("env/")),
+		["env/gym-bridge", "env/isaac-lab"],
+	);
 	// A mode with its own tools replaces the tool surface; --code=both keeps both.
 	assert.deepEqual(runModules(facts({ code: "true", keepImages: 0 })), ["act/code", "env/libero", "mem/history"]);
 	assert.deepEqual(

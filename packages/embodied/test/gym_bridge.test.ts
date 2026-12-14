@@ -3,7 +3,14 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import gymBridge, { cellTag, EMBODIMENTS, parseKwargs, safeName, TOOLS } from "../src/robots/gym_bridge/index.ts";
+import gymBridge, {
+	BACKENDS,
+	cellTag,
+	EMBODIMENTS,
+	parseKwargs,
+	safeName,
+	TOOLS,
+} from "../src/robots/gym_bridge/index.ts";
 import { codeApiReply } from "./helpers/code-api.ts";
 import { type Call, checkSimExplore, fakeEnv, rgb, stubPi } from "./sim-stub.ts";
 
@@ -88,11 +95,14 @@ test("the flags: the environment, its arguments, its success rule and embodiment
 		"gym-instruction",
 		"gym-embodiment",
 		"gym-render",
+		"gym-backend",
 		"env-url",
 	])
 		assert.ok(name in s.flags, name);
 	assert.equal(s.flags.task, "CartPole-v1");
 	assert.equal(s.flags["gym-success"], "auto");
+	assert.equal(s.flags["gym-backend"], "gym");
+	assert.deepEqual(BACKENDS, ["gym", "isaaclab"]);
 	assert.ok(EMBODIMENTS.includes("quadruped"));
 	assert.equal(safeName("my_pkg.envs:make_env"), "my_pkg.envs_make_env");
 	assert.equal(safeName("ALE/Pong-v5"), "ALE_Pong-v5");
@@ -172,6 +182,26 @@ test("step and chunk_step run the env server's methods; the observation, its ima
 	assert.equal(result.return, 3);
 	assert.equal(result.gym, "gymnasium 1.2.0");
 	assert.ok(result.modules.includes("env/gym-bridge"), String(result.modules));
+	assert.ok(!result.modules.includes("env/isaac-lab"), String(result.modules));
+});
+
+test("an Isaac Lab task: the run records env/isaac-lab under the bridge", async (t) => {
+	const env = await fakeBridge({ meta: { task: "Isaac-Reach-Franka", backend: "isaaclab" }, solveAt: 1 });
+	t.after(env.close);
+	const s = stubPi({ "env-url": env.url, task: "Isaac-Reach-Franka", "gym-backend": "isaaclab" });
+	gymBridge(s.pi);
+	await s.emit("session_start");
+	assert.equal(process.exitCode, undefined);
+	await s.emit("agent_start");
+	await s.run("step", { action: [1] });
+	await s.run("finish", { status: "success", summary: "reached" });
+	await s.emit("agent_end", { messages: [] });
+	const result = s.entries.find((e) => e.type === "robot_result")?.data;
+	assert.equal(result.success, true);
+	assert.ok(
+		result.modules.includes("env/isaac-lab") && result.modules.includes("env/gym-bridge"),
+		String(result.modules),
+	);
 });
 
 test("after the episode ended, step and chunk_step refuse without calling the server", async (t) => {
@@ -206,6 +236,10 @@ test("a server that runs something else than the flags ask for, and bad flags, r
 		[{}, { "gym-kwargs": "[]" }, /--gym-kwargs must be a JSON object/],
 		[{}, { "gym-max-steps": "-1" }, /--gym-max-steps must be a whole number/],
 		[{}, { "gym-embodiment": "boat" }, /unknown --gym-embodiment boat/],
+		[{ backend: "isaaclab" }, {}, /runs --gym-backend isaaclab, not what the flags ask for/],
+		// A server from before the backends serves gym environments only.
+		[{}, { "gym-backend": "isaaclab" }, /runs --gym-backend gym, not what the flags ask for/],
+		[{}, { "gym-backend": "mujoco" }, /unknown --gym-backend mujoco; one of gym, isaaclab/],
 		[{}, { seed: "x" }, /--seed must be a number/],
 	];
 	for (const [meta, flags, why] of cases) {
@@ -296,6 +330,49 @@ test("the env server starts in the environment's Python with the flags as its ar
 	);
 	assert.match(pythonPath.split(delimiter)[0], /services$/);
 	assert.equal(gl, process.platform === "linux" ? "egl" : "unset", "MuJoCo renders through EGL on Linux");
+});
+
+test("--gym-backend isaaclab starts the env server in Isaac Lab's Python, its EULA accepted", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "gym-bridge-isaac-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const py = join(dir, "python");
+	writeFileSync(
+		py,
+		`#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${dir}/argv"\nprintf '%s\\n' "\${OMNI_KIT_ACCEPT_EULA-unset}" > "${dir}/env"\nexit 3\n`,
+	);
+	chmodSync(py, 0o755);
+	const saved = ["PI_EMBODIED_GYM_PYTHON", "PI_EMBODIED_ISAACLAB_PYTHON", "OMNI_KIT_ACCEPT_EULA"].map(
+		(k) => [k, process.env[k]] as const,
+	);
+	t.after(() => {
+		for (const [k, v] of saved) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
+	});
+	// The gym Python must not start an Isaac Lab task.
+	process.env.PI_EMBODIED_GYM_PYTHON = join(dir, "no-such-python");
+	process.env.PI_EMBODIED_ISAACLAB_PYTHON = py;
+	delete process.env.OMNI_KIT_ACCEPT_EULA;
+	const s = stubPi({ task: "Isaac-Reach-Franka", "gym-backend": "isaaclab", "gym-kwargs": '{"episode_length_s": 4}' });
+	gymBridge(s.pi);
+	const log = console.error;
+	console.error = () => {};
+	try {
+		await s.emit("session_start");
+	} finally {
+		console.error = log;
+	}
+	assert.deepEqual(s.active(), []);
+	process.exitCode = undefined;
+	const argv = readFileSync(join(dir, "argv"), "utf8").trimEnd().split("\n");
+	assert.deepEqual(argv.slice(0, argv.indexOf("--transport")), [
+		...["-m", "pi_embodied_services.robots.gym_bridge.env_server"],
+		...["--env", "Isaac-Reach-Franka", "--seed", "0", "--kwargs", '{"episode_length_s":4}'],
+		...["--success", "auto", "--max-steps", "0", "--embodiment", "arm"],
+		...["--backend", "isaaclab"],
+	]);
+	assert.equal(readFileSync(join(dir, "env"), "utf8").trim(), "YES");
 });
 
 test("memory and exploration: reset restarts the seeded start, the cell is gym_<env>_s<seed>", async (t) => {

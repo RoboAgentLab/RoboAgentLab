@@ -446,6 +446,27 @@ test("setup.sh parses and its dry run prints the plan without running it", async
 	assert.throws(() => execFileSync("bash", [script, "nope", "--dry-run"], { stdio: "pipe" }));
 });
 
+test("setup.sh isaaclab installs Isaac Lab for the gym bridge and preflights the bridge under that backend", () => {
+	const script = join(PKG, "../../services/setup.sh");
+	const home = mkdtempSync(join(tmpdir(), "pi-embodied-home-"));
+	const out = execFileSync("bash", [script, "isaaclab", "--dry-run", "--venv", join(home, "v")], {
+		env: { ...process.env, HOME: home },
+		encoding: "utf8",
+	});
+	assert.match(out, /robots\/gym_bridge\/install_isaaclab\.sh \S*\/v$/m);
+	assert.doesNotMatch(out, /services\\?\[isaaclab/, "no services extra: the install script is the whole venv");
+	assert.match(out, /^export PI_EMBODIED_ISAACLAB_PYTHON=\S*\/v\/bin\/python$/m);
+	assert.match(out, /^export OMNI_KIT_ACCEPT_EULA=YES$/m);
+	assert.match(out, /check\.ts gym_bridge --gym-backend isaaclab$/m);
+	// The Isaac stack of RoboLab's and BEHAVIOR's venvs: the same Isaac Lab wheel and torch.
+	const pins = (rel: string) => {
+		const text = readFileSync(join(PKG, "../../services/pi_embodied_services/robots", rel), "utf8");
+		return [/^TORCH=\(.*\)$/m.exec(text)?.[0], /"isaaclab\[isaacsim\]==[^"]+"/.exec(text)?.[0]];
+	};
+	assert.deepEqual(pins("gym_bridge/install_isaaclab.sh"), pins("robolab/install_isaac61.sh"));
+	assert.ok(pins("gym_bridge/install_isaaclab.sh").every(Boolean));
+});
+
 test("setup.sh libero links LIBERO's scene assets; libero-pro links its own tree for standard LIBERO too", () => {
 	const script = join(PKG, "../../services/setup.sh");
 	const home = mkdtempSync(join(tmpdir(), "pi-embodied-home-"));
@@ -643,10 +664,10 @@ test("the grid: every robot has O1 × A2, only simulators have O3, only robots w
 		// HumanCLAW is A1 Model only: its units are run by its motion model.
 		const col = r.id === "humanclaw" ? "A1M" : "A2";
 		assert.ok(supported(r.axes, cell("O1", col)), `${r.id}: the robot's defaults`);
-		// The gym bridge serves an arbitrary environment's own observation: it has no ground truth to add.
+		// The gym bridge (Isaac Lab's tasks too) serves an environment's own observation: it has no ground truth to add.
 		assert.equal(
 			supported(r.axes, cell("O3", col)),
-			r.kind === "sim" && r.id !== "gym-bridge",
+			r.kind === "sim" && r.extension !== "src/robots/gym_bridge/index.ts",
 			`${r.id}: ground truth is a simulator's`,
 		);
 		assert.equal(
@@ -1965,11 +1986,10 @@ test("VLA only, no agent: the VLA-alone baseline on every robot that runs one, o
 		assert.deepEqual(r.unknown, [], text);
 	}
 	assert.equal(parseRequest("the agent drives the VLA", ROBOTS, []).a, "A1M");
-	// Every robot whose code runs --vla-alone has its flags here (../src/infra/setup/caps.ts reads the code).
-	assert.deepEqual(
-		ROBOTS.filter((r) => r.vlaAlone).map((r) => r.id),
-		ROBOTS.filter((r) => robotCaps(r).vlaAlone).map((r) => r.id),
-	);
+	// Every robot whose code runs --vla-alone has its flags here (../src/infra/setup/caps.ts reads the code); an entry
+	// that shares a robot's code may leave the baseline out (no LeRobot checkpoint fits an Isaac Lab task).
+	const code = (rs: typeof ROBOTS) => [...new Set(rs.map((r) => r.extension))];
+	assert.deepEqual(code(ROBOTS.filter((r) => r.vlaAlone)), code(ROBOTS.filter((r) => robotCaps(r).vlaAlone)));
 	// Unnamed: the robots that run a VLA alone are the menu; no grid, no planner.
 	const cwd = mkdtempSync(join(tmpdir(), "pi-embodied-exp-"));
 	let p = fakePi({ cwd, answers: { select: ["ManiSkill", "here", ""], confirm: [true] } });
