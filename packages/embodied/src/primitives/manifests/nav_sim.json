@@ -119,6 +119,51 @@
 			"result": "motion"
 		},
 		{
+			"name": "view_map",
+			"side": "env",
+			"method": "env.nav_map",
+			"tier": "low",
+			"requires": ["nav_map"],
+			"provides": ["obs/map", "mem/map"],
+			"doc": {
+				"tool": "The floor map of the episode so far, built from what the camera has seen: a picture from above with the start heading up (free floor white, obstacles black, unseen grey, your trail blue, you red with a line along your heading, the start ringed, frontiers green, a darker line every metre), and its numbers: your cell, the map's extent, and the frontiers (free floor next to unseen space, largest first) as points you can give `go_to`. It moves nothing.",
+				"code": "The floor map's numbers: cell_m, free_cells, occupied_cells, extent, agent (right, ahead, heading) and frontiers ([{right, ahead, cells}], largest first; free floor next to unseen space).\n\nExample:\n    m = view_map()\n    print(m[\"agent\"], m[\"frontiers\"][:3])"
+			},
+			"result": "read"
+		},
+		{
+			"name": "go_to",
+			"side": "env",
+			"method": "env.go_to",
+			"tier": "low",
+			"mutating": true,
+			"requires": ["nav_map"],
+			"provides": ["exec/nav", "act/nav"],
+			"params": {
+				"right": {
+					"type": "number",
+					"required": true,
+					"description": "Metres to the right of the start heading (negative: to its left), as in the pose and the map"
+				},
+				"ahead": {
+					"type": "number",
+					"required": true,
+					"description": "Metres ahead of the start (negative: behind it)"
+				},
+				"max_actions": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 200,
+					"description": "The most actions this call may take (default 60); each counts toward the episode's limit"
+				}
+			},
+			"doc": {
+				"tool": "Walk to a point of the map along the shortest path the map has (through unseen space when it must), turning and moving with the episode's own actions, and show the new view. A blocked move or a newly seen obstacle makes it plan again. The result says whether it arrived, where it is, the cell it aimed at (the free cell nearest an occupied point) and why it stopped otherwise: no_path, blocked, max_actions or the episode's end.",
+				"code": "Walk to (right, ahead) in metres of the episode's frame along the map's shortest path. Returns the new observation without images, executed, arrived, at, goal, plans and stopped (no_path, blocked, max_actions, or the episode's end).\n\nExample:\n    m = view_map()\n    if m[\"frontiers\"]:\n        f = m[\"frontiers\"][0]\n        r = go_to(f[\"right\"], f[\"ahead\"])\n        print(r[\"arrived\"], r[\"at\"], r.get(\"stopped\"))"
+			},
+			"result": "motion"
+		},
+		{
 			"name": "render_camera",
 			"side": "code",
 			"method": "env.render_camera",

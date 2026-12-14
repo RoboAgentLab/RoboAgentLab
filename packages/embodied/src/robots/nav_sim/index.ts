@@ -41,6 +41,8 @@ export const TASKS = ["objectnav", "pointnav"] as const;
 export const TOOLS = ["view_env_state", "move_ahead", "turn", "tilt_camera", "stop_here", "finish"] as const;
 /** The tools that act: each runs one or more of the episode's discrete actions on the env server. */
 const NAV_TOOLS = ["move_ahead", "turn", "tilt_camera", "stop_here"] as const;
+/** The tools of `--nav-map`: the floor map the episode's depth frames built, and the walk to a point of it. */
+export const MAP_TOOLS = ["view_map", "go_to"] as const;
 /** The simulators' env modules, by the backend the env server reports. */
 const ENV_MODULES: Record<string, string> = { ai2thor: "env/ai2-thor" };
 
@@ -60,6 +62,8 @@ type Meta = {
 	look_deg: number;
 	backend: string;
 	simulator: string | null;
+	/** The env server keeps the floor map (`--map`). */
+	map?: boolean;
 };
 /** One observation (the gym bridge's packet): the numbers, the episode's flags, the camera image. */
 type Packet = {
@@ -73,7 +77,19 @@ type Packet = {
 	info: Json;
 	images?: Record<string, NdArray>;
 };
-type Moved = [Packet, (number | null)[], boolean, boolean, { executed: number; stopped?: string; info: Json }];
+/** What a navigation call reports; `go_to` adds whether it arrived, where it is, the cell it aimed at and its plans. */
+type Outcome = {
+	executed: number;
+	stopped?: string;
+	info: Json;
+	arrived?: boolean;
+	at?: Json;
+	goal?: Json | null;
+	plans?: number;
+};
+type Moved = [Packet, (number | null)[], boolean, boolean, Outcome];
+/** The floor map (env_server `nav_map`): its numbers and its picture from above. */
+type FloorMap = { image: NdArray } & Record<string, unknown>;
 /** The episode's record (env_server `nav_metrics`). */
 export type Metrics = {
 	success: boolean;
@@ -120,6 +136,12 @@ export default function navSim(pi: ExtensionAPI) {
 		default: "500",
 		description: "End the episode after this many actions",
 	});
+	pi.registerFlag("nav-map", {
+		type: "boolean",
+		default: false,
+		description:
+			"Keep a floor map built from the depth frames: view_map shows it with its frontiers, go_to walks its shortest path to a point",
+	});
 	pi.registerFlag("env-url", {
 		type: "string",
 		description: "Attach to a running env server instead of starting one",
@@ -129,12 +151,14 @@ export default function navSim(pi: ExtensionAPI) {
 	let packet: Packet;
 	let meta: Meta;
 	let metrics: Metrics | undefined;
+	const mapOn = () => pi.getFlag("nav-map") === true;
 
 	const robot = defineRobot(pi, {
 		name: "nav_sim",
 		// Tools and code primitives: ../../primitives/manifests/nav_sim.json (the env server reads it too).
 		manifest: "nav_sim",
-		capabilities: () => false,
+		// `nav_map`: the map tools and primitives, under --nav-map.
+		capabilities: (c) => c === "nav_map" && mapOn(),
 		// The simulator under the navigation contract, as the env server reports it.
 		envModules: () => (meta && ENV_MODULES[meta.backend] ? [ENV_MODULES[meta.backend]] : []),
 		task: ["task", "scene", "target", "seed"],
@@ -148,7 +172,7 @@ export default function navSim(pi: ExtensionAPI) {
 				tag: cellTag(robot.task.task, robot.task.scene, robot.task.seed),
 				reference: cellTag(robot.task.task, robot.task.scene, "0"),
 			}),
-			primitives: [...NAV_TOOLS],
+			primitives: [...NAV_TOOLS, "go_to"],
 			published: false,
 		},
 		explore: {
@@ -220,6 +244,7 @@ export default function navSim(pi: ExtensionAPI) {
 			shortest_path_length: metrics?.shortest_path_length ?? null,
 			distance_to_goal: metrics?.distance_to_goal ?? null,
 			simulator: meta?.simulator ?? null,
+			nav_map: mapOn(),
 		}),
 		status: () => ({ language: meta.instruction, step: packet.env_steps, solved: packet.success }),
 		finish: {
@@ -292,15 +317,33 @@ export default function navSim(pi: ExtensionAPI) {
 	// (../../primitives/manifests/nav_sim.json); here only what the planner sees is shaped.
 	robot.tool("view_env_state", "", Type.Object({}), async () => observe({}, false));
 
-	for (const name of NAV_TOOLS)
+	for (const name of [...NAV_TOOLS, "go_to"] as const)
 		robot.tool(name, "", Type.Object({}), async (params: Json, signal) => {
 			const why = refusal();
 			if (why) return observe({ error: why }, false);
 			const [p, , , , out] = await env.call<Moved>(`env.${name}`, params, 600_000, [], signal);
 			packet = p;
 			await record(signal);
-			return observe({ executed: out.executed, ...(out.stopped ? { stopped: out.stopped } : {}) });
+			const { info: _info, ...told } = out;
+			return observe(told);
 		});
+
+	// The map moves nothing, so it is there after the episode's end too.
+	robot.tool("view_map", "", Type.Object({}), async (_params: Json, signal) => {
+		const { image, ...numbers } = await env.call<FloorMap>("env.nav_map", {}, 60_000, [], signal);
+		const details = { map: rounded(numbers), images: [`map ${image.shape[1]}x${image.shape[0]}`] };
+		return {
+			content: [
+				{ type: "text" as const, text: JSON.stringify(details) },
+				{
+					type: "image" as const,
+					data: encodePng(image.data, image.shape[1], image.shape[0]).toString("base64"),
+					mimeType: "image/png",
+				},
+			],
+			details,
+		};
+	});
 
 	async function startEpisode() {
 		const { task, scene, target, seed } = robot.task;
@@ -323,6 +366,7 @@ export default function navSim(pi: ExtensionAPI) {
 					...["-m", "pi_embodied_services.robots.nav_sim.env_server"],
 					...["--task", task, "--scene", scene, "--seed", seed, "--max-steps", maxSteps],
 					...(target.trim() ? ["--target", target.trim()] : []),
+					...(mapOn() ? ["--map"] : []),
 				],
 				cwd: services,
 				env: { ...process.env, PYTHONPATH: services },
@@ -339,11 +383,13 @@ export default function navSim(pi: ExtensionAPI) {
 			meta.seed !== Number(seed) && `seed ${meta.seed}`,
 			target.trim() && meta.target !== target.trim() && `the target ${meta.target || "(none)"}`,
 			(meta.env_max_steps ?? 0) !== Number(maxSteps) && `--nav-max-steps ${meta.env_max_steps ?? 0}`,
+			(meta.map ?? false) !== mapOn() && (meta.map ? "with its map" : "without a map (--nav-map asks for one)"),
 		].filter(Boolean);
 		if (differs.length) throw new Error(`the env server runs ${differs.join(", ")}, not what the flags ask for`);
 		const [p] = await env.call<[Packet, unknown]>("env.reset", {}, 300_000);
 		packet = p;
 		await record();
-		return [...TOOLS];
+		// The map tools sit before finish; a run without --nav-map has none (their manifest entries require nav_map).
+		return mapOn() ? [...TOOLS.slice(0, -1), ...MAP_TOOLS, "finish"] : [...TOOLS];
 	}
 }

@@ -140,6 +140,8 @@ pi -e packages/embodied/src/robots/gym_bridge --task Isaac-Reach-Franka --gym-ba
 # Vulkan loader, libvulkan1; naming a GPU also needs vulkaninfo, from vulkan-tools), on macOS in a window
 services/setup.sh nav-sim && source services/.venv-nav-sim/pi-embodied.env
 pi -e packages/embodied/src/robots/nav_sim --task objectnav --scene FloorPlan_Train1_1 --seed 0
+# with a floor map built from the depth frames, its frontiers, and go_to over it
+pi -e packages/embodied/src/robots/nav_sim --task objectnav --scene FloorPlan_Train1_1 --seed 0 --nav-map
 
 # RoboTwin (SAPIEN 3.0.0b1, LingBot runtime, cuRobo built from GitHub against torch==2.7.1)
 uv venv services/.venv-robotwin --python 3.11 && source services/.venv-robotwin/bin/activate

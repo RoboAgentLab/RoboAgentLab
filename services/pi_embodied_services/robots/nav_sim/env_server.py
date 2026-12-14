@@ -28,6 +28,8 @@ packages/embodied/src/primitives/manifests/nav_sim.json:
 - ``env.stop_here()``: the episode ends where the agent is, and success is judged there, only there;
 - ``env.render_camera(depth=True)``: the metric depth; ``env.get_camera_meta``: its intrinsics and the camera's pose
   in the episode's frame;
+- with ``--map``: ``env.nav_map()``, the floor map the episode's depth frames built (mapping.py), and
+  ``env.go_to(right, ahead)``, which walks the shortest path that map has to a point of the episode's frame;
 - ``env.nav_metrics()`` (pi's, not a program's): SPL, the path lengths and the shortest distance left to the goal,
   for the run's record.
 
@@ -58,6 +60,12 @@ from pi_embodied_services.robots.nav_sim.ai2thor_env import (
     TURN_DEG,
     UP,
     AI2ThorNav,
+    wrap,
+)
+from pi_embodied_services.robots.nav_sim.mapping import (
+    OCCUPIED,
+    FloorMap,
+    headings,
 )
 from pi_embodied_services.utils.gpu import add_cuda_argument, resolve_gpu
 
@@ -68,7 +76,16 @@ CAMERA = "rgb"
 #: The most one call moves, in metres, and turns, in degrees.
 MAX_DISTANCE, MAX_DEGREES = 5.0, 180
 #: The navigation methods: each runs one or more of the episode's discrete actions.
-NAV_METHODS = ("env.move_ahead", "env.turn", "env.tilt_camera", "env.stop_here")
+NAV_METHODS = (
+    "env.move_ahead",
+    "env.turn",
+    "env.tilt_camera",
+    "env.stop_here",
+    "env.go_to",
+)
+#: ``env.go_to``: the actions one call may take by default and at most, the plans it makes before it gives up, and
+#: how far from an occupied goal it looks for a free cell to stand in, in metres.
+GO_TO_ACTIONS, GO_TO_MOST, GO_TO_PLANS, GOAL_SLACK = 60, 200, 8, 0.5
 
 
 def multiple(value: Any, unit: float, most: float, name: str) -> int:
@@ -98,6 +115,8 @@ class NavSimFacade(GymBridgeFacade):
 
     SERVICE_NAME = "nav-sim-env"
     MANIFEST = "nav_sim"
+    #: Every how many pixels of a depth frame, each way, the map reads one.
+    MAP_STRIDE = 4
 
     def __init__(
         self,
@@ -111,11 +130,14 @@ class NavSimFacade(GymBridgeFacade):
         height: int = ai2thor_env.HEIGHT,
         backend: str = "ai2thor",
         gpu: int | None = None,
+        mapping: bool = False,
         controller: Callable[..., Any] | None = None,
     ):
         if backend not in BACKENDS:
             raise ValueError(f"--backend must be one of {', '.join(BACKENDS)}")
         self._nav_backend = backend
+        self._mapping = bool(mapping)
+        self._map: FloorMap | None = None
         nav = dict(
             task=task,
             scene=scene,
@@ -151,6 +173,11 @@ class NavSimFacade(GymBridgeFacade):
         self._rpc["env.tilt_camera"] = self.tilt_camera
         self._rpc["env.stop_here"] = self.stop_episode
         self._rpc["env.nav_metrics"] = self.nav_metrics
+        self._rpc["env.nav_map"] = self.nav_map
+        self._rpc["env.go_to"] = self.go_to
+
+    def _has(self, capability: str) -> bool:
+        return capability == "nav_map" and self._mapping
 
     # ---- the contract ----
 
@@ -172,8 +199,63 @@ class NavSimFacade(GymBridgeFacade):
             look_deg=LOOK_DEG,
             fov_deg=env.fov,
             simulator=ai2thor_version(),
+            map=self._mapping,
         )
         return meta
+
+    # ---- the floor map (mapping.py) ----
+
+    def reset(self, seed: int | None = None):
+        out = super().reset(seed)
+        if self._mapping:
+            # The floor is the start's own height below the agent: its height above the floor, which a robot knows.
+            self._map = self._new_map()
+            self._see(None)
+        return out
+
+    def _new_map(self) -> FloorMap:
+        return FloorMap(
+            cell=STEP_M,
+            floor_z=-float(self._env.episode.start["y"]),
+            stride=self.MAP_STRIDE,
+        )
+
+    def _apply(self, action: Any) -> None:
+        super()._apply(action)
+        self._see(action)
+
+    def _see(self, action: Any) -> None:
+        """Add what the camera sees now, and what the last action told, to the map."""
+        m = self._map
+        if m is None:
+            return
+        right, ahead, heading = (float(v) for v in self._obs["pose"])
+        if self._env.depth is not None:
+            m.integrate(
+                self._env.depth, self._env.camera_intrinsics(), self._env.camera_pose()
+            )
+        m.stand(right, ahead)
+        # Only a move is ever blocked (ai2thor_env sets `collided` on a failed MoveAhead).
+        if action is not None and self._info.get("collided"):
+            m.block(right, ahead, heading, STEP_M)
+
+    def _need_map(self) -> FloorMap:
+        if self._map is None:
+            raise ValueError("this run keeps no map: start it with --nav-map")
+        return self._map
+
+    def nav_map(self, pixels: int = 16) -> dict:
+        """The floor map of the episode so far (see mapping.py): its numbers, its frontiers, and its picture from
+        above with the start heading up."""
+        m = self._need_map()
+        if (
+            isinstance(pixels, bool)
+            or not isinstance(pixels, int)
+            or not 4 <= pixels <= 32
+        ):
+            raise ValueError(f"pixels is a whole number from 4 to 32, not {pixels!r}")
+        agent = [float(v) for v in self._obs["pose"]]
+        return {**m.summary(agent), "image": m.render(agent, pixels=pixels)}
 
     def _success_doc(self) -> str:
         env: AI2ThorNav = self._env
@@ -235,6 +317,93 @@ class NavSimFacade(GymBridgeFacade):
         """End the episode where the agent is; the simulator judges success there."""
         return self._navigate([STOP])
 
+    def go_to(self, right: float, ahead: float, max_actions: int = GO_TO_ACTIONS):
+        """Go to the point ``right`` metres to the right of the start heading and ``ahead`` metres ahead of the
+        start, along the shortest path the map has (through cells it has not seen when it must), turning and moving
+        with the episode's own actions. A blocked move or a newly seen obstacle makes a new plan. Returns what
+        ``move_ahead`` returns, with ``arrived``, ``at`` (the agent's cell), ``goal`` (the cell it aimed at: the free
+        cell nearest an occupied goal) and ``plans``; ``stopped`` is ``no_path``, ``blocked`` (too many plans),
+        ``max_actions``, the episode's end, or ``cancelled``."""
+        m = self._need_map()
+        for name, value in (("right", right), ("ahead", ahead)):
+            if isinstance(value, bool) or not isinstance(
+                value, (int, float, np.integer, np.floating)
+            ):
+                raise ValueError(f"{name} is a number of metres, not {value!r}")
+            if not np.isfinite(float(value)):
+                raise ValueError(f"{name} is a number of metres, not {value!r}")
+        if (
+            isinstance(max_actions, bool)
+            or not isinstance(max_actions, (int, np.integer))
+            or not 1 <= int(max_actions) <= GO_TO_MOST
+        ):
+            raise ValueError(
+                f"max_actions is a whole number from 1 to {GO_TO_MOST}, not {max_actions!r}"
+            )
+        self._check_live()
+        wanted = m.index(float(right), float(ahead))
+        rewards: list = []
+        stopped: str | None = None
+        arrived, plans, goal = False, 0, None
+
+        def here() -> tuple[int, int]:
+            return m.index(float(self._obs["pose"][0]), float(self._obs["pose"][1]))
+
+        while stopped is None and not arrived:
+            goal = (
+                wanted
+                if m.state(wanted) != OCCUPIED
+                else m.nearest_free(wanted, GOAL_SLACK)
+            )
+            path = None if goal is None else m.path(here(), goal, through_unknown=True)
+            if path is None:
+                stopped = "no_path"
+                break
+            if plans >= GO_TO_PLANS:
+                stopped = "blocked"
+                break
+            plans += 1
+            for k, heading in enumerate(headings(path)):
+                # What was seen since the plan may have closed the way.
+                if any(m.state(c) == OCCUPIED for c in path[k + 1 :]):
+                    break
+                turn = round(wrap(heading - float(self._obs["pose"][2])) / TURN_DEG)
+                for a in [RIGHT if turn > 0 else LEFT] * abs(turn) + [MOVE]:
+                    if len(rewards) >= int(max_actions):
+                        stopped = "max_actions"
+                    elif self.stop_requested():
+                        stopped = "cancelled"
+                    else:
+                        self._apply(a)
+                        rewards.append(self._reward)
+                        stopped = self._ended
+                    if stopped:
+                        break
+                if stopped or self._info.get("collided"):
+                    break
+            else:
+                arrived = True
+        at = m.centre(here())
+        out = {
+            "executed": len(rewards),
+            "arrived": arrived,
+            "at": {"right": at[0], "ahead": at[1]},
+            "goal": None
+            if goal is None
+            else {"right": m.centre(goal)[0], "ahead": m.centre(goal)[1]},
+            "plans": plans,
+            "info": info_view(self._info),
+        }
+        if stopped:
+            out["stopped"] = stopped
+        return (
+            self._packet(images=True),
+            rewards,
+            self._terminated,
+            self._truncated,
+            out,
+        )
+
     def nav_metrics(self) -> dict:
         """The episode's success, SPL, path lengths and the shortest distance left to the goal (pi's record)."""
         return self._env.metrics()
@@ -272,6 +441,9 @@ class NavSimFacade(GymBridgeFacade):
         """A navigation call returns what ``chunk_step`` returns a program: the observation without images."""
         if method in NAV_METHODS:
             return super()._code_reply("env.chunk_step", out)
+        if method == "env.nav_map":
+            # A program reads the numbers; the picture is the planner's.
+            return {k: v for k, v in out.items() if k != "image"}
         return super()._code_reply(method, out)
 
 
@@ -293,6 +465,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     p.add_argument("--height", type=int, default=ai2thor_env.HEIGHT)
     p.add_argument("--backend", choices=BACKENDS, default="ai2thor")
     p.add_argument(
+        "--map",
+        action="store_true",
+        help="keep a floor map built from the depth frames (env.nav_map) and plan paths over it (env.go_to)",
+    )
+    p.add_argument(
         "--parent-watch",
         action="store_true",
         help="watch parent process via stdin pipe and exit when it dies",
@@ -312,6 +489,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         height=args.height,
         backend=args.backend,
         gpu=gpu,
+        mapping=args.map,
     )
     try:
         facade.serve(

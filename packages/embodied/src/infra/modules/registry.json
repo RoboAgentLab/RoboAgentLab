@@ -184,8 +184,8 @@
 		},
 		{
 			"id": "obs/map",
-			"state": "planned",
-			"title": "semantic or topological map query",
+			"state": "exists",
+			"title": "map query (a floor map from depth on nav_sim; semantic and topological maps planned)",
 			"tier": "O2"
 		},
 		{
@@ -348,8 +348,8 @@
 		},
 		{
 			"id": "exec/nav",
-			"state": "planned",
-			"title": "navigation stack"
+			"state": "exists",
+			"title": "navigation stack (shortest paths over the floor map on nav_sim)"
 		},
 		{
 			"id": "exec/policy",
@@ -503,8 +503,8 @@
 		},
 		{
 			"id": "mem/map",
-			"state": "planned",
-			"title": "map or scene graph kept across steps"
+			"state": "exists",
+			"title": "map kept across steps (nav_sim's floor map; scene graphs planned)"
 		},
 		{
 			"id": "mem/preferences",

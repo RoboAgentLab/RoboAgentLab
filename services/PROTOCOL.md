@@ -616,7 +616,17 @@ metres ahead of the start, degrees turned right), `horizon` (the camera tilt, do
 | `env.stop_here` | - | as `env.move_ahead`: the episode ends (`stopped: "terminated"`), the observation's `success` is the verdict |
 | `env.render_camera` | `camera_name` (rgb), `depth` | the RGB image, uint8 `[H, W, 3]`, or the depth along the view axis in metres, float32 `[H, W]` |
 | `env.get_camera_meta` | `camera_name` (rgb) | `{"camera_name", "height", "width", "intrinsic_K", "extrinsic_cam2world", "depth": true, "fov_deg"}`; the pose is in the episode's frame: x right of the start heading, y ahead of it, z up from the start |
+| `env.nav_map` | `pixels` (4 to 32 a cell; default 16) | with `--map`: `{"cell_m", "free_cells", "occupied_cells", "extent" {"right", "ahead"}, "agent" {"right", "ahead", "heading"}, "frontiers" [{"right", "ahead", "cells"}], "frames", "image"}`: the floor map of the episode so far and its picture from above, the start heading up (free white, occupied black, unknown grey, the trail blue, frontiers green, the agent red); a program gets it without the image |
+| `env.go_to` | `right`, `ahead` (metres in the episode's frame), `max_actions` (1 to 200; default 60) | with `--map`: as `env.move_ahead`, with `"arrived"`, `"at"`, `"goal"` (the cell aimed at: the free cell within 0.5 m of an occupied point) and `"plans"`; `stopped` is `no_path`, `blocked` (8 plans did not get there), `max_actions`, the episode's end or `cancelled` |
 | `env.nav_metrics` | - | `{"success", "spl", "path_length", "shortest_path_length", "distance_to_goal"}`: pi's record of the episode (SPL: success weighted by the shortest path's length over the longer of it and the path taken); not a program's primitive |
+
+With `--map` the server keeps a floor map (`robots/nav_sim/mapping.py`) and `env.get_env_meta` reports `"map": true`.
+The map is built only from what the episode gave: each depth frame back-projected with the camera's intrinsics and
+pose into 0.25 m cells (floor seen: free; something 0.15 to 1.5 m above the floor: occupied, which wins; at least 3
+points a cell; nothing beyond 5 m), the cells the agent stood in (free) and the cells a blocked move aimed at
+(occupied). A frontier is a group of free cells, none of them stood in, that touch unknown ones. `env.go_to` plans
+the shortest 4-connected path over free cells, through unknown ones at three times the cost when it must, and walks
+it with the episode's own actions; a blocked move or a newly seen obstacle on the path makes it plan again.
 
 A named GPU (`--cuda-device`, else the deployment's) is AI2-THOR's `gpu_device`, which it maps to its Vulkan device
 with `vulkaninfo`; `CUDA_VISIBLE_DEVICES` is cleared for the Unity process.

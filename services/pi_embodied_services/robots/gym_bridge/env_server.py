@@ -693,7 +693,7 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         # code.api, the programs' whitelist and the startup self-check come from it.
         self._manifest_code_run(
             self.MANIFEST,
-            have=lambda _capability: False,
+            have=self._has,
             reply=self._code_reply,
             begin=self._begin_run,
             finish=self._finish_run,
@@ -907,6 +907,10 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             if frame is not None:
                 images = {"render": frame, **images}
         return images
+
+    def _has(self, capability: str) -> bool:
+        """Whether this run has a capability a manifest entry requires; the bridge itself has none."""
+        return False
 
     def _packet(self, *, images: bool) -> dict:
         state, _ = split_observation(self._obs)

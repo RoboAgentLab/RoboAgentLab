@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import navSim, { cellTag, TASKS, TOOLS } from "../src/robots/nav_sim/index.ts";
+import navSim, { cellTag, MAP_TOOLS, TASKS, TOOLS } from "../src/robots/nav_sim/index.ts";
 import { codeApiReply } from "./helpers/code-api.ts";
 import { type Call, checkSimExplore, fakeEnv, rgb, stubPi } from "./sim-stub.ts";
 
@@ -34,6 +34,7 @@ async function fakeNav(o: { meta?: Record<string, unknown>; near?: boolean; endA
 	let stopped = false;
 	const ended = () => (stopped ? "terminated" : o.endAt !== undefined && steps >= o.endAt ? "truncated" : null);
 	const success = () => stopped && o.near === true;
+	const mapped = () => o.meta?.map === true;
 	const metrics = () => ({
 		success: success(),
 		spl: success() ? 0.8 : 0,
@@ -56,7 +57,37 @@ async function fakeNav(o: { meta?: Record<string, unknown>; near?: boolean; endA
 	});
 	return fakeEnv((c: Call) => {
 		if (c.method === "env.get_env_meta") return { ...META, ...o.meta };
-		if (c.method === "code.api") return codeApiReply("nav_sim", c.kwargs.tier as string | undefined);
+		if (c.method === "code.api")
+			return codeApiReply("nav_sim", c.kwargs.tier as string | undefined, (cap) => cap === "nav_map" && mapped());
+		if (c.method === "env.nav_map")
+			return {
+				cell_m: 0.25,
+				free_cells: 40,
+				occupied_cells: 12,
+				extent: { right: [-1, 2.123456789], ahead: [0, 3] },
+				agent: { right: 0, ahead: 0.25 * steps, heading: 0 },
+				frontiers: [{ right: 1.5, ahead: 2, cells: 6 }],
+				frames: steps + 1,
+				image: rgb(8, 12),
+			};
+		if (c.method === "env.go_to") {
+			steps += 7;
+			return [
+				packet(),
+				[0],
+				false,
+				false,
+				{
+					executed: 7,
+					arrived: c.kwargs.right !== 9,
+					at: { right: 1.5, ahead: 2 },
+					goal: { right: 1.5, ahead: 2 },
+					plans: 2,
+					info: { distance_to_goal: 1.2345678 },
+					...(c.kwargs.right === 9 ? { stopped: "no_path" } : ended() ? { stopped: ended() } : {}),
+				},
+			];
+		}
 		if (c.method === "env.nav_metrics") return metrics();
 		if (c.method === "env.reset") {
 			steps = 0;
@@ -95,7 +126,9 @@ async function fakeNav(o: { meta?: Record<string, unknown>; near?: boolean; endA
 test("the flags and the memory cell", () => {
 	const s = stubPi();
 	navSim(s.pi);
-	for (const name of ["task", "scene", "target", "seed", "nav-max-steps", "env-url"]) assert.ok(name in s.flags, name);
+	for (const name of ["task", "scene", "target", "seed", "nav-max-steps", "nav-map", "env-url"])
+		assert.ok(name in s.flags, name);
+	assert.equal(s.flags["nav-map"], false, "the map is off by default");
 	assert.equal(s.flags.task, "objectnav");
 	assert.equal(s.flags.scene, "FloorPlan_Train1_1");
 	assert.equal(s.flags["nav-max-steps"], "500");
@@ -369,4 +402,165 @@ test("a run that takes no action still records the episode's shortest path", asy
 		[result.success, result.env_steps, result.path_length, result.shortest_path_length],
 		[false, 0, 0, 2],
 	);
+});
+
+test("--nav-map: view_map shows the floor map, go_to walks it; a run without the flag has neither", async (t) => {
+	const env = await fakeNav({ meta: { map: true } });
+	t.after(env.close);
+	const s = stubPi({ "env-url": env.url, "nav-map": true });
+	navSim(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	const tools = s.active().filter((n) => [...TOOLS, ...MAP_TOOLS].includes(n as never));
+	assert.deepEqual(tools, [
+		"view_env_state",
+		"move_ahead",
+		"turn",
+		"tilt_camera",
+		"stop_here",
+		"view_map",
+		"go_to",
+		"finish",
+	]);
+	const prompt = (await s.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.match(prompt, /`view_map` shows it from above/);
+	assert.match(prompt, /`go_to` walks to a point of the map/);
+	assert.match(prompt, /`go_to` a frontier you have not tried/);
+	assert.doesNotMatch(prompt, /\[\/?tool:/);
+	await s.emit("agent_start");
+
+	const map = await s.run("view_map", {});
+	assert.deepEqual(
+		map.content.map((c: { type: string }) => c.type),
+		["text", "image"],
+	);
+	assert.deepEqual(map.details.images, ["map 12x8"]);
+	assert.deepEqual(map.details.map.frontiers, [{ right: 1.5, ahead: 2, cells: 6 }]);
+	assert.deepEqual(map.details.map.extent.right, [-1, 2.1235], "numbers are rounded for the planner");
+	assert.equal("image" in map.details.map, false);
+	assert.deepEqual(env.calls.find((c) => c.method === "env.nav_map")!.kwargs, {});
+	await assert.rejects(s.run("view_map", { pixels: 4 }), /pixels/);
+
+	const went = await s.run("go_to", { right: 1.5, ahead: 2, max_actions: 30 });
+	assert.deepEqual(env.calls.find((c) => c.method === "env.go_to")!.kwargs, { right: 1.5, ahead: 2, max_actions: 30 });
+	assert.deepEqual(went.details.result, {
+		executed: 7,
+		arrived: true,
+		at: { right: 1.5, ahead: 2 },
+		goal: { right: 1.5, ahead: 2 },
+		plans: 2,
+	});
+	assert.equal(went.details.step, 7);
+	assert.doesNotMatch(went.content[0].text, /distance_to_goal|1\.2345/, "the call's info is never shown");
+	const none = await s.run("go_to", { right: 9, ahead: 0 });
+	assert.deepEqual([none.details.result.arrived, none.details.result.stopped], [false, "no_path"]);
+	await assert.rejects(s.run("go_to", { right: 1, ahead: 1, speed: 2 }), /speed/);
+	assert.equal(env.calls.filter((c) => c.method === "env.go_to").length, 2);
+
+	// After the end go_to refuses; the map, which moves nothing, is still there.
+	await s.run("stop_here", {});
+	const late = await s.run("go_to", { right: 0, ahead: 0 });
+	assert.match(late.details.result.error, /the episode is over/);
+	assert.equal(env.calls.filter((c) => c.method === "env.go_to").length, 2);
+	assert.ok((await s.run("view_map", {})).details.map);
+	await s.run("finish", { status: "failure", summary: "not found" });
+	await s.emit("agent_end", { messages: [] });
+	const result = s.entries.find((e) => e.type === "robot_result")?.data;
+	assert.equal(result.nav_map, true);
+	for (const mod of ["obs/map", "mem/map", "exec/nav", "act/nav"])
+		assert.ok(result.modules.includes(mod), `${mod}: ${result.modules}`);
+
+	// Without the flag: no map tools, no map modules, no map lines in the prompt.
+	const plainEnv = await fakeNav();
+	t.after(plainEnv.close);
+	const plain = stubPi({ "env-url": plainEnv.url });
+	navSim(plain.pi);
+	await plain.emit("session_start");
+	process.exitCode = undefined;
+	assert.deepEqual(
+		plain.active().filter((n) => (MAP_TOOLS as readonly string[]).includes(n)),
+		[],
+	);
+	const plainPrompt = (await plain.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.doesNotMatch(plainPrompt, /view_map|go_to|frontier/);
+	await plain.emit("agent_start");
+	await plain.run("finish", { status: "failure", summary: "none" });
+	await plain.emit("agent_end", { messages: [] });
+	const plainResult = plain.entries.find((e) => e.type === "robot_result")?.data;
+	assert.equal(plainResult.nav_map, false);
+	for (const mod of ["obs/map", "mem/map", "exec/nav"]) assert.equal(plainResult.modules.includes(mod), false, mod);
+});
+
+test("--nav-map and the env server must agree; the server is started with --map", async (t) => {
+	for (const [meta, flags, why] of [
+		[{}, { "nav-map": true }, /runs without a map \(--nav-map asks for one\)/],
+		[{ map: true }, {}, /runs with its map, not what the flags ask for/],
+	] as const) {
+		const env = await fakeNav({ meta });
+		t.after(env.close);
+		const s = stubPi({ "env-url": env.url, ...flags });
+		navSim(s.pi);
+		const lines: string[] = [];
+		const log = console.error;
+		console.error = (line: string) => lines.push(String(line));
+		try {
+			await s.emit("session_start");
+		} finally {
+			console.error = log;
+		}
+		assert.deepEqual(s.active(), []);
+		assert.ok(
+			lines.some((l) => why.test(l)),
+			lines.join(" | "),
+		);
+		process.exitCode = undefined;
+	}
+	const dir = mkdtempSync(join(tmpdir(), "nav-map-py-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const py = join(dir, "python");
+	writeFileSync(py, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${dir}/argv"\nexit 3\n`);
+	chmodSync(py, 0o755);
+	const saved = process.env.PI_EMBODIED_NAV_PYTHON;
+	t.after(() => {
+		if (saved === undefined) delete process.env.PI_EMBODIED_NAV_PYTHON;
+		else process.env.PI_EMBODIED_NAV_PYTHON = saved;
+	});
+	process.env.PI_EMBODIED_NAV_PYTHON = py;
+	for (const [flags, has] of [
+		[{ "nav-map": true }, true],
+		[{}, false],
+	] as const) {
+		const s = stubPi(flags);
+		navSim(s.pi);
+		const log = console.error;
+		console.error = () => {};
+		try {
+			await s.emit("session_start");
+		} finally {
+			console.error = log;
+		}
+		process.exitCode = undefined;
+		const argv = readFileSync(join(dir, "argv"), "utf8").trimEnd().split("\n");
+		assert.equal(argv.slice(0, argv.indexOf("--transport")).includes("--map"), has);
+	}
+});
+
+test("--nav-map in code mode: a program reads the map's numbers and walks with go_to", async (t) => {
+	const env = await fakeNav({ meta: { map: true } });
+	t.after(env.close);
+	const s = stubPi({ "env-url": env.url, code: "true", "code-api": "low", "nav-map": true });
+	navSim(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	const prompt = (await s.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.match(prompt, /view_map\(\)/);
+	assert.match(prompt, /go_to\(/);
+	const off = await fakeNav();
+	t.after(off.close);
+	const plain = stubPi({ "env-url": off.url, code: "true", "code-api": "low" });
+	navSim(plain.pi);
+	await plain.emit("session_start");
+	process.exitCode = undefined;
+	const plainPrompt = (await plain.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.doesNotMatch(plainPrompt, /view_map|go_to/);
 });
