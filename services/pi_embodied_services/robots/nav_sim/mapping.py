@@ -100,7 +100,6 @@ class FloorMap:
         """The agent is here: the cell is free whatever a frame said."""
         c = self.index(right, ahead)
         self._stood.add(c)
-        self._blocked.discard(c)
         if not self.trail or self.trail[-1] != c:
             self.trail.append(c)
 
@@ -108,11 +107,10 @@ class FloorMap:
         self, right: float, ahead: float, heading_deg: float, step: float
     ) -> Cell:
         """A move of ``step`` metres from here along ``heading_deg`` (degrees right of the start heading) was
-        blocked: the cell it would have reached is occupied. Returns that cell."""
+        blocked: the cell it would have reached is occupied, unless the agent has stood in it. Returns that cell."""
         t = math.radians(heading_deg)
         c = self.index(right + step * math.sin(t), ahead + step * math.cos(t))
-        if c not in self._stood:
-            self._blocked.add(c)
+        self._blocked.add(c)
         return c
 
     def state(self, c: Cell) -> int:

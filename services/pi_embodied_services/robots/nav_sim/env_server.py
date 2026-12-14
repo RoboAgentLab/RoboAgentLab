@@ -235,8 +235,8 @@ class NavSimFacade(GymBridgeFacade):
                 self._env.depth, self._env.camera_intrinsics(), self._env.camera_pose()
             )
         m.stand(right, ahead)
-        moved = action is not None and int(np.asarray(action).reshape(-1)[0]) == MOVE
-        if moved and self._info.get("collided"):
+        # Only a move is ever blocked (ai2thor_env sets `collided` on a failed MoveAhead).
+        if action is not None and self._info.get("collided"):
             m.block(right, ahead, heading, STEP_M)
 
     def _need_map(self) -> FloorMap:

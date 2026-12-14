@@ -95,14 +95,44 @@ def test_bad_frames_and_settings_are_refused_and_stray_pixels_decide_nothing():
         m.integrate(np.zeros((2, 2, 2)), K, pose())
     # Zeros, NaN and infinities are no measurement; two points are not enough for a cell.
     depth = np.full((H, W), np.nan)
-    depth[0, :2] = 0.0
-    depth[1, :2] = np.inf
+    depth[0, :8] = 0.0
+    depth[1, :8] = np.inf
+    depth[2, :8] = -1.0
     depth[H // 2, W // 2 : W // 2 + 2] = 1.0
+    # Two floor points straight below a camera that looks down: not enough either.
+    down = pose(tilt=90.0)
+    floor = np.full((H, W), np.nan)
+    floor[H // 2, W // 2 : W // 2 + 2] = 1.0
     m.integrate(depth, K, pose())
+    m.integrate(floor, K, down)
     assert m.known() == {}
+    floor[H // 2, W // 2 : W // 2 + 3] = 1.0
+    m.integrate(floor, K, down)
+    assert m.known() == {(0, 0): FREE}
+    m = FloorMap(floor_z=-1.0, stride=1)
     depth[H // 2, W // 2 : W // 2 + 3] = 1.0
     m.integrate(depth, K, pose())
     assert m.state(m.index(0.0, 1.0)) == OCCUPIED
+
+
+def test_only_the_floor_is_free_and_only_what_stands_on_it_is_occupied():
+    full = np.full((H, W), 1.0)
+    # A ceiling 2 m above the floor (the camera 1 m under it, looking up): above the height band, nothing.
+    high = FloorMap(floor_z=-1.0, stride=1)
+    high.integrate(full, K, pose(tilt=-90.0))
+    assert high.known() == {}
+    # The same frame under a lower ceiling's band is something overhead that counts.
+    low = FloorMap(floor_z=-1.0, stride=1, max_height=2.5)
+    low.integrate(full, K, pose(tilt=-90.0))
+    assert low.state((0, 0)) == OCCUPIED
+    # Points below the floor (a stairwell, or depth noise) are not floor.
+    pit = FloorMap(floor_z=-0.5, stride=1)
+    pit.integrate(full, K, pose(tilt=90.0))
+    assert pit.known() == {}
+    # At the floor's height they are.
+    flat = FloorMap(floor_z=-1.0, stride=1)
+    flat.integrate(full, K, pose(tilt=90.0))
+    assert flat.state((0, 0)) == FREE
 
 
 def test_where_the_agent_stood_is_free_and_a_blocked_move_is_occupied():
@@ -180,6 +210,17 @@ def test_a_path_keeps_to_free_cells_and_none_exists_through_unknown_ones():
     # Through unknown cells the direct way exists; it costs more than the known way round when that is short.
     direct = m.path((0, 0), (3, 0), through_unknown=True)
     assert direct == [(0, 0), (1, 0), (2, 0), (3, 0)]
+    # Unknown cells cost three free ones: two of them lose to a known way round of five cells.
+    ring = FloorMap()
+    seen_free(ring, [(0, 0), (0, 1), (1, 1), (2, 1), (3, 1), (3, 0)])
+    assert ring.path((0, 0), (3, 0), through_unknown=True) == [
+        (0, 0),
+        (0, 1),
+        (1, 1),
+        (2, 1),
+        (3, 1),
+        (3, 0),
+    ]
     # An occupied cell is never crossed.
     m.block(0.0, 0.0, 90.0, 0.25)
     m.block(0.25, 0.25, 0.0, 0.0)
@@ -492,6 +533,18 @@ def test_go_to_gives_up_after_its_plans_and_stops_at_the_episodes_end(monkeypatc
 
 def test_programs_get_the_maps_numbers_and_go_to_like_a_move():
     f = mapped()
+    # The manifest's map primitives are a mapped run's, and only its.
+    names = [
+        p["name"] if isinstance(p, dict) else p
+        for p in f._rpc["code.api"](tier="low")["available"]
+    ]
+    assert "view_map" in names and "go_to" in names and "move_ahead" in names
+    plain = ns.NavSimFacade(controller=Thor, width=64, height=48)
+    names = [
+        p["name"] if isinstance(p, dict) else p
+        for p in plain._rpc["code.api"](tier="low")["available"]
+    ]
+    assert "view_map" not in names and "go_to" not in names and "move_ahead" in names
     reply = f._code_reply("env.nav_map", f.nav_map())
     assert "image" not in reply and reply["cell_m"] == 0.25 and "frontiers" in reply
     out = f._code_reply("env.go_to", f.go_to(0.0, 0.5))
@@ -517,3 +570,14 @@ def test_the_command_line_turns_the_map_on(monkeypatch):
     assert made["mapping"] is True
     ns.main([])
     assert made["mapping"] is False
+
+
+def test_go_to_plans_again_when_it_sees_an_obstacle_on_its_way_before_it_hits_it():
+    # A pillar to the right of the start, outside the first view (the camera looks ahead).
+    f = mapped(pillar=(1.0, 0.0))
+    assert f._map.state((4, 0)) != OCCUPIED
+    out = f.go_to(2.0, 0.0)[4]
+    assert out["arrived"] is True and out["plans"] >= 2
+    assert f._map.state((4, 0)) == OCCUPIED and (4, 0) not in f._map.trail
+    # It turned, saw the pillar and went round: no move was ever blocked.
+    assert f._map._blocked == set()
