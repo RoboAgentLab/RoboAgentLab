@@ -31,6 +31,9 @@ from pi_embodied_services.robots.nav_sim import env_server as ns  # noqa: E402
 
 SIZE = 3.0
 OBJECTS = {"Television": (2.5, 2.5), "Mug": (0.5, 2.5), "Sofa": (1.5, 0.25)}
+#: For the scene graph: heights above the floor, and what rests on what.
+HEIGHTS = {"Television": 1.1, "Mug": 0.45}
+PARENTS = {"Sofa": ["Floor|0"], "Mug": ["Sofa|1"]}
 
 
 class Thor:
@@ -45,7 +48,7 @@ class Thor:
 
     def _event(self, ok=True, ret=None, error=""):
         fwd = (math.sin(math.radians(self.yaw)), math.cos(math.radians(self.yaw)))
-        objects = []
+        objects, seen = [], {}
         for kind, (x, z) in OBJECTS.items():
             dx, dz = x - self.pos["x"], z - self.pos["z"]
             d = math.hypot(dx, dz)
@@ -54,12 +57,39 @@ class Thor:
             )
             objects.append(
                 {
+                    "objectId": f"{kind}|1",
                     "objectType": kind,
+                    "position": {"x": x, "y": HEIGHTS.get(kind, 0.5), "z": z},
+                    "parentReceptacles": PARENTS.get(kind),
                     "visible": d <= self.init["visibilityDistance"] and ahead,
                 }
             )
+            # The simulator's masks, when asked for: an object within 45 degrees of the heading, smaller with
+            # distance (600 pixels at 1 m); the floor always.
+            if ahead:
+                seen[f"{kind}|1"] = int(600 / max(d, 0.25) ** 2)
         h, w = self.init["height"], self.init["width"]
+        masks = None
+        if self.init.get("renderInstanceSegmentation"):
+            objects.append(
+                {
+                    "objectId": "Floor|0",
+                    "objectType": "Floor",
+                    "position": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    "parentReceptacles": None,
+                    "visible": True,
+                }
+            )
+            seen["Floor|0"] = h * w // 3
+            # A mask of something the metadata does not list (a wall): never an object.
+            seen["Wall|9"] = 900
+            masks = {}
+            for oid, n in seen.items():
+                mask = np.zeros(h * w, bool)
+                mask[: min(n, h * w)] = True
+                masks[oid] = mask.reshape(h, w)
         return SimpleNamespace(
+            instance_masks=masks,
             metadata={
                 "lastActionSuccess": ok,
                 "errorMessage": error,

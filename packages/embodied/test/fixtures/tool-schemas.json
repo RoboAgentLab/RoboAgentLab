@@ -4910,6 +4910,22 @@
 				}
 			},
 			{
+				"name": "view_scene_graph",
+				"description": "The objects the camera has shown so far in this episode, with their positions and what they rest on. It is the simulator's knowledge of what was in view (an object needs to fill enough of a frame to count), and says nothing of what was not. objects: name (type and the order first seen, e.g. Mug_2), type, right and ahead in metres in the frame of `pose`, height above the floor, first_seen and last_seen (the episode's steps) and in_view (the last frame shows it). relations: [object, 'on', what it is on or in]. types: how many of each type have been seen.",
+				"parameters": {
+					"type": "object",
+					"properties": {
+						"types": {
+							"type": "array",
+							"items": {
+								"type": "string"
+							},
+							"description": "Only objects of these types, e.g. ['Television', 'Sofa'] (default: all)"
+						}
+					}
+				}
+			},
+			{
 				"name": "view_map",
 				"description": "The floor map of the episode so far, built from what the camera has seen: a picture from above with the start heading up (free floor white, obstacles black, unseen grey, your trail blue, you red with a line along your heading, the start ringed, frontiers green, a darker line every metre), and its numbers: your cell, the map's extent, and the frontiers (free floor next to unseen space, largest first) as points you can give `go_to`. It moves nothing.",
 				"parameters": {
