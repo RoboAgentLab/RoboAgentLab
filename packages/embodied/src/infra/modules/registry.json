@@ -543,8 +543,8 @@
 		},
 		{
 			"id": "infra/annotate",
-			"state": "planned",
-			"title": "annotation or relabelling"
+			"state": "partial",
+			"title": "annotation or relabelling (subtask segments labelled with the planner's own sentences; relabelling by a model is planned)"
 		},
 		{
 			"id": "infra/diagnose",
