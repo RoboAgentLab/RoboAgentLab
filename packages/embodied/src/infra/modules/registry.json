@@ -548,8 +548,8 @@
 		},
 		{
 			"id": "infra/diagnose",
-			"state": "planned",
-			"title": "failure diagnosis"
+			"state": "partial",
+			"title": "failure diagnosis (causes and signals from the run's own records; the reading of why is planned)"
 		},
 		{
 			"id": "infra/dashboard",
