@@ -304,7 +304,7 @@
 		},
 		{
 			"id": "act/reward",
-			"state": "planned",
+			"state": "partial",
 			"title": "a reward or cost function",
 			"level": "A3"
 		},
@@ -373,7 +373,7 @@
 		},
 		{
 			"id": "exec/rl_train",
-			"state": "planned",
+			"state": "partial",
 			"title": "reinforcement-learning training"
 		},
 		{

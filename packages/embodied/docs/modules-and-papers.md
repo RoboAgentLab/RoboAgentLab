@@ -138,6 +138,24 @@ reading calls came before it. Each episode carries its robot, task, the instruct
 its result said. Only successful episodes are kept unless `--include-failures`; the record lists what was left out
 and why. Relabelling by a model (captions, finer subtasks) is a later provider over the same record.
 
+`act/reward` and `exec/rl_train` (`src/infra/rl-train.ts`, the services' `pi_embodied_services/rl/`) train a policy
+under a reward program and keep both as records, a `reward` and the `checkpoint` made under it:
+
+```bash
+node packages/embodied/src/scripts/rl-train.mjs <dir> --env CartPole-v1 --reward reward.py --store <dir>
+node packages/embodied/src/scripts/rl-train.mjs <dir> --store <dir>      # a job that already ran, here or elsewhere
+```
+
+A reward program is Python text that defines `reward(obs, action, next_obs, info)` and imports `math` and `numpy`
+only; it must return one finite number. The check states the form and is not a sandbox: the program runs in the
+training process, for the operator who handed it over. The job is a PPO in numpy over one gymnasium environment
+(`Box` observations, `Discrete` or one-dimensional `Box` actions), sized for a CPU. It writes `train.json`,
+`policy.npz` and the program it trained under. The environment's own reward stays in `info["task_reward"]`: the curve
+carries both returns, and the final policy is evaluated by the environment's own, so a reward that trains the wrong
+behaviour shows in the record. The reader refuses a directory whose policy or program is not the one `train.json`
+names. Writing the reward from a task description and revising it from the curve (`infra/reward_loop`), and trainers
+for simulators with many parallel environments, come over the same records.
+
 `evo/gate` (`src/infra/gate.ts`, `src/scripts/gate.mjs`) keeps a candidate only when its gate accepts it on stored
 reports:
 
