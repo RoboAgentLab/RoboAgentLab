@@ -123,6 +123,21 @@ as its cause. Signals stand beside the cause: `at_turn_limit`, and from the epis
 tool results were errors). Each entry keeps its evidence: what the planner claimed, its summary, steps, turns, and the
 session's counts. The record does not say why the planner acted as it did; that reading is made over it.
 
+`infra/annotate` (`src/infra/annotate.ts`) turns recorded episodes into language-labelled segments, an
+`annotations` record:
+
+```bash
+node packages/embodied/src/scripts/annotate.mjs <out dir | session.jsonl>... --parent <record> --store <dir>
+```
+
+The labels are the planner's own. A segment is one call of a tool that acted on the robot (not a reading tool, the finish, or a file tool on the
+memory library), with the sentence the
+planner wrote in that turn (300 characters at most; none when it wrote none), the tool and its arguments, the outcome
+(`ok` or `error`), the environment's step counter before and after where the robot's results carry one, and how many
+reading calls came before it. Each episode carries its robot, task, the instruction where a result gave one, and what
+its result said. Only successful episodes are kept unless `--include-failures`; the record lists what was left out
+and why. Relabelling by a model (captions, finer subtasks) is a later provider over the same record.
+
 `evo/gate` (`src/infra/gate.ts`, `src/scripts/gate.mjs`) keeps a candidate only when its gate accepts it on stored
 reports:
 
