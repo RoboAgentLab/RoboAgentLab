@@ -15,6 +15,7 @@ import fsModule, {
 	rmSync,
 	statSync,
 	symlinkSync,
+	unlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -888,7 +889,8 @@ test("the guard judges the file the system opens, and hands every tool that path
 			`only the memory and this cell's 10_t2_s0.json and recipe in ${run} are accessible: ${join(run, "10_t2_s0.json")}`,
 			tool,
 		);
-	rmSync(join(run, "10_t2_s0.json"));
+	// unlink, not rm: Node 24.11's rmSync leaves a link through "hop/.." where it is.
+	unlinkSync(join(run, "10_t2_s0.json"));
 	// The other way round: folded as text the target leaves the library, the system stays in it.
 	// (The target is written out: join() would fold "back/.." away.)
 	symlinkSync(join(lib, "suite"), join(base, "elsewhere", "back"));
