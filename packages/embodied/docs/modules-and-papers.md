@@ -106,6 +106,23 @@ summaries refuse it; an episode that left no result row (the robot refused to st
 the composition. The code versions are listed. `--parent` names the record the episodes ran with (a memory
 library, a program library, a checkpoint).
 
+`infra/diagnose` (`src/infra/diagnose.ts`) turns the same dir into a `diagnosis`: every episode that did not
+succeed, with the cause its own records show.
+
+```bash
+node packages/embodied/src/scripts/diagnose.mjs <out dir> --text                      # a few lines
+node packages/embodied/src/scripts/diagnose.mjs <out dir> --suite libero --store <dir>  # the record, child of the report
+```
+
+A failed episode's cause is the first of these its `result.json` shows: `false_success` (the planner finished with
+success and the environment's check said no), `no_action` (0 environment steps), `budget_exhausted` (the planner's
+tool-call or token budget ran out), `turn_limit` (the turns ran out before a finish), `declared_failure` (the planner
+finished with failure), `no_verdict` (the run ended without a finish). An episode that was not scored has its status
+as its cause. Signals stand beside the cause: `at_turn_limit`, and from the episode's session file `repeated_call`
+(the same call with the same arguments three or more times in a row) and `tool_errors` (at least half of four or more
+tool results were errors). Each entry keeps its evidence: what the planner claimed, its summary, steps, turns, and the
+session's counts. The record does not say why the planner acted as it did; that reading is made over it.
+
 `evo/gate` (`src/infra/gate.ts`, `src/scripts/gate.mjs`) keeps a candidate only when its gate accepts it on stored
 reports:
 
