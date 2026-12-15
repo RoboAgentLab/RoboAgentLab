@@ -358,11 +358,13 @@ class Launcher:
 
     @staticmethod
     def add_app_launcher_args(parser):
-        parser.add_argument("--headless", action="store_true")
-        parser.add_argument("--device", default="cuda:0")
-        if Launcher.cameras:
+        # Isaac Lab 2 has the two flags; Isaac Lab 3 dropped them and reads the settings from the arguments.
+        if Launcher.flags:
+            parser.add_argument("--headless", action="store_true")
             parser.add_argument("--enable_cameras", action="store_true")
-        parser.add_argument("--kit_args", default="")
+        parser.add_argument("--device", default="cuda:0")
+        if Launcher.kit:
+            parser.add_argument("--kit_args", default="")
         if Launcher.viz:
             parser.add_argument("--viz", "--visualizer", default=None)
 
@@ -371,7 +373,8 @@ class Launcher:
         self.app = App()
 
     viz = True
-    cameras = True
+    flags = True
+    kit = True
 
 
 class Cfg:
@@ -395,7 +398,8 @@ def isaac(monkeypatch):
     """Stand-in isaaclab, isaaclab.app, isaaclab_tasks and isaaclab_tasks.utils; gymnasium.make records its call."""
     Launcher.seen = []
     Launcher.viz = True
-    Launcher.cameras = True
+    Launcher.flags = True
+    Launcher.kit = True
     calls = SimpleNamespace(cfg=[], make=[], imported=[])
     app_mod = types.ModuleType("isaaclab.app")
     app_mod.AppLauncher = Launcher
@@ -434,7 +438,8 @@ def test_make_starts_kit_then_makes_one_environment_of_the_task(isaac, monkeypat
     )
     env = il.make("Isaac-Lift-Franka", {"episode_length_s": 10}, ["my_tasks"], True)
     (args,) = Launcher.seen
-    assert args["headless"] and args["enable_cameras"] and args["device"] == "cuda:0"
+    assert args["headless"] is True and args["enable_cameras"] is True
+    assert args["device"] == "cuda:0"
     assert args["viz"] == "kit" and args["multi_gpu"] is False
     assert args["kit_args"] == "--/rtx/verifyDriverVersion/enabled=false --/a/b=1"
     assert isaac.cfg == [("Isaac-Lift-Franka", "cuda:0", 1)]
@@ -446,7 +451,8 @@ def test_make_starts_kit_then_makes_one_environment_of_the_task(isaac, monkeypat
 def test_without_render_no_cameras_and_no_viewport(isaac):
     env = il.make("Isaac-Reach-Franka", {}, [], False)
     (args,) = Launcher.seen
-    assert not args["enable_cameras"] and args["viz"] is None and args["kit_args"] == ""
+    assert args["headless"] is True and args["enable_cameras"] is False
+    assert args["viz"] is None and args["kit_args"] == ""
     assert isaac.make[0][2] is None and env.render_mode is None
 
 
@@ -457,10 +463,25 @@ def test_isaac_lab_2_has_no_viz(isaac):
     assert args["enable_cameras"] and "viz" not in args
 
 
-def test_a_launcher_without_a_flag_the_bridge_needs_is_refused_before_kit_starts(isaac):
-    Launcher.cameras = False
+def test_isaac_lab_3_has_no_headless_or_camera_flag_and_gets_both_settings(isaac):
+    Launcher.flags = False
+    il.make("Isaac-Reach-Franka", {}, [], True)
+    (args,) = Launcher.seen
+    assert args["headless"] is True and args["enable_cameras"] is True
+    assert args["viz"] == "kit"
+    Launcher.seen.clear()
+    il.make("Isaac-Reach-Franka", {}, [], False)
+    (args,) = Launcher.seen
+    assert args["headless"] is True and args["enable_cameras"] is False
+
+
+def test_a_launcher_without_an_option_the_bridge_passes_is_refused_before_kit_starts(
+    isaac, monkeypatch
+):
+    Launcher.kit = False
+    monkeypatch.setenv(il.KIT_ARGS_ENV, "--/a/b=1")
     with pytest.raises(
-        ValueError, match=r"AppLauncher does not take \['--enable_cameras'\]"
+        ValueError, match=r"AppLauncher does not take \['--kit_args=--/a/b=1'\]"
     ):
         il.make("Isaac-Reach-Franka", {}, [], True)
     assert Launcher.seen == []
