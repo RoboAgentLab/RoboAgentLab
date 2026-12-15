@@ -24,6 +24,7 @@ import {
 	rmSync,
 	statSync,
 	symlinkSync,
+	unlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -616,7 +617,8 @@ test("the place is judged at every call: a directory swapped for a link into the
 			const r = await move(c);
 			assert.equal(r.isError, true);
 			assert.match(textOf(r), /lies in .*the test's workspace/);
-			rmSync(dir);
+			// unlink, not rm: Node 24.11's rmSync takes a link to a directory for the directory and refuses it.
+			unlinkSync(dir);
 			renameSync(`${dir}.old`, dir);
 			writeFileSync(join(dir, "confirm"), "move_delta\n");
 			assert.equal((await move(c)).isError, undefined, "the operator's directory again");
