@@ -43,6 +43,8 @@ export const TOOLS = ["view_env_state", "move_ahead", "turn", "tilt_camera", "st
 const NAV_TOOLS = ["move_ahead", "turn", "tilt_camera", "stop_here"] as const;
 /** The tools of `--nav-map`: the floor map the episode's depth frames built, and the walk to a point of it. */
 export const MAP_TOOLS = ["view_map", "go_to"] as const;
+/** The tool of `--nav-scene-graph`: the objects the camera has shown, from the simulator's segmentation. */
+export const GRAPH_TOOL = "view_scene_graph";
 /** The simulators' env modules, by the backend the env server reports. */
 const ENV_MODULES: Record<string, string> = { ai2thor: "env/ai2-thor" };
 
@@ -64,6 +66,8 @@ type Meta = {
 	simulator: string | null;
 	/** The env server keeps the floor map (`--map`). */
 	map?: boolean;
+	/** The env server keeps the scene graph (`--scene-graph`). */
+	scene_graph?: boolean;
 };
 /** One observation (the gym bridge's packet): the numbers, the episode's flags, the camera image. */
 type Packet = {
@@ -142,6 +146,12 @@ export default function navSim(pi: ExtensionAPI) {
 		description:
 			"Keep a floor map built from the depth frames: view_map shows it with its frontiers, go_to walks its shortest path to a point",
 	});
+	pi.registerFlag("nav-scene-graph", {
+		type: "boolean",
+		default: false,
+		description:
+			"Keep a graph of the objects the camera has shown, with positions and what rests on what, from the simulator's segmentation (ground truth about what was seen): view_scene_graph",
+	});
 	pi.registerFlag("env-url", {
 		type: "string",
 		description: "Attach to a running env server instead of starting one",
@@ -152,13 +162,15 @@ export default function navSim(pi: ExtensionAPI) {
 	let meta: Meta;
 	let metrics: Metrics | undefined;
 	const mapOn = () => pi.getFlag("nav-map") === true;
+	const graphOn = () => pi.getFlag("nav-scene-graph") === true;
 
 	const robot = defineRobot(pi, {
 		name: "nav_sim",
 		// Tools and code primitives: ../../primitives/manifests/nav_sim.json (the env server reads it too).
 		manifest: "nav_sim",
 		// `nav_map`: the map tools and primitives, under --nav-map.
-		capabilities: (c) => c === "nav_map" && mapOn(),
+		// `scene_graph`: the graph of seen objects, under --nav-scene-graph.
+		capabilities: (c) => (c === "nav_map" && mapOn()) || (c === "scene_graph" && graphOn()),
 		// The simulator under the navigation contract, as the env server reports it.
 		envModules: () => (meta && ENV_MODULES[meta.backend] ? [ENV_MODULES[meta.backend]] : []),
 		task: ["task", "scene", "target", "seed"],
@@ -245,6 +257,7 @@ export default function navSim(pi: ExtensionAPI) {
 			distance_to_goal: metrics?.distance_to_goal ?? null,
 			simulator: meta?.simulator ?? null,
 			nav_map: mapOn(),
+			nav_scene_graph: graphOn(),
 		}),
 		status: () => ({ language: meta.instruction, step: packet.env_steps, solved: packet.success }),
 		finish: {
@@ -328,6 +341,13 @@ export default function navSim(pi: ExtensionAPI) {
 			return observe(told);
 		});
 
+	// The graph moves nothing: it is there after the episode's end too.
+	robot.tool(GRAPH_TOOL, "", Type.Object({}), async (params: Json, signal) => {
+		const graph = await env.call<Record<string, unknown>>("env.scene_graph", params, 60_000, [], signal);
+		const details = { scene_graph: rounded(graph) };
+		return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
+	});
+
 	// The map moves nothing, so it is there after the episode's end too.
 	robot.tool("view_map", "", Type.Object({}), async (_params: Json, signal) => {
 		const { image, ...numbers } = await env.call<FloorMap>("env.nav_map", {}, 60_000, [], signal);
@@ -367,6 +387,7 @@ export default function navSim(pi: ExtensionAPI) {
 					...["--task", task, "--scene", scene, "--seed", seed, "--max-steps", maxSteps],
 					...(target.trim() ? ["--target", target.trim()] : []),
 					...(mapOn() ? ["--map"] : []),
+					...(graphOn() ? ["--scene-graph"] : []),
 				],
 				cwd: services,
 				env: { ...process.env, PYTHONPATH: services },
@@ -384,12 +405,15 @@ export default function navSim(pi: ExtensionAPI) {
 			target.trim() && meta.target !== target.trim() && `the target ${meta.target || "(none)"}`,
 			(meta.env_max_steps ?? 0) !== Number(maxSteps) && `--nav-max-steps ${meta.env_max_steps ?? 0}`,
 			(meta.map ?? false) !== mapOn() && (meta.map ? "with its map" : "without a map (--nav-map asks for one)"),
+			(meta.scene_graph ?? false) !== graphOn() &&
+				(meta.scene_graph ? "with its scene graph" : "without a scene graph (--nav-scene-graph asks for one)"),
 		].filter(Boolean);
 		if (differs.length) throw new Error(`the env server runs ${differs.join(", ")}, not what the flags ask for`);
 		const [p] = await env.call<[Packet, unknown]>("env.reset", {}, 300_000);
 		packet = p;
 		await record();
-		// The map tools sit before finish; a run without --nav-map has none (their manifest entries require nav_map).
-		return mapOn() ? [...TOOLS.slice(0, -1), ...MAP_TOOLS, "finish"] : [...TOOLS];
+		// The map and graph tools sit before finish; a run without their flags has none (their manifest entries
+		// require nav_map and scene_graph).
+		return [...TOOLS.slice(0, -1), ...(mapOn() ? MAP_TOOLS : []), ...(graphOn() ? [GRAPH_TOOL] : []), "finish"];
 	}
 }

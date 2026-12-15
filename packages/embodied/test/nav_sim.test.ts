@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import navSim, { cellTag, MAP_TOOLS, TASKS, TOOLS } from "../src/robots/nav_sim/index.ts";
+import navSim, { cellTag, GRAPH_TOOL, MAP_TOOLS, TASKS, TOOLS } from "../src/robots/nav_sim/index.ts";
 import { codeApiReply } from "./helpers/code-api.ts";
 import { type Call, checkSimExplore, fakeEnv, rgb, stubPi } from "./sim-stub.ts";
 
@@ -58,7 +58,42 @@ async function fakeNav(o: { meta?: Record<string, unknown>; near?: boolean; endA
 	return fakeEnv((c: Call) => {
 		if (c.method === "env.get_env_meta") return { ...META, ...o.meta };
 		if (c.method === "code.api")
-			return codeApiReply("nav_sim", c.kwargs.tier as string | undefined, (cap) => cap === "nav_map" && mapped());
+			return codeApiReply(
+				"nav_sim",
+				c.kwargs.tier as string | undefined,
+				(cap) => (cap === "nav_map" && mapped()) || (cap === "scene_graph" && o.meta?.scene_graph === true),
+			);
+		if (c.method === "env.scene_graph") {
+			const objects = [
+				{
+					name: "Sofa_1",
+					type: "Sofa",
+					right: 1.123456789,
+					ahead: 2,
+					height: 0.4,
+					first_seen: 0,
+					last_seen: steps,
+					in_view: true,
+				},
+				{
+					name: "Television_1",
+					type: "Television",
+					right: -1,
+					ahead: 3.5,
+					height: 1.1,
+					first_seen: 2,
+					last_seen: 2,
+					in_view: false,
+				},
+			];
+			const types = c.kwargs.types as string[] | undefined;
+			return {
+				objects: types ? objects.filter((x) => types.includes(x.type)) : objects,
+				relations: [],
+				types: { Sofa: 1, Television: 1 },
+				step: steps,
+			};
+		}
 		if (c.method === "env.nav_map")
 			return {
 				cell_m: 0.25,
@@ -126,9 +161,10 @@ async function fakeNav(o: { meta?: Record<string, unknown>; near?: boolean; endA
 test("the flags and the memory cell", () => {
 	const s = stubPi();
 	navSim(s.pi);
-	for (const name of ["task", "scene", "target", "seed", "nav-max-steps", "nav-map", "env-url"])
+	for (const name of ["task", "scene", "target", "seed", "nav-max-steps", "nav-map", "nav-scene-graph", "env-url"])
 		assert.ok(name in s.flags, name);
 	assert.equal(s.flags["nav-map"], false, "the map is off by default");
+	assert.equal(s.flags["nav-scene-graph"], false, "the scene graph is off by default");
 	assert.equal(s.flags.task, "objectnav");
 	assert.equal(s.flags.scene, "FloorPlan_Train1_1");
 	assert.equal(s.flags["nav-max-steps"], "500");
@@ -562,5 +598,155 @@ test("--nav-map in code mode: a program reads the map's numbers and walks with g
 	await plain.emit("session_start");
 	process.exitCode = undefined;
 	const plainPrompt = (await plain.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
-	assert.doesNotMatch(plainPrompt, /view_map|go_to/);
+	assert.doesNotMatch(plainPrompt, /view_map|go_to|view_scene_graph/);
+});
+
+test("--nav-scene-graph: view_scene_graph lists what the camera has shown; a run without the flag has no such tool", async (t) => {
+	const env = await fakeNav({ meta: { scene_graph: true } });
+	t.after(env.close);
+	const s = stubPi({ "env-url": env.url, "nav-scene-graph": true });
+	navSim(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	const mine = [...TOOLS, ...MAP_TOOLS, GRAPH_TOOL] as readonly string[];
+	assert.deepEqual(
+		s.active().filter((n) => mine.includes(n)),
+		["view_env_state", "move_ahead", "turn", "tilt_camera", "stop_here", "view_scene_graph", "finish"],
+	);
+	const prompt = (await s.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.match(prompt, /`view_scene_graph` gives each one's type/);
+	assert.match(prompt, /A listed target is not yet a success/);
+	assert.doesNotMatch(prompt, /view_map|go_to|\[\/?tool:/);
+	await s.emit("agent_start");
+
+	const all = await s.run("view_scene_graph", {});
+	assert.deepEqual(env.calls.find((c) => c.method === "env.scene_graph")!.kwargs, {});
+	assert.deepEqual(
+		all.content.map((c: { type: string }) => c.type),
+		["text"],
+	);
+	const graph = all.details.scene_graph;
+	assert.deepEqual(
+		graph.objects.map((x: { name: string }) => x.name),
+		["Sofa_1", "Television_1"],
+	);
+	assert.equal(graph.objects[0].right, 1.1235, "numbers are rounded for the planner");
+	assert.deepEqual(graph.types, { Sofa: 1, Television: 1 });
+	assert.deepEqual(JSON.parse(all.content[0].text), all.details);
+	const some = await s.run("view_scene_graph", { types: ["Television"] });
+	assert.deepEqual(env.calls.filter((c) => c.method === "env.scene_graph")[1].kwargs, { types: ["Television"] });
+	assert.deepEqual(
+		some.details.scene_graph.objects.map((x: { name: string }) => x.name),
+		["Television_1"],
+	);
+	await assert.rejects(s.run("view_scene_graph", { names: ["Sofa_1"] }), /names/);
+
+	// It moves nothing: no step is counted, and it is there after the episode's end.
+	assert.equal((await s.run("view_env_state", {})).details.step, 0);
+	await s.run("stop_here", {});
+	assert.ok((await s.run("view_scene_graph", {})).details.scene_graph);
+	await s.run("finish", { status: "failure", summary: "not found" });
+	await s.emit("agent_end", { messages: [] });
+	const result = s.entries.find((e) => e.type === "robot_result")?.data;
+	assert.deepEqual([result.nav_scene_graph, result.nav_map], [true, false]);
+	assert.ok(result.modules.includes("obs/scene_graph"), String(result.modules));
+	assert.equal(result.modules.includes("obs/map"), false);
+
+	// Without the flag: no tool, no module, no line in the prompt.
+	const plainEnv = await fakeNav();
+	t.after(plainEnv.close);
+	const plain = stubPi({ "env-url": plainEnv.url });
+	navSim(plain.pi);
+	await plain.emit("session_start");
+	process.exitCode = undefined;
+	assert.equal(plain.active().includes(GRAPH_TOOL), false);
+	const plainPrompt = (await plain.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.doesNotMatch(plainPrompt, /scene_graph|camera has shown/);
+	await plain.emit("agent_start");
+	await plain.run("finish", { status: "failure", summary: "none" });
+	await plain.emit("agent_end", { messages: [] });
+	const plainResult = plain.entries.find((e) => e.type === "robot_result")?.data;
+	assert.equal(plainResult.nav_scene_graph, false);
+	assert.equal(plainResult.modules.includes("obs/scene_graph"), false);
+	assert.equal(plainResult.modules.includes("mem/map"), false);
+
+	// With the map too: both sets of tools, the map's first.
+	const bothEnv = await fakeNav({ meta: { scene_graph: true, map: true } });
+	t.after(bothEnv.close);
+	const both = stubPi({ "env-url": bothEnv.url, "nav-scene-graph": true, "nav-map": true });
+	navSim(both.pi);
+	await both.emit("session_start");
+	process.exitCode = undefined;
+	assert.deepEqual(
+		both
+			.active()
+			.filter((n) => mine.includes(n))
+			.slice(-4),
+		["view_map", "go_to", "view_scene_graph", "finish"],
+	);
+});
+
+test("--nav-scene-graph and the env server must agree; the server is started with --scene-graph; code mode", async (t) => {
+	for (const [meta, flags, why] of [
+		[{}, { "nav-scene-graph": true }, /runs without a scene graph \(--nav-scene-graph asks for one\)/],
+		[{ scene_graph: true }, {}, /runs with its scene graph, not what the flags ask for/],
+	] as const) {
+		const env = await fakeNav({ meta });
+		t.after(env.close);
+		const s = stubPi({ "env-url": env.url, ...flags });
+		navSim(s.pi);
+		const lines: string[] = [];
+		const log = console.error;
+		console.error = (line: string) => lines.push(String(line));
+		try {
+			await s.emit("session_start");
+		} finally {
+			console.error = log;
+		}
+		assert.deepEqual(s.active(), []);
+		assert.ok(
+			lines.some((l) => why.test(l)),
+			lines.join(" | "),
+		);
+		process.exitCode = undefined;
+	}
+	const dir = mkdtempSync(join(tmpdir(), "nav-graph-py-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const py = join(dir, "python");
+	writeFileSync(py, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${dir}/argv"\nexit 3\n`);
+	chmodSync(py, 0o755);
+	const saved = process.env.PI_EMBODIED_NAV_PYTHON;
+	t.after(() => {
+		if (saved === undefined) delete process.env.PI_EMBODIED_NAV_PYTHON;
+		else process.env.PI_EMBODIED_NAV_PYTHON = saved;
+	});
+	process.env.PI_EMBODIED_NAV_PYTHON = py;
+	for (const [flags, has] of [
+		[{ "nav-scene-graph": true }, true],
+		[{ "nav-map": true }, false],
+	] as const) {
+		const s = stubPi(flags);
+		navSim(s.pi);
+		const log = console.error;
+		console.error = () => {};
+		try {
+			await s.emit("session_start");
+		} finally {
+			console.error = log;
+		}
+		process.exitCode = undefined;
+		const argv = readFileSync(join(dir, "argv"), "utf8").trimEnd().split("\n");
+		assert.equal(argv.slice(0, argv.indexOf("--transport")).includes("--scene-graph"), has);
+	}
+	delete process.env.PI_EMBODIED_NAV_PYTHON;
+
+	const env = await fakeNav({ meta: { scene_graph: true } });
+	t.after(env.close);
+	const code = stubPi({ "env-url": env.url, code: "true", "code-api": "low", "nav-scene-graph": true });
+	navSim(code.pi);
+	await code.emit("session_start");
+	process.exitCode = undefined;
+	const prompt = (await code.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.match(prompt, /view_scene_graph\(/);
+	assert.doesNotMatch(prompt, /view_map\(/);
 });

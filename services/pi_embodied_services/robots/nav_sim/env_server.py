@@ -67,6 +67,7 @@ from pi_embodied_services.robots.nav_sim.mapping import (
     FloorMap,
     headings,
 )
+from pi_embodied_services.robots.nav_sim.scene_graph import SceneGraph
 from pi_embodied_services.utils.gpu import add_cuda_argument, resolve_gpu
 
 #: The simulators behind the navigation contract.
@@ -131,6 +132,7 @@ class NavSimFacade(GymBridgeFacade):
         backend: str = "ai2thor",
         gpu: int | None = None,
         mapping: bool = False,
+        scene_graph: bool = False,
         controller: Callable[..., Any] | None = None,
     ):
         if backend not in BACKENDS:
@@ -138,6 +140,8 @@ class NavSimFacade(GymBridgeFacade):
         self._nav_backend = backend
         self._mapping = bool(mapping)
         self._map: FloorMap | None = None
+        self._graphing = bool(scene_graph)
+        self._graph: SceneGraph | None = None
         nav = dict(
             task=task,
             scene=scene,
@@ -145,6 +149,7 @@ class NavSimFacade(GymBridgeFacade):
             max_steps=int(max_steps),
             width=int(width),
             height=int(height),
+            segmentation=self._graphing,
         )
         build = controller or ai2thor_env.make_controller
 
@@ -175,9 +180,12 @@ class NavSimFacade(GymBridgeFacade):
         self._rpc["env.nav_metrics"] = self.nav_metrics
         self._rpc["env.nav_map"] = self.nav_map
         self._rpc["env.go_to"] = self.go_to
+        self._rpc["env.scene_graph"] = self.scene_graph
 
     def _has(self, capability: str) -> bool:
-        return capability == "nav_map" and self._mapping
+        return {"nav_map": self._mapping, "scene_graph": self._graphing}.get(
+            capability, False
+        )
 
     # ---- the contract ----
 
@@ -200,6 +208,7 @@ class NavSimFacade(GymBridgeFacade):
             fov_deg=env.fov,
             simulator=ai2thor_version(),
             map=self._mapping,
+            scene_graph=self._graphing,
         )
         return meta
 
@@ -210,7 +219,9 @@ class NavSimFacade(GymBridgeFacade):
         if self._mapping:
             # The floor is the start's own height below the agent: its height above the floor, which a robot knows.
             self._map = self._new_map()
-            self._see(None)
+        if self._graphing:
+            self._graph = SceneGraph()
+        self._see(None)
         return out
 
     def _new_map(self) -> FloorMap:
@@ -225,7 +236,9 @@ class NavSimFacade(GymBridgeFacade):
         self._see(action)
 
     def _see(self, action: Any) -> None:
-        """Add what the camera sees now, and what the last action told, to the map."""
+        """Add what the camera sees now, and what the last action told, to the map and to the scene graph."""
+        if self._graph is not None:
+            self._graph.observe(self._steps, self._env.seen_objects())
         m = self._map
         if m is None:
             return
@@ -256,6 +269,16 @@ class NavSimFacade(GymBridgeFacade):
             raise ValueError(f"pixels is a whole number from 4 to 32, not {pixels!r}")
         agent = [float(v) for v in self._obs["pose"]]
         return {**m.summary(agent), "image": m.render(agent, pixels=pixels)}
+
+    def scene_graph(self, types: list[str] | None = None) -> dict:
+        """The objects the episode's camera has shown so far and their relations (see scene_graph.py), from the
+        simulator's segmentation: ground truth about what was seen, nothing about what was not. ``types`` keeps
+        the objects of those types."""
+        if self._graph is None:
+            raise ValueError(
+                "this run keeps no scene graph: start it with --nav-scene-graph"
+            )
+        return self._graph.view(types)
 
     def _success_doc(self) -> str:
         env: AI2ThorNav = self._env
@@ -470,6 +493,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="keep a floor map built from the depth frames (env.nav_map) and plan paths over it (env.go_to)",
     )
     p.add_argument(
+        "--scene-graph",
+        action="store_true",
+        help="keep a graph of the objects the camera has shown, from the simulator's segmentation (env.scene_graph)",
+    )
+    p.add_argument(
         "--parent-watch",
         action="store_true",
         help="watch parent process via stdin pipe and exit when it dies",
@@ -490,6 +518,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         backend=args.backend,
         gpu=gpu,
         mapping=args.map,
+        scene_graph=args.scene_graph,
     )
     try:
         facade.serve(

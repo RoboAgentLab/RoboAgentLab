@@ -17,7 +17,7 @@
 # configuration too, and the summary totals the turns each planner model planned (planner_models).
 # So is code mode (--code, --code-api, and --code-oracle, a reference program run instead of the model), e.g.
 #   eval.sh runs/nav-code - 0-9 --code=true --code-api=low --model <provider/model>
-# The robot's own flags (--task, --target, --nav-max-steps, --nav-map) are recorded params, which
+# The robot's own flags (--task, --target, --nav-max-steps, --nav-map, --nav-scene-graph) are recorded params, which
 # params-match.mjs compares: an out dir never mixes them either.
 set -uo pipefail
 out=$1 tasks=$2 seeds=$3

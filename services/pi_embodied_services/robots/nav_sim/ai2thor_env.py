@@ -155,6 +155,7 @@ class AI2ThorNav:
         height: int = HEIGHT,
         fov: float | None = None,
         success_distance: float | None = None,
+        segmentation: bool = False,
         controller: Callable[..., Any] | None = None,
     ):
         import gymnasium as gym
@@ -190,6 +191,9 @@ class AI2ThorNav:
             # 30 degree turns: on the grid a move follows the nearest of the four axes, not the heading.
             snapToGrid=False,
         )
+        if segmentation:
+            # The simulator's own object masks, for the scene graph of a run that asked for it (seen_objects).
+            init.update(renderInstanceSegmentation=True)
         if self.robothor:
             # The LoCoBot's motion noise is off so that a seed replays. Its Gaussian settings at 0 still leave a
             # drift of a few tenths of a degree a turn; this switch is exact.
@@ -345,6 +349,34 @@ class AI2ThorNav:
         depth = getattr(ev, "depth_frame", None)
         self.depth = None if depth is None else np.asarray(depth, np.float32)
         return obs
+
+    def seen_objects(self) -> list[dict]:
+        """The objects in the camera frame now, from the simulator's instance segmentation (ground truth; empty
+        without ``segmentation``): ``{"id", "type", "pixels", "right", "ahead", "height", "parents"}`` each, the
+        position in the episode's frame and the height above the floor the agent started on."""
+        ep, ev = self.episode, self._event
+        masks = getattr(ev, "instance_masks", None) if ev is not None else None
+        if ep is None or not masks:
+            return []
+        out = []
+        for o in ev.metadata["objects"]:
+            mask = masks.get(o["objectId"])
+            if mask is None:
+                continue
+            right, ahead = relative(ep.start, ep.yaw, o["position"])
+            out.append(
+                {
+                    "id": o["objectId"],
+                    "type": o["objectType"],
+                    "pixels": int(np.count_nonzero(mask)),
+                    "right": right,
+                    "ahead": ahead,
+                    # The scenes' floors are at the simulator's height 0 (the floor map assumes the same).
+                    "height": float(o["position"]["y"]),
+                    "parents": list(o.get("parentReceptacles") or []),
+                }
+            )
+        return out
 
     # ---- the simulator ----
 

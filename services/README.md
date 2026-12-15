@@ -142,6 +142,8 @@ services/setup.sh nav-sim && source services/.venv-nav-sim/pi-embodied.env
 pi -e packages/embodied/src/robots/nav_sim --task objectnav --scene FloorPlan_Train1_1 --seed 0
 # with a floor map built from the depth frames, its frontiers, and go_to over it
 pi -e packages/embodied/src/robots/nav_sim --task objectnav --scene FloorPlan_Train1_1 --seed 0 --nav-map
+# and a graph of the objects the camera has shown (the simulator's segmentation: ground truth about what was seen)
+pi -e packages/embodied/src/robots/nav_sim --task objectnav --scene FloorPlan_Train1_1 --seed 0 --nav-map --nav-scene-graph
 
 # RoboTwin (SAPIEN 3.0.0b1, LingBot runtime, cuRobo built from GitHub against torch==2.7.1)
 uv venv services/.venv-robotwin --python 3.11 && source services/.venv-robotwin/bin/activate

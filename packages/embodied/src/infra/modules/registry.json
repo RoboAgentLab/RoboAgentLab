@@ -208,8 +208,8 @@
 		},
 		{
 			"id": "obs/scene_graph",
-			"state": "planned",
-			"title": "scene graph from perception",
+			"state": "exists",
+			"title": "scene graph (on nav_sim from the simulator's segmentation of what the camera showed; from perception planned)",
 			"tier": "O2"
 		},
 		{

@@ -164,6 +164,26 @@
 			"result": "motion"
 		},
 		{
+			"name": "view_scene_graph",
+			"side": "env",
+			"method": "env.scene_graph",
+			"tier": "low",
+			"requires": ["scene_graph"],
+			"provides": ["obs/scene_graph", "mem/map"],
+			"params": {
+				"types": {
+					"type": "array",
+					"items": { "type": "string" },
+					"description": "Only objects of these types, e.g. ['Television', 'Sofa'] (default: all)"
+				}
+			},
+			"doc": {
+				"tool": "The objects the camera has shown so far in this episode, with their positions and what they rest on. It is the simulator's knowledge of what was in view (an object needs to fill enough of a frame to count), and says nothing of what was not. objects: name (type and the order first seen, e.g. Mug_2), type, right and ahead in metres in the frame of `pose`, height above the floor, first_seen and last_seen (the episode's steps) and in_view (the last frame shows it). relations: [object, 'on', what it is on or in]. types: how many of each type have been seen.",
+				"code": "The objects the camera has shown so far in this episode (the simulator's knowledge of what was in view; nothing about what was not).\n\nArgs:\n    types: only objects of these types (default: all).\n\nReturns:\n    {\"objects\": [{\"name\", \"type\", \"right\", \"ahead\", \"height\", \"first_seen\", \"last_seen\", \"in_view\"}], \"relations\": [[name, \"on\", name]], \"types\": {type: count}, \"step\"}: positions in metres in the frame of the pose (right of the start heading, ahead of the start), height above the floor.\n\nExample:\n    g = view_scene_graph(types=[\"Television\"])\n    if g[\"objects\"]:\n        tv = g[\"objects\"][0]\n        print(tv[\"right\"], tv[\"ahead\"], tv[\"in_view\"])"
+			},
+			"result": "read"
+		},
+		{
 			"name": "render_camera",
 			"side": "code",
 			"method": "env.render_camera",
