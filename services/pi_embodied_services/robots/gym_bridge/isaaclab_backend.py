@@ -232,10 +232,8 @@ def launch(*, cameras: bool) -> Any:
 
     parser = argparse.ArgumentParser(add_help=False)
     AppLauncher.add_app_launcher_args(parser)
-    argv = ["--headless", "--device", DEVICE]
+    argv = ["--device", DEVICE]
     viz = ["--viz", "kit"] if cameras else []
-    if cameras:
-        argv.append("--enable_cameras")
     kit = shlex.split(os.environ.get(KIT_ARGS_ENV, ""))
     if kit:
         argv.append("--kit_args=" + " ".join(kit))
@@ -243,6 +241,10 @@ def launch(*, cameras: bool) -> Any:
     # Isaac Lab 2 has no --viz (its viewport renders through render_mode="rgb_array"): the pair is left over.
     if rest and rest != viz:
         raise ValueError(f"AppLauncher does not take {rest}")
+    # Headless and the cameras are set on the parsed arguments: Isaac Lab 2 has --headless and --enable_cameras,
+    # Isaac Lab 3 dropped both flags and still reads the two settings (--viz kit alone would open a window).
+    args.headless = True
+    args.enable_cameras = cameras
     # Kit renders on the simulation's GPU only, not on every GPU it finds (Vulkan ignores CUDA_VISIBLE_DEVICES).
     args.multi_gpu = False
     return AppLauncher(args).app

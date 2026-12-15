@@ -8,6 +8,12 @@
 # sm_120). Then run pi with --gym-backend isaaclab and PI_EMBODIED_ISAACLAB_PYTHON=<venv>/bin/python. On a driver
 # older than Isaac Sim expects (570.x), also PI_EMBODIED_KIT_ARGS=--/rtx/verifyDriverVersion/enabled=false.
 #
+# A bare container (no desktop packages) also needs, on the loader path: the Vulkan loader (libvulkan1), libXt, libSM,
+# libICE and libGLU; and where the NVIDIA Vulkan ICD names libGLX_nvidia (it needs an X display), an ICD file naming
+# libEGL_nvidia.so.0 in VK_ICD_FILENAMES. Without them Kit starts with "vkCreateInstance failed" and renders nothing.
+# Where pypi.nvidia.* times out on the 5.5 GiB isaacsim-extscache-kit wheel, download it with a resumable client
+# and `uv pip install --no-deps <wheel>` into the venv before running this script.
+#
 # Index choices: pypi.nvidia.com for the NVIDIA wheels (set NVIDIA_INDEX, e.g. https://pypi.nvidia.cn),
 # PIP_INDEX for the rest, TORCH_FIND_LINKS for torch (default download.pytorch.org cu128).
 set -euo pipefail
