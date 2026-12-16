@@ -1,0 +1,109 @@
+{
+	"id": "pyrua-coder",
+	"paper": {
+		"name": "PyRUA-Coder",
+		"arxiv": "2612.17172",
+		"repo": "DAGroup-PKU/PyRUA-Lean",
+		"sha": "fbabc0e3",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O2/A3",
+		"also": [
+			"fine-tuned 27B planner (weights not released; a hosted API serves it)"
+		]
+	},
+	"mode": "native",
+	"compose": {
+		"env": [
+			"env/libero",
+			"env/libero-pro",
+			"env/robodojo",
+			"env/robotwin",
+			"env/robolab"
+		],
+		"obs": [
+			"obs/rgbd",
+			"obs/proprio",
+			"obs/segmenter",
+			"obs/back_project"
+		],
+		"act": [
+			"act/code"
+		],
+		"exec": [
+			"exec/ik",
+			"exec/osc",
+			"exec/primitive"
+		],
+		"loop": [
+			"loop/turns",
+			"loop/finetuned",
+			"loop/verifier"
+		],
+		"mem": [
+			"mem/history"
+		],
+		"infra": [
+			"infra/eval",
+			"infra/serve"
+		],
+		"evo": []
+	},
+	"settings": [
+		{
+			"preset": "pyrua-coder"
+		}
+	],
+	"reproduce": [
+		{
+			"suite": "robodojo",
+			"setting": "PyRUA-Coder 1.0 27B, 270 episodes",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.341,
+				"source": "eval/README.md of DAGroup-PKU/PyRUA-Lean at fbabc0e3"
+			},
+			"level": "not_run",
+			"measured": null
+		},
+		{
+			"suite": "libero",
+			"setting": "PyRUA-Coder 1.0 27B, 200 episodes",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.885,
+				"source": "eval/README.md of DAGroup-PKU/PyRUA-Lean at fbabc0e3"
+			},
+			"level": "not_run",
+			"measured": null
+		},
+		{
+			"suite": "libero-pro",
+			"setting": "PyRUA-Coder 1.0 27B, 800 episodes",
+			"metric": "success_rate",
+			"episodes": 800,
+			"reported": {
+				"value": 0.806,
+				"source": "eval/README.md of DAGroup-PKU/PyRUA-Lean at fbabc0e3"
+			},
+			"level": "not_run",
+			"measured": null
+		},
+		{
+			"suite": "robotwin",
+			"setting": "PyRUA-Coder 1.0 27B, 245 episodes, zero-shot (unseen robot and physics engine)",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.571,
+				"source": "eval/README.md of DAGroup-PKU/PyRUA-Lean at fbabc0e3"
+			},
+			"level": "not_run",
+			"measured": null
+		}
+	]
+}

@@ -1,0 +1,57 @@
+{
+	"id": "roboverify",
+	"paper": {
+		"name": "RoboVerify",
+		"arxiv": "2611.40769",
+		"repo": "yzliu84/RoboVerify",
+		"sha": "c236b517",
+		"license": null
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O2/A2",
+		"also": [
+			"what moves the robot is one bounded pose target per round (A1); the model's tools only measure",
+			"takes over from the state where a pi0.5 policy failed"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/robodojo",
+			"env/robocasa"
+		],
+		"obs": [
+			"obs/rgbd",
+			"obs/proprio",
+			"obs/back_project",
+			"obs/grasp",
+			"obs/segmenter"
+		],
+		"act": [
+			"act/tools",
+			"act/waypoint"
+		],
+		"exec": [
+			"exec/primitive",
+			"exec/ik",
+			"exec/vla"
+		],
+		"loop": [
+			"loop/turns",
+			"loop/react",
+			"loop/search",
+			"loop/verifier"
+		],
+		"mem": [
+			"mem/history",
+			"mem/progress"
+		],
+		"infra": [
+			"infra/eval"
+		],
+		"evo": []
+	},
+	"settings": [],
+	"reproduce": []
+}

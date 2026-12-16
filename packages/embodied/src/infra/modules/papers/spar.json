@@ -1,0 +1,95 @@
+{
+	"id": "spar",
+	"paper": {
+		"name": "SPAR",
+		"arxiv": "2612.22941",
+		"repo": "manyuan97/spar",
+		"sha": "57390605",
+		"license": null
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O1/A1",
+		"also": [
+			"a fine-tuned 9B VLM writes relative end-effector setpoints as JSON each turn"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/libero",
+			"env/libero-plus",
+			"env/libero-pro",
+			"env/robodojo",
+			"env/robosuite",
+			"env/piper"
+		],
+		"obs": [
+			"obs/rgb",
+			"obs/proprio"
+		],
+		"act": [
+			"act/waypoint"
+		],
+		"exec": [
+			"exec/osc"
+		],
+		"loop": [
+			"loop/turns",
+			"loop/finetuned"
+		],
+		"mem": [
+			"mem/history"
+		],
+		"infra": [
+			"infra/serve",
+			"infra/annotate",
+			"infra/admit",
+			"infra/train",
+			"infra/eval"
+		],
+		"evo": []
+	},
+	"settings": [],
+	"reproduce": [
+		{
+			"suite": "robodojo",
+			"setting": "SPAR-9B, the full dual-arm suite",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.1227,
+				"source": "abstract of arXiv 2612.22941"
+			},
+			"level": "blocked",
+			"measured": null,
+			"blocked": "no planner here speaks SPAR's turn format (images and measured end-effector state in, one JSON block of relative setpoints out)"
+		},
+		{
+			"suite": "libero",
+			"setting": "SPAR-9B, zero-CoT Fast",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.9955,
+				"source": "abstract of arXiv 2612.22941"
+			},
+			"level": "blocked",
+			"measured": null,
+			"blocked": "no planner here speaks SPAR's turn format (images and measured end-effector state in, one JSON block of relative setpoints out)"
+		},
+		{
+			"suite": "libero-pro",
+			"setting": "SPAR-9B, LIBERO-Pro (OOD)",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.8025,
+				"source": "abstract of arXiv 2612.22941"
+			},
+			"level": "blocked",
+			"measured": null,
+			"blocked": "no planner here speaks SPAR's turn format (images and measured end-effector state in, one JSON block of relative setpoints out)"
+		}
+	]
+}

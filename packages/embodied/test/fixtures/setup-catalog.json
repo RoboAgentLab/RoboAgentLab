@@ -2102,6 +2102,48 @@
 				"vdm": false,
 				"vdm-video": false
 			}
+		},
+		"pyrua-coder": {
+			"needs": [
+				"code",
+				"detections"
+			],
+			"expands_to": {
+				"code": "true",
+				"code-api": "low",
+				"units": null,
+				"detections": true,
+				"vdm": false,
+				"vdm-video": false
+			}
+		},
+		"manipisa": {
+			"needs": [
+				"code",
+				"detections"
+			],
+			"expands_to": {
+				"code": "true",
+				"code-api": "low",
+				"units": null,
+				"detections": true,
+				"vdm": false,
+				"vdm-video": false
+			}
+		},
+		"mibot-rua": {
+			"needs": [
+				"code",
+				"memory"
+			],
+			"expands_to": {
+				"code": "true",
+				"code-api": "low",
+				"units": null,
+				"vdm": false,
+				"vdm-video": false,
+				"stateless": false
+			}
 		}
 	},
 	"capx_tiers": {

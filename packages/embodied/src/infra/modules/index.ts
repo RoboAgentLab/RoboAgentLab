@@ -90,6 +90,8 @@ export function implied(c: Choice): string[] {
 		vdm: ["obs/vqa"],
 		xpolicy: ["exec/policy"],
 		motormind: [],
+		code: ["act/code"],
+		detections: ["obs/segmenter"],
 	};
 	for (const n of c.needs) for (const m of needs[n]) out.add(m);
 	return [...out].sort();
