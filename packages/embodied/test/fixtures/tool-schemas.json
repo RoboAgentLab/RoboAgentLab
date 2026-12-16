@@ -8606,6 +8606,93 @@
 				}
 			}
 		],
+		"ros2_bridge": [
+			{
+				"name": "finish",
+				"description": "End the run after checking the latest state. Success is judged from the pose at `stop_here`, not by this call: an episode that never stopped is a failure.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"status",
+						"summary"
+					],
+					"properties": {
+						"status": {
+							"type": "string",
+							"enum": [
+								"success",
+								"failure"
+							]
+						},
+						"summary": {
+							"type": "string"
+						}
+					}
+				}
+			},
+			{
+				"name": "view_env_state",
+				"description": "The robot's pose (x and y in metres, heading_deg counter-clockwise from +x), how old that pose is, the goal, the step count and the episode's flags. It moves nothing.",
+				"parameters": {
+					"type": "object",
+					"properties": {}
+				}
+			},
+			{
+				"name": "move_ahead",
+				"description": "Drive forward by a distance and show the new state. The robot slows down over the end of the move and holds its heading; a move whose end point leaves the workspace is refused before anything moves. `moved.distance_m` says how far it went, `stopped` why it stopped early.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"distance"
+					],
+					"properties": {
+						"distance": {
+							"type": "number",
+							"description": "Metres forward along the current heading",
+							"minimum": 0.01,
+							"maximum": 15
+						},
+						"speed": {
+							"type": "number",
+							"description": "Metres per second (default: the profile's); the limits refuse a speed above their cap, or clamp it",
+							"minimum": 0.01
+						}
+					}
+				}
+			},
+			{
+				"name": "turn",
+				"description": "Turn in place by an angle and show the new state: positive turns counter-clockwise (left), negative clockwise (right). `moved.turned_deg` says how far it turned.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"degrees"
+					],
+					"properties": {
+						"degrees": {
+							"type": "number",
+							"description": "Degrees to turn in place: positive counter-clockwise (left), negative clockwise (right)",
+							"minimum": -180,
+							"maximum": 180
+						},
+						"speed": {
+							"type": "number",
+							"description": "Degrees per second (default: the profile's); the limits refuse a rate above their cap, or clamp it",
+							"minimum": 0.01
+						}
+					}
+				}
+			},
+			{
+				"name": "stop_here",
+				"description": "Declare that you have arrived: the robot stops, the episode ends here and success is judged at once from the pose: within the tolerance of the goal. Nothing moves after it.",
+				"parameters": {
+					"type": "object",
+					"properties": {}
+				}
+			}
+		],
 		"ur5e": [
 			{
 				"name": "request_operator_verdict",

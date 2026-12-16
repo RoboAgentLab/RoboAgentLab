@@ -484,6 +484,29 @@ test("setup.sh nav-sim installs AI2-THOR for the navigation robot and preflights
 	);
 });
 
+test("setup.sh ros2-bridge installs the env server's Python and RoboStack's ROS 2 graph, and preflights the robot", () => {
+	const script = join(PKG, "../../services/setup.sh");
+	const home = mkdtempSync(join(tmpdir(), "pi-embodied-home-"));
+	const dry = (...args: string[]) =>
+		execFileSync("bash", [script, "ros2-bridge", "--dry-run", "--venv", join(home, "v"), ...args], {
+			env: { ...process.env, HOME: home },
+			encoding: "utf8",
+		});
+	const out = dry();
+	assert.match(out, /pip install .*services\\\[ros2-bridge\\\]/);
+	assert.match(out, /^export PI_EMBODIED_ROS2_PYTHON=\S*\/v\/bin\/python$/m);
+	assert.match(out, /check\.ts ros2_bridge$/m);
+	// The graph is installed with the assets, under the weights directory (never ~/.pi), and started by hand.
+	assert.match(out, /PI_EMBODIED_WEIGHTS=\S+ bash \S*\/robots\/ros2_bridge\/setup_robostack\.sh install$/m);
+	assert.match(out, /setup_robostack\.sh start/);
+	assert.doesNotMatch(out, /\.pi\//);
+	assert.doesNotMatch(dry("--no-assets"), /setup_robostack/);
+	assert.match(
+		readFileSync(join(PKG, "../../services/pyproject.toml"), "utf8"),
+		/^ros2-bridge = \[\n(.*\n)*?\s+"websockets>=14\.0",$/m,
+	);
+});
+
 test("setup.sh libero links LIBERO's scene assets; libero-pro links its own tree for standard LIBERO too", () => {
 	const script = join(PKG, "../../services/setup.sh");
 	const home = mkdtempSync(join(tmpdir(), "pi-embodied-home-"));
@@ -682,10 +705,16 @@ test("the grid: every robot has O1 × A2, only simulators have O3, only robots w
 		const col = r.id === "humanclaw" ? "A1M" : "A2";
 		assert.ok(supported(r.axes, cell("O1", col)), `${r.id}: the robot's defaults`);
 		// The gym bridge (Isaac Lab's tasks too) serves an environment's own observation: it has no ground truth to add.
-		// Navigation's ground truth would be the way to the goal, which no run is given.
+		// Navigation's ground truth would be the way to the goal, which no run is given; the ROS 2 bridge's pose is
+		// all a ROS graph gives.
 		assert.equal(
 			supported(r.axes, cell("O3", col)),
-			r.kind === "sim" && !["src/robots/gym_bridge/index.ts", "src/robots/nav_sim/index.ts"].includes(r.extension),
+			r.kind === "sim" &&
+				![
+					"src/robots/gym_bridge/index.ts",
+					"src/robots/nav_sim/index.ts",
+					"src/robots/ros2_bridge/index.ts",
+				].includes(r.extension),
 			`${r.id}: ground truth is a simulator's`,
 		);
 		assert.equal(
@@ -701,6 +730,8 @@ test("the grid: every robot has O1 × A2, only simulators have O3, only robots w
 	assert.equal(cellFlags(robot("gym-bridge").axes, cell("O1", "A3")), "--code=true");
 	// Navigation: the camera and the pose, its navigation tools or a program over them.
 	assert.deepEqual(supportedCells(robot("nav-sim").axes), [cell("O1", "A2"), cell("O1", "A3")]);
+	// The ROS 2 bridge: the pose, its moves or a program over them.
+	assert.deepEqual(supportedCells(robot("ros2-bridge").axes), [cell("O1", "A2"), cell("O1", "A3")]);
 	assert.equal(cellFlags(robot("libero").axes, cell("O2", "A1M")), "--require-skills pi0 --detections");
 	assert.equal(cellFlags(robot("libero").axes, cell("O3", "A1C")), "--units=true --privileged");
 	assert.equal(cellFlags(robot("libero").axes, cell("O1", "A2")), "");

@@ -1,0 +1,131 @@
+{
+	"robot": "ros2_bridge",
+	"embodiment": {
+		"kind": "mobile_base",
+		"arms": [],
+		"grippers": "none",
+		"base": "planar",
+		"cameras": [],
+		"depth": "none",
+		"action": {
+			"step": "a planar velocity (forward m/s, yaw rad/s) streamed at the profile's rate through its limits",
+			"motion": ["nav"]
+		},
+		"control_hz": null
+	},
+	"internal": ["env.verdict"],
+	"primitives": [
+		{
+			"use": "sim/get_task_language"
+		},
+		{
+			"name": "view_env_state",
+			"side": "ts",
+			"tier": "low",
+			"doc": {
+				"tool": "The robot's pose (x and y in metres, heading_deg counter-clockwise from +x), how old that pose is, the goal, the step count and the episode's flags. It moves nothing."
+			},
+			"result": "motion"
+		},
+		{
+			"name": "get_observation",
+			"side": "code",
+			"method": "env.state",
+			"tier": "low",
+			"doc": {
+				"code": "The observation: state (pose {x, y, heading_deg}, pose_age_s, goal {x, y}), env_steps, success and the episode flags (terminated, truncated, ended), and limits (mode, clamped, refused).\n\nExample:\n    o = get_observation()\n    print(o[\"state\"][\"pose\"], o[\"state\"][\"goal\"])"
+			}
+		},
+		{
+			"name": "move_ahead",
+			"side": "env",
+			"method": "env.move_ahead",
+			"tier": "low",
+			"mutating": true,
+			"provides": ["act/nav"],
+			"params": {
+				"distance": {
+					"type": "number",
+					"required": true,
+					"minimum": 0.01,
+					"maximum": 15,
+					"description": "Metres forward along the current heading"
+				},
+				"speed": {
+					"type": "number",
+					"minimum": 0.01,
+					"description": "Metres per second (default: the profile's); the limits refuse a speed above their cap, or clamp it"
+				}
+			},
+			"doc": {
+				"tool": "Drive forward by a distance and show the new state. The robot slows down over the end of the move and holds its heading; a move whose end point leaves the workspace is refused before anything moves. `moved.distance_m` says how far it went, `stopped` why it stopped early.",
+				"code": "Drive forward by distance metres (closed loop on the pose). Returns the new observation with moved {distance_m}, and stopped when it ended early (stop, timeout, workspace, limits: ...).\n\nExample:\n    r = move_ahead(1.0)\n    print(r[\"moved\"][\"distance_m\"], r.get(\"stopped\"), r[\"state\"][\"pose\"])"
+			},
+			"result": "motion"
+		},
+		{
+			"name": "turn",
+			"side": "env",
+			"method": "env.turn",
+			"tier": "low",
+			"mutating": true,
+			"provides": ["act/nav"],
+			"params": {
+				"degrees": {
+					"type": "number",
+					"required": true,
+					"minimum": -180,
+					"maximum": 180,
+					"description": "Degrees to turn in place: positive counter-clockwise (left), negative clockwise (right)"
+				},
+				"speed": {
+					"type": "number",
+					"minimum": 0.01,
+					"description": "Degrees per second (default: the profile's); the limits refuse a rate above their cap, or clamp it"
+				}
+			},
+			"doc": {
+				"tool": "Turn in place by an angle and show the new state: positive turns counter-clockwise (left), negative clockwise (right). `moved.turned_deg` says how far it turned.",
+				"code": "Turn in place by degrees (positive counter-clockwise). Returns the new observation with moved {turned_deg}, and stopped when it ended early.\n\nExample:\n    r = turn(90)\n    print(r[\"moved\"][\"turned_deg\"], r[\"state\"][\"pose\"][\"heading_deg\"])"
+			},
+			"result": "motion"
+		},
+		{
+			"name": "stop_here",
+			"side": "env",
+			"method": "env.stop_here",
+			"tier": "low",
+			"mutating": true,
+			"provides": ["act/nav"],
+			"doc": {
+				"tool": "Declare that you have arrived: the robot stops, the episode ends here and success is judged at once from the pose: within the tolerance of the goal. Nothing moves after it.",
+				"code": "End the episode where the robot is; success is judged from the pose there. Returns the final observation with distance_m to the goal.\n\nExample:\n    r = stop_here()\n    print(r[\"success\"], r[\"distance_m\"])"
+			},
+			"result": "motion"
+		},
+		{
+			"use": "modules/finish"
+		},
+		{
+			"use": "modules/run_code"
+		},
+		{
+			"use": "modules/remember_object"
+		},
+		{
+			"use": "modules/recall_objects"
+		},
+		{
+			"use": "modules/forget_object"
+		},
+		{
+			"use": "modules/retrieve_asset_reference"
+		},
+		{
+			"use": "modules/web_search"
+		},
+		{
+			"use": "modules/web_fetch"
+		}
+	]
+}

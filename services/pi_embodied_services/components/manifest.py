@@ -541,6 +541,11 @@ def serve_code_api(
             held = getattr(facade, "command_limits", None)
             if held is not None:
                 out["limits"] = held.to_dict()
+            # A server whose control rate its own configuration sets (the ROS 2 bridge's profile), which no manifest
+            # can name, serves that rate.
+            hz = getattr(facade, "control_hz", None)
+            if hz is not None:
+                out["control_hz"] = hz
             return out
 
         # Not a read-only method: it asks the server's meta, so it waits its turn like any call.

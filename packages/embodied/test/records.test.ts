@@ -128,6 +128,8 @@ test("an eval dir's report: verdicts, totals, the composition without the cell's
 		prompts: { "closed-loop.md": "d89" },
 		memory: null,
 		skills: null,
+		// Another robot's results name no profile file (the ROS 2 bridge's profile_sha256).
+		profile: null,
 		limits: null,
 		demos: null,
 		code: ["abc123", "def456+dirty"],

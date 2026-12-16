@@ -24,6 +24,7 @@ import robodojo from "../src/robots/robodojo/index.ts";
 import robolab from "../src/robots/robolab/index.ts";
 import robosuite from "../src/robots/robosuite/index.ts";
 import robotwin from "../src/robots/robotwin/index.ts";
+import ros2Bridge from "../src/robots/ros2_bridge/index.ts";
 import ur5e from "../src/robots/ur5e/index.ts";
 
 /**
@@ -61,6 +62,7 @@ const ROBOTS: Record<string, (pi: ExtensionAPI) => unknown> = {
 	robolab,
 	robosuite,
 	robotwin,
+	ros2_bridge: ros2Bridge,
 	ur5e,
 	// Dual Franka whose config streams an inline wrist camera (the default D455 alone has none, so the
 	// load-time `dual_franka` entry shows act without the wrist plugins): its units as mounted then.

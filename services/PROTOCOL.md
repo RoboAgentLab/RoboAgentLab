@@ -101,6 +101,7 @@ client's queued calls.
 | franka-polymetis-env | queued calls; `env.move_delta` / `env.rotate_delta` before each servo tick (setpoint advance <= `servo_step_m` / `servo_step_rad`) and during settle; `env.set_gripper` between width polls; `env.reset` between lift ticks and joint-stream ticks (`reset.method: joint_stream`) | the ZeroRPC call in flight (one setpoint); a gripper command already sent; `env.reset` with `reset.method: move_to_joint_positions` (blocking on the NUC) |
 | ur5e-env | queued calls; `env.move_delta` / `env.move_pose` / `env.rotate_delta` between polls of the running moveL (`limits.poll_s`, default 20 ms), which is then brought to rest with ur_rtde `stopL`; `env.open_gripper` / `env.close_gripper` between Robotiq register polls; `env.reset` and `env.move_to_joints` between polls of the moveJ (`stopJ`) | the deceleration itself (stopL at 10 m/s^2, stopJ at 2 rad/s^2); a Robotiq command already sent (the fingers finish it). After a stop the setpoint is cleared: the next command starts from the measured pose |
 | dual-franka-env | as franka-env; `env.recover_joint_posture` skips its return-to-start moves and reports `cancelled: true, ok: false` | as franka-env; in `recover_joint_posture` the two-arm joint reset and the gripper re-commands that restore the pre-recovery gripper state |
+| ros2-bridge-env | queued calls; `env.move_ahead` / `env.turn` at their next velocity tick (1 / the profile's `rate_hz`), which publishes a zero velocity instead (`cancelled: true`) | the velocity already published (it runs until the zero); `env.reset` (the reset and teleport service calls and the wait for the start pose); `env.stop_here`. On a real graph a stop only stops sending velocities: it is not an emergency stop |
 | pi05-vla, openvla, openvla-oft, gr00t, rldx-vla, sam3, molmo, unidepth | queued calls | a running inference |
 | ik | queued calls | a running solve or plan (milliseconds with PyRoKi; up to the plan `timeout` with cuRobo) |
 | LingBot-VLA (RoboTwin) | nothing (WebSocket server, no `/call`) | - |
@@ -141,7 +142,8 @@ section): the target instances' centres and the humanoid root, Habitat world fra
 drone | multi_robot, "arms": [the arm names the tools take; empty for one unnamed arm or none], "grippers":
 parallel | dexterous | suction | none, "base": none | planar | legged | aerial, "cameras": [names], "depth": all |
 some | none (which of the cameras give depth), "action": {"step": the native `env.step` in words or null when the
-server has none, "motion": [pose, joint, nav: the styles its primitives offer]}, "control_hz": number or null,
+server has none, "motion": [pose, joint, nav: the styles its primitives offer]}, "control_hz": number or null (the
+manifest's, or the rate the server's own configuration sets: ros2-bridge-env's profile),
 "cameras_from_config": true on a real robot (the names are the example config's), "variant": name or null,
 "contract": {"version": 1, "missing": [the methods of the env contract this server does not serve]}[, "limits":
 {"mode": refuse | clamp, the bounds set} when the server holds its commands to the shared declarative filter
@@ -651,6 +653,61 @@ not in it.
 
 A named GPU (`--cuda-device`, else the deployment's) is AI2-THOR's `gpu_device`, which it maps to its Vulkan device
 with `vulkaninfo`; `CUDA_VISIBLE_DEVICES` is cleared for the Unity process.
+
+### ros2-bridge-env (`robots/ros2_bridge/env_server.py`)
+
+One reach-goal episode of a ROS 2 robot through rosbridge: the server speaks rosbridge's v2 JSON protocol over its
+websocket (`--rosbridge`, default `ws://127.0.0.1:9090`; `robots/ros2_bridge/rosbridge.py`, the `ros2-bridge` extra's
+websockets) and needs no ROS itself. The ROS graph runs outside it, an attach runtime: `setup_robostack.sh start` runs
+turtlesim and rosbridge_server from RoboStack. It keeps ROS's logs in its workspace: `ROS_HOME`, unless set, is
+`<workspace>/ros-home`. It keeps DDS discovery on the host: `ROS_AUTOMATIC_DISCOVERY_RANGE`, unless set, is
+`LOCALHOST`, so graphs on other hosts of the network (domain 0 by default) neither join the graph nor see it. A
+profile (`--profile`: a bundled name, `turtlesim`, or a JSON file; `robots/ros2_bridge/profile.py`) names the robot's
+four roles by their ROS 2 names and types: `cmd_vel` (a velocity topic and the fields of its forward speed and yaw
+rate), `pose` (a pose topic: x, y and a yaw or a quaternion), `reset` and `teleport` (services); and its control rate,
+workspace box, default speeds and limits. Names are ROS 2's only (`pkg/msg/Type`); an unknown key, a missing role, a
+default speed above its cap and `real: true` stop the start (real profiles need the hardware lock and the motion gate,
+not yet supported).
+
+`env.reset` calls the reset service, teleports the robot to a start drawn from the seed and waits for a pose there;
+the goal is drawn from the same seed unless `--goal X,Y` names it (both at least 1 m inside the workspace, at least
+2 m apart): the same seed gives the same episode. Success is judged at `env.stop_here` and nowhere else, on a fresh
+pose: reached at most `--tolerance` (0.3 m) from the goal. The episode also ends, as a failure, after `--max-steps`
+(40) moves and turns; after that every motion call is an error.
+
+A move streams velocities at the profile's rate (turtlesim: 20 Hz), closed loop on the pose topic, and each one
+through the shared limit filter (`components/limits.py`): the profile's `max_linear_mps`, `max_angular_radps` and
+`command_expiry_s`, or those of `--limits FILE` (these keys only, `command_expiry_s` among them, and each cap at least
+the profile's default speed: a file that caps one below it stops the start before rosbridge is reached; the box is the
+profile's workspace). The call's own speed is checked before anything moves: under `--limits-mode refuse` (the
+default) a speed above a cap is an error and nothing moves; under `clamp` it runs at the cap. Each velocity is stamped
+with the time its pose arrived, and one older than `command_expiry_s` is not sent: under `refuse` the move ends there
+(`stopped: "limits: ..."`), under `clamp` that tick sends a zero. A reply has `"limits_applied": [{"index": 0,
+"action": [m/s, rad/s], "reason"}]` when the filter clamped a velocity the call sent (signed as it ran: a clockwise
+turn's yaw rate is negative), one entry per velocity, and every packet has `"limits": {"mode", "clamped", "refused"}`,
+what the filter did in the episode (a motion call counts once). A move from or to a point outside the workspace, a
+move or `env.stop_here` on a pose older than `command_expiry_s`, and a move or turn whose distance at its speed takes
+more than 120 s (so that no call outlives the 600 s its caller waits) are refused before anything moves. A lost link
+makes `healthz` fail and every call that moves an error; nothing reconnects. There is no camera and no raw action
+space: no `env.step`, `env.chunk_step`, `env.render_camera` or `env.get_camera_meta`.
+
+The packet: `{"state": {"pose": {"x", "y", "heading_deg"} or null, "pose_age_s", "goal": {"x", "y"}}, "env_steps",
+"success", "success_known", "terminated", "truncated", "ended", "limits"}`; metres in the pose topic's frame, the
+heading counter-clockwise from +x.
+
+| method | args | result |
+|---|---|---|
+| `env.get_env_meta` | - | `{"task": "reach_goal", "profile", "profile_file", "profile_sha256", "rosbridge", "seed", "start" {x, y, heading_deg}, "goal" {x, y}, "goal_given", "tolerance", "max_steps", "instruction", "success_doc", "rate_hz", "workspace" {min, max}, "speeds" {linear_mps, angular_radps}, "topics" {cmd_vel, pose}, "services" {reset, teleport}, "real": false, "limits" {"mode", "file", "sha256"} (the profile's file, or `--limits`)}`: the launch seed's episode (`--seed`, the one `env.reset` without a seed starts), whatever seed an earlier reset ran |
+| `env.reset` | kw `seed=null` (default: the launch seed) | `[packet, {"seed", "instruction"}]` |
+| `env.state` | - | the packet |
+| `env.move_ahead` | `distance` (m, above 0, at most 15), kw `speed=null` (m/s; null: the profile's) | forward along the heading it starts with, slowing over its end and holding that heading: the packet with `"moved": {"distance_m"}`, and when it ended early `"stopped"` (`stop` with `"cancelled": true`, `timeout`, `workspace`, `no pose`, `link down (...)` or `limits: ...`) |
+| `env.turn` | `degrees` (not 0, at most 180 either way; positive counter-clockwise), kw `speed=null` (deg/s) | in place: as `env.move_ahead`, with `"moved": {"turned_deg"}` |
+| `env.stop_here` | - | a zero velocity, then the packet with `"distance_m"`: the episode ends (`ended: "terminated"`) and `success` is the verdict |
+| `env.verdict` | - | `{"success", "known", "source": "pose", "rule", "distance_m" (where it stopped, else the latest pose's), "tolerance_m"}` |
+| `env.get_task_language` | - | str: the goal and the tolerance in words |
+| `code.api` | kw `tier=null` | from the robot's manifest (`code.api`, above); `code.run`'s run fields are `steps`, `success`, `obs` (the packet) and `frames` (none) |
+
+`env.describe`'s `control_hz` is the running profile's `rate_hz`, whatever the profile's name.
 
 ### robosuite-env (`robots/robosuite/env_server.py`)
 

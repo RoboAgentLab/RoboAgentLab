@@ -925,6 +925,53 @@
 			}
 		},
 		{
+			"id": "ros2-bridge",
+			"label": "ROS 2 bridge",
+			"kind": "sim",
+			"cells": [
+				{
+					"cell": "O1/A2",
+					"flags": "",
+					"settings": []
+				},
+				{
+					"cell": "O1/A3",
+					"flags": "--code=true",
+					"settings": []
+				}
+			],
+			"mounts": {
+				"units": false,
+				"code": true,
+				"code_tiers": [
+					"low"
+				],
+				"vdm": false,
+				"ground_truth": false,
+				"memory": false,
+				"motormind": false,
+				"xpolicy": false,
+				"flash": false,
+				"vla_skills": [],
+				"vla_adapters": []
+			},
+			"vla_alone": {
+				"mounted": false
+			},
+			"fine_tuned_units_adapter": null,
+			"example_task_flags": "--ros-profile turtlesim --seed 0",
+			"eval": {
+				"script": "packages/embodied/src/robots/ros2_bridge/eval.sh",
+				"usage": [
+					"eval.sh <out-dir> <seeds> [pi args...]",
+					"eval.sh runs/turtlesim 0-19 --model <provider/model> --thinking low          (the turtlesim-reach suite)",
+					"eval.sh runs/turtlesim-clamp 0-19 --ros-limits-mode clamp --model <provider/model>",
+					"eval.sh runs/turtlesim-code 0-19 --code=true --code-api=low --model <provider/model>"
+				],
+				"env": []
+			}
+		},
+		{
 			"id": "robocasa",
 			"label": "RoboCasa365",
 			"kind": "sim",
@@ -2143,6 +2190,19 @@
 				"vdm": false,
 				"vdm-video": false,
 				"stateless": false
+			}
+		},
+		"ros-mcp-server": {
+			"needs": [
+				"rosbridge"
+			],
+			"expands_to": {
+				"code": null,
+				"units": null,
+				"vdm": false,
+				"vdm-video": false,
+				"keep-images": "0",
+				"anchor-image": false
 			}
 		}
 	},

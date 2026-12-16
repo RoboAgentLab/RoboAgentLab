@@ -69,9 +69,11 @@ export const ALLOWED_DIFF: Record<RevisionKind, string[]> = {
 	memory: ["memory"],
 	skill: ["skills"],
 	weights: ["model"],
-	// A limits file is the harness's configuration, as its path among the flags is; so are the in-context examples.
-	harness: ["code", "params", "modules", "prompts", "code_api", "limits", "demos"],
-	environment: [],
+	// A limits file is the harness's configuration, as its path among the flags is; so are the in-context examples, and
+	// the speed caps a robot profile holds (the ROS 2 bridge's --ros-profile).
+	harness: ["code", "params", "modules", "prompts", "code_api", "limits", "demos", "profile"],
+	// A robot profile also holds the topics, the workspace box and the rate the robot runs in.
+	environment: ["profile"],
 	dataset: [],
 	reward: [],
 	tool: [],
@@ -304,7 +306,7 @@ function comparable(r: Revision, p: Report, c: Report) {
 	);
 	if (diff.length)
 		throw new Error(
-			`${p.id} and ${c.id} ran under different compositions: ${diff.map(([f, w]) => `${f}${w.length ? ` (${w.join(", ")})` : ""}`).join("; ")}; a ${r.kind} revision may differ in ${[...allowed].join(", ") || "nothing"}`,
+			`${p.id} and ${c.id} ran under different compositions: ${diff.map(([f, w]) => `${f}${w.length ? ` (${w.join(", ")})` : ""}`).join("; ")}; ${/^[aeiou]/.test(r.kind) ? "an" : "a"} ${r.kind} revision may differ in ${[...allowed].join(", ") || "nothing"}`,
 		);
 }
 

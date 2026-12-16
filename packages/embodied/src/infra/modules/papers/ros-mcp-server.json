@@ -1,0 +1,55 @@
+{
+	"id": "ros-mcp-server",
+	"paper": {
+		"name": "ROS MCP Server",
+		"arxiv": null,
+		"repo": "robotmcp/ros-mcp-server",
+		"sha": "476591ac",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "infrastructure",
+		"cell": "Diagnosis",
+		"also": [
+			"O1/A2 tool server: any MCP client drives a ROS robot through rosbridge"
+		]
+	},
+	"mode": "native",
+	"compose": {
+		"env": [
+			"env/ros2-bridge"
+		],
+		"obs": [
+			"obs/rgb",
+			"obs/proprio"
+		],
+		"act": [
+			"act/mcp",
+			"act/tools"
+		],
+		"exec": [],
+		"loop": [
+			"loop/host",
+			"loop/react"
+		],
+		"mem": [],
+		"infra": [],
+		"evo": []
+	},
+	"settings": [
+		{
+			"preset": "ros-mcp-server"
+		}
+	],
+	"reproduce": [
+		{
+			"suite": "turtlesim-reach",
+			"setting": "--preset ros-mcp-server on the turtlesim profile, seeds 0 to 19",
+			"metric": "success_rate",
+			"episodes": 20,
+			"reported": null,
+			"level": "not_run",
+			"measured": null
+		}
+	]
+}

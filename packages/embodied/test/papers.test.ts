@@ -44,6 +44,8 @@ test("a preset stands for the modules its expansion settles", () => {
 	assert.deepEqual(of("rpent"), ["act/subgoal", "exec/vla", "mem/lessons", "obs/rgb"]);
 	assert.deepEqual(of("openeta"), ["obs/rgb", "obs/vqa"]);
 	assert.deepEqual(of("xpolicylab"), ["exec/policy", "obs/rgb"]);
+	// Text feedback adds no camera; the ROS 2 bridge is the robot it runs on.
+	assert.deepEqual(of("ros-mcp-server"), ["env/ros2-bridge"]);
 	assert.deepEqual(of("capx-S1"), ["act/code", "obs/gt_poses"]);
 	assert.deepEqual(of("capx-S3"), ["act/code"]);
 	assert.deepEqual(of("capx-M2"), ["act/code", "obs/rgb"]);

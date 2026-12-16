@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -18,7 +19,23 @@ const CELLS: [string, string[], string][] = [
 	["behavior", ["turning_on_radio", "0"], "turning_on_radio_s0"],
 	["gym_bridge", ["CartPole-v1", "0"], "CartPole-v1_s0"],
 	["nav_sim", ["FloorPlan_Train1_1", "0"], "FloorPlan_Train1_1_s0"],
+	["ros2_bridge", ["0"], "turtlesim_s0"],
 ];
+
+/** The bundled turtlesim profile's SHA-256: the profile_sha256 of a ROS 2 bridge result that ran it. */
+const TURTLESIM_SHA256 = createHash("sha256")
+	.update(
+		readFileSync(
+			new URL("../../../services/pi_embodied_services/robots/ros2_bridge/profiles/turtlesim.json", import.meta.url),
+		),
+	)
+	.digest("hex");
+
+/**
+ * No deployment and no services tree of the developer's: ros2_bridge/eval.sh reads a bundled profile from the services
+ * tree pi would run, which is then this checkout's.
+ */
+const hermetic = (dir: string) => ({ PI_EMBODIED_CONFIG: join(dir, "no-embodied.json"), PI_EMBODIED_SERVICES: "" });
 
 /** Run `<robot>/eval.sh <out> ...positional` with a stand-in pi that records its argv and fails. */
 function run(robot: string, positional: string[], cell: string, args: string[]) {
@@ -28,7 +45,7 @@ function run(robot: string, positional: string[], cell: string, args: string[]) 
 	chmodSync(pi, 0o755);
 	const script = new URL(`../src/robots/${robot}/eval.sh`, import.meta.url).pathname;
 	const r = spawnSync("bash", [script, join(dir, "out"), ...positional, ...args], {
-		env: { ...process.env, PI: pi, TIME_LIMIT: "0" },
+		env: { ...process.env, ...hermetic(dir), PI: pi, TIME_LIMIT: "0" },
 		encoding: "utf8",
 	});
 	const read = (p: string) => {
@@ -47,13 +64,15 @@ function run(robot: string, positional: string[], cell: string, args: string[]) 
 	};
 }
 
-/** eval.sh twice into one out dir, with a stand-in pi that records one successful episode: `first` args, then `second`. */
-function rerun(
+/**
+ * A stand-in pi that records one successful episode with `data`, and a function that runs `<robot>/eval.sh` with it,
+ * `env` on top of the environment, into one out dir (its `out`): each call runs the same cells again.
+ */
+function standIn(
 	robot: string,
 	positional: string[],
-	first: string[],
-	second: string[],
 	data: Record<string, unknown> = {},
+	env: Record<string, string> = {},
 ) {
 	const dir = mkdtempSync(join(tmpdir(), "eval-"));
 	const pi = join(dir, "pi");
@@ -68,6 +87,8 @@ function rerun(
 			env_error: false,
 			planner_error: null,
 			code_budget_flags: "@BUDGET@",
+			// The ROS 2 bridge's server names the profile file it ran: here the robot's default, the bundled turtlesim.
+			...(robot === "ros2_bridge" ? { profile_sha256: TURTLESIM_SHA256 } : {}),
 			...data,
 		},
 	});
@@ -77,11 +98,35 @@ function rerun(
 	);
 	chmodSync(pi, 0o755);
 	const script = new URL(`../src/robots/${robot}/eval.sh`, import.meta.url).pathname;
+	const out = join(dir, "out");
 	const once = (args: string[]) =>
-		spawnSync("bash", [script, join(dir, "out"), ...positional, ...args], {
-			env: { ...process.env, PI: pi, TIME_LIMIT: "0" },
+		spawnSync("bash", [script, out, ...positional, ...args], {
+			env: { ...process.env, ...hermetic(dir), PI: pi, TIME_LIMIT: "0", ...env },
 			encoding: "utf8",
 		});
+	return Object.assign(once, { out });
+}
+
+/**
+ * Mark the result.json in `cell` and return its text: a rerun of the cell writes the file anew, without the mark, so
+ * the same text afterwards says the cell was kept.
+ */
+function mark(cell: string): string {
+	const path = join(cell, "result.json");
+	const text = `${JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), marked: true }, null, 2)}\n`;
+	writeFileSync(path, text);
+	return text;
+}
+
+/** eval.sh twice into one out dir, with a stand-in pi that records one successful episode: `first` args, then `second`. */
+function rerun(
+	robot: string,
+	positional: string[],
+	first: string[],
+	second: string[],
+	data: Record<string, unknown> = {},
+) {
+	const once = standIn(robot, positional, data);
 	return [once(first), once(second)];
 }
 
@@ -151,6 +196,205 @@ test("gym_bridge/eval.sh names a callable's cell safely, passes it as --task, an
 	assert.equal(b.status, 1);
 	assert.match(b.stderr, /--gym-success ran "none", now "auto"/);
 	assert.match(b.stderr, /or bridge flags; use another out dir/);
+});
+
+test("ros2_bridge/eval.sh names the cell after the profile, passes the seed, and never mixes the bridge's flags", () => {
+	const plain = run("ros2_bridge", ["3"], "turtlesim_s3", []);
+	assert.ok(plain.result, plain.stderr);
+	const argv = plain.argv ?? [];
+	assert.equal(argv[argv.indexOf("--seed") + 1], "3");
+	assert.ok(!argv.includes("--ros-profile"), "the robot's default profile");
+	// A profile file: the cell is its name without .json, and pi gets the path as given.
+	const file = run("ros2_bridge", ["0"], "my_robot_s0", ["--ros-profile", "profiles/my robot.json"]);
+	assert.ok(file.result, file.stderr);
+	assert.equal(file.argv?.[(file.argv ?? []).indexOf("--ros-profile") + 1], "profiles/my robot.json");
+	const params = { params: { "ros-tolerance": "0.2" }, params_default: { "ros-tolerance": "0.3" } };
+	const [a, b] = rerun("ros2_bridge", ["0"], ["--ros-tolerance", "0.2"], [], params);
+	assert.equal(a.status, 0, a.stdout + a.stderr);
+	assert.equal(b.status, 1);
+	assert.match(b.stderr, /--ros-tolerance ran "0\.2", now "0\.3"/);
+	assert.match(b.stderr, /or bridge flags; use another out dir/);
+	// The summary: the success rate and the mean distance where the episodes ended.
+	const [, kept] = rerun("ros2_bridge", ["0"], [], [], { distance_m: 0.125 });
+	assert.equal(kept.status, 0, kept.stdout + kept.stderr);
+	assert.match(kept.stdout, /: success 1\/1 \(100\.0%\), mean final distance 0\.125 m,/);
+});
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+test("ros2_bridge/eval.sh keeps a result only of the profile file the command names now", () => {
+	const dir = mkdtempSync(join(tmpdir(), "eval-profile-"));
+	const file = join(dir, "my_robot.json");
+	const before = '{"name": "my_robot", "rate_hz": 20}\n';
+	writeFileSync(file, before);
+	// The stand-in's results ran the file as it is at first.
+	const once = standIn("ros2_bridge", ["0"], { profile_sha256: sha256(before) });
+	const ran = once(["--ros-profile", file]);
+	assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+	assert.match(ran.stdout, /^== my_robot seed 0$/m);
+	// The same file by the same flag: the result is kept, and no episode runs again.
+	const cell = join(once.out, "my_robot_s0");
+	const result = mark(cell);
+	const kept = once(["--ros-profile", file]);
+	assert.equal(kept.status, 0, kept.stdout + kept.stderr);
+	assert.doesNotMatch(kept.stdout, /^== /m);
+	assert.equal(readFileSync(join(cell, "result.json"), "utf8"), result);
+	assert.match(kept.stdout, /: success 1\/1/);
+	// The file edited at the same path: the result ran another file, so the out dir is another configuration's.
+	const after = '{"name": "my_robot", "rate_hz": 10}\n';
+	writeFileSync(file, after);
+	const edited = once(["--ros-profile", file]);
+	assert.equal(edited.status, 1, edited.stdout + edited.stderr);
+	assert.ok(
+		edited.stderr.includes(
+			`another configuration: --ros-profile ${file} ran a file of sha256 ${sha256(before)}, now ${sha256(after)} (${file})`,
+		),
+		edited.stderr,
+	);
+	assert.match(edited.stderr, /or bridge flags; use another out dir/);
+	assert.doesNotMatch(edited.stdout, /^== /m);
+	assert.equal(readFileSync(join(cell, "result.json"), "utf8"), result);
+	// A result that names no profile file ran one nobody can tell: not kept either.
+	const unnamed = standIn("ros2_bridge", ["0"], { profile_sha256: null });
+	assert.equal(unnamed(["--ros-profile", file]).status, 0);
+	const again = unnamed(["--ros-profile", file]);
+	assert.equal(again.status, 1, again.stdout + again.stderr);
+	assert.match(again.stderr, /ran a file of sha256 unrecorded, now /);
+});
+
+test("ros2_bridge/eval.sh takes --ros-profile without the spaces around it, as the robot does", () => {
+	// The robot trims the flag (index.ts), so a padded path names the same file: the cell is the trimmed path's, and the
+	// profile check reads that file, so a rerun with the same flag keeps the result.
+	const dir = mkdtempSync(join(tmpdir(), "eval-profile-"));
+	const file = join(dir, "my_robot.json");
+	const text = '{"name": "my_robot", "rate_hz": 20}\n';
+	writeFileSync(file, text);
+	const once = standIn("ros2_bridge", ["0"], { profile_sha256: sha256(text) });
+	const padded = ["--ros-profile", ` ${file} `];
+	const ran = once(padded);
+	assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+	assert.match(ran.stdout, /^== my_robot seed 0$/m);
+	const cell = join(once.out, "my_robot_s0");
+	const result = mark(cell);
+	const kept = once(padded);
+	assert.equal(kept.status, 0, kept.stdout + kept.stderr);
+	assert.doesNotMatch(kept.stdout, /^== /m);
+	assert.equal(readFileSync(join(cell, "result.json"), "utf8"), result);
+});
+
+test("ros2_bridge/eval.sh reads a bundled profile in the services tree pi runs the env server from", () => {
+	// The default, turtlesim, is this checkout's services/.../profiles/turtlesim.json, which the stand-in's result ran:
+	// named by the flag it is the same file, and the result is kept.
+	const here = standIn("ros2_bridge", ["0"]);
+	assert.equal(here([]).status, 0);
+	const result = mark(join(here.out, "turtlesim_s0"));
+	const byName = here(["--ros-profile", "turtlesim"]);
+	assert.equal(byName.status, 0, byName.stdout + byName.stderr);
+	assert.doesNotMatch(byName.stdout, /^== /m);
+	assert.equal(readFileSync(join(here.out, "turtlesim_s0", "result.json"), "utf8"), result);
+	// Another services tree holds another turtlesim.json: PI_EMBODIED_SERVICES's, or a deployment's services_dir.
+	const tree = mkdtempSync(join(tmpdir(), "services-"));
+	const profiles = join(tree, "pi_embodied_services", "robots", "ros2_bridge", "profiles");
+	mkdirSync(profiles, { recursive: true });
+	const other = '{"name": "turtlesim", "rate_hz": 10}\n';
+	writeFileSync(join(profiles, "turtlesim.json"), other);
+	const env = standIn("ros2_bridge", ["0"], {}, { PI_EMBODIED_SERVICES: tree });
+	assert.equal(env([]).status, 0);
+	const there = env([]);
+	assert.equal(there.status, 1, there.stdout + there.stderr);
+	assert.ok(
+		there.stderr.includes(
+			`--ros-profile turtlesim ran a file of sha256 ${TURTLESIM_SHA256}, now ${sha256(other)} (${join(profiles, "turtlesim.json")})`,
+		),
+		there.stderr,
+	);
+	const config = join(tree, "embodied.json");
+	writeFileSync(config, JSON.stringify({ deployments: { lab: { services_dir: tree }, plain: {} } }));
+	const named = standIn("ros2_bridge", ["0"], { profile_sha256: sha256(other) }, { PI_EMBODIED_CONFIG: config });
+	assert.equal(named(["--deployment", "lab"]).status, 0);
+	for (const args of [["--deployment", "lab"], ["--deployment=lab"]]) {
+		const lab = named(args);
+		assert.equal(lab.status, 0, lab.stdout + lab.stderr);
+		assert.doesNotMatch(lab.stdout, /== turtlesim seed 0/, args.join(" "));
+	}
+	// A deployment without services_dir runs this checkout's tree, whose turtlesim the result did not run.
+	const plain = named(["--deployment=plain"]);
+	assert.equal(plain.status, 1, plain.stdout + plain.stderr);
+	assert.match(plain.stderr, new RegExp(`ran a file of sha256 ${sha256(other)}, now ${TURTLESIM_SHA256} `));
+});
+
+test("ros2_bridge/eval.sh refuses to summarize results of two profile files", () => {
+	// An env server attached with --env-url reads its own profile file, which the kept-result check cannot see: a cell
+	// kept against this tree's turtlesim.json, and one that an attached server ran with another file.
+	const here = standIn("ros2_bridge", ["0"]);
+	assert.equal(here([]).status, 0);
+	const other = sha256('{"name": "turtlesim", "rate_hz": 10}\n');
+	const attached = standIn("ros2_bridge", ["0-1"], { profile_sha256: other });
+	cpSync(here.out, attached.out, { recursive: true });
+	const mixed = attached(["--env-url", "http://127.0.0.1:1"]);
+	assert.equal(mixed.status, 1, mixed.stdout + mixed.stderr);
+	assert.doesNotMatch(mixed.stdout, /^== turtlesim seed 0$/m);
+	assert.match(mixed.stdout, /^== turtlesim seed 1$/m);
+	assert.match(mixed.stdout, /^refusing to summarize: .* mixes configurations /m);
+	for (const sha of [TURTLESIM_SHA256, other])
+		assert.ok(mixed.stdout.includes(`/profile_sha256=${sha}`), mixed.stdout);
+});
+
+test("ros2_bridge/eval.sh keeps a result whose profile file it cannot tell, and stops with why", () => {
+	const config = join(mkdtempSync(join(tmpdir(), "config-")), "embodied.json");
+	const once = standIn("ros2_bridge", ["0"], {}, { PI_EMBODIED_CONFIG: config });
+	assert.equal(once([]).status, 0);
+	const cell = join(once.out, "turtlesim_s0");
+	const result = mark(cell);
+	// A deployment whose services_dir is no path: which services tree holds turtlesim.json cannot be told.
+	writeFileSync(config, JSON.stringify({ deployments: { default: { services_dir: 123 } } }));
+	const broken = once([]);
+	assert.equal(broken.status, 1, broken.stdout + broken.stderr);
+	assert.match(
+		broken.stderr,
+		/cannot tell which file --ros-profile turtlesim names now, so the result stays and nothing runs: .*services_dir/,
+	);
+	assert.doesNotMatch(broken.stdout, /^== /m);
+	assert.equal(readFileSync(join(cell, "result.json"), "utf8"), result);
+});
+
+test("ros2_bridge/eval.sh keeps a result under a config it cannot parse, and stops with the config's problem", () => {
+	// A deployment's services_dir holds another turtlesim.json than this checkout's tree.
+	const tree = mkdtempSync(join(tmpdir(), "services-"));
+	const profiles = join(tree, "pi_embodied_services", "robots", "ros2_bridge", "profiles");
+	mkdirSync(profiles, { recursive: true });
+	const other = '{"name": "turtlesim", "rate_hz": 10}\n';
+	writeFileSync(join(profiles, "turtlesim.json"), other);
+	const trees: [string, Record<string, unknown> | undefined, string][] = [
+		["this checkout's tree", undefined, TURTLESIM_SHA256],
+		["the deployment's services_dir", { default: { services_dir: tree } }, sha256(other)],
+	];
+	for (const [where, deployments, ran] of trees) {
+		const config = join(mkdtempSync(join(tmpdir(), "config-")), "embodied.json");
+		if (deployments) writeFileSync(config, JSON.stringify({ deployments }));
+		const once = standIn("ros2_bridge", ["0"], { profile_sha256: ran }, { PI_EMBODIED_CONFIG: config });
+		assert.equal(once([]).status, 0, where);
+		const cell = join(once.out, "turtlesim_s0");
+		const result = mark(cell);
+		// While the config reads, the result ran the file the command names: it is kept.
+		const kept = once([]);
+		assert.equal(kept.status, 0, `${where}: ${kept.stdout}${kept.stderr}`);
+		assert.doesNotMatch(kept.stdout, /^== /m, where);
+		// A config pi cannot parse names no deployment, and the robot refuses to start under it: which tree a run would
+		// read cannot be told, so the result stays, no episode runs, and the script stops on the config's problem.
+		writeFileSync(config, "{");
+		const unparsed = once([]);
+		assert.equal(unparsed.status, 1, `${where}: ${unparsed.stdout}${unparsed.stderr}`);
+		assert.doesNotMatch(unparsed.stdout, /^== /m, where);
+		assert.equal(readFileSync(join(cell, "result.json"), "utf8"), result, where);
+		assert.ok(
+			unparsed.stderr.includes(
+				`cannot tell which file --ros-profile turtlesim names now, so the result stays and nothing runs: ${config}: `,
+			),
+			`${where}: ${unparsed.stderr}`,
+		);
+		assert.doesNotMatch(unparsed.stderr, /another configuration:/, where);
+	}
 });
 
 test("robosuite/eval.sh records --max-move (the robot's default without it) and never mixes caps in one out dir", () => {
@@ -229,7 +473,7 @@ for (const [robot, positional, cell] of [
 }
 
 for (const [robot, positional, cell] of [
-	...CELLS.filter(([r]) => r === "genesis" || r === "behavior" || r === "gym_bridge" || r === "nav_sim"),
+	...CELLS.filter(([r]) => ["genesis", "behavior", "gym_bridge", "nav_sim", "ros2_bridge"].includes(r)),
 	["robodojo", ["stack_bowls", "0"], "stack_bowls_s0"] as [string, string[], string],
 ]) {
 	test(`${robot}/eval.sh records --code, --code-api and --code-oracle and never mixes code mode with tool runs`, () => {

@@ -269,8 +269,9 @@ export type RobotSpec = {
 	 */
 	ikPlansMoves?: boolean;
 	/**
-	 * The simulators the env server runs beyond the robot's own env module, as registry ids, asked at the episode's
-	 * end (the gym bridge's Isaac Lab backend: `env/isaac-lab`; ./infra/modules/run.ts).
+	 * What the env server stands for beyond the robot's own env module, as registry ids, asked at the episode's end:
+	 * a simulator it runs (the gym bridge's Isaac Lab backend: `env/isaac-lab`), or what every observation it serves
+	 * carries (the ROS 2 bridge's pose: `obs/proprio`; ./infra/modules/run.ts).
 	 */
 	envModules?: () => string[];
 	/**

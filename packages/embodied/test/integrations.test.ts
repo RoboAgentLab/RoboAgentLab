@@ -55,6 +55,16 @@ test("Claude Code plugin: manifest, MCP server, hook and command agree on the se
 	assert.ok(manifest.version && manifest.description && manifest.author?.name);
 	assert.equal(manifest.userConfig.repo.type, "directory");
 	assert.equal(manifest.userConfig.robot.required, true);
+	// The robot option names every robot with a primitive manifest: each one the MCP server can drive.
+	const listed = String(manifest.userConfig.robot.description)
+		.replace(/^[^:]*: /, "")
+		.split(", ")
+		.sort();
+	const robots = readdirSync(`${ROOT}packages/embodied/src/primitives/manifests`)
+		.filter((f) => f.endsWith(".json"))
+		.map((f) => f.slice(0, -".json".length))
+		.sort();
+	assert.deepEqual(listed, robots);
 	const mcp = json(`${dir}.mcp.json`);
 	const server = mcp.mcpServers[DEFAULT_SERVER];
 	assert.ok(server, `server key ${DEFAULT_SERVER}`);

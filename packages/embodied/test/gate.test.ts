@@ -444,6 +444,97 @@ test("a memory or skill revision's reports ran with the library of the record ea
 	);
 });
 
+test("a harness or environment revision may change the robot profile file, a memory revision may not, and reports that name none compose as before", () => {
+	const gate = { type: "parent_vs_candidate", suite: "turtlesim-reach", episodes: 2, threshold: 0 };
+	// ROS 2 bridge episodes held to one --ros-limits file, on a profile file of digest `profile`: whichever
+	// turtlesim.json the env server ran, the flags and the limits are the same.
+	const ros = (dir: string, of: string, ok: boolean[], profile: string) =>
+		report(dir, [of], ok, {
+			suite: "turtlesim-reach",
+			ids: ok.map((_, i) => `turtlesim_s${i}`),
+			over: {
+				robot: "ros2_bridge",
+				suite: undefined,
+				params: { ...(result().params as object), "ros-profile": "turtlesim", "ros-limits": "limits.yaml" },
+				limits: { mode: "refuse", sha256: "3".repeat(64), clamped: 0, refused: 0 },
+				profile_sha256: profile,
+			},
+		});
+	for (const kind of ["harness", "environment"] as const) {
+		const s = store(kind === "harness" ? "harness" : "task", 2);
+		const r = propose(s.dir, { kind, parent: s.ids[0], candidate: s.ids[1], gate });
+		const d = decide(s.dir, r.id, [
+			ros(s.dir, s.ids[0], [false, true], "1".repeat(64)),
+			ros(s.dir, s.ids[1], [true, true], "2".repeat(64)),
+		]);
+		assert.equal(d.decision, "accepted", `${kind}: ${d.reason}`);
+	}
+	const { dir, ids } = store();
+	const [m0, m1] = ids;
+	const r = propose(dir, proposal(m1, gate, { parent: m0 }));
+	assert.throws(
+		() =>
+			decide(dir, r.id, [ros(dir, m0, [false, true], "1".repeat(64)), ros(dir, m1, [true, true], "2".repeat(64))]),
+		/ran under different compositions: profile \("1{64}" -> "2{64}"\); a memory revision may differ in memory$/,
+	);
+	// Another robot's results name no profile file, and a report stored before the field existed has none in its
+	// composition: the two compose.
+	const cv = ranWith(dir, m0);
+	const out = evalDir({
+		libero_spatial_t0_s0: result({ status: "failure", context_version: cv }),
+		libero_spatial_t1_s0: result({ task: 1, context_version: cv }),
+	});
+	const body = buildReport(out, suite("libero"));
+	assert.equal(body.composition.profile, null);
+	delete (body.composition as Record<string, unknown>).profile;
+	const before = reportRecord(out, body, [m0]);
+	writeArtifact(dir, before);
+	const lib = propose(dir, proposal(m1, { ...gate, suite: "libero" }, { parent: m0 }));
+	assert.equal(decide(dir, lib.id, [before.id, report(dir, [m1], [true, true])]).decision, "accepted");
+});
+
+test("a profile's own limits are named by `profile` alone: an environment revision may edit the profile, not switch to or from a --ros-limits file", () => {
+	const gate = { type: "parent_vs_candidate", suite: "turtlesim-reach", episodes: 2, threshold: 0 };
+	// ROS 2 bridge episodes on a profile file of digest `profile`, held to that file's own limits (no --ros-limits, as
+	// the suite runs: the result's limits name the profile file), or to a --ros-limits file of digest `limits`.
+	const ros = (dir: string, of: string, ok: boolean[], profile: string, limits?: string) =>
+		report(dir, [of], ok, {
+			suite: "turtlesim-reach",
+			ids: ok.map((_, i) => `turtlesim_s${i}`),
+			over: {
+				robot: "ros2_bridge",
+				suite: undefined,
+				params: {
+					...(result().params as object),
+					"ros-profile": "turtlesim",
+					"ros-limits": limits ? "limits.yaml" : "",
+				},
+				limits: { mode: "refuse", sha256: limits ?? profile, clamped: 0, refused: 0 },
+				profile_sha256: profile,
+			},
+		});
+	/** A revision of `kind` decided on the parent's episodes and the candidate's, each run as `ros` is given. */
+	const revision = (kind: "harness" | "environment", parent: [string, string?], candidate: [string, string?]) => {
+		const s = store(kind === "harness" ? "harness" : "task", 2);
+		const r = propose(s.dir, { kind, parent: s.ids[0], candidate: s.ids[1], gate });
+		return decide(s.dir, r.id, [
+			ros(s.dir, s.ids[0], [false, true], ...parent),
+			ros(s.dir, s.ids[1], [true, true], ...candidate),
+		]);
+	};
+	const [p1, p2, l] = ["1".repeat(64), "2".repeat(64), "3".repeat(64)];
+	// An edit of the profile file: the limits are in it, so the reports differ in `profile` alone.
+	const edited = revision("environment", [p1], [p2]);
+	assert.equal(edited.decision, "accepted", edited.reason ?? "");
+	// The same profile file, held to a --ros-limits file on the candidate's side only: the flags and `limits` differ,
+	// which a harness revision may change and an environment revision may not.
+	assert.equal(revision("harness", [p1], [p1, l]).decision, "accepted");
+	assert.throws(
+		() => revision("environment", [p1], [p1, l]),
+		/ran under different compositions: params \(ros-limits\); limits \(null -> "3{64}"\); an environment revision may differ in profile$/,
+	);
+});
+
 test("a regressions suite rejects a candidate that scores below its parent there", () => {
 	const { dir, ids } = store();
 	const [m0, m1] = ids;

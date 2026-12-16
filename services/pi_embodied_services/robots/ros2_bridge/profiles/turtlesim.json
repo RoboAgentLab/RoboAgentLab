@@ -1,0 +1,45 @@
+{
+	"name": "turtlesim",
+	"description": "ROS 2 turtlesim's turtle1 in its 11 m arena",
+	"real": false,
+	"rate_hz": 20,
+	"roles": {
+		"cmd_vel": {
+			"topic": "/turtle1/cmd_vel",
+			"type": "geometry_msgs/msg/Twist",
+			"linear": "linear.x",
+			"angular": "angular.z"
+		},
+		"pose": {
+			"topic": "/turtle1/pose",
+			"type": "turtlesim/msg/Pose",
+			"x": "x",
+			"y": "y",
+			"heading": "theta"
+		},
+		"reset": {
+			"service": "/reset",
+			"type": "std_srvs/srv/Empty"
+		},
+		"teleport": {
+			"service": "/turtle1/teleport_absolute",
+			"type": "turtlesim/srv/TeleportAbsolute",
+			"x": "x",
+			"y": "y",
+			"heading": "theta"
+		}
+	},
+	"workspace": {
+		"min": [0.5, 0.5],
+		"max": [10.5, 10.5]
+	},
+	"limits": {
+		"max_linear_mps": 1.0,
+		"max_angular_radps": 1.5,
+		"command_expiry_s": 0.5
+	},
+	"speeds": {
+		"linear_mps": 0.5,
+		"angular_radps": 1.0
+	}
+}

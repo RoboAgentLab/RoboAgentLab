@@ -110,6 +110,7 @@ whether it is ported and the preset:
 | manipisa | ManipISA | O2 × A3 | `--preset manipisa` (multi-turn programs over the low API, SAM3 detections) | RoboDojo, RoboTwin |
 | mibot-rua | Mibot-RUA | O1 × A3 | `--preset mibot-rua` (multi-turn programs over the low API, the robot's memory read and written) | robots that mount memory and low-tier code |
 | xpolicylab | XPolicyLab | (Infrastructure in the survey) | `--preset xpolicylab --xpolicy ws://host:port` (a policy server; not in the wizard) | RoboTwin, RoboDojo, Piper, dual Franka |
+| ros-mcp-server | ROS MCP Server | (Infrastructure in the survey) | `--preset ros-mcp-server` (the ROS robot's tools in a tool loop, the pose as text; not in the wizard) | the ROS 2 bridge |
 
 A work not in works.json is answered the same way: read its observation access (what the agent is given
 beyond the frames) and execution interface (behaviors to a programmed or learned executor, tools, or

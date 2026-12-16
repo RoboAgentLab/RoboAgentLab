@@ -27,8 +27,9 @@
  * feedback and differ in the primitives' level (the `api` axis by analogy): Show-Harness's action
  * units, HumanCLAW's paper mode, RPent's tools with memory and a VLA skill, OpenETA's tools with
  * visual differencing, XPolicyLab's policy, MotorMind's mission with its side camera, settle ticks,
- * horizon and no cross-task memory, and three RoboDojo agents that write programs (PyRUA-Coder and ManipISA
- * with SAM3, Mibot-RUA with its retained memory) (`capx-<tier>` is `--tier <tier>` under the preset spelling). A preset needs the modules it stands for mounted, is mutually exclusive with `--tier`,
+ * horizon and no cross-task memory, three RoboDojo agents that write programs (PyRUA-Coder and ManipISA
+ * with SAM3, Mibot-RUA with its retained memory), and ROS-MCP-Server's tool loop over a ROS 2 robot through
+ * rosbridge with text feedback (`capx-<tier>` is `--tier <tier>` under the preset spelling). A preset needs the modules it stands for mounted, is mutually exclusive with `--tier`,
  * and is recorded as `preset` with the same `axes`. `src/scripts/params-match.mjs` and
  * `tier-flags.mjs` import the same tables, so the eval scripts expand a choice exactly as the robot does.
  *
@@ -105,7 +106,17 @@ export const VLA_SKILLS = new Set([
 ]);
 
 /** What a preset needs the robot to have (`Caps`). */
-export type Need = "units" | "humanclaw" | "memory" | "vla" | "vdm" | "xpolicy" | "motormind" | "code" | "detections";
+export type Need =
+	| "units"
+	| "humanclaw"
+	| "memory"
+	| "vla"
+	| "vdm"
+	| "xpolicy"
+	| "motormind"
+	| "code"
+	| "detections"
+	| "rosbridge";
 type Preset = {
 	axes: Axes;
 	flags: Expansion;
@@ -184,6 +195,21 @@ export const PRESETS: Record<string, Preset> = {
 		axes: { turns: "multi", feedback: "image", api: "low" },
 		flags: { code: "true", "code-api": "low", units: null, vdm: false, "vdm-video": false, stateless: false },
 		needs: ["code", "memory"],
+	},
+	// ROS-MCP-Server (robotmcp/ros-mcp-server): an MCP client's tool loop over a ROS robot through rosbridge, the
+	// messages read back as JSON. Here the ROS 2 bridge's tools in pi's own loop, the pose as text, no frames; the MCP
+	// server (../integrations/mcp/server.ts --robot ros2_bridge) serves the same moves to an outside client.
+	"ros-mcp-server": {
+		axes: { turns: "multi", feedback: "text", api: "low" },
+		flags: {
+			code: null,
+			units: null,
+			vdm: false,
+			"vdm-video": false,
+			"keep-images": "0",
+			"anchor-image": false,
+		},
+		needs: ["rosbridge"],
 	},
 };
 export const PRESET_NAMES = [...Object.keys(PRESETS), ...TIER_NAMES.map((n) => `capx-${n}`)];
@@ -348,6 +374,10 @@ const NEEDS: Record<Need, (caps: Caps) => string | undefined> = {
 	code: (caps) => (caps.code ? undefined : `writes programs (run_code), which ${caps.robot} does not mount`),
 	detections: (caps) =>
 		caps.detections ? undefined : `segments with SAM3 (--detections), which ${caps.robot}'s manifest does not use`,
+	rosbridge: (caps) =>
+		caps.robot === "ros2_bridge"
+			? undefined
+			: `drives a ROS 2 robot through rosbridge (the ros2_bridge robot); ${caps.robot} is not it`,
 };
 
 /** Why `caps` cannot run the choice, else undefined. */

@@ -214,6 +214,11 @@ nav-sim = [
     "ai2thor==5.0.0",
     "gymnasium>=1.0",
 ]
+ros2-bridge = [
+    # A ROS 2 robot through rosbridge's websocket (robots/ros2_bridge): the env server needs no ROS itself; the
+    # graph (turtlesim and rosbridge_server from RoboStack) is a pixi workspace of its own (setup_robostack.sh).
+    "websockets>=14.0",
+]
 piper = [
     # AgileX Piper over ROS topics (Show-Harness's Cobot Magic stack); ROS itself
     # (rospy, the piper_msgs packages) comes from the host's ROS Noetic install.
@@ -310,6 +315,7 @@ include = ["pi_embodied_services*"]
 "pi_embodied_services.robots.dual_franka" = ["config/*.yaml"]
 "pi_embodied_services.robots.piper" = ["config/*.yaml"]
 "pi_embodied_services.robots.ur5e" = ["config/*.yaml"]
+"pi_embodied_services.robots.ros2_bridge" = ["profiles/*.json"]
 "pi_embodied_services.robots.robolab" = ["assets/*.usda", "assets/Props/*.usd"]
 "pi_embodied_services.components" = ["xpolicy_env_cfg/*.yml", "xpolicy_env_cfg/robot/*.json"]
 "pi_embodied_services.symbolic" = ["worlds/*/*.pddl", "worlds/*/*.md"]

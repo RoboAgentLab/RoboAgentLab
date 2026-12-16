@@ -22,7 +22,11 @@ import { argvFlags, CELL_FLAGS as CELL, DEPLOYMENT, INTRODUCED, PI_FLAGS as PI, 
 import { choose } from "../infra/tiers.ts";
 
 /** The flags that name a file, each with where a result records the SHA-256 of the file it ran with. */
-const FILE_DIGESTS = { "gym-limits": (res) => res.limits?.sha256 ?? null };
+const FILE_DIGESTS = {
+	"gym-limits": (res) => res.limits?.sha256 ?? null,
+	// The ROS 2 bridge's: with --ros-limits the result's limits are that file's (else the profile's own).
+	"ros-limits": (res) => res.limits?.sha256 ?? null,
+};
 
 const r = JSON.parse(readFileSync(process.argv[2], "utf8"));
 if (!r.params || !r.params_default) process.exit(0);
