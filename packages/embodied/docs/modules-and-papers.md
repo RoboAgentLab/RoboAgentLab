@@ -214,6 +214,26 @@ last stage's checker, which the proposer wrote; `--target-checker <check.py>` gi
 target task instead, and it judges both the curriculum's last policy and the baseline. Every trained stage is a `reward`,
 a `checker` and a `checkpoint` record; the checkpoint's parents are its reward and the checkpoint it started from.
 
+`act/symbolic` over `exec/pddl` on a symbolic world (`env/mock`; `src/infra/symbolic.ts`) splits the work as LLM+P
+does: a writer turns an instruction into PDDL, a planner finds the actions, and the world runs them:
+
+```bash
+node packages/embodied/src/scripts/symbolic.mjs <dir> --world kitchen --model <provider/id>             # the goal
+node packages/embodied/src/scripts/symbolic.mjs <dir> --world blocks --write problem --proposals <dir>  # the whole problem
+```
+
+A world is `domain.pddl`, `world.pddl` (the true state, and the operator's goal) and `task.md`; `blocks` and `kitchen`
+ship with the services (`pi_embodied_services/symbolic/worlds/`), and any directory of the same shape is one too. The
+writer sees the domain, the objects, the facts that hold and the instruction, never the operator's goal. The planning
+job (`python -m pi_embodied_services.symbolic.plan`) reads the PDDL (STRIPS with typing, negative preconditions and
+equality; anything else is refused by name), plans with the built-in planner (greedy best-first on the additive
+heuristic, or breadth-first with `--search bfs` for a shortest plan, bounded in states and seconds), and runs the plan
+on the world with every precondition checked against the true state. When the PDDL cannot be read, no plan exists, or a
+step fails on the world, the writer is told why and writes again, up to `--attempts` (3) times. The first plan that
+runs through ends the run, and the operator's goal judges the state it left; that verdict is recorded in
+`symbolic.json` but never shown to the writer. Behaviour trees, Fast Downward and the symbolic world as a robot for the
+planner loop are not part of this yet.
+
 `evo/gate` (`src/infra/gate.ts`, `src/scripts/gate.mjs`) keeps a candidate only when its gate accepts it on stored
 reports:
 
