@@ -17,6 +17,11 @@
  *   flash_plans_digest    the digest of the program library a Flash replay read (dirs.flash_plans, or the one file
  *                         --flash-plan names), as its `skill` record would have it; null for a plan from the memory
  *                         library (whose digest is memory_digest) and without a replay
+ *   demos_digest          the SHA-256 of the demos file the prompt's examples were drawn from (--demos-file,
+ *                         ../capabilities/demos.ts, as the start read it; a file it cannot read stops the robot there);
+ *                         null without one and for the episode store, which is not versioned. A field of its own rather
+ *                         than a template: the templates are registered for the whole process, so a file registered
+ *                         there would be named by every later session's `templates`, with examples or without
  *   code_api_digest       the primitive registry's digest (../primitives/registry.ts), or null
  *   git_commit            `git rev-parse HEAD` of the package's checkout, "unknown" outside one
  *   git_dirty             whether that checkout has uncommitted changes to tracked files (null outside one)

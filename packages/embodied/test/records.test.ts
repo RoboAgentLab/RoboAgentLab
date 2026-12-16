@@ -129,6 +129,7 @@ test("an eval dir's report: verdicts, totals, the composition without the cell's
 		memory: null,
 		skills: null,
 		limits: null,
+		demos: null,
 		code: ["abc123", "def456+dirty"],
 	});
 	assert.deepEqual(
@@ -196,6 +197,14 @@ test("a report refuses an eval dir that mixes compositions, or ran another robot
 	mixes(held("1".repeat(64)), /a_t1_s0 differs from a_t0_s0 in limits/);
 	const both = evalDir({ a: result(held("2".repeat(64))), b: result({ task: 1, ...held("2".repeat(64)) }) });
 	assert.equal(buildReport(both).composition.limits, "2".repeat(64));
+	// The in-context examples, by the digest of their demos file: another file, or one against none.
+	mixes({ context_version: cv({ demos_digest: "x1" }) }, /a_t1_s0 differs from a_t0_s0 in demos \(null -> "x1"\)/);
+	const examples = (digest: string) => result({ context_version: cv({ demos_digest: digest }) });
+	assert.throws(
+		() => buildReport(evalDir({ a_t0_s0: examples("x1"), a_t1_s0: { ...examples("x2"), task: 1 } })),
+		/in demos \("x1" -> "x2"\)/,
+	);
+	assert.equal(buildReport(evalDir({ a: examples("x1"), b: examples("x1") })).composition.demos, "x1");
 	// An exploring run merges what it learnt between cells: its report names no memory library.
 	const explore = (digest: string) =>
 		result({

@@ -7,11 +7,14 @@
  * planner_error, timeout, missing, duplicate_result, unstable) is an invalid episode, counted but not scored.
  * The composition is what must be the same in every episode, or the report is refused as the eval scripts' summaries
  * refuse a mixed out dir: the robot, the planner (model, thinking level, kind), the experiment flags (`params`, without
- * the cell's own and the deployment's), the modules, the auxiliary models, the code-mode API, the prompt templates, and
- * the libraries it read by digest (./libraries.ts: the memory library, `memory`, and a Flash replay's program library,
- * `skills`), and the limits file the env server held the actions to, by digest (`limits`: the gym bridge's
- * --gym-limits, whose path alone is in `params`). An exploring run's library changes as it merges what it learnt, so
- * its report names no memory library.
+ * the cell's own and the deployment's), the modules, the auxiliary models, the code-mode API, the prompt templates, the
+ * in-context examples' demos file by digest (`demos`), the libraries it read by digest (./libraries.ts: the memory
+ * library, `memory`, and a Flash replay's program library, `skills`), and the limits file the env server held the
+ * actions to, by digest (`limits`: the gym bridge's --gym-limits, whose path alone is in `params`). An exploring run's
+ * library changes as it merges what it learnt, so its report names no memory library. Results written before `demos`
+ * existed, and the reports built from them, do not compose with later ones: every later result records the `demos-file`
+ * flag in `params`, and theirs lack it. A field a stored report lacks compares as null, so a training job's report
+ * (./rl-report.ts), whose `params` hold no flags, composes with one written before `demos` existed.
  * The code version (`context_version.git_commit`) is listed, not compared: a resumed eval may span commits. A cell the
  * run left no row in (only the eval script's status) is an invalid episode outside the composition.
  */
@@ -38,6 +41,8 @@ export type Composition = {
 	skills: string | null;
 	/** The limits file the env server held the actions to, by digest (the result's `limits.sha256`); null without one. */
 	limits: string | null;
+	/** The demos file the prompt's examples came from, by digest (`context_version.demos_digest`); null without one. */
+	demos: string | null;
 	/** The code versions the episodes ran (`<commit>` or `<commit>+dirty`), sorted; listed, not compared. */
 	code: string[];
 };
@@ -56,6 +61,7 @@ export const COMPARED = [
 	"memory",
 	"skills",
 	"limits",
+	"demos",
 ] as const;
 
 export type Episode = {
@@ -157,6 +163,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		memory: (r.params as { explore?: unknown } | undefined)?.explore === true ? null : str(cv.memory_digest),
 		skills: str(cv.flash_plans_digest),
 		limits: str((r.limits as { sha256?: unknown } | null | undefined)?.sha256),
+		demos: str(cv.demos_digest),
 		code: [commit ? `${commit}${cv.git_dirty === true ? "+dirty" : ""}` : "unknown"],
 	};
 }

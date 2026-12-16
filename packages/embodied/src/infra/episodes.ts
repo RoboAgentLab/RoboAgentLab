@@ -9,19 +9,28 @@
  * not kept either.
  *
  * A store is a directory, `<store>/<robot>/<id>.json`, one file per episode, `id` the robot and the first 16 hex of the
- * SHA-256 of the episode's content and its source file's digest: the same session added twice is one episode, and an
- * episode is never rewritten. A store is never under `~/.pi` (pi's own state).
+ * SHA-256 of the episode's content and its source file's digest. A session is one episode by its file's digest,
+ * whatever the id: one already stored is not written again, and a store holding one under two ids reads as one. An
+ * episode is never rewritten, so one stored before the models were read from the result's context version keeps
+ * `models` [] (to refresh them, move the robot's folder aside and add the sessions again). A store is never under
+ * `~/.pi` (pi's own state).
  *
  * Retrieval ranks a robot's episodes by the TF-IDF cosine of their task text (the task fields but the seed) against the
  * query's; the same task instance (every task field equal, the seed included) is always left out, since its solution is
  * the answer. `renderDemos` writes the retrieved episodes as a prompt section (`--demos`, ../capabilities/demos.ts).
  *
+ * A demos file (`--demos-file`) holds fixed in-context examples, `{source, examples: [{id?, task, text}]}`: a paper's
+ * few-shot block, or episodes frozen from a store (freezeEpisodes), each with what renderDemos shows of it. It is read
+ * whole (readDemoFile, by its digest), retrieved from by the same TF-IDF (retrieveExamples) and written as a section by
+ * renderExamples. Like a store, it is never under `~/.pi`.
+ *
  *   node src/scripts/episodes.mjs add <store> <session dir or file>...
  *   node src/scripts/episodes.mjs search <store> --robot libero --task '{"suite":"libero_10","task":"3"}' [--k 3]
+ *   node src/scripts/episodes.mjs freeze <store> --robot libero --ids <id>,<id> --out demos.json
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { refuseUnderPi } from "./real-path.ts";
 import { canonical } from "./records.ts";
@@ -41,6 +50,7 @@ export type Episode = {
 	success: boolean;
 	summary: string | null;
 	planner: string;
+	/** The models that answered the planner, in order of first use (the result's `context_version.planner_models`). */
 	models: string[];
 	turns: number;
 	calls: Call[];
@@ -106,13 +116,17 @@ export function episodeFromSession(text: string, file: string): { episode: Episo
 					.map((c: any) => ({ name: c.name, arguments: clip(JSON.stringify(c.arguments ?? {})) }))
 			: [],
 	);
+	// robot.ts records the models in the result's context version; a top-level `planner_models` is the fallback
+	// planner's turns per model (an object), so only an array there names models.
+	const recorded = r.context_version?.planner_models;
+	const models = Array.isArray(recorded) ? recorded : Array.isArray(r.planner_models) ? r.planner_models : [];
 	const body = {
 		robot: r.robot,
 		task,
 		success: r.success === true,
 		summary: typeof r.summary === "string" && r.summary.trim() ? r.summary.trim().slice(0, 1000) : null,
 		planner,
-		models: Array.isArray(r.planner_models) ? r.planner_models.map(String) : [],
+		models: models.map(String),
 		turns: Number(r.turns) || 0,
 		calls: all.slice(0, MAX_CALLS),
 		calls_omitted: Math.max(0, all.length - MAX_CALLS),
@@ -134,22 +148,75 @@ export function checkStore(store: string): string {
 
 const ROBOT = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-/** Write an episode; false when it was already there (the same id is the same content). */
-export function writeEpisode(store: string, e: Episode): boolean {
-	if (!ROBOT.test(e.robot)) throw new Error(`episodes: robot ${JSON.stringify(e.robot)} is not a robot name`);
-	// The robot folder is checked too: a link there into ~/.pi would take the write with it.
-	const dir = refuseUnderPi(join(checkStore(store), e.robot), "episodes: a store");
-	const file = join(dir, `${e.id}.json`);
-	if (existsSync(file)) return false;
-	mkdirSync(dir, { recursive: true });
-	writeFileSync(file, `${JSON.stringify(e, null, 2)}\n`, { flag: "wx" });
-	return true;
+/** A robot's folder in a store, checked as the store is: a link there into ~/.pi would take reads and writes there. */
+const robotFolder = (store: string, robot: string) =>
+	refuseUnderPi(join(checkStore(store), robot), "episodes: a store");
+
+/**
+ * Refuse what readEpisodes refuses before it reads a robot's episodes, without reading them: the store or the robot's
+ * folder under ~/.pi, or a path the system cannot open (./real-path.ts). A store that is empty or does not exist yet
+ * passes. `--demos` checks its store with it as the robot starts.
+ */
+export function checkEpisodes(store: string, robot: string): void {
+	if (ROBOT.test(robot)) robotFolder(store, robot);
+	else checkStore(store);
 }
 
-/** A robot's episodes in a store (a missing store or robot has none); unreadable files are skipped. */
+/** Whether an episode was written, and the id its session is stored under. */
+export type Written = { added: boolean; id: string };
+
+/**
+ * A writer of episodes into `store`. Each is written unless its session is stored already: under its id, or under
+ * another id by its file's digest (an episode stored before the models were read from the result's context version
+ * has another id). The writer reads a robot's folder once and then adds what it writes, so that `episodes.mjs add`
+ * does not read the whole store again for every session; a session another process stores meanwhile under another id
+ * is not seen.
+ */
+export function episodeWriter(store: string): (e: Episode) => Written {
+	/** Per robot, the source digests its folder holds and the id each is stored under. */
+	const held = new Map<string, Map<string, string>>();
+	return (e) => {
+		if (!ROBOT.test(e.robot)) throw new Error(`episodes: robot ${JSON.stringify(e.robot)} is not a robot name`);
+		// The robot folder is checked too: a link there into ~/.pi would take the write with it.
+		const dir = robotFolder(store, e.robot);
+		const file = join(dir, `${e.id}.json`);
+		let ids = held.get(e.robot);
+		if (!ids) {
+			ids = new Map();
+			for (const x of episodesIn(dir, e.robot))
+				if (typeof x.source?.sha256 === "string") ids.set(x.source.sha256, x.id);
+			held.set(e.robot, ids);
+		}
+		// The session first, by its digest: a store that holds it under two ids shows it under the first
+		// (episodesIn), and that is the id to name, even when this episode's own id is the other one.
+		const stored = ids.get(e.source.sha256);
+		if (stored) return { added: false, id: stored };
+		if (existsSync(file)) return { added: false, id: e.id };
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(file, `${JSON.stringify(e, null, 2)}\n`, { flag: "wx" });
+		ids.set(e.source.sha256, e.id);
+		return { added: true, id: e.id };
+	};
+}
+
+/** Write one episode, as episodeWriter does. */
+export function writeEpisode(store: string, e: Episode): Written {
+	return episodeWriter(store)(e);
+}
+
+/**
+ * A robot's episodes in a store, in id order (each file is named by its episode's id; a missing store or robot has
+ * none). Unreadable files are skipped, and so is a later episode of a session read already, by its file's digest: a
+ * store written before writeEpisode looked for the session can hold one under two ids, and retrieval would show it
+ * twice.
+ */
 export function readEpisodes(store: string, robot: string): Episode[] {
 	if (!ROBOT.test(robot)) return [];
-	const dir = refuseUnderPi(join(checkStore(store), robot), "episodes: a store");
+	return episodesIn(robotFolder(store, robot), robot);
+}
+
+/** readEpisodes in the robot's folder `dir`, checked already. */
+function episodesIn(dir: string, robot: string): Episode[] {
 	if (!existsSync(dir)) return [];
 	const out: Episode[] = [];
 	for (const f of readdirSync(dir).sort()) {
@@ -159,7 +226,14 @@ export function readEpisodes(store: string, robot: string): Episode[] {
 			if (e?.robot === robot && Array.isArray(e.calls) && e.task && typeof e.task === "object") out.push(e);
 		} catch {}
 	}
-	return out;
+	const seen = new Set<string>();
+	return out.filter((e) => {
+		const digest = e.source?.sha256;
+		if (typeof digest !== "string") return true;
+		if (seen.has(digest)) return false;
+		seen.add(digest);
+		return true;
+	});
 }
 
 const STOPWORDS = new Set(
@@ -186,21 +260,18 @@ export const taskText = (task: Record<string, string>) =>
 
 const sameInstance = (a: Record<string, string>, b: Record<string, string>) => canonical(a) === canonical(b);
 
-export type Retrieved = { episode: Episode; score: number };
-
 /**
- * The k episodes most similar to `task` by TF-IDF cosine of their task text, best first (ties by id), leaving out the
- * same task instance; with `successOnly` (the default) only successful ones. Episodes scoring 0 are not retrieved.
+ * `pool` ranked by the TF-IDF cosine of each item's task text against `task`'s, the k best first (ties in pool order).
+ * Items scoring 0 are not ranked.
  */
-export function retrieve(
-	episodes: Episode[],
+function rank<T>(
+	pool: T[],
+	taskOf: (x: T) => Record<string, string>,
 	task: Record<string, string>,
 	k: number,
-	successOnly = true,
-): Retrieved[] {
-	const pool = episodes.filter((e) => (!successOnly || e.success) && !sameInstance(e.task, task));
+): { item: T; score: number }[] {
 	if (!pool.length || k <= 0) return [];
-	const docs = pool.map((e) => tokens(taskText(e.task)));
+	const docs = pool.map((x) => tokens(taskText(taskOf(x))));
 	const df = new Map<string, number>();
 	for (const d of docs) for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
 	const idf = (t: string) => Math.log((1 + pool.length) / (1 + (df.get(t) ?? 0))) + 1;
@@ -213,39 +284,227 @@ export function retrieve(
 	};
 	const q = vec(tokens(taskText(task)));
 	return pool
-		.map((episode, i) => {
+		.map((item, i) => {
 			const v = vec(docs[i]);
 			let s = 0;
 			for (const [t, x] of q) s += x * (v.get(t) ?? 0);
-			return { episode, score: Number(s.toFixed(6)) };
+			return { item, score: Number(s.toFixed(6)), i };
 		})
 		.filter((r) => r.score > 0)
-		.sort((a, b) => b.score - a.score || (a.episode.id < b.episode.id ? -1 : 1))
-		.slice(0, k);
+		.sort((a, b) => b.score - a.score || a.i - b.i)
+		.slice(0, k)
+		.map(({ item, score }) => ({ item, score }));
+}
+
+export type Retrieved = { episode: Episode; score: number };
+
+/**
+ * The k episodes most similar to `task` by TF-IDF cosine of their task text, best first (ties by id), leaving out the
+ * same task instance; with `successOnly` (the default) only successful ones. Episodes scoring 0 are not retrieved.
+ */
+export function retrieve(
+	episodes: Episode[],
+	task: Record<string, string>,
+	k: number,
+	successOnly = true,
+): Retrieved[] {
+	const pool = episodes
+		.filter((e) => (!successOnly || e.success) && !sameInstance(e.task, task))
+		.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+	return rank(pool, (e) => e.task, task, k).map(({ item, score }) => ({ episode: item, score }));
 }
 
 export const MAX_SECTION = 12_000;
 
+/** A prompt section, and the ids of what it shows, in order. */
+export type Section = { text: string; shown: string[] };
+
+/** `head` and the blocks that fit in MAX_SECTION characters, in order: the first that does not fit ends it. */
+function capped(head: string, blocks: { id: string; text: string }[]): Section {
+	const kept: { id: string; text: string }[] = [];
+	for (const b of blocks) {
+		if (head.length + [...kept, b].map((x) => x.text).join("\n\n").length + 2 > MAX_SECTION) break;
+		kept.push(b);
+	}
+	if (!kept.length) return { text: "", shown: [] };
+	return { text: `${head}\n\n${kept.map((b) => b.text).join("\n\n")}`, shown: kept.map((b) => b.id) };
+}
+
+const fields = (task: Record<string, string>) =>
+	Object.entries(task)
+		.map(([k, v]) => `${k}=${v}`)
+		.join(", ");
+const verdict = (e: Episode) =>
+	`${e.success ? "succeeded" : "did not succeed"}, ${e.calls.length + e.calls_omitted} tool calls`;
+/** What a prompt shows of an episode below its heading: the calls in order, how many were left out, the summary. */
+const episodeLines = (e: Episode) => [
+	...e.calls.map((c, j) => `${j + 1}. ${c.name} ${c.arguments}`),
+	...(e.calls_omitted ? [`(${e.calls_omitted} later calls left out)`] : []),
+	...(e.summary ? [`Summary: ${e.summary}`] : []),
+];
+
 /** The prompt section for retrieved episodes, at most MAX_SECTION characters (later episodes dropped first). */
-export function renderDemos(found: Retrieved[]): string {
+export function renderDemos(found: Retrieved[]): Section {
 	const head = [
 		"# Earlier episodes",
 		"Earlier episodes of this robot on similar tasks, retrieved by task (most similar first), with the tool calls the planner made in order. They show what worked then; the scene now may differ, so check every step against what you observe.",
 	].join("\n");
-	const blocks: string[] = [];
-	for (const [i, { episode: e }] of found.entries()) {
-		const task = Object.entries(e.task)
-			.map(([k, v]) => `${k}=${v}`)
-			.join(", ");
-		const lines = [
-			`## Episode ${i + 1}: ${task} (${e.success ? "succeeded" : "did not succeed"}, ${e.calls.length + e.calls_omitted} tool calls)`,
-			...e.calls.map((c, j) => `${j + 1}. ${c.name} ${c.arguments}`),
-			...(e.calls_omitted ? [`(${e.calls_omitted} later calls left out)`] : []),
-			...(e.summary ? [`Summary: ${e.summary}`] : []),
-		];
-		const block = lines.join("\n");
-		if (head.length + [...blocks, block].join("\n\n").length + 2 > MAX_SECTION) break;
-		blocks.push(block);
+	return capped(
+		head,
+		found.map(({ episode: e }, i) => ({
+			id: e.id,
+			text: [`## Episode ${i + 1}: ${fields(e.task)} (${verdict(e)})`, ...episodeLines(e)].join("\n"),
+		})),
+	);
+}
+
+/** A demos file's example: its id, task fields and the text the prompt shows. */
+export type DemoExample = { id: string; task: Record<string, string>; text: string };
+/** A demos file (`--demos-file`): where its examples come from, and the examples in order. */
+export type DemoFile = { source: string; examples: DemoExample[] };
+/** How a section's examples were chosen: all of a file, in order, or by task. */
+export type DemoKind = "fixed" | "retrieved";
+
+/** Says what a demos file holds, for the errors that refuse one. */
+const SHAPE = '{"source": "<where the examples come from>", "examples": [{"id"?, "task": {...}, "text": "..."}]}';
+
+/**
+ * The demos file at `path` and the SHA-256 of its bytes. It holds JSON `{source, examples: [{id?, task, text}]}`:
+ * `source` says where the examples come from (a paper's prompt file and its licence, an episode store), each example's
+ * `task` is its task fields as a robot names them (`{"task": "CartPole-v1", "seed": "0"}`, values strings or numbers)
+ * and `text` what the prompt shows of it. An example without an id is `#<n>`, its place in the file; ids are unique.
+ * Refused under ~/.pi as a store is (./real-path.ts), before it is read; throws, naming the file, when it is not a
+ * readable file or does not hold that shape.
+ */
+export function readDemoFile(path: string): { demos: DemoFile; sha256: string } {
+	const abs = refuseUnderPi(path, "demos: an examples file");
+	const bad = (why: string) => new Error(`demos: ${path}: ${why}`);
+	const code = (e: unknown) => (e as NodeJS.ErrnoException).code ?? String(e);
+	let regular: boolean;
+	try {
+		regular = statSync(abs).isFile();
+	} catch (e) {
+		throw bad(code(e) === "ENOENT" ? "no such file" : `cannot be read (${code(e)})`);
 	}
-	return blocks.length ? `${head}\n\n${blocks.join("\n\n")}` : "";
+	// Only a regular file: reading a FIFO or a device would block the run or never end.
+	if (!regular) throw bad("not a file");
+	let bytes: Buffer;
+	try {
+		bytes = readFileSync(abs);
+	} catch (e) {
+		throw bad(`cannot be read (${code(e)})`);
+	}
+	let o: { source?: unknown; examples?: unknown };
+	try {
+		o = JSON.parse(bytes.toString("utf8"));
+	} catch {
+		// The parser's message can quote the file: it is not repeated.
+		throw bad(`not JSON; a demos file is ${SHAPE}`);
+	}
+	if (!o || typeof o !== "object" || Array.isArray(o)) throw bad(`not ${SHAPE}`);
+	if (typeof o.source !== "string" || !o.source.trim()) throw bad("source must say where the examples come from");
+	if (!Array.isArray(o.examples) || !o.examples.length) throw bad("examples must be a list of at least one example");
+	const ids = new Set<string>();
+	const examples = o.examples.map((x: unknown, i): DemoExample => {
+		const at = `example ${i + 1}`;
+		const e = x as { id?: unknown; task?: unknown; text?: unknown };
+		if (!e || typeof e !== "object" || Array.isArray(e)) throw bad(`${at} is not {"id"?, "task", "text"}`);
+		const id = e.id ?? `#${i + 1}`;
+		if (typeof id !== "string" || !id.trim()) throw bad(`${at}: id must be a non-empty string`);
+		if (ids.has(id)) throw bad(`${at}: id ${JSON.stringify(id)} is used twice`);
+		ids.add(id);
+		const t = e.task as Record<string, unknown> | undefined;
+		if (
+			!t ||
+			typeof t !== "object" ||
+			Array.isArray(t) ||
+			!Object.keys(t).length ||
+			Object.values(t).some((v) => typeof v !== "string" && typeof v !== "number")
+		)
+			throw bad(`${at}: task must be an object of task fields, each a string or a number`);
+		if (typeof e.text !== "string" || !e.text.trim()) throw bad(`${at}: text must be a non-empty string`);
+		return { id, task: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, String(v)])), text: e.text };
+	});
+	return { demos: { source: o.source, examples }, sha256: sha256(bytes) };
+}
+
+export type RetrievedExample = { example: DemoExample; score: number };
+
+/**
+ * The k examples of a demos file most similar to `task`, by the TF-IDF retrieve ranks episodes by, best first (ties in
+ * file order), leaving out the same task instance. Examples scoring 0 are not retrieved.
+ */
+export function retrieveExamples(examples: DemoExample[], task: Record<string, string>, k: number): RetrievedExample[] {
+	const pool = examples.filter((x) => !sameInstance(x.task, task));
+	return rank(pool, (x) => x.task, task, k).map(({ item, score }) => ({ example: item, score }));
+}
+
+/**
+ * The prompt section for a demos file's examples, in the order given, at most MAX_SECTION characters (later examples
+ * dropped first), its head saying whether they are the file's (`fixed`) or retrieved by task.
+ */
+export function renderExamples(examples: DemoExample[], kind: DemoKind): Section {
+	const head = [
+		"# Examples",
+		kind === "fixed"
+			? "Worked examples, each with how its task was done."
+			: "Worked examples of similar tasks, retrieved by task (most similar first), each with how its task was done.",
+		"The scene now may differ from theirs, so check every step against what you observe.",
+	].join("\n");
+	return capped(
+		head,
+		examples.map((x, i) => ({ id: x.id, text: `## Example ${i + 1}: ${fields(x.task)}\n${x.text.trimEnd()}` })),
+	);
+}
+
+/** Which episodes freezeEpisodes writes: those named, in that order, or the k --demos would retrieve for a task. */
+export type FreezePick = { ids: string[] } | { task: Record<string, string>; k: number };
+
+/**
+ * Write episodes of `robot` from `store` as a demos file at `out` (`episodes.mjs freeze`), so that runs given the file
+ * see the same examples, named by the file's digest, however the store changes. Each example is the episode's id, its
+ * task fields and as text its verdict and what renderDemos shows below the episode's heading (the calls in order, the
+ * count left out, the summary). `out` is never under ~/.pi and never rewritten. Returns the file and its digest.
+ */
+export function freezeEpisodes(
+	store: string,
+	robot: string,
+	pick: FreezePick,
+	out: string,
+): { demos: DemoFile; sha256: string } {
+	const abs = refuseUnderPi(out, "demos: an examples file");
+	const all = readEpisodes(store, robot);
+	let chosen: Episode[];
+	if ("ids" in pick) {
+		if (!pick.ids.length) throw new Error("demos: no episode id to freeze");
+		chosen = [...new Set(pick.ids)].map((id) => {
+			const e = all.find((x) => x.id === id);
+			if (!e) throw new Error(`demos: ${store} holds no episode ${id} of ${robot}`);
+			return e;
+		});
+	} else {
+		chosen = retrieve(all, pick.task, pick.k).map((r) => r.episode);
+		if (!chosen.length)
+			throw new Error(`demos: no successful episode of ${robot} in ${store} is like ${canonical(pick.task)}`);
+	}
+	const demos: DemoFile = {
+		source: `${chosen.length} episodes of ${robot} frozen from an episode store (episodes.mjs freeze)`,
+		examples: chosen.map((e) => {
+			const v = verdict(e);
+			return {
+				id: e.id,
+				task: e.task,
+				text: [`${v[0].toUpperCase()}${v.slice(1)}:`, ...episodeLines(e)].join("\n"),
+			};
+		}),
+	};
+	const text = `${JSON.stringify(demos, null, 2)}\n`;
+	try {
+		writeFileSync(abs, text, { flag: "wx" });
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "EEXIST")
+			throw new Error(`demos: ${out} exists; a frozen file is never rewritten, since runs name it by its digest`);
+		throw e;
+	}
+	return { demos, sha256: sha256(text) };
 }
