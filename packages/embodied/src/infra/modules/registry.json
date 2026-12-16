@@ -593,7 +593,7 @@
 		},
 		{
 			"id": "infra/curriculum",
-			"state": "planned",
+			"state": "partial",
 			"title": "curriculum generation"
 		},
 		{

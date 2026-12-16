@@ -194,6 +194,24 @@ later proposal is told the tasks already admitted. An admitted task is a `task` 
 and `expert` records; scenes and assets (`infra/gen_scene`, `infra/gen_asset`) need a simulator's scene format and are
 not part of this.
 
+`infra/curriculum` (`src/infra/curriculum.ts`) teaches a target task in stages, as CurricuLLM and Eurekaverse do. A
+proposer splits the task into stages of rising difficulty, the last being the task itself, and writes each stage's
+instruction, reward program and checker:
+
+```bash
+node packages/embodied/src/scripts/curriculum.mjs <dir> --env CartPole-v1 --task "<the target task>" --model <provider/id> \
+  --stage-steps 20000 --store <dir>
+node packages/embodied/src/scripts/curriculum.mjs <dir> --env CartPole-v1 --task "<...>" --proposal <reply.md>
+```
+
+Each stage is trained by the reward loop's isolated job, starting from the previous stage's policy (`--init`). The
+stage's checker judges the trained policy's evaluation episodes in a sandboxed child of its own (`--checker`). At a
+rate of at least `--advance` (0.8) the next stage begins; otherwise the stage is trained again from its own policy, up to
+`--attempts` (2) times, and then the curriculum stalls. A stalled curriculum's last policy is still judged on the last
+stage. Unless `--no-baseline`, the last stage's reward is also trained from scratch for as many steps as the curriculum
+used, and judged the same way, so `curriculum.json` shows whether the stages helped. Every trained stage is a `reward`,
+a `checker` and a `checkpoint` record; the checkpoint's parents are its reward and the checkpoint it started from.
+
 `evo/gate` (`src/infra/gate.ts`, `src/scripts/gate.mjs`) keeps a candidate only when its gate accepts it on stored
 reports:
 

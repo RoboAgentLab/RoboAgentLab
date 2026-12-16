@@ -232,19 +232,25 @@ def read_actions(
 
 
 def rollout(
-    env, seed: int, actions=None, horizon: int = 0, sp: dict | None = None
+    env, seed: int, actions=None, horizon: int = 0, sp: dict | None = None, policy=None
 ) -> dict:
-    """One episode from ``seed``: the given actions replayed, or (``actions`` None) a random policy for
-    ``horizon`` steps. Its observations, actions, the checker's infos, the task return and the
-    environment's own success flag (None when it reports none)."""
+    """One episode from ``seed``: the given actions replayed, or (``actions`` None) ``policy(obs)`` (a
+    trusted function, such as a trained policy) or else a random policy for ``horizon`` steps. Its
+    observations, actions, the checker's infos, the task return and the environment's own success flag
+    (None when it reports none)."""
     obs, _ = env.reset(seed=seed)
     observations = [np.asarray(obs, dtype=np.float64).reshape(-1)]
     taken, infos, total, flag = [], [], 0.0, None
-    if actions is None:
+    if actions is None and policy is None:
         env.action_space.seed(seed)
     steps = len(actions) if actions is not None else horizon
     for t in range(steps):
-        a = actions[t] if actions is not None else env.action_space.sample()
+        if actions is not None:
+            a = actions[t]
+        elif policy is not None:
+            a = policy(obs)
+        else:
+            a = env.action_space.sample()
         obs, r, terminated, truncated, info = env.step(a)
         observations.append(np.asarray(obs, dtype=np.float64).reshape(-1))
         taken.append(a)
@@ -267,6 +273,43 @@ def rollout(
         "return": total,
         "success": flag,
     }
+
+
+def judge(
+    checker: str, episodes: list[dict], where: dict, timeout: float
+) -> list[bool]:
+    """The checker's verdict on each episode (``rollout``'s), from its own sandboxed child, which sees
+    the episodes' observations, actions and info numbers only; SandboxError when it gives none."""
+    arrays = {}
+    for i, e in enumerate(episodes):
+        arrays[f"obs{i}"], arrays[f"act{i}"] = e["obs"], e["act"]
+    buf = io.BytesIO()
+    np.savez(buf, **arrays)
+    files = {
+        "checker.py": checker,
+        "trajectories.npz": buf.getvalue(),
+        "infos.json": json.dumps([e["infos"] for e in episodes]),
+    }
+    with sandbox.run_child(
+        "pi_embodied_services.rl.gen_task:_checker_child",
+        {},
+        files,
+        where,
+        timeout,
+        "the checker",
+    ) as (work, _):
+        raw = sandbox.read_file(work / "verdicts.json", VERDICTS_BYTES, "verdicts")
+    try:
+        verdicts = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise SandboxError("the checker's verdicts are not JSON") from None
+    if not (
+        isinstance(verdicts, list)
+        and len(verdicts) == len(episodes)
+        and all(isinstance(v, bool) for v in verdicts)
+    ):
+        raise SandboxError(f"the checker's verdicts are not {len(episodes)} booleans")
+    return verdicts
 
 
 def _summary(episodes: list[dict], verdicts: list[bool]) -> dict:
@@ -325,35 +368,7 @@ def run(args) -> dict:
     finally:
         env.close()
     both = replayed + randoms
-    arrays = {}
-    for i, e in enumerate(both):
-        arrays[f"obs{i}"], arrays[f"act{i}"] = e["obs"], e["act"]
-    buf = io.BytesIO()
-    np.savez(buf, **arrays)
-    files = {
-        "checker.py": checker,
-        "trajectories.npz": buf.getvalue(),
-        "infos.json": json.dumps([e["infos"] for e in both]),
-    }
-    with sandbox.run_child(
-        "pi_embodied_services.rl.gen_task:_checker_child",
-        {},
-        files,
-        where,
-        args.timeout,
-        "the checker",
-    ) as (work, _):
-        raw = sandbox.read_file(work / "verdicts.json", VERDICTS_BYTES, "verdicts")
-    try:
-        verdicts = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        raise SandboxError("the checker's verdicts are not JSON") from None
-    if not (
-        isinstance(verdicts, list)
-        and len(verdicts) == len(both)
-        and all(isinstance(v, bool) for v in verdicts)
-    ):
-        raise SandboxError(f"the checker's verdicts are not {len(both)} booleans")
+    verdicts = judge(checker, both, where, args.timeout)
     ex, rnd = (
         _summary(replayed, verdicts[: args.episodes]),
         _summary(randoms, verdicts[args.episodes :]),

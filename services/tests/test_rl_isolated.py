@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -11,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-pytest.importorskip("gymnasium")
+gymnasium = pytest.importorskip("gymnasium")
 
 from pi_embodied_services.rl import isolated, ppo  # noqa: E402
 from pi_embodied_services.utils import code_exec  # noqa: E402
@@ -288,3 +289,82 @@ def test_inside_the_sandbox_nothing_new_can_be_imported_on_any_host(
     sneaky = "def reward(obs, action, next_obs, info):\n    __import__('csv')\n    return 1.0\n"
     out, status = job(tmp_path, sneaky)
     assert status == 1 and "No module named 'csv'" in capsys.readouterr().err
+
+
+def test_training_can_start_from_an_earlier_policy(tmp_path):
+    env = gymnasium.make("CartPole-v1")
+    config = ppo.Config(steps=256, rollout=128, epochs=1, minibatch=64, hidden=8)
+    first, _ = ppo.train(env, config, 0)
+    # A learning rate too small to move anything: the networks come back as they went in.
+    still = ppo.Config(**{**ppo.config_dict(config), "lr": 1e-12})
+    again, _ = ppo.train(env, still, 1, init=first)
+    for k in first:
+        if k.startswith(("pi_", "vf_")):
+            np.testing.assert_allclose(again[k], first[k], atol=1e-6)
+    fresh, _ = ppo.train(env, still, 1)
+    assert not np.allclose(fresh["pi_W1"], first["pi_W1"])
+    env.close()
+
+
+def test_a_stage_starts_from_the_previous_policy_and_is_judged_by_its_checker(
+    tmp_path, waived, capsys
+):
+    for d in "abcdef":
+        (tmp_path / d).mkdir()
+    first, status = job(tmp_path / "a", ONE)
+    assert status == 0, capsys.readouterr().err
+    checker = tmp_path / "check.py"
+    checker.write_text(
+        "def check(observations, actions, infos):\n    return len(actions) >= 1\n"
+    )
+    policy = first / "policy.npz"
+    out, status = job(
+        tmp_path / "b", ONE, "--init", str(policy), "--checker", str(checker),
+        "--horizon", "30",
+    )  # fmt: skip
+    assert status == 0, capsys.readouterr().err
+    t = json.loads((out / "train.json").read_text())
+    assert t["init"] == {
+        "file": str(policy.resolve()),
+        "sha256": hashlib.sha256(policy.read_bytes()).hexdigest(),
+    }
+    assert (
+        t["checker"]["verdicts"] == [True, True] and t["checker"]["checker_rate"] == 1
+    )
+    assert (
+        t["checker"]["horizon"] == 30
+        and (out / "checker.py").read_text() == checker.read_text()
+    )
+    # No steps from an earlier policy: that policy judged as it is (a stalled curriculum's, on the last stage).
+    out, status = job(
+        tmp_path / "e",
+        ONE,
+        "--init",
+        str(policy),
+        "--steps",
+        "0",
+        "--checker",
+        str(checker),
+    )
+    assert status == 0, capsys.readouterr().err
+    with np.load(out / "policy.npz") as a, np.load(policy) as b:
+        assert sorted(a.files) == sorted(b.files) and all(
+            np.array_equal(a[k], b[k]) for k in a.files
+        )
+    assert json.loads((out / "train.json").read_text())["curve"] == []
+    out, status = job(tmp_path / "f", ONE, "--steps", "0")
+    assert (
+        status == 1
+        and "steps must be a whole number >= 1, not 0" in capsys.readouterr().err
+    )
+    # A checker that does not answer True or False fails the job with its reason.
+    checker.write_text("def check(observations, actions, infos):\n    return 1\n")
+    out, status = job(tmp_path / "c", ONE, "--checker", str(checker))
+    assert status == 1 and not (out / "train.json").exists()
+    assert "the checker exited 1" in capsys.readouterr().err
+    # A policy of another width is refused before anything runs.
+    out, status = job(tmp_path / "d", ONE, "--init", str(policy), "--hidden", "16")
+    assert status == 1 and "the policy has arrays" not in (
+        err := capsys.readouterr().err
+    )
+    assert "is float64[4, 8], not float[4, 16]" in err
