@@ -70,6 +70,7 @@ import {
 	replayThinkingError,
 } from "./planner/replay-thinking.ts";
 import { roles } from "./planner/roles.ts";
+import { score } from "./planner/score.ts";
 import { verify } from "./planner/verify.ts";
 import { strayArguments, strayRefusal, toolArguments } from "./primitives/arguments.ts";
 import { ikBackend } from "./primitives/ik.ts";
@@ -219,6 +220,19 @@ function motormindBlock(mode: Json | undefined, mission: Json | undefined): Json
 	if (!mission) return { motormind: block };
 	const status = block.status === "env_success" ? "env_success" : (mission.status ?? block.status);
 	return { motormind: { ...block, ...mission, status } };
+}
+
+/**
+ * The planner modules' result blocks as fields of the row, less those the robot's own result already has: a planner
+ * never replaces a robot's field (RoboDojo's `score` is its evaluator's partial credit, which its eval averages). Each
+ * such field is left out, and `clash` keeps the planner's value of it under its name.
+ */
+export function plannerFields(own: Json, blocks: readonly (Json | undefined)[]): { fields: Json; clash?: Json } {
+	const fields: Json = {};
+	const clash: Json = {};
+	for (const block of blocks)
+		for (const [key, value] of Object.entries(block ?? {})) (key in own ? clash : fields)[key] = value;
+	return Object.keys(clash).length ? { fields, clash } : { fields };
 }
 type Call = (params: unknown, signal: AbortSignal | undefined, ctx: ExtensionContext) => Promise<Result>;
 type Ended = "agent_end" | "shutdown";
@@ -571,7 +585,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	registerSkillFlags(pi);
 	pi.on("session_start", (_event, ctx) => {
 		// The session's planner provider: its PROVIDER_DEFAULTS (./infra/params.ts) stand in for the
-		// registered defaults of the flags they name, unless given (a fallback/, ensemble/ or roles/ model is its own provider).
+		// registered defaults of the flags they name, unless given (a fallback/, ensemble/, roles/ or score/ model is its own provider).
 		tracked.provider = ctx.model?.provider;
 		perceptionOff = {};
 		ikService = undefined;
@@ -615,6 +629,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	const en = ensemble(pi);
 	// The `roles/<base>` planner (../roles.ts), only with `--model roles/...` on the command line.
 	const ro = roles(pi);
+	// The `score/<base>` sample-and-score planner (./planner/score.ts), only with `--model score/...` on the command line.
+	const sc = score(pi);
 	// The `motormind/<base>` mission player (./modes/motormind/provider.ts), only with --model motormind/... on the
 	// command line; its agent_end wrap-up is registered here, before the result's (DESIGN §1.2).
 	const mp = motormindProvider(pi);
@@ -1428,12 +1444,19 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			git_dirty: gitDirty(),
 			planner_models: [...plannerModels],
 		};
+		// The robot's own result first: the planners' blocks go in only beside its fields.
+		const own = failed === undefined ? withSkillsOff(spec.result(when), perceptionOff) : {};
+		const planners =
+			failed === undefined
+				? plannerFields(own, [fb?.result(), en?.result(), ro?.result(), sc?.result()])
+				: { fields: {} };
+		const kind = plannerOf(providers);
 		const r =
 			failed !== undefined
 				? { robot: name, ...task, ...mark, env_error: true, error: failed }
 				: {
 						robot: name,
-						...withSkillsOff(spec.result(when), perceptionOff),
+						...own,
 						...mark,
 						// --tier / --preset and the axes they expanded to (./infra/tiers.ts).
 						...tr.result(),
@@ -1455,10 +1478,10 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...vd?.result(),
 						...xp?.result(),
 						...lr?.result(),
-						// With --fallback-model: the turns each planner model planned (../fallback.ts).
-						...fb?.result(),
-						...en?.result(),
-						...ro?.result(),
+						// The planner modules' blocks (--fallback-model: the turns each planner model planned, ../fallback.ts),
+						// less any field the robot's result has, which planner_result_clash keeps instead.
+						...planners.fields,
+						...(planners.clash ? { planner_result_clash: planners.clash } : {}),
 						...dm.result(),
 						// Which primitive API (code.api) the episode ran with.
 						...(api ? { code_api_digest: api.digest, code_api_tier: api.tier } : {}),
@@ -1478,10 +1501,12 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						turns,
 						// Which budget ended the episode: "turns", "time" (a planner timeout), "cost", "tool_calls", "tokens", or null.
 						planner_budget_exhausted: outOfBudget ?? null,
-						// Who planned: model, human (a person answered as the model), ensemble, fallback, roles, finetuned, flash, replay.
-						// A roles turn's message carries the acting role's provider: the run is marked roles when one ran.
+						// Who planned: model, human (a person answered as the model), ensemble, fallback, roles, score, finetuned, flash, replay.
+						// A roles or score turn's message is that of the model that answered it (the acting role, the chosen
+						// candidate): the run is marked roles or score when one of its turns ran.
 						planner:
-							actedBy ?? (ro?.planned() && plannerOf(providers) === "model" ? "roles" : plannerOf(providers)),
+							actedBy ??
+							(kind === "model" && ro?.planned() ? "roles" : kind === "model" && sc?.planned() ? "score" : kind),
 						// Every experiment flag's effective value and default (./infra/params.ts): the eval scripts compare them.
 						...params(pi),
 						...deploymentRecord(pi),

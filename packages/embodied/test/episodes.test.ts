@@ -175,7 +175,7 @@ test("sessions that are no model's evidence are skipped with their reason", () =
 	assert.equal(skip(session({ extra: { planner_error: "boom" } })), "the planner failed");
 	for (const p of ["human", "flash", "replay"])
 		assert.equal(skip(session({ planner: p })), `planned by ${p}, not a model`);
-	for (const p of ["ensemble", "fallback", "roles", "finetuned"])
+	for (const p of ["ensemble", "fallback", "roles", "score", "finetuned"])
 		assert.ok("episode" in episodeFromSession(session({ planner: p }), "f"), p);
 	assert.equal(skip(session().replace(/.*robot_task.*\n/, "")), "no robot_task entry on the result's branch");
 	assert.equal(skip(`${session()}not json\n`), "a line is not JSON");

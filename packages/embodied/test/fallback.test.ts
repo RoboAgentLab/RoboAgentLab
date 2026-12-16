@@ -218,6 +218,16 @@ test("fallbackArgs reads --model fallback/<primary> and --fallback-model in both
 		fallback: BACKUP,
 	});
 	assert.deepEqual(fallbackArgs(["--model", PRIMARY]), { primary: undefined, fallback: undefined });
+	// The ensemble's and sample-and-score's delegate (../src/planner/ensemble.ts, score.ts): `<planner>/fallback/<primary>`.
+	for (const planner of ["ensemble", "score"])
+		assert.deepEqual(fallbackArgs(["--model", `${planner}/fallback/${PRIMARY}`, "--fallback-model", BACKUP]), {
+			primary: PRIMARY,
+			fallback: BACKUP,
+		});
+	assert.deepEqual(fallbackArgs(["--model", `score/${PRIMARY}`, "--fallback-model", BACKUP]), {
+		primary: undefined,
+		fallback: BACKUP,
+	});
 });
 
 test("without --fallback-model nothing is registered", (t) => {
@@ -481,6 +491,18 @@ test("--fallback-model without --model fallback/... warns once per session", asy
 	assert.deepEqual(f.stderr, [
 		"[fallback] --fallback-model is set but the model is not fallback/<primary>; nothing fails over",
 	]);
+});
+
+test("--fallback-model under ensemble/fallback/... or score/fallback/... does not warn: their delegates fail over", async (t) => {
+	for (const planner of ["ensemble", "score"]) {
+		const f = fakePi();
+		t.after(f.restore);
+		fallback(f.pi, ["node", "pi", "--model", `${planner}/fallback/${PRIMARY}`, "--fallback-model", BACKUP]);
+		f.ctx.model = { provider: planner, id: `fallback/${PRIMARY}` };
+		await f.emit("session_start");
+		await f.emit("before_agent_start");
+		assert.deepEqual(f.stderr, [], planner);
+	}
 });
 
 test("defineRobot mounts it from argv and the result row carries planner_models", async (t) => {

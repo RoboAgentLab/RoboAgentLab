@@ -27,7 +27,7 @@ import { refuseUnderPi } from "./real-path.ts";
 import { canonical } from "./records.ts";
 
 /** Planner kinds (../planner/kind.ts) that are a model planning; the planner export keeps the same ones. */
-export const MODEL_PLANNERS = ["model", "ensemble", "fallback", "roles", "finetuned"] as const;
+export const MODEL_PLANNERS = ["model", "ensemble", "fallback", "roles", "score", "finetuned"] as const;
 export const MAX_CALLS = 60;
 export const MAX_ARGUMENT_CHARS = 300;
 /** Task fields that name an instance, not a task: left out of the task text retrieval compares. */

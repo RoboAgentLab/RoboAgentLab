@@ -24,6 +24,7 @@ import json
 import re
 from pathlib import Path
 
+from pi_embodied_services.flywheel.planner_export import MODEL_PLANNERS
 from pi_embodied_services.flywheel.specs import ROBOTS, select, spec
 
 
@@ -132,9 +133,10 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         metavar="TYPE[,TYPE]",
+        # The default named from the list export_planner is given, so the help cannot fall behind it.
         help="also export sessions planned by these planner types (flash, replay, human; 'all' "
-        "for every type); default only model-planned sessions (model, ensemble, fallback, "
-        "finetuned)",
+        "for every type); default only model-planned sessions "
+        f"({', '.join(MODEL_PLANNERS)})",
     )
     planner.add_argument(
         "--include-explore-attempts",
@@ -160,10 +162,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.command == "export-planner":
-        from pi_embodied_services.flywheel.planner_export import (
-            MODEL_PLANNERS,
-            export_planner,
-        )
+        from pi_embodied_services.flywheel.planner_export import export_planner
 
         result = export_planner(
             args.runs,

@@ -459,7 +459,7 @@
 		{
 			"id": "loop/search",
 			"state": "partial",
-			"title": "ensemble, sample-and-score or population search"
+			"title": "ensemble or sample-and-score per decision, with a verbalised or classifier scorer (simulate-before-choose and episode-level search not yet)"
 		},
 		{
 			"id": "loop/monitor",
