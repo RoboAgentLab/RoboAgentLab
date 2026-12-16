@@ -69,8 +69,8 @@ export const ALLOWED_DIFF: Record<RevisionKind, string[]> = {
 	memory: ["memory"],
 	skill: ["skills"],
 	weights: ["model"],
-	// A limits file is the harness's configuration, as its path among the flags is.
-	harness: ["code", "params", "modules", "prompts", "code_api", "limits"],
+	// A limits file is the harness's configuration, as its path among the flags is; so are the in-context examples.
+	harness: ["code", "params", "modules", "prompts", "code_api", "limits", "demos"],
 	environment: [],
 	dataset: [],
 	reward: [],

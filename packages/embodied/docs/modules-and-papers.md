@@ -99,13 +99,15 @@ The report holds each cell's verdict (the eval script's `status`: `success` and 
 invalid episode), steps, turns, tool calls, cost and tokens; the totals; with a suite, each split's rate and the
 suite's score. It also holds the composition every episode ran under: the robot, the model, thinking level and
 planner kind, the experiment flags (`params` without the cell's and the deployment's), the modules, the auxiliary
-models, the code-mode API, the prompt templates, by digest the libraries it read (`memory`: the memory library;
-`skills`: the program library of a Flash replay; an exploring run's report names no memory library, as it merges
-what it learns between cells), and by digest the limits file the actions were held to (`limits`: the gym bridge's
-`--gym-limits`). A dir whose episodes differ in any of these is refused, as the eval scripts' own
-summaries refuse it; an episode that left no result row (the robot refused to start) is an invalid episode outside
-the composition. The code versions are listed. `--parent` names the record the episodes ran with (a memory
-library, a program library, a checkpoint).
+models, the code-mode API, the prompt templates, the in-context examples' demos file by digest (`demos`), by digest
+the libraries it read (`memory`: the memory library; `skills`: the program library of a Flash replay; an exploring
+run's report names no memory library, as it merges what it learns between cells), and by digest the limits file the
+actions were held to (`limits`: the gym bridge's `--gym-limits`). A dir whose episodes differ in any of these is
+refused, as the eval scripts' own summaries refuse it; an episode that left no result row (the robot refused to start)
+is an invalid episode outside the composition. The code versions are listed. `--parent` names the record the episodes
+ran with (a memory library, a program library, a checkpoint). Results written before `demos` existed, and the reports
+built from them, do not compose with later ones: every later result records the `demos-file` flag in its `params`,
+and theirs lack it.
 
 `infra/diagnose` (`src/infra/diagnose.ts`) turns the same dir into a `diagnosis`: every episode that did not
 succeed, with the cause its own records show.
@@ -345,8 +347,44 @@ it is never under `~/.pi`, by the path as written or by where its links lead, fo
 it (a link into `~/.pi` above a folder that does not exist yet is refused before the first write; `src/infra/real-path.ts`). Retrieval ranks a robot's successful episodes by TF-IDF over the task text (the task fields
 but the seed; stopwords and Gymnasium version suffixes left out) and always leaves out the same task instance. With
 `--demos <k>` (store: `--demos-dir`, else the deployment's `dirs.episodes`) the k most similar episodes are appended to
-the robot's prompt once per session, and the result's `demos` records which were retrieved. Embedding search and
-storing episodes as a run ends are not part of this.
+the robot's prompt once per session, and the result's `demos` records which were retrieved. No store named, or one under
+`~/.pi` or at a path the system cannot open, stops the robot at start with the reason, as a demos file it cannot use
+does (below); a store that is empty or does not exist yet runs with no examples (a flywheel's first run has an empty
+store). A session is one episode by its file's digest, whatever the id, so a store holding one session under two ids
+shows it once. An episode stored before its `models` (the planner's models) were read from the result's context version
+keeps them empty: adding its session again does not refresh it; to refresh, move the robot's folder aside and add again.
+Embedding search and storing episodes as a run ends are not part of this.
+
+`loop/demos` (`src/capabilities/demos.ts`) gives the planner in-context examples, from the store above or from a demos
+file: a paper's few-shot block, or episodes frozen from a store so that later runs see the same ones.
+
+```bash
+node packages/embodied/src/scripts/episodes.mjs freeze <store> --robot libero --ids <id>,<id> --out demos.json
+node packages/embodied/src/scripts/episodes.mjs freeze <store> --robot libero --task '{"suite":"libero_10"}' --k 3 --out demos.json
+pi -p -e packages/embodied/src/robots/<robot> --demos-file demos.json ...             # every example, in file order
+pi -p -e packages/embodied/src/robots/<robot> --demos-file demos.json --demos 3 ...    # the 3 most like the task
+```
+
+A demos file is JSON `{"source": "<where the examples come from>", "examples": [{"id"?, "task": {<task fields>},
+"text": "<what the prompt shows>"}]}`; an example without an id is `#<n>`, its place in the file. On its own, every
+example goes into the prompt in file order (`fixed`); with `--demos <k>`, the k most like the task by the store's
+TF-IDF, never the same task instance (`retrieved`). Giving `--demos-dir` as well names two sources, and the robot
+refuses to start. Like a store, a demos file is never read under `~/.pi` (by the path as written, by where its links
+lead, or by a spelling a case-folding volume opens as `~/.pi`). A file there, one that cannot be read and one that
+does not hold that shape stop the robot at start as well, with the reason (the result row has `env_error` and the
+message): an eval run without the examples it names would be wasted whole. The start reads the file before the robot
+boots, and the section shows that read. `freeze` writes the episodes `--ids` names, or the `--k` that `search` prints
+for `--task`, each with its verdict and what `--demos` shows of it, and never overwrites a file. From either source the
+section is chosen once per session and holds at most 12,000 characters, later examples left out first.
+
+The result's `demos` is `{kind, source, k, examples, shown}` (`fixed` or `retrieved`; `store` or `file`; how many
+examples the source holds; the ids the section shows), with the store's `dir`, `store_episodes` and `retrieved`, or
+the file's `file`, `sha256` and, when retrieving, `retrieved`. The file's digest is also
+`context_version.demos_digest`, which the eval report compares as the composition's `demos`: only a `harness` revision
+may change it. A store is not versioned and records no digest, so runs that are to be compared read a frozen file. A
+paper's examples are passed by path, with `source` naming the paper, its commit and its licence; none from a
+repository without a licence is committed here. Code mode's docstring examples belong to its tiers (`low` keeps them,
+`low-noexamples` drops them), not to this module. Recorded demonstrations with frames are not part of this.
 
 `evo/gate` (`src/infra/gate.ts`, `src/scripts/gate.mjs`) keeps a candidate only when its gate accepts it on stored
 reports:
@@ -371,12 +409,12 @@ it names among its parents; for a `memory` or `skill` revision, only when it als
 composition names the record's digest). A report with an invalid episode or fewer scored episodes than the gate's
 `episodes` decides nothing, and neither do reports of parent and candidate that differ in episodes or composition.
 Only what the revision's kind changes may differ: the memory library for `memory`; the program library for `skill`;
-the model for `weights`; the code, flags, modules, prompts, code-mode API and limits file for `harness`; nothing for
-the others, unless the revision names the field (`--allow`). With `--regressions-suite` the candidate must also not score below its parent
-there. A decision is stored with its reason and evidence and is final (`decide` exits 0 accepted, 2 rejected, 1 when
-the evidence cannot decide). `current` gives the record a run of that kind reads: the accepted candidates followed
-from the parent (where two were accepted on one parent, the one decided last). Revisions are kept under
-`revisions/<id>.json` in the store.
+the model for `weights`; the code, flags, modules, prompts, code-mode API, limits file and in-context examples
+(`demos`) for `harness`; nothing for the others, unless the revision names the field (`--allow`). With
+`--regressions-suite` the candidate must also not score below its parent there. A decision is stored with its reason
+and evidence and is final (`decide` exits 0 accepted, 2 rejected, 1 when the evidence cannot decide). `current` gives
+the record a run of that kind reads: the accepted candidates followed from the parent (where two were accepted on one
+parent, the one decided last). Revisions are kept under `revisions/<id>.json` in the store.
 
 `evo/reward` (`src/infra/rl-report.ts`, `src/scripts/rl-report.mjs`) makes a training job's evaluation the evidence of
 a `reward` revision. Each policy is trained under its reward program (`rl-train.mjs`, `reward-loop.mjs`) and reported
@@ -478,7 +516,10 @@ error, or whose details report an error or
 not the episode reached `finish`, so every episode of one configuration lists the same modules; `mem/lessons` when
 memory's section was in the prompt;
 `mem/progress` with `--progress` (the planner keeps a subtask list with `update_progress`; the result's `progress` has
-the final list); `mem/episodes` and `mem/retrieval` with `--demos` above 0. `cellOf`
+the final list); `loop/demos` with `--demos` above 0 or `--demos-file`, with `mem/episodes` when the examples come
+from the episode store and `mem/retrieval` when they are retrieved by task, whatever was found (runs recorded before
+`--demos-file` list only `mem/episodes` and `mem/retrieval` for `--demos`, so they differ in modules from later
+`--demos` runs and are not pooled with them). `cellOf`
 gives the observation tier and action level the list amounts to. A run that failed to start records none.
 
 An exposed entry is the one behind what ran, not one that shares its name. An activated tool's is the entry it was

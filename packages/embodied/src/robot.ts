@@ -1027,6 +1027,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				ask.configError() ??
 				cr.configError() ??
 				only.configError() ??
+				dm.configError() ??
 				extrasInPureMode(pi);
 			if (misconfigured) throw new Error(misconfigured);
 			api = undefined;
@@ -1439,6 +1440,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			memory_files: mem?.loaded() ?? {},
 			memory_digest: mem?.digest() ?? null,
 			flash_plans_digest: fl?.plansDigest() ?? null,
+			demos_digest: dm.digest(),
 			code_api_digest: api?.digest ?? null,
 			git_commit: gitCommit(),
 			git_dirty: gitDirty(),
@@ -1553,7 +1555,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				keepImages: Number(pi.getFlag("keep-images")) || 0,
 				memory: mem?.section() !== undefined,
 				progress: prog.on(),
-				demos: dm.on(),
+				demos: dm.use(),
 				critic: cr.on(),
 				skills: only.on(),
 				planner: String(done.planner),
@@ -1594,7 +1596,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	});
 	pi.on("session_shutdown", stop);
 
-	// --demos: earlier episodes retrieved by task, appended to the robot's prompt (./capabilities/demos.ts).
+	// --demos, --demos-file: in-context examples appended to the robot's prompt (./capabilities/demos.ts).
 	const dm = demos(pi, { robot: name, task: () => task });
 	// After the robot's before_agent_start and tool_call gate: exploration rewrites that prompt and guards `finish`.
 	if (spec.explore && mem)

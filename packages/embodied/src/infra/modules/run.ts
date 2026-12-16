@@ -62,8 +62,11 @@ export type RunFacts = {
 	memory: boolean;
 	/** `--progress` was on: the planner kept a subtask list. */
 	progress?: boolean;
-	/** `--demos` was above 0: earlier episodes were retrieved into the prompt. */
-	demos?: boolean;
+	/**
+	 * In-context examples were on (`--demos` above 0, `--demos-file`): from the episode store or a demos file, fixed or
+	 * retrieved by task (../../capabilities/demos.ts), whatever was found.
+	 */
+	demos?: { source: "store" | "file"; kind: "fixed" | "retrieved" };
 	/** The ik service's backend when the env server planned the robot's moves through it (--ik, `RobotSpec.ikPlansMoves`). */
 	ikPlanner?: string;
 	/** The simulators under the robot's own env module (`RobotSpec.envModules`, e.g. `env/isaac-lab`). */
@@ -106,8 +109,10 @@ export function runModules(f: RunFacts): string[] {
 	if (f.memory) out.add("mem/lessons");
 	if (f.progress) out.add("mem/progress");
 	if (f.demos) {
-		out.add("mem/episodes");
-		out.add("mem/retrieval");
+		out.add("loop/demos");
+		// A demos file is no episode store; a code tier's docstring examples are its API, not this module.
+		if (f.demos.source === "store") out.add("mem/episodes");
+		if (f.demos.kind === "retrieved") out.add("mem/retrieval");
 	}
 	if (f.verified) out.add("loop/verifier");
 	if (f.critic) out.add("loop/critic");

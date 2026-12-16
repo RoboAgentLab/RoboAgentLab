@@ -449,7 +449,7 @@
 		{
 			"id": "loop/demos",
 			"state": "partial",
-			"title": "in-context examples, fixed or retrieved"
+			"title": "fixed or retrieved in-context examples (file or episode store); recorded demonstrations with frames not yet"
 		},
 		{
 			"id": "loop/roles",

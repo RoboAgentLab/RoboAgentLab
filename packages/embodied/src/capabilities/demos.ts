@@ -1,76 +1,222 @@
 /**
- * Retrieved demonstrations (`--demos <k>`, the loop's `demos: retrieved`; the registry's `mem/episodes` and
- * `mem/retrieval`): at the session's first prompt, the k earlier successful episodes of this robot whose task is most
- * like this one (../infra/episodes.ts) are added to the system prompt as a section listing the tool calls each made.
- * The store is `--demos-dir`, else the deployment's `dirs.episodes` ($PI_EMBODIED_DIRS_EPISODES); it is filled offline
- * from recorded sessions (`src/scripts/episodes.mjs add`), so a run reads it and never writes it. The same task
- * instance (every task field equal, the seed included) is never retrieved.
+ * In-context examples (the registry's `loop/demos`): at the session's first prompt, a section of examples is added to
+ * the system prompt, from one of two sources (../infra/episodes.ts).
+ *
+ * - The episode store (`--demos <k>`, the loop's `demos: retrieved`; `mem/episodes` and `mem/retrieval`): the k earlier
+ *   successful episodes of this robot whose task is most like this one, with the tool calls each made. The store is
+ *   `--demos-dir`, else the deployment's `dirs.episodes` ($PI_EMBODIED_DIRS_EPISODES); it is filled offline from
+ *   recorded sessions (`src/scripts/episodes.mjs add`), so a run reads it and never writes it. No store named, or one
+ *   under ~/.pi (by the path as written, where its links lead, or a case-folded spelling) or at a path the system
+ *   cannot open, refuses the start as an unusable file does; a store that is empty or does not exist yet runs with no
+ *   examples (a flywheel's first run has an empty store).
+ * - A demos file (`--demos-file`, `{source, examples: [{id?, task, text}]}`: a paper's few-shot block, or episodes
+ *   frozen from a store with `episodes.mjs freeze`): on its own every example, in file order (`fixed`); with
+ *   `--demos <k>` the k most like this task by the store's retrieval (`retrieved`, `mem/retrieval`). Giving
+ *   `--demos-dir` too names two sources, and the robot refuses to start (`configError`). So does a file that cannot
+ *   be used: missing, not a regular file, not JSON, not of that shape, or under ~/.pi (never read there), since an
+ *   eval run without the examples it names is wasted whole. The start's check reads the file before the robot boots,
+ *   and that read is what the session's section shows.
+ * Retrieval, from either, never takes the same task instance (every task field equal, the seed included).
  *
  * The section is chosen once per session and kept for every later prompt of it, so the planner's prompt does not
- * change mid-episode. The result records `demos` {k, dir, store_episodes, retrieved: [{id, score, task, success}]},
- * and the run's modules include `mem/episodes` and `mem/retrieval` whenever --demos is above 0, retrieved or not, so
- * every episode of one configuration lists the same modules. A store that cannot be read ends nothing: the result
- * records its error and no section is added.
+ * change mid-episode; MAX_SECTION bounds it, later examples left out first. The result records `demos` {kind: fixed |
+ * retrieved, source: store | file, k, examples (how many the source holds), shown (the ids in the section, in order)},
+ * with the store's `dir`, `store_episodes` and `retrieved` [{id, score, task, success}] as before the file existed, or
+ * the file's `file` and `sha256` (and `retrieved` [{id, score, task}] when retrieving). The file's digest is also the
+ * context version's `demos_digest` (../planner/context-version.ts); a store is not versioned and has none. The run's
+ * modules include `loop/demos` whenever either is on, `mem/episodes` with the store and `mem/retrieval` when
+ * retrieving, whatever was found, so every episode of one configuration lists the same modules. A store the start let
+ * through that cannot be read when the first prompt reads it ends nothing: the result records its error and no section
+ * is added.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { dir as cfgDir } from "../infra/config.ts";
-import { type Retrieved, readEpisodes, renderDemos, retrieve } from "../infra/episodes.ts";
+import {
+	checkEpisodes,
+	type DemoKind,
+	readDemoFile,
+	readEpisodes,
+	renderDemos,
+	renderExamples,
+	retrieve,
+	retrieveExamples,
+} from "../infra/episodes.ts";
+
+/** Where a run's examples came from and how they were chosen (../infra/modules/run.ts reads its modules from it). */
+export type DemosUse = { source: "store" | "file"; kind: DemoKind };
+
+type Chosen = { section: string; digest: string | null; record: Record<string, unknown> };
+/** A demos file as read, or why it cannot be used. */
+type FileRead = ReturnType<typeof readDemoFile> | { error: string };
+
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const NO_STORE = "--demos needs --demos-dir or dirs.episodes";
 
 export function demos(pi: ExtensionAPI, opts: { robot: string; task: () => Record<string, string> }) {
 	pi.registerFlag("demos", {
 		type: "string",
 		default: "0",
-		description: "Add the k earlier successful episodes of this robot most like this task to the prompt (0 = off)",
+		description:
+			"Add the k earlier successful episodes of this robot most like this task to the prompt (0 = off); with --demos-file, the k examples of the file most like it",
 	});
 	pi.registerFlag("demos-dir", {
 		type: "string",
 		default: "",
 		description: "The episode store --demos reads (default the deployment's dirs.episodes)",
 	});
+	pi.registerFlag("demos-file", {
+		type: "string",
+		default: "",
+		description:
+			'A file of examples for the prompt ({"source", "examples": [{"id"?, "task", "text"}]}): all of them in order, or with --demos k the k most like this task',
+	});
 	const k = () => {
 		const n = Number(pi.getFlag("demos") ?? 0);
 		return Number.isInteger(n) && n > 0 ? n : 0;
 	};
-	const store = () => String(pi.getFlag("demos-dir") ?? "").trim() || cfgDir(pi, "episodes");
-	let chosen: { section: string; record: Record<string, unknown> } | undefined;
-
-	function choose() {
-		const n = k();
+	const flag = (name: string) => String(pi.getFlag(name) ?? "").trim();
+	const file = () => flag("demos-file");
+	const store = () => flag("demos-dir") || cfgDir(pi, "episodes");
+	const on = () => k() > 0 || file() !== "";
+	const twoSources = (): string | undefined =>
+		file() && flag("demos-dir")
+			? "--demos-file cannot run with --demos-dir: the examples come from the file (with --demos k, the k most like the task); drop one"
+			: undefined;
+	const tryReadFile = (): FileRead => {
+		try {
+			return readDemoFile(file());
+		} catch (err) {
+			return { error: message(err) };
+		}
+	};
+	/**
+	 * The read of the demos file the start's check took (configError), kept for the session's first prompt so that the
+	 * section is the file the check accepted, even if it changed while the robot booted. A start that does not reach the
+	 * check fails and records no examples, so a read left from an earlier session never reaches a result.
+	 */
+	let checked: FileRead | undefined;
+	/**
+	 * Why `--demos k` cannot read its store, by the path alone: none named, or one checkEpisodes refuses (under ~/.pi,
+	 * or a path the system cannot open). The store is not read here: one that is empty or does not exist yet is no
+	 * reason.
+	 */
+	const storeError = (): string | undefined => {
 		const where = store();
-		const record: Record<string, unknown> = { k: n, dir: where || null, store_episodes: 0, retrieved: [] };
-		if (!where) return { section: "", record: { ...record, error: "--demos needs --demos-dir or dirs.episodes" } };
+		if (!where) return NO_STORE;
+		try {
+			checkEpisodes(where, opts.robot);
+		} catch (err) {
+			return message(err);
+		}
+		return undefined;
+	};
+	/**
+	 * Why the robot must not start with these flags, else undefined: two sources, a demos file that cannot be used, or
+	 * `--demos k` without a store it may read. An eval run without the examples it names is wasted whole, so these stop
+	 * it here rather than at its prompt.
+	 */
+	const configError = (): string | undefined => {
+		const refused = twoSources();
+		if (refused) return refused;
+		if (!file()) return k() > 0 ? storeError() : undefined;
+		checked = tryReadFile();
+		return "error" in checked ? checked.error : undefined;
+	};
+	let chosen: Chosen | undefined;
+
+	function fromStore(n: number): Chosen {
+		const where = store();
+		const record: Record<string, unknown> = {
+			kind: "retrieved",
+			source: "store",
+			k: n,
+			dir: where || null,
+			store_episodes: 0,
+			examples: 0,
+			retrieved: [],
+			shown: [],
+		};
+		// Only without the start's check (configError), or after a start it refused, is there no store here.
+		if (!where) return { section: "", digest: null, record: { ...record, error: NO_STORE } };
 		try {
 			const all = readEpisodes(where, opts.robot);
-			const found: Retrieved[] = retrieve(all, opts.task(), n);
+			const found = retrieve(all, opts.task(), n);
+			const { text, shown } = renderDemos(found);
 			record.store_episodes = all.length;
+			record.examples = all.length;
 			record.retrieved = found.map((r) => ({
 				id: r.episode.id,
 				score: r.score,
 				task: r.episode.task,
 				success: r.episode.success,
 			}));
-			return { section: renderDemos(found), record };
+			record.shown = shown;
+			return { section: text, digest: null, record };
 		} catch (err) {
-			return { section: "", record: { ...record, error: err instanceof Error ? err.message : String(err) } };
+			return { section: "", digest: null, record: { ...record, error: message(err) } };
 		}
 	}
 
+	function fromFile(n: number): Chosen {
+		const kind: DemoKind = n > 0 ? "retrieved" : "fixed";
+		const record: Record<string, unknown> = {
+			kind,
+			source: "file",
+			k: n,
+			file: file(),
+			sha256: null,
+			examples: 0,
+			...(kind === "retrieved" ? { retrieved: [] } : {}),
+			shown: [],
+		};
+		const refused = twoSources();
+		if (refused) return { section: "", digest: null, record: { ...record, error: refused } };
+		// Without a start's check (a host that does not call configError) the file is read now.
+		const read = checked ?? tryReadFile();
+		checked = undefined;
+		if ("error" in read) return { section: "", digest: null, record: { ...record, error: read.error } };
+		const { demos: f, sha256 } = read;
+		let picked = f.examples;
+		if (kind === "retrieved") {
+			const found = retrieveExamples(f.examples, opts.task(), n);
+			record.retrieved = found.map((r) => ({ id: r.example.id, score: r.score, task: r.example.task }));
+			picked = found.map((r) => r.example);
+		}
+		const { text, shown } = renderExamples(picked, kind);
+		record.sha256 = sha256;
+		record.examples = f.examples.length;
+		record.shown = shown;
+		return { section: text, digest: sha256, record };
+	}
+
+	// Only the choice is reset: robot.ts runs its start, and with it the check that reads the file, before this
+	// handler, and the first prompt uses that read.
 	pi.on("session_start", () => {
 		chosen = undefined;
 	});
 	const once = () => {
-		chosen ??= choose();
+		chosen ??= file() ? fromFile(k()) : fromStore(k());
 		return chosen;
 	};
 	pi.on("before_agent_start", (event) => {
-		if (!k()) return undefined;
+		if (!on()) return undefined;
 		const { section } = once();
 		return section ? { systemPrompt: `${event.systemPrompt}\n\n${section}` } : undefined;
 	});
 
 	return {
-		on: () => k() > 0,
-		result: () => (k() > 0 ? { demos: once().record } : {}),
+		on,
+		/** Where the examples come from and how they are chosen; undefined when neither flag is on. */
+		use: (): DemosUse | undefined =>
+			on() ? { source: file() ? "file" : "store", kind: k() > 0 ? "retrieved" : "fixed" } : undefined,
+		/**
+		 * Why the robot must not start (two sources, a demos file it cannot use, or --demos k without a store it may
+		 * read), else undefined; reads the file.
+		 */
+		configError,
+		/** The SHA-256 of the demos file the section was drawn from (`context_version.demos_digest`), else null. */
+		digest: () => (file() ? once().digest : null),
+		result: () => (on() ? { demos: once().record } : {}),
 	};
 }

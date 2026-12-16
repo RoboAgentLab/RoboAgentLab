@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildReport, reportRecord } from "../src/infra/eval-report.ts";
+import { buildReport, type Composition, type EvalReport, reportRecord } from "../src/infra/eval-report.ts";
 import {
 	current,
 	decide,
@@ -337,6 +337,46 @@ test("a weights revision may change the model; a harness revision the code, flag
 		gate: { type: "parent_vs_candidate", suite: "libero", episodes: 2, threshold: -1 },
 	});
 	assert.throws(() => decide(h.dir, hr2.id, [hp, hm]), /different compositions: model/);
+});
+
+test("a harness revision may change the in-context examples (demos); another kind only when it names the field", () => {
+	const gate = { type: "parent_vs_candidate", suite: "libero", episodes: 2, threshold: 0 };
+	const h = store("harness", 2);
+	const examples = (dir: string, of: string | undefined, digest: string) => ({
+		context_version: { ...ranWith(dir, of), demos_digest: digest },
+	});
+	const hr = propose(h.dir, { kind: "harness", parent: h.ids[0], candidate: h.ids[1], gate });
+	const hp = report(h.dir, [h.ids[0]], [false, true], { over: examples(h.dir, undefined, "d0") });
+	const hc = report(h.dir, [h.ids[1]], [true, true], { over: examples(h.dir, undefined, "d1") });
+	assert.equal(decide(h.dir, hr.id, [hp, hc]).decision, "accepted");
+	// A memory revision's parent and candidate read the same examples, unless the revision allows them to differ.
+	const { dir, ids } = store();
+	const [m0, m1] = ids;
+	const parent = report(dir, [m0], [false, true], { over: examples(dir, m0, "d0") });
+	const cand = report(dir, [m1], [true, true], { over: examples(dir, m1, "d1") });
+	const memory = (more: Partial<Proposal> = {}) => propose(dir, proposal(m1, gate, { parent: m0, ...more }));
+	assert.throws(
+		() => decide(dir, memory().id, [parent, cand]),
+		/ran under different compositions: demos \("d0" -> "d1"\); a memory revision may differ in memory$/,
+	);
+	assert.equal(decide(dir, memory({ allowed_diff: ["demos"] }).id, [parent, cand]).decision, "accepted");
+	// A report stored before `demos` existed: no `demos` in its composition, and its runs' params lack the
+	// `demos-file` flag that every later result records. It does not compose with a later report.
+	const flags = { ...(result().params as Record<string, unknown>), demos: "0", "demos-dir": "" };
+	const out = evalDir({
+		libero_spatial_t0_s0: result({ task: 0, status: "failure", params: flags, context_version: ranWith(dir, m0) }),
+		libero_spatial_t1_s0: result({ task: 1, params: flags, context_version: ranWith(dir, m0) }),
+	});
+	const body = buildReport(out, suite("libero"));
+	delete (body.composition as Partial<Composition>).demos;
+	const before = reportRecord(out, body, [m0]);
+	writeArtifact(dir, before);
+	assert.equal("demos" in readArtifact<EvalReport>(dir, before.id).body.composition, false);
+	const now = report(dir, [m1], [true, true], { over: { params: { ...flags, "demos-file": "" } } });
+	assert.throws(
+		() => decide(dir, memory({ gate: { ...gate, threshold: 0.5 } }).id, [before.id, now]),
+		/ran under different compositions: params \(demos-file\); a memory revision may differ in memory$/,
+	);
 });
 
 test("a memory or skill revision's reports ran with the library of the record each evaluated", () => {
