@@ -57,7 +57,7 @@ export function symbolicPrompt(world: WorldDescription, task: string, write: Wri
 	const ask =
 		write === "goal"
 			? "Write the goal that the instruction asks for, as one (:goal ...) form: a conjunction of atoms and (not ...) atoms over the objects above. The planner starts from the facts above."
-			: `Write the whole problem: (define (problem <name>) (:domain ${world.domain_name}) (:objects ...) (:init ...) (:goal ...)), with the objects, the facts that hold now, and the goal the instruction asks for.`;
+			: `Write the whole problem: (define (problem <name>) (:domain ${world.domain_name}) (:objects ...) (:init ...) (:goal ...)), with the objects (each with its type, as listed above), the facts that hold now, and the goal the instruction asks for.`;
 	return [
 		"## Domain",
 		"```pddl",

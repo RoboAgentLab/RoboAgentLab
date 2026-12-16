@@ -118,6 +118,17 @@ def test_a_problem_whose_initial_state_is_not_the_worlds_fails_at_the_step_that_
     assert w["goal_met"] is False
 
 
+def test_an_untyped_object_is_told_the_type_to_give_it(tmp_path):
+    problem = """(define (problem mine) (:domain kitchen) (:objects apple knife cup spoon drawer counter shelf sink)
+      (:init (at apple counter) (handempty)) (:goal (at apple shelf)))"""
+    r = run(tmp_path, "kitchen", problem=problem)
+    assert r["status"] == "invalid"
+    assert (
+        r["error"]
+        == "problem :init: apple has no type in :objects (write apple - item); at wants an item"
+    )
+
+
 def test_a_plan_naming_an_object_the_world_lacks_fails_on_the_world(tmp_path):
     problem = """(define (problem mine) (:domain blocks) (:objects red green blue yellow white black - block)
       (:init (ontable black) (clear black) (handempty)) (:goal (holding black)))"""
@@ -150,7 +161,7 @@ def test_a_plan_naming_an_object_the_world_lacks_fails_on_the_world(tmp_path):
             "(forall (?i - item) (at ?i drawer))",
             "problem :goal: (forall ...) is not supported",
         ),
-        ("(at drawer shelf)", "problem :goal: drawer is a drawer, at wants a item"),
+        ("(at drawer shelf)", "problem :goal: drawer is a drawer, at wants an item"),
     ],
 )
 def test_a_goal_the_planner_cannot_read_is_invalid_with_a_sentence_to_fix_it(

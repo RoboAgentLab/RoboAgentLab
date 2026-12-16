@@ -92,6 +92,10 @@ def _show(x) -> str:
     return x if isinstance(x, str) else "(" + " ".join(_show(y) for y in x) + ")"
 
 
+def _a(word: str) -> str:
+    return f"{'an' if word[:1] in 'aeiou' else 'a'} {word}"
+
+
 def show_atom(a: Atom) -> str:
     return "(" + " ".join(a) + ")"
 
@@ -326,7 +330,11 @@ def _check_atom(
             and not d.is_a(t, want)
             and (not arg.startswith("?") or not d.is_a(want, t))
         ):
-            raise PddlError(f"{where}: {arg} is a {t}, {atom[0]} wants a {want}")
+            if t == "object" and objects is not None and arg in objects:
+                raise PddlError(
+                    f"{where}: {arg} has no type in :objects (write {arg} - {want}); {atom[0]} wants {_a(want)}"
+                )
+            raise PddlError(f"{where}: {arg} is {_a(t)}, {atom[0]} wants {_a(want)}")
 
 
 def parse_problem(text: str, domain: Domain) -> Problem:
@@ -662,7 +670,7 @@ def execute(
                     "executed": k,
                     "failed_at": k,
                     "step": show_atom(step),
-                    "reason": f"{o} is a {objects[o]}, not a {want}",
+                    "reason": f"{o} is {_a(objects[o])}, not {_a(want)}",
                     "state": state,
                 }
             b[p] = o
