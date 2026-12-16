@@ -30,11 +30,21 @@ class Config:
     entropy: float = 0.0
     hidden: int = 64
 
-    def check(self) -> None:
-        for name in ("steps", "rollout", "epochs", "minibatch", "hidden"):
-            if not (isinstance(getattr(self, name), int) and getattr(self, name) >= 1):
+    def check(self, least_steps: int = 1) -> None:
+        """Raise ValueError on a value training cannot use. ``least_steps`` is 0 for a policy that starts
+        from another (``train``'s ``init``): no steps then judges it as it is."""
+        for name, least in (
+            ("steps", least_steps),
+            ("rollout", 1),
+            ("epochs", 1),
+            ("minibatch", 1),
+            ("hidden", 1),
+        ):
+            if not (
+                isinstance(getattr(self, name), int) and getattr(self, name) >= least
+            ):
                 raise ValueError(
-                    f"{name} must be a whole number >= 1, not {getattr(self, name)!r}"
+                    f"{name} must be a whole number >= {least}, not {getattr(self, name)!r}"
                 )
         if not self.lr > 0:
             raise ValueError(f"lr must be > 0, not {self.lr!r}")
@@ -209,14 +219,18 @@ def act(policy: dict, obs):
     return np.clip(out[0], policy["low"], policy["high"]).astype(np.float32)
 
 
-def train(env, config: Config, seed: int, on_update=None):
+def train(env, config: Config, seed: int, on_update=None, init: dict | None = None):
     """Train on ``env``. Returns ``(policy, curve)``: the policy's arrays and one curve point per update.
+
+    ``init`` is a policy this trainer made for the same spaces and width (``isolated.read_policy`` checks
+    one): training then starts from its networks and observation statistics instead of fresh ones, with
+    a fresh optimiser, as a curriculum's next stage does. The statistics keep the weight of one rollout.
 
     A curve point is ``{steps, episodes, mean_return, mean_task_return}`` over the last 20 finished
     episodes (None until one finished): ``mean_return`` is the reward trained on, ``mean_task_return``
     the environment's own when the reward was replaced (``info["task_reward"]``), else the same.
     """
-    config.check()
+    config.check(0 if init is not None else 1)
     sp = spaces_of(env)
     rng = np.random.default_rng(seed)
     n, kind, k = sp["obs_dim"], sp["kind"], sp["act_dim"]
@@ -224,8 +238,18 @@ def train(env, config: Config, seed: int, on_update=None):
     vf = _net(rng, (n, config.hidden, config.hidden, 1), 1.0)
     if kind == "box":
         pi["log_std"] = np.zeros(k)
-    opt_pi, opt_vf = _Adam(pi, config.lr), _Adam(vf, config.lr)
     mean, var, count = np.zeros(n), np.ones(n), 1e-4
+    if init is not None:
+        for net, prefix in ((pi, "pi_"), (vf, "vf_")):
+            for name in list(net):
+                if name != "log_std":
+                    net[name] = np.array(init[prefix + name], dtype=np.float64)
+        if kind == "box":
+            pi["log_std"] = np.array(init["log_std"], dtype=np.float64)
+        mean = np.array(init["obs_mean"], dtype=np.float64)
+        var = np.array(init["obs_var"], dtype=np.float64)
+        count = float(config.rollout)
+    opt_pi, opt_vf = _Adam(pi, config.lr), _Adam(vf, config.lr)
 
     def scaled(x):
         return np.clip((x - mean) / np.sqrt(var + 1e-8), -10.0, 10.0)

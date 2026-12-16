@@ -2,7 +2,7 @@
 
     python -m pi_embodied_services.rl.isolated --env CartPole-v1 --reward reward.py --out <dir>
         [--steps 50000] [--seed 0] [--eval-episodes 20] [--import <module>] [--timeout 1800]
-        [--<hyperparameter> <value>]
+        [--<hyperparameter> <value>] [--init <policy.npz>] [--checker check.py [--horizon <n>]]
 
 ``rl.train`` runs a reward program in its own process, with that process's rights: it is for a
 program the operator handed over. A program a model wrote runs here instead, in two processes:
@@ -26,6 +26,12 @@ program the operator handed over. A program a model wrote runs here instead, in 
   training process, that process's account of its own score is not read. The curve is, and is
   marked as the sandbox's: it is feedback, not a score.
 
+``--init`` starts training from an earlier policy for the same environment and width (a curriculum's
+previous stage, ``infra/curriculum``), read and checked here like any policy read back. ``--checker``
+is a stage's or a task's ``check(observations, actions, infos)`` (``rl.gen_task``): it judges the
+evaluation's episodes of the trained policy, replayed here, in a sandboxed child of its own, and
+``train.json`` gets its verdicts and rate under ``checker``.
+
 ``<dir>`` gets what ``rl.train`` writes (``train.json``, ``policy.npz``, ``reward.py``, read by the
 same reader) with ``isolation`` added. The last line printed is the path of ``train.json``. Exit 3 when the
 host cannot isolate the program (nothing of the program ran), 1 on any other refusal or failure.
@@ -46,8 +52,13 @@ from pathlib import Path
 
 import numpy as np
 
-from pi_embodied_services.rl import ppo, sandbox
-from pi_embodied_services.rl.reward import RewardError, check_reward, reward_sha256
+from pi_embodied_services.rl import gen_task, ppo, sandbox
+from pi_embodied_services.rl.reward import (
+    RewardError,
+    check_function,
+    check_reward,
+    reward_sha256,
+)
 from pi_embodied_services.rl.sandbox import (  # noqa: F401 (the names this job's callers and tests use)
     EXIT_NOT_ISOLATED,
     FSIZE_BYTES,
@@ -86,11 +97,16 @@ def _child() -> None:
 
     env = _make(setup["env"])
     config = ppo.Config(**setup["config"])
+    init = None
+    if setup.get("init"):
+        # Written by the parent from a policy it checked; read before the sandbox, like the imports.
+        with np.load("init.npz", allow_pickle=False) as npz:
+            init = {k: np.asarray(npz[k]) for k in npz.files}
     sandbox.enter(setup)
     fn = load_reward(Path("reward.py").read_text(encoding="utf-8"))
     wrapped = RewardEnv(env, fn)
     try:
-        policy, curve = ppo.train(wrapped, config, setup["seed"])
+        policy, curve = ppo.train(wrapped, config, setup["seed"], init=init)
     finally:
         with contextlib.suppress(Exception):
             wrapped.close()
@@ -193,8 +209,14 @@ def run(args) -> dict:
         raise ValueError(f"--timeout must be > 0, not {args.timeout}")
     source = sandbox.program(args.reward, "reward program")
     check_reward(source)
+    checker = None
+    if args.checker is not None:
+        checker = sandbox.program(args.checker, "checker")
+        check_function(checker, "check", gen_task.CHECK, "checker")
+    if args.horizon is not None and args.horizon < 1:
+        raise ValueError(f"--horizon must be >= 1, not {args.horizon}")
     config = ppo.Config(**{f.name: getattr(args, f.name) for f in fields(ppo.Config)})
-    config.check()
+    config.check(0 if args.init is not None else 1)
     where = sandbox.isolation()
     for module in args.imports:
         importlib.import_module(module)
@@ -205,16 +227,26 @@ def run(args) -> dict:
         sp = ppo.spaces_of(probe)
     finally:
         probe.close()
+    files: dict = {"reward.py": source}
+    init = None
+    if args.init is not None:
+        # The policy to start from is checked here as any policy read back is: these spaces, this width.
+        init = read_policy(Path(args.init), sp, config.hidden)
+        init_sha256 = hashlib.sha256(Path(args.init).read_bytes()).hexdigest()
+        buf = io.BytesIO()
+        np.savez(buf, **init)
+        files["init.npz"] = buf.getvalue()
     setup = {
         "env": args.env,
         "imports": list(args.imports),
         "config": ppo.config_dict(config),
         "seed": args.seed,
+        "init": init is not None,
     }
     with sandbox.run_child(
         "pi_embodied_services.rl.isolated:_child",
         setup,
-        {"reward.py": source},
+        files,
         where,
         args.timeout,
         "training",
@@ -226,11 +258,34 @@ def run(args) -> dict:
         evaluation = ppo.evaluate(
             env, policy, args.eval_episodes, args.seed + 1_000_000
         )
+        judged = None
+        if checker is not None:
+            # The evaluation's episodes again, with what the checker sees kept; it judges them in its
+            # own sandboxed child, as an admission's checker does.
+            limit = getattr(env.spec, "max_episode_steps", None)
+            horizon = args.horizon if args.horizon is not None else (limit or 500)
+            episodes = [
+                gen_task.rollout(
+                    env, args.seed + 1_000_000 + e, None, horizon, gen_task._spaces(env),
+                    policy=lambda o: ppo.act(policy, o),
+                )
+                for e in range(args.eval_episodes)
+            ]  # fmt: skip
     finally:
         env.close()
+    if checker is not None:
+        verdicts = gen_task.judge(checker, episodes, where, args.timeout)
+        judged = {
+            "sha256": hashlib.sha256(checker.encode("utf-8")).hexdigest(),
+            "horizon": horizon,
+            "verdicts": verdicts,
+            "checker_rate": sum(verdicts) / len(verdicts),
+        }
     out.mkdir(parents=True, exist_ok=True)
     np.savez(out / "policy.npz", **policy)
     (out / "reward.py").write_text(source, encoding="utf-8")
+    if checker is not None:
+        (out / "checker.py").write_text(checker, encoding="utf-8")
     body = {
         "env": args.env,
         "imports": list(args.imports),
@@ -242,6 +297,10 @@ def run(args) -> dict:
         "seed": args.seed,
         "curve": curve,
         "evaluation": evaluation,
+        "checker": judged,
+        "init": None
+        if init is None
+        else {"file": str(Path(args.init).resolve()), "sha256": init_sha256},
         "policy": {
             "file": "policy.npz",
             "sha256": hashlib.sha256((out / "policy.npz").read_bytes()).hexdigest(),
@@ -266,6 +325,18 @@ def main(argv=None) -> int:
     ap.add_argument("--eval-episodes", type=int, default=20)
     ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S)
     ap.add_argument("--import", dest="imports", action="append", default=[])
+    ap.add_argument(
+        "--init", help="a policy.npz to start from (a curriculum's previous stage)"
+    )
+    ap.add_argument(
+        "--checker",
+        help="check(observations, actions, infos) judging the evaluation's episodes",
+    )
+    ap.add_argument(
+        "--horizon",
+        type=int,
+        help="steps per judged episode (default: the env's limit)",
+    )
     for f in fields(ppo.Config):
         ap.add_argument(f"--{f.name}", type=type(f.default), default=f.default)
     args = ap.parse_args(argv)

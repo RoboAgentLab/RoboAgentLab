@@ -47,6 +47,10 @@ export type Training = {
 	seed: number;
 	curve: CurvePoint[];
 	evaluation: Evaluation;
+	/** The isolated job's judgement of the evaluation's episodes by a checker (--checker), when it was given one. */
+	checker?: { sha256: string; horizon: number; verdicts: boolean[]; checker_rate: number } | null;
+	/** The policy the isolated job started from (--init), when it was given one. */
+	init?: { file: string; sha256: string } | null;
 	policy: { file: string; sha256: string };
 };
 
