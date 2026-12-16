@@ -533,17 +533,18 @@ def test_model_backed_planner_types_export_by_default_and_human_only_on_request(
     tmp_path: Path,
 ) -> None:
     # The robot result's planner field (packages/embodied/src/planner/kind.ts): a fallback,
-    # ensemble or fine-tuned planner is a model; a person answering as the model is not.
+    # ensemble, roles or fine-tuned planner is a model; a person answering as the model is not.
     runs = tmp_path / "runs"
-    for kind in ("model", "fallback", "ensemble", "finetuned", "human"):
+    for kind in ("model", "fallback", "ensemble", "roles", "finetuned", "human"):
         write_session(runs / kind, outcome={"success": True, "planner": kind})
     summary = export_planner([runs], tmp_path / "default")
-    assert summary["episodes"] == 4 and summary["skipped"] == {"planner_human": 1}
+    assert summary["episodes"] == 5 and summary["skipped"] == {"planner_human": 1}
     assert sorted(r["planner"] for r in rows(tmp_path / "default")) == [
         "ensemble",
         "fallback",
         "finetuned",
         "model",
+        "roles",
     ]
     assert (
         cli.main(
@@ -558,7 +559,7 @@ def test_model_backed_planner_types_export_by_default_and_human_only_on_request(
         )
         == 0
     )
-    assert len(rows(tmp_path / "cli")) == 5
+    assert len(rows(tmp_path / "cli")) == 6
 
 
 def test_privileged_and_operator_runs_only_on_request(tmp_path: Path) -> None:

@@ -124,8 +124,8 @@ INCLUDES = ("privileged", "operator", "explore_attempts")
 # person answering in the model's place); their sessions are not the planner's own data.
 NON_MODEL_PROVIDERS = ("flash", "replay", "human")
 # Planner types a robot result records (packages/embodied/src/planner/kind.ts) that are a model
-# planning: a fallback, ensemble or fine-tuned planner is still a model; exported by default.
-MODEL_PLANNERS = ("model", "ensemble", "fallback", "finetuned")
+# planning: a fallback, ensemble, roles or fine-tuned planner is still a model; exported by default.
+MODEL_PLANNERS = ("model", "ensemble", "fallback", "roles", "finetuned")
 # pi's summary framing (coding-agent/src/core/messages.ts).
 COMPACTION_SUMMARY_PREFIX = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n"
 COMPACTION_SUMMARY_SUFFIX = "\n</summary>"

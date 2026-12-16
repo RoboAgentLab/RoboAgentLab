@@ -453,8 +453,8 @@
 		},
 		{
 			"id": "loop/roles",
-			"state": "planned",
-			"title": "several agents with their own prompts and tools"
+			"state": "partial",
+			"title": "a fixed sequence of role prompts per decision, the last acting (concurrent agents not yet)"
 		},
 		{
 			"id": "loop/search",

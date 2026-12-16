@@ -99,6 +99,7 @@ export const NUMERIC: Record<string, { min?: number; max?: number; integer?: boo
 	"approval-timeout": { min: 0 },
 	"approval-large-move": { min: 0 },
 	"ensemble-timeout": { min: 0 },
+	"roles-timeout": { min: 0 },
 	"explore-sessions": { min: 1, integer: true },
 	"explore-attempts-per-session": { min: 0, integer: true },
 	"fallback-after": { min: 1, integer: true },

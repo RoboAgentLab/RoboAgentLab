@@ -1,0 +1,411 @@
+/**
+ * Roles (`loop/roles`): a planner whose every turn is a fixed sequence of roles, each a model call with a prompt of its
+ * own, the last of which acts. This is the shape most multi-agent works in the cards take (decompose → generate, an
+ * analyst before an actor, a planner LLM above a coder LLM): a pipeline of prompts inside one decision, not concurrent
+ * agents with their own context.
+ *
+ *   pi -p -e src/<robot> --model roles/<base> --roles <roles.json> ... "Solve the task."
+ *
+ * <roles.json> is `{"roles": [{"name", "prompt", "model"?, "when"?}, ...]}`, one to eight roles in order:
+ *
+ * - `name`: lower-case letters, digits, `-` and `_`, unique; `prompt`: the role's instruction (at most 8000 characters);
+ * - `model`: the role's `provider/id` (default the base of `roles/<base>`);
+ * - `when`: `every_turn` (default) or `first_turn`: a first-turn role speaks once, on the session's first turn, and
+ *   what it said is shown to the later roles of every turn after (a plan written once, then followed). The last role
+ *   speaks every turn.
+ *
+ * Each role is asked with the session's transcript (system prompt, tools, images) plus a user note: its name and place
+ * in the sequence, its prompt, and what the roles before it said this turn (and the first-turn roles earlier). Only
+ * the last role acts: its reply, tool calls included, is the turn. The roles before it answer in text for the roles
+ * after them; a tool call one of them makes anyway does not run (`dropped_calls` counts them). Which tools the last
+ * role may call is the session's tool set (--only-tools restricts it).
+ *
+ * A role that fails, or runs past `--roles-timeout` seconds (default 180; 0 = none; the last role is not timed, as no
+ * planner turn is), fails the turn with its error, so pi's own retry judges it as usual; a first-turn role that failed
+ * is asked again on the next turn. An abort ends the turn as aborted. Each turn writes a `planner_roles` entry {turn,
+ * roles: [{name, model, ok, error?, text, dropped_calls, reused, cost_usd, tokens, ms}], cost_usd} with each role's
+ * full text; `result()` gives `roles` {names, models, turns, calls, failures, dropped_calls, cost_usd} for the
+ * `robot_result` row.
+ *
+ * Cost follows ./ensemble.ts: the turn's message is the last role's reply with `usage.cost` replaced by the sum over
+ * every call of the turn, its token counts the last role's own. A model that plays the session's own episode
+ * (./ensemble.ts PLAYS_TURNS), directly or through a `fallback/...` delegate, cannot be a role: the turn fails with a
+ * configuration error before any role is asked. The roles are asked one after another under the turn's single
+ * `--max-api-concurrency` slot. At session start the session's model object is sized to the smallest role model's
+ * contextWindow and maxTokens.
+ */
+
+import { readFileSync } from "node:fs";
+import {
+	type Api,
+	type AssistantMessage,
+	type AssistantMessageEvent,
+	type AssistantMessageEventStream,
+	createAssistantMessageEventStream,
+	createProvider,
+	type Message,
+	type Model,
+	type SimpleStreamOptions,
+	type TranscriptContext,
+	type Usage,
+} from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { playsTurns } from "./ensemble.ts";
+import { fallbackArgs } from "./fallback.ts";
+
+/** The custom entry written for each roles turn. */
+export const ROLES_ENTRY = "planner_roles";
+export const MAX_ROLES = 8;
+export const MAX_PROMPT = 8000;
+const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+
+export type Role = { name: string; prompt: string; model?: string; when: "every_turn" | "first_turn" };
+
+/** `--model roles/<base>` from `argv` (the last --model, which pi uses). */
+export function rolesArgs(argv: readonly string[]): { base?: string } {
+	const i = argv.map((a) => a === "--model" || a.startsWith("--model=")).lastIndexOf(true);
+	const model = i < 0 ? undefined : argv[i] === "--model" ? argv[i + 1] : argv[i].slice("--model=".length);
+	return { base: model?.startsWith("roles/") ? model.slice("roles/".length) : undefined };
+}
+
+/** The roles a --roles file declares, checked; throws a sentence naming what to change. */
+export function parseRoles(text: string, where = "--roles"): Role[] {
+	let data: unknown;
+	try {
+		data = JSON.parse(text);
+	} catch (err) {
+		throw new Error(`roles: ${where} is not JSON: ${err instanceof Error ? err.message : err}`);
+	}
+	const list = (data as { roles?: unknown })?.roles;
+	if (!Array.isArray(list) || list.length < 1 || list.length > MAX_ROLES)
+		throw new Error(`roles: ${where} must be {"roles": [...]} with 1 to ${MAX_ROLES} roles`);
+	const seen = new Set<string>();
+	const roles = list.map((r, i): Role => {
+		const at = `${where} role ${i + 1}`;
+		if (!r || typeof r !== "object" || Array.isArray(r)) throw new Error(`roles: ${at} is not an object`);
+		const extra = Object.keys(r).filter((k) => !["name", "prompt", "model", "when"].includes(k));
+		if (extra.length) throw new Error(`roles: ${at} has unknown keys: ${extra.join(", ")}`);
+		const { name, prompt, model, when } = r as Record<string, unknown>;
+		if (typeof name !== "string" || !NAME.test(name))
+			throw new Error(`roles: ${at} needs a name of lower-case letters, digits, - and _ (at most 32)`);
+		if (seen.has(name)) throw new Error(`roles: ${at}: the name ${name} is used twice`);
+		seen.add(name);
+		if (typeof prompt !== "string" || !prompt.trim() || prompt.length > MAX_PROMPT)
+			throw new Error(`roles: ${at} (${name}) needs a prompt of 1 to ${MAX_PROMPT} characters`);
+		if (model !== undefined && (typeof model !== "string" || !/^[^/\s]+\/\S+$/.test(model)))
+			throw new Error(`roles: ${at} (${name}): model must be provider/id`);
+		if (when !== undefined && when !== "every_turn" && when !== "first_turn")
+			throw new Error(`roles: ${at} (${name}): when must be every_turn or first_turn`);
+		return { name, prompt: prompt.trim(), ...(model ? { model } : {}), when: (when ?? "every_turn") as Role["when"] };
+	});
+	const last = roles[roles.length - 1];
+	if (last.when !== "every_turn") throw new Error(`roles: the last role (${last.name}) acts, so it speaks every turn`);
+	return roles;
+}
+
+export type Said = { name: string; turn: number; text: string };
+
+/** The user note a role sees after the transcript. */
+export function roleNote(roles: Role[], i: number, said: Said[], turn: number): string {
+	const role = roles[i];
+	const sequence = roles.map((r) => r.name).join(" → ");
+	const last = i === roles.length - 1;
+	const earlier = said.map(
+		(s) => `<role name="${s.name}"${s.turn === turn ? "" : ` turn="${s.turn}"`}>\n${s.text || "(no text)"}\n</role>`,
+	);
+	return [
+		`[roles] The next step is decided by a fixed sequence of roles: ${sequence}. You are the ${role.name}${last ? ", the last: you act" : ""}.`,
+		role.prompt,
+		...(earlier.length ? ["What the roles before you said:", ...earlier] : []),
+		last
+			? "Reply as the assistant's next turn and make the tool calls yourself."
+			: `Reply in text only, for the roles after you. Do not call tools: none of your calls would run, the ${roles[roles.length - 1].name} acts.`,
+	].join("\n\n");
+}
+
+type Outcome = { message: AssistantMessage; events: AssistantMessageEvent[]; ms: number };
+
+const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+const USAGE: Usage = { ...ZERO_COST, totalTokens: 0, cost: { ...ZERO_COST, total: 0 } };
+const brief = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}...` : s);
+const textOf = (m: AssistantMessage) =>
+	m.content
+		.filter((c) => c.type === "text")
+		.map((c) => c.text)
+		.join("\n")
+		.trim();
+const ok = (m: AssistantMessage) => m.stopReason !== "error" && m.stopReason !== "aborted";
+const usd = (m: AssistantMessage) => m.usage?.cost?.total ?? 0;
+
+/** Register `roles/<base>` when `argv` asks for it; returns `result()` for the robot's row, or undefined. */
+export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) {
+	const { base } = rolesArgs(argv);
+	if (!base) return undefined;
+	pi.registerFlag("roles", {
+		type: "string",
+		description: 'File of the roles for --model roles/<base>: {"roles": [{"name", "prompt", "model"?, "when"?}]}',
+	});
+	pi.registerFlag("roles-timeout", {
+		type: "string",
+		default: "180",
+		description: "Seconds each role before the last may take before the turn fails (0 = no limit)",
+	});
+
+	let registry: ModelRegistry | undefined;
+	/** What the first-turn roles said, kept for the session's later turns. */
+	let kept: Said[] = [];
+	const counts = { turns: 0, calls: 0, failures: 0, dropped_calls: 0, cost_usd: 0 };
+	const config = (): Role[] => {
+		const file = String(pi.getFlag("roles") ?? "").trim();
+		if (!file) throw new Error("roles: --model roles/<base> needs --roles <file>");
+		let text: string;
+		try {
+			text = readFileSync(file, "utf8");
+		} catch (err) {
+			throw new Error(`roles: cannot read --roles ${file}: ${err instanceof Error ? err.message : err}`);
+		}
+		return parseRoles(text, file);
+	};
+	const modelOf = (r: Role) => r.model ?? base;
+	const find = (ref: string) => {
+		const i = ref.indexOf("/");
+		return i > 0 ? registry?.find(ref.slice(0, i), ref.slice(i + 1)) : undefined;
+	};
+	const errored = (model: { api: Api; provider: string; id: string }, err: unknown, aborted = false) =>
+		({
+			role: "assistant",
+			content: [],
+			api: model.api,
+			provider: model.provider,
+			model: model.id,
+			usage: { ...USAGE, cost: { ...USAGE.cost } },
+			stopReason: aborted ? "aborted" : "error",
+			errorMessage: err instanceof Error ? err.message : String(err),
+			timestamp: Date.now(),
+		}) as AssistantMessage;
+
+	/** One buffered call; with `seconds` > 0 it is aborted and reported as an error after that long. */
+	async function call(
+		model: Model<Api>,
+		messages: Message[],
+		options: SimpleStreamOptions,
+		seconds = 0,
+	): Promise<Outcome> {
+		const started = Date.now();
+		const events: AssistantMessageEvent[] = [];
+		let message: AssistantMessage | undefined;
+		const own = new AbortController();
+		const outer = options.signal;
+		const onAbort = () => own.abort();
+		if (outer?.aborted) own.abort();
+		else outer?.addEventListener("abort", onAbort, { once: true });
+		let timedOut = false;
+		const timer =
+			seconds > 0
+				? setTimeout(() => {
+						timedOut = true;
+						own.abort();
+					}, seconds * 1000)
+				: undefined;
+		try {
+			if (!registry) throw new Error("roles: no session");
+			for await (const ev of registry.streamSimple(model, { messages }, { ...options, signal: own.signal })) {
+				events.push(ev);
+				if (ev.type === "done") message = ev.message;
+				if (ev.type === "error") message = ev.error;
+				if (message) break;
+			}
+		} catch (err) {
+			message = errored(model, err, outer?.aborted);
+		} finally {
+			clearTimeout(timer);
+			outer?.removeEventListener("abort", onAbort);
+		}
+		message ??= errored(model, new Error("stream ended without a result"));
+		if (timedOut && !outer?.aborted) {
+			const failed = errored(model, new Error(`timed out after ${seconds} s`));
+			failed.usage = message.usage ?? failed.usage;
+			message = failed;
+		}
+		return { message, events, ms: Date.now() - started };
+	}
+
+	async function run(
+		context: TranscriptContext,
+		options: SimpleStreamOptions | undefined,
+		out: AssistantMessageEventStream,
+	) {
+		const end = (message: AssistantMessage) => {
+			out.push({ type: "error", reason: message.stopReason === "aborted" ? "aborted" : "error", error: message });
+			out.end();
+		};
+		const { apiKey: _apiKey, headers: _headers, env: _env, ...rest } = options ?? {};
+		let list: Role[];
+		let models: Model<Api>[];
+		try {
+			list = config();
+			// pi gives a flag only to the extension that registered it: the backup is read as ./fallback.ts reads it.
+			const backup = fallbackArgs(argv).fallback ?? "";
+			for (const r of list) {
+				const played = playsTurns(modelOf(r), backup);
+				if (played)
+					throw new Error(
+						`roles: a ${played} model plays the session's own episode and takes each request of the session for a turn of it, so it cannot be a role (${r.name})`,
+					);
+			}
+			models = list.map((r) => {
+				const m = find(modelOf(r));
+				if (!m) throw new Error(`roles: unknown model ${modelOf(r)} (${r.name})`);
+				return m;
+			});
+		} catch (err) {
+			return end(errored(MODEL, err));
+		}
+		const turn = ++counts.turns;
+		const entry = { turn, roles: [] as Record<string, unknown>[], cost_usd: 0 };
+		const asked: AssistantMessage[] = [];
+		const said: Said[] = [];
+		const finish = (message: AssistantMessage, events?: AssistantMessageEvent[]) => {
+			// One message carries the whole turn's cost; its tokens stay the last role's own.
+			const cost = { ...USAGE.cost };
+			for (const m of asked)
+				for (const k of ["input", "output", "cacheRead", "cacheWrite", "total"] as const)
+					cost[k] += m.usage?.cost?.[k] ?? 0;
+			if (!asked.includes(message))
+				for (const k of ["input", "output", "cacheRead", "cacheWrite", "total"] as const)
+					cost[k] += message.usage?.cost?.[k] ?? 0;
+			message.usage = { ...(message.usage ?? USAGE), cost };
+			entry.cost_usd = Number(cost.total.toFixed(6));
+			counts.cost_usd += cost.total;
+			pi.appendEntry(ROLES_ENTRY, entry);
+			if (!events) return end(message);
+			for (const ev of events) out.push(ev);
+			out.end();
+		};
+		for (const [i, role] of list.entries()) {
+			const last = i === list.length - 1;
+			if (role.when === "first_turn") {
+				const before = kept.find((s) => s.name === role.name);
+				if (before) {
+					said.push(before);
+					entry.roles.push({
+						name: role.name,
+						model: modelOf(role),
+						ok: true,
+						text: before.text,
+						dropped_calls: 0,
+						reused: true,
+						cost_usd: 0,
+						tokens: 0,
+						ms: 0,
+					});
+					continue;
+				}
+			}
+			if (rest.signal?.aborted) return finish(errored(MODEL, new Error("aborted"), true));
+			const note: Message = {
+				role: "user",
+				content: [{ type: "text", text: roleNote(list, i, said, turn) }],
+				timestamp: Date.now(),
+			};
+			const r = await call(
+				models[i],
+				[...context.messages, note],
+				rest,
+				last ? 0 : Number(pi.getFlag("roles-timeout")) || 0,
+			);
+			asked.push(r.message);
+			counts.calls++;
+			const dropped = last ? 0 : r.message.content.filter((c) => c.type === "toolCall").length;
+			counts.dropped_calls += dropped;
+			entry.roles.push({
+				name: role.name,
+				model: modelOf(role),
+				ok: ok(r.message),
+				...(ok(r.message) ? {} : { error: brief(r.message.errorMessage ?? r.message.stopReason, 300) }),
+				text: textOf(r.message),
+				dropped_calls: dropped,
+				reused: false,
+				cost_usd: Number(usd(r.message).toFixed(6)),
+				tokens: r.message.usage?.totalTokens ?? 0,
+				ms: r.ms,
+			});
+			if (!ok(r.message)) {
+				if (r.message.stopReason === "error") counts.failures++;
+				if (!last) {
+					const failed = errored(
+						models[i],
+						`${r.message.errorMessage ?? "no reply"} (roles: the ${role.name} failed)`,
+						r.message.stopReason === "aborted",
+					);
+					return finish(failed);
+				}
+				return finish(r.message);
+			}
+			if (last) return finish(r.message, r.events);
+			const s = { name: role.name, turn, text: textOf(r.message) };
+			said.push(s);
+			if (role.when === "first_turn") kept.push(s);
+		}
+	}
+
+	function streamSimple(_model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) {
+		const out = createAssistantMessageEventStream();
+		void run(context, options, out);
+		return out;
+	}
+
+	const MODEL: Model<"roles"> = {
+		id: base,
+		name: `Roles: ${base}`,
+		api: "roles",
+		provider: "roles",
+		baseUrl: "",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: ZERO_COST,
+		contextWindow: 128_000,
+		maxTokens: 16_384,
+	};
+	pi.registerProvider(
+		createProvider({
+			id: "roles",
+			name: "Roles",
+			auth: { apiKey: { name: "Roles", resolve: async () => ({ auth: {} }) } },
+			models: [MODEL],
+			api: { stream: streamSimple, streamSimple },
+		}),
+	);
+
+	pi.on("session_start", (_event, ctx) => {
+		registry = ctx.modelRegistry;
+		kept = [];
+		counts.turns = counts.calls = counts.failures = counts.dropped_calls = counts.cost_usd = 0;
+		if (ctx.model?.provider !== "roles") return;
+		try {
+			const all = config().map((r) => find(modelOf(r)));
+			if (all.some((m) => !m)) return;
+			ctx.model.contextWindow = Math.min(...all.map((m) => m!.contextWindow));
+			ctx.model.maxTokens = Math.min(...all.map((m) => m!.maxTokens));
+		} catch {}
+	});
+
+	return {
+		/** Whether a roles turn ran this session. */
+		planned: () => counts.turns > 0,
+		result: () => {
+			let setup: { names: string[]; models: string[] } | { error: string };
+			try {
+				const list = config();
+				setup = { names: list.map((r) => r.name), models: list.map(modelOf) };
+			} catch (err) {
+				setup = { error: String(err) };
+			}
+			return { roles: { ...setup, ...counts, cost_usd: Number(counts.cost_usd.toFixed(6)) } };
+		},
+	};
+}
+
+export default function rolesExtension(pi: ExtensionAPI) {
+	roles(pi);
+}
