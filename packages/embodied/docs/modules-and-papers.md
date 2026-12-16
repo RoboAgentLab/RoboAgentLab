@@ -209,7 +209,9 @@ stage's checker judges the trained policy's evaluation episodes in a sandboxed c
 rate of at least `--advance` (0.8) the next stage begins; otherwise the stage is trained again from its own policy, up to
 `--attempts` (2) times, and then the curriculum stalls. A stalled curriculum's last policy is still judged on the last
 stage. Unless `--no-baseline`, the last stage's reward is also trained from scratch for as many steps as the curriculum
-used, and judged the same way, so `curriculum.json` shows whether the stages helped. Every trained stage is a `reward`,
+used, and judged the same way, so `curriculum.json` shows whether the stages helped. The final judgement is by the
+last stage's checker, which the proposer wrote; `--target-checker <check.py>` gives the operator's checker for the
+target task instead, and it judges both the curriculum's last policy and the baseline. Every trained stage is a `reward`,
 a `checker` and a `checkpoint` record; the checkpoint's parents are its reward and the checkpoint it started from.
 
 `evo/gate` (`src/infra/gate.ts`, `src/scripts/gate.mjs`) keeps a candidate only when its gate accepts it on stored

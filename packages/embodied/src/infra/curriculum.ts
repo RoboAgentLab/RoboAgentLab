@@ -129,6 +129,8 @@ export type Curriculum = {
 	outcome: "completed" | "stalled" | "failed" | "running";
 	/** How many stages were passed. */
 	passed: number;
+	/** The operator's checker for the target task, which judges the final policy and the baseline instead of the last stage's. */
+	target_checker: { file: string; sha256: string } | null;
 	final: Judged | null;
 	baseline: Judged | null;
 };
@@ -168,8 +170,9 @@ export function curriculumText(c: Curriculum): string {
 			? `completed: all ${c.stages.length} stages passed`
 			: `${c.outcome} after ${c.passed} of ${c.stages.length} stages`,
 	);
+	const by = c.target_checker ? "target checker" : "last stage's checker";
 	const show = (name: string, j: Judged) =>
-		`${name} (${j.steps} steps): last stage's checker ${pct(j.checker_rate)}, mean task return ${ret(j.evaluation)}`;
+		`${name} (${j.steps} steps): ${by} ${pct(j.checker_rate)}, mean task return ${ret(j.evaluation)}`;
 	if (c.final) lines.push(show("curriculum", c.final));
 	if (c.baseline) lines.push(show("baseline from scratch", c.baseline));
 	return lines.join("\n");
