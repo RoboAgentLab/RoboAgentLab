@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -24,6 +33,18 @@ import { defineRobot, RESULT_ENTRY } from "../src/robot.ts";
 import { deployFlags } from "./helpers/deployment.ts";
 
 const SCRIPT = fileURLToPath(new URL("../src/scripts/episodes.mjs", import.meta.url));
+
+/** Runs `f` with HOME set to `home`, so that `~/.pi` is a temporary folder (never the real one). */
+function withHome<T>(home: string, f: () => T): T {
+	const was = process.env.HOME;
+	process.env.HOME = home;
+	try {
+		return f();
+	} finally {
+		if (was === undefined) delete process.env.HOME;
+		else process.env.HOME = was;
+	}
+}
 
 function tmp(t: { after: (f: () => void) => void }) {
 	const d = mkdtempSync(join(tmpdir(), "episodes-"));
@@ -222,8 +243,75 @@ test("a store keeps one file per episode, never rewrites one, and is never under
 	assert.deepEqual(readEpisodes(d, "../x"), []);
 	writeFileSync(join(d, "gym_bridge", "broken.json"), "{");
 	assert.equal(readEpisodes(d, "gym_bridge").length, 1);
-	assert.throws(() => checkStore(join(homedir(), ".pi", "episodes")), /a store is never under .*\.pi/);
+	const home = join(d, "home");
+	withHome(home, () =>
+		assert.throws(() => checkStore(join(home, ".pi", "episodes")), /a store is never under .*\.pi/),
+	);
 	assert.throws(() => writeEpisode(d, { ...e, robot: "../up" } as Episode), /is not a robot name/);
+});
+
+test("a store reached through a link into ~/.pi is refused before anything is written there", (t) => {
+	const d = tmp(t);
+	const home = join(d, "home");
+	const pi = join(home, ".pi");
+	mkdirSync(join(pi, "sub"), { recursive: true });
+	mkdirSync(join(d, "elsewhere"));
+	symlinkSync(join(pi, "sub"), join(d, "into-pi")); // a link to a folder in ~/.pi
+	symlinkSync(join(pi, "later"), join(d, "dangling")); // a link to a folder in ~/.pi that does not exist yet
+	symlinkSync(join(d, "elsewhere"), join(d, "out")); // a link to a folder outside it
+	const e = ep();
+	withHome(home, () => {
+		for (const store of [
+			join(d, "into-pi", "new"),
+			join(d, "into-pi"),
+			join(d, "dangling"),
+			join(d, "dangling", "x"),
+		]) {
+			assert.throws(() => checkStore(store), /a store is never under .*\.pi/, store);
+			assert.throws(() => writeEpisode(store, e), /a store is never under .*\.pi/, store);
+		}
+		assert.ok(!existsSync(join(pi, "sub", "new")) && !existsSync(join(pi, "later")), "nothing was created in ~/.pi");
+		// A spelling that a volume folding case opens as ~/.pi.
+		assert.throws(() => checkStore(join(home, ".PI", "x")), /never under/);
+		// Through a link to a folder outside ~/.pi, the store is written where the link leads.
+		assert.equal(writeEpisode(join(d, "out", "store"), e), true);
+		assert.ok(existsSync(join(d, "elsewhere", "store", "gym_bridge", `${e.id}.json`)));
+	});
+	withHome(home, () => {
+		// A robot folder that links into ~/.pi, in a store that does not.
+		mkdirSync(join(pi, "agent"));
+		mkdirSync(join(d, "plain"));
+		symlinkSync(join(pi, "agent"), join(d, "plain", "gym_bridge"));
+		assert.throws(() => writeEpisode(join(d, "plain"), e), /never under/);
+		assert.throws(() => readEpisodes(join(d, "plain"), "gym_bridge"), /never under/);
+		assert.deepEqual(readdirSync(join(pi, "agent")), [], "nothing was written through the robot folder");
+		// As written inside ~/.pi, even where a link there leads outside it.
+		symlinkSync(join(d, "elsewhere"), join(pi, "out"));
+		assert.throws(() => checkStore(join(pi, "out", "x")), /never under/);
+		// A sibling of ~/.pi is not ~/.pi.
+		assert.equal(writeEpisode(join(home, ".pistore"), e), true);
+		assert.equal(checkStore(join(home, ".pi-episodes")), join(home, ".pi-episodes"));
+	});
+	// Before ~/.pi exists, a case-folding volume would still create ~/.PI as ~/.pi.
+	const fresh = join(d, "fresh-home");
+	mkdirSync(fresh);
+	withHome(fresh, () => assert.throws(() => checkStore(join(fresh, ".PI", "episodes")), /never under/));
+	// A home the system cannot walk into (here a file): nothing can be under its .pi, so a store elsewhere is fine.
+	writeFileSync(join(d, "home-file"), "");
+	withHome(join(d, "home-file"), () => assert.equal(checkStore(join(d, "elsewhere")), join(d, "elsewhere")));
+	// ~/.pi itself a link: a store where it leads is pi's state too.
+	const home2 = join(d, "home2");
+	mkdirSync(home2);
+	mkdirSync(join(d, "pi-state"));
+	symlinkSync(join(d, "pi-state"), join(home2, ".pi"));
+	withHome(home2, () => assert.throws(() => checkStore(join(d, "pi-state", "episodes")), /never under/));
+	const r = spawnSync(process.execPath, [SCRIPT, "add", join(d, "into-pi", "cli"), join(d, "elsewhere")], {
+		encoding: "utf8",
+		env: { ...process.env, HOME: home },
+	});
+	assert.equal(r.status, 1);
+	assert.match(r.stderr, /never under/);
+	assert.ok(!existsSync(join(pi, "sub", "cli")));
 });
 
 test("episodes.mjs add stores the sessions of a directory and skips the rest; search prints the retrieved episodes", (t) => {
@@ -265,7 +353,11 @@ test("episodes.mjs add stores the sessions of a directory and skips the rest; se
 	});
 	assert.equal(bad.status, 1);
 	assert.match(bad.stderr, /--task must be a JSON object/);
-	const pi = spawnSync(process.execPath, [SCRIPT, "add", join(homedir(), ".pi", "e"), runs], { encoding: "utf8" });
+	const home = join(d, "home");
+	const pi = spawnSync(process.execPath, [SCRIPT, "add", join(home, ".pi", "e"), runs], {
+		encoding: "utf8",
+		env: { ...process.env, HOME: home },
+	});
 	assert.equal(pi.status, 1);
 	assert.match(pi.stderr, /never under/);
 });

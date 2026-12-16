@@ -263,7 +263,8 @@ An episode is built from a pi session file: the robot, the task fields, the envi
 and the tool calls on the result's branch with their arguments (at most 60). Only a model's planning is kept (a person or
 a replay planning is not, as in the planner export), and an episode whose environment or planner failed is not kept
 either. A store is `<store>/<robot>/<id>.json`, the id a digest of the content, so adding a session twice stores it once;
-it is never under `~/.pi`. Retrieval ranks a robot's successful episodes by TF-IDF over the task text (the task fields
+it is never under `~/.pi`, by the path as written or by where its links lead, for the store and each robot folder in
+it (a link into `~/.pi` above a folder that does not exist yet is refused before the first write; `src/infra/real-path.ts`). Retrieval ranks a robot's successful episodes by TF-IDF over the task text (the task fields
 but the seed; stopwords and Gymnasium version suffixes left out) and always leaves out the same task instance. With
 `--demos <k>` (store: `--demos-dir`, else the deployment's `dirs.episodes`) the k most similar episodes are appended to
 the robot's prompt once per session, and the result's `demos` records which were retrieved. Embedding search and
