@@ -1,0 +1,80 @@
+{
+	"id": "stagecraft",
+	"paper": {
+		"name": "StageCraft",
+		"arxiv": "2612.04330",
+		"repo": "yy-yi/StageCraft",
+		"sha": "e72c5ba1",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O2/A3",
+		"also": [
+			"Infrastructure / Environment Generation"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/robodojo",
+			"env/isaac-lab"
+		],
+		"obs": [
+			"obs/rgb",
+			"obs/proprio",
+			"obs/depth",
+			"obs/segmenter",
+			"obs/back_project"
+		],
+		"act": [
+			"act/code",
+			"act/waypoint"
+		],
+		"exec": [
+			"exec/ik",
+			"exec/planner"
+		],
+		"loop": [
+			"loop/host",
+			"loop/verifier",
+			"loop/critic",
+			"loop/turns"
+		],
+		"mem": [
+			"mem/skills",
+			"mem/lessons"
+		],
+		"infra": [
+			"infra/real2sim",
+			"infra/gen_scene",
+			"infra/eval"
+		],
+		"evo": [
+			{
+				"module": "evo/skill",
+				"gate": "train_success"
+			},
+			{
+				"module": "evo/environment",
+				"gate": "train_success"
+			}
+		]
+	},
+	"settings": [],
+	"reproduce": [
+		{
+			"suite": "robodojo",
+			"setting": "GPT-6 Astra with Codex, DA3 depth, 46 task entries, one trial each (layout 0, seed 0)",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.4565,
+				"source": "README of yy-yi/StageCraft at e72c5ba1"
+			},
+			"level": "blocked",
+			"measured": null,
+			"blocked": "every motion is first rehearsed in a scene the agent reconstructs and imports into an Isaac sandbox; the platform has no such sandbox yet (infra/real2sim and infra/gen_scene are planned)"
+		}
+	]
+}

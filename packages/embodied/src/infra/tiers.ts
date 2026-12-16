@@ -25,7 +25,8 @@
  * feedback and differ in the primitives' level (the `api` axis by analogy): Show-Harness's action
  * units, HumanCLAW's paper mode, RPent's tools with memory and a VLA skill, OpenETA's tools with
  * visual differencing, XPolicyLab's policy, MotorMind's mission with its side camera, settle ticks,
- * horizon and no cross-task memory (`capx-<tier>` is `--tier <tier>` under the preset spelling). A preset needs the modules it stands for mounted, is mutually exclusive with `--tier`,
+ * horizon and no cross-task memory, and three RoboDojo agents that write programs (PyRUA-Coder and ManipISA
+ * with SAM3, Mibot-RUA with its retained memory) (`capx-<tier>` is `--tier <tier>` under the preset spelling). A preset needs the modules it stands for mounted, is mutually exclusive with `--tier`,
  * and is recorded as `preset` with the same `axes`. `src/scripts/params-match.mjs` and
  * `tier-flags.mjs` import the same tables, so the eval scripts expand a choice exactly as the robot does.
  *
@@ -102,7 +103,7 @@ export const VLA_SKILLS = new Set([
 ]);
 
 /** What a preset needs the robot to have (`Caps`). */
-export type Need = "units" | "humanclaw" | "memory" | "vla" | "vdm" | "xpolicy" | "motormind";
+export type Need = "units" | "humanclaw" | "memory" | "vla" | "vdm" | "xpolicy" | "motormind" | "code" | "detections";
 type Preset = {
 	axes: Axes;
 	flags: Expansion;
@@ -159,6 +160,28 @@ export const PRESETS: Record<string, Preset> = {
 			"vdm-video": false,
 		},
 		needs: ["motormind"],
+	},
+	// The code-writing RoboDojo agents: one Python program per turn (run_code over the low tier), the camera frames
+	// fed back. These presets carry each setting's axes, perception and memory; the repository's own prompt and
+	// model are the run's (--model, the system prompt), not flags.
+	// PyRUA-Coder (DAGroup-PKU/PyRUA-Lean, branch Coder): cells over one Robot API, SAM3 behind locate / segment.
+	"pyrua-coder": {
+		axes: { turns: "multi", feedback: "image", api: "low" },
+		flags: { code: "true", "code-api": "low", units: null, detections: true, vdm: false, "vdm-video": false },
+		needs: ["code", "detections"],
+	},
+	// ManipISA (Harbara-Ai/ManipISA), its RoboDojo binding: persistent cells, SAM 3 masks, one motion target per cell.
+	manipisa: {
+		axes: { turns: "multi", feedback: "image", api: "low" },
+		flags: { code: "true", "code-api": "low", units: null, detections: true, vdm: false, "vdm-video": false },
+		needs: ["code", "detections"],
+	},
+	// Mibot-RUA (ffanyt/Mibot-RUA-Preview): RGB and arm state only (no segmenter), and what its development
+	// episodes retained, read at evaluation.
+	"mibot-rua": {
+		axes: { turns: "multi", feedback: "image", api: "low" },
+		flags: { code: "true", "code-api": "low", units: null, vdm: false, "vdm-video": false, stateless: false },
+		needs: ["code", "memory"],
 	},
 };
 export const PRESET_NAMES = [...Object.keys(PRESETS), ...TIER_NAMES.map((n) => `capx-${n}`)];
@@ -260,6 +283,8 @@ export type Caps = {
 	xpolicy: boolean;
 	/** The manifest declares a VLA skill of the robot's own (`VLA_SKILLS`: RPent's). */
 	vla: boolean;
+	/** The manifest uses SAM3's detections (`perception/detect`, mounted by --detections). */
+	detections?: boolean;
 	/** The base tiers the robot's manifest declares code primitives in (high, low, raw). */
 	codeTiers: () => string[];
 };
@@ -282,6 +307,9 @@ const NEEDS: Record<Need, (caps: Caps) => string | undefined> = {
 	xpolicy: (caps) =>
 		caps.xpolicy ? undefined : `runs an XPolicyLab policy (--xpolicy), which ${caps.robot} does not mount`,
 	motormind: (caps) => (caps.motormind ? undefined : `runs MotorMind mode (--mm), which ${caps.robot} does not mount`),
+	code: (caps) => (caps.code ? undefined : `writes programs (run_code), which ${caps.robot} does not mount`),
+	detections: (caps) =>
+		caps.detections ? undefined : `segments with SAM3 (--detections), which ${caps.robot}'s manifest does not use`,
 };
 
 /** Why `caps` cannot run the choice, else undefined. */
@@ -293,6 +321,9 @@ export function unsupported(c: Choice, caps: Caps): string | undefined {
 			const why = NEEDS[need](caps);
 			if (why) return `${flag} ${why}`;
 		}
+		// A preset that writes code writes it over its own tier of primitives.
+		if (c.needs.includes("code") && !caps.codeTiers().includes(c.axes.api))
+			return `${flag} needs ${c.axes.api}-tier code primitives; ${caps.robot}'s manifest has ${caps.codeTiers().join(", ") || "none"}`;
 		return undefined;
 	}
 	if (!caps.code) return `${flag} runs code mode (run_code), which ${caps.robot} does not mount`;

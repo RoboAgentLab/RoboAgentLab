@@ -420,6 +420,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		memory: spec.memory !== undefined,
 		xpolicy: spec.xpolicy !== undefined,
 		vla: manifest?.primitives.some((e) => VLA_SKILLS.has(e.name)) ?? false,
+		detections: manifest?.primitives.some((e) => e.name === "detect") ?? false,
 		codeTiers: () =>
 			["high", "low", "raw"].filter((t) =>
 				manifest?.primitives.some((e) => e.side !== "ts" && e.doc.code && e.tier === t),

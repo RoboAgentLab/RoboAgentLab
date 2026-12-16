@@ -29,7 +29,8 @@ import { registerIkFlag } from "../src/primitives/ik.ts";
 import { codeApiReply } from "./helpers/code-api.ts";
 import { fakeIk } from "./helpers/fake-ik.ts";
 
-// The toy robot's primitive manifests (./fixtures/manifests/toy.json: high and low tiers; toylow.json: low only).
+// The toy robot's primitive manifests (./fixtures/manifests/toy.json: high and low tiers; toylow.json: low only;
+// toysam.json: low only with SAM3's detect).
 process.env.PI_EMBODIED_MANIFESTS = new URL("./fixtures/manifests/", import.meta.url).pathname;
 
 import { defineRobot, RESULT_ENTRY } from "../src/robot.ts";
@@ -475,9 +476,19 @@ test("a robot that cannot serve the tier refuses to start", async () => {
 type Chosen = Exclude<ReturnType<typeof choose>, undefined>;
 
 test("the presets expand to each repository's native flags; capx-<tier> is that tier", () => {
-	assert.deepEqual(Object.keys(PRESETS), ["showharness", "humanclaw", "rpent", "openeta", "xpolicylab", "motormind"]);
+	assert.deepEqual(Object.keys(PRESETS), [
+		"showharness",
+		"humanclaw",
+		"rpent",
+		"openeta",
+		"xpolicylab",
+		"motormind",
+		"pyrua-coder",
+		"manipisa",
+		"mibot-rua",
+	]);
 	assert.deepEqual(
-		PRESET_NAMES.slice(6),
+		PRESET_NAMES.slice(9),
 		TIER_NAMES.map((n) => `capx-${n}`),
 	);
 	const multi = (api: string, feedback = "image") => ({ turns: "multi", feedback, api });
@@ -496,6 +507,15 @@ test("the presets expand to each repository's native flags; capx-<tier> is that 
 	assert.deepEqual(PRESETS.openeta.flags, { vdm: true, "anchor-image": true, code: null, units: null });
 	assert.deepEqual(PRESETS.xpolicylab.axes, multi("policy"));
 	assert.deepEqual(PRESETS.xpolicylab.requires, { flag: "xpolicy", hint: "ws://host:port (the policy server)" });
+	// The RoboDojo agents that write programs: run_code over the low tier, frames fed back; SAM3 for two of them.
+	const coder = { code: "true", "code-api": "low", units: null, vdm: false, "vdm-video": false };
+	for (const n of ["pyrua-coder", "manipisa", "mibot-rua"]) assert.deepEqual(PRESETS[n].axes, multi("low"), n);
+	assert.deepEqual(PRESETS["pyrua-coder"].flags, { ...coder, detections: true });
+	assert.deepEqual(PRESETS["pyrua-coder"].needs, ["code", "detections"]);
+	assert.deepEqual(PRESETS.manipisa.flags, { ...coder, detections: true });
+	assert.deepEqual(PRESETS.manipisa.needs, ["code", "detections"]);
+	assert.deepEqual(PRESETS["mibot-rua"].flags, { ...coder, stateless: false });
+	assert.deepEqual(PRESETS["mibot-rua"].needs, ["code", "memory"]);
 	// None of them pins --privileged: stacked, it is recorded as <preset>+privileged.
 	for (const p of Object.values(PRESETS)) assert.equal(p.axes.privileged, undefined);
 	const capx = choose("", "capx-M3") as Chosen;
@@ -506,7 +526,7 @@ test("the presets expand to each repository's native flags; capx-<tier> is that 
 	assert.deepEqual(capx.flags, axesFlags(TIERS.M3));
 	assert.match(
 		String((choose("", "capx-S9") as { error: string }).error),
-		/no such preset; the presets are showharness, humanclaw, rpent, openeta, xpolicylab, motormind, capx-S1/,
+		/no such preset; the presets are showharness, humanclaw, rpent, openeta, xpolicylab, motormind, pyrua-coder, manipisa, mibot-rua, capx-S1/,
 	);
 	assert.match(String((choose("", "rlbench") as { error: string }).error), /--preset rlbench: no such preset/);
 });
@@ -550,11 +570,51 @@ test("a preset needs what it stands for mounted", () => {
 		"--preset xpolicylab runs an XPolicyLab policy (--xpolicy), which toy does not mount",
 	);
 	assert.equal(unsupported(c("xpolicylab"), { ...none, xpolicy: true }), undefined);
+	assert.equal(
+		unsupported(c("pyrua-coder"), none),
+		"--preset pyrua-coder writes programs (run_code), which toy does not mount",
+	);
+	assert.equal(
+		unsupported(c("pyrua-coder"), { ...none, code: true, codeTiers: () => ["low"] }),
+		"--preset pyrua-coder segments with SAM3 (--detections), which toy's manifest does not use",
+	);
+	assert.equal(
+		unsupported(c("manipisa"), { ...none, code: true, detections: true, codeTiers: () => ["high", "raw"] }),
+		"--preset manipisa needs low-tier code primitives; toy's manifest has high, raw",
+	);
+	assert.equal(
+		unsupported(c("manipisa"), { ...none, code: true, detections: true, codeTiers: () => ["low"] }),
+		undefined,
+	);
+	assert.equal(
+		unsupported(c("mibot-rua"), { ...none, code: true, codeTiers: () => ["low"] }),
+		"--preset mibot-rua plans with RPent's memory, which toy does not mount",
+	);
+	assert.equal(
+		unsupported(c("mibot-rua"), { ...none, code: true, memory: true, codeTiers: () => ["low"] }),
+		undefined,
+	);
 	assert.equal(unsupported(c("capx-S3"), { ...none, code: true, codeTiers: () => ["low"] }), undefined);
 	assert.equal(
 		unsupported(c("capx-S2"), { ...none, code: true, codeTiers: () => ["low"] }),
 		"--preset capx-S2 needs high-tier code primitives; toy's manifest has low (its tiers: S3, S4, M4)",
 	);
+});
+
+test("the code agents' presets start on a manifest with SAM3 and low-tier code, and are refused without", async () => {
+	const dojo = await toy({ preset: "pyrua-coder" }, { manifest: "toysam" });
+	assert.equal(dojo.refused, undefined);
+	assert.equal(dojo.pi.getFlag("code"), "true");
+	assert.equal(dojo.pi.getFlag("code-api"), "low");
+	assert.equal(dojo.pi.getFlag("detections"), true);
+	assert.equal((await result(dojo)).preset, "pyrua-coder");
+	const plain = await toy({ preset: "manipisa" }, { manifest: "toylow" });
+	assert.equal(
+		plain.refused,
+		"--preset manipisa segments with SAM3 (--detections), which toy's manifest does not use",
+	);
+	const forgetful = await toy({ preset: "mibot-rua" }, { manifest: "toysam" });
+	assert.equal(forgetful.refused, "--preset mibot-rua plans with RPent's memory, which toy does not mount");
 });
 
 test("--preset reads as the repository's flags, records preset and axes, and refuses what the robot lacks", async () => {
@@ -704,7 +764,7 @@ test("--preset reads as the repository's flags, records preset and axes, and ref
 	const unknown = await toy({ preset: "rlbench" });
 	assert.match(
 		String(unknown.refused),
-		/^--preset rlbench: no such preset; the presets are showharness, humanclaw, rpent, openeta, xpolicylab, motormind, capx-S1, /,
+		/^--preset rlbench: no such preset; the presets are showharness, humanclaw, rpent, openeta, xpolicylab, motormind, pyrua-coder, manipisa, mibot-rua, capx-S1, /,
 	);
 });
 

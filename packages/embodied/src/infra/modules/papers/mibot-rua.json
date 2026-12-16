@@ -1,0 +1,81 @@
+{
+	"id": "mibot-rua",
+	"paper": {
+		"name": "Mibot-RUA",
+		"arxiv": null,
+		"repo": "ffanyt/Mibot-RUA-Preview",
+		"sha": "5167d2de",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O1/A3",
+		"also": [
+			"Self-Evolver / Knowledge and Memory",
+			"Self-Evolver / Code"
+		]
+	},
+	"mode": "native",
+	"compose": {
+		"env": [
+			"env/robodojo"
+		],
+		"obs": [
+			"obs/rgb",
+			"obs/proprio",
+			"obs/success_query"
+		],
+		"act": [
+			"act/code",
+			"act/tools"
+		],
+		"exec": [
+			"exec/ik"
+		],
+		"loop": [
+			"loop/turns",
+			"loop/demos",
+			"loop/critic",
+			"loop/replay"
+		],
+		"mem": [
+			"mem/summary",
+			"mem/progress",
+			"mem/episodes",
+			"mem/skills",
+			"mem/lessons"
+		],
+		"infra": [
+			"infra/eval"
+		],
+		"evo": [
+			{
+				"module": "evo/memory",
+				"gate": "train_success"
+			},
+			{
+				"module": "evo/tool",
+				"gate": "train_success"
+			}
+		]
+	},
+	"settings": [
+		{
+			"preset": "mibot-rua"
+		}
+	],
+	"reproduce": [
+		{
+			"suite": "robodojo",
+			"setting": "RoboDojo official evaluation, seed 3, 34 tasks, gpt-6-astra at xhigh reasoning; average",
+			"metric": "success_rate",
+			"episodes": 1700,
+			"reported": {
+				"value": 0.7933,
+				"source": "README of ffanyt/Mibot-RUA-Preview at 5167d2de"
+			},
+			"level": "not_run",
+			"measured": null
+		}
+	]
+}

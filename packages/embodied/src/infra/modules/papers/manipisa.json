@@ -1,0 +1,108 @@
+{
+	"id": "manipisa",
+	"paper": {
+		"name": "ManipISA",
+		"arxiv": "2612.05002",
+		"repo": "Harbara-Ai/ManipISA",
+		"sha": "7bd54e98",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O2/A3",
+		"also": [
+			"the RoboTwin backend is typed function calls (A2) over RGB-D"
+		]
+	},
+	"mode": "native",
+	"compose": {
+		"env": [
+			"env/robodojo",
+			"env/robotwin",
+			"env/robocasa"
+		],
+		"obs": [
+			"obs/rgbd",
+			"obs/proprio",
+			"obs/segmenter",
+			"obs/back_project"
+		],
+		"act": [
+			"act/code",
+			"act/tools",
+			"act/mcp"
+		],
+		"exec": [
+			"exec/ik",
+			"exec/osc",
+			"exec/planner"
+		],
+		"loop": [
+			"loop/turns",
+			"loop/host",
+			"loop/react"
+		],
+		"mem": [
+			"mem/history"
+		],
+		"infra": [
+			"infra/eval"
+		],
+		"evo": []
+	},
+	"settings": [
+		{
+			"preset": "manipisa"
+		}
+	],
+	"reproduce": [
+		{
+			"suite": "robodojo",
+			"setting": "DeepSeek Flash, high reasoning, no privileged inputs",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.3265,
+				"source": "README of Harbara-Ai/ManipISA at 7bd54e98 and the paper abstract"
+			},
+			"level": "not_run",
+			"measured": null
+		},
+		{
+			"suite": "robodojo",
+			"setting": "GPT-6 Astra planner, the full task suite",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.5714,
+				"source": "abstract of arXiv 2612.05002"
+			},
+			"level": "not_run",
+			"measured": null
+		},
+		{
+			"suite": "robotwin",
+			"setting": "DeepSeek Flash, high reasoning",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.5,
+				"source": "README of Harbara-Ai/ManipISA at 7bd54e98"
+			},
+			"level": "not_run",
+			"measured": null
+		},
+		{
+			"suite": "robocasa",
+			"setting": "DeepSeek Flash, high reasoning",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.0968,
+				"source": "README of Harbara-Ai/ManipISA at 7bd54e98"
+			},
+			"level": "not_run",
+			"measured": null
+		}
+	]
+}
