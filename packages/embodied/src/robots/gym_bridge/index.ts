@@ -8,6 +8,7 @@
  *   pi -e packages/embodied/src/robots/gym_bridge --task CartPole-v1 --code=true    (run_code over step, chunk_step, state)
  *   pi -e packages/embodied/src/robots/gym_bridge --task gym_pusht/PushT-v0 --gym-import gym_pusht \
  *      --gym-kwargs '{"obs_type": "pixels_agent_pos"}' --lerobot-policy lerobot/diffusion_pusht [--vla-alone lerobot]
+ *   pi -e packages/embodied/src/robots/gym_bridge --task Pendulum-v1 --gym-limits limits.yaml [--gym-limits-mode clamp]
  *
  * `--task` names the environment: a registered id (`--gym-import` names the modules that register it), or
  * `module:callable` returning it (called with `--gym-kwargs`). The env server
@@ -15,13 +16,19 @@
  * `python.gym_bridge`, else $PI_EMBODIED_GYM_PYTHON; the services tree and $PI_EMBODIED_GYM_PATH (the repository's
  * directories, colon-separated, when its package is not installed there) are its PYTHONPATH (on Linux, MuJoCo renders
  * through EGL unless MUJOCO_GL names another backend). `step` and `chunk_step`
- * take actions of the environment's own space, which the server checks before anything steps and never clips. Success
- * is the environment's own signal (`--gym-success`: auto, info:<key>, reward>=<x>, return>=<x>, terminated or none),
- * latched for the episode and recorded with the rule that gave it. Tools and code primitives:
+ * take actions of the environment's own space, which the server checks before anything steps and never clips to fit
+ * it. Success is the environment's own signal (`--gym-success`: auto, info:<key>, reward>=<x>, return>=<x>,
+ * terminated or none), latched for the episode and recorded with the rule that gave it. Tools and code primitives:
  * ../../primitives/manifests/gym_bridge.json (the env server reads it too); `--gym-embodiment` declares what the
  * environment drives (the manifest's variants, `env.describe`). `--lerobot-policy` loads a LeRobot checkpoint
  * (../../primitives/lerobot.ts) that reads the environment's own observation (`env.observation`) and steps it through
  * `env.step`: `lerobot_act` for the planner, or `--vla-alone lerobot` to run it alone to the episode's end.
+ * `--gym-limits FILE` holds every action to the shared declarative filter (services/.../components/limits.py; a Box
+ * action's `action_low` / `action_high` and `action_max_delta`, its largest change from the previous action) after
+ * the space's check: an action outside them is refused and nothing steps, or with `--gym-limits-mode clamp` it steps
+ * clamped to them and the tool's result says what ran (`clamped`); the result's `limits` counts what the filter did in
+ * the episode and names the file by its SHA-256. Under `--vla-alone lerobot` a refused policy action ends the episode,
+ * scored as any other, with the refusal in `limits.stopped`.
  *
  *   pi -e packages/embodied/src/robots/gym_bridge --task Isaac-Reach-Franka --gym-backend isaaclab
  *
@@ -32,8 +39,10 @@
  * terms are described in words; the run records `env/isaac-lab`.
  */
 
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { simDistil } from "../../capabilities/explore.ts";
@@ -43,9 +52,9 @@ import { encodePng } from "../../infra/png.ts";
 import type { NdArray, RpcClient } from "../../infra/rpc.ts";
 import { template } from "../../planner/context-version.ts";
 import { vlaAlone } from "../../planner/vla-alone.ts";
-import { MAX_STEPS as POLICY_MAX_STEPS } from "../../primitives/lerobot.ts";
+import { type LeRobotRun, MAX_STEPS as POLICY_MAX_STEPS } from "../../primitives/lerobot.ts";
 import { EMBODIMENT_KINDS } from "../../primitives/manifest.ts";
-import { attach, defineRobot, type Json } from "../../robot.ts";
+import { attach, defineRobot, type Json, message } from "../../robot.ts";
 import { StringEnum } from "../../string-enum.ts";
 
 const SYSTEM = template(new URL("./SYSTEM.md", import.meta.url));
@@ -61,6 +70,8 @@ export const MAX_CHUNK = 200;
 export const LEROBOT_ALONE = "lerobot";
 /** What serves the environment (`--gym-backend`; env_server BACKENDS). */
 export const BACKENDS = ["gym", "isaaclab"] as const;
+/** What the env server does with an action outside --gym-limits (`--gym-limits-mode`; components/limits.py MODES). */
+export const LIMITS_MODES = ["refuse", "clamp"] as const;
 
 /** The action space as the env server describes it (env_server space_info). */
 export type Space = {
@@ -96,6 +107,8 @@ type Meta = {
 	/** What serves the environment (absent on a server older than the backends: gym). */
 	backend?: string;
 	gym: string | null;
+	/** The limits the server holds actions to (--limits: its file and that file's SHA-256), null for none. */
+	limits?: { mode: string; file: string | null; sha256: string | null } | null;
 };
 /** One observation (env_server `_packet`): the numbers, the step's reward, the episode's flags, the images. */
 type Packet = {
@@ -109,10 +122,22 @@ type Packet = {
 	truncated: boolean;
 	ended: string | null;
 	info: Json;
+	/** What --limits did in the episode (only with --limits). */
+	limits?: { mode: string; clamped: number; refused: number };
+	/** The actions of the call --limits clamped that stepped (only on a stepping call's reply, only when it clamped). */
+	limits_applied?: Applied[];
 	images?: Record<string, NdArray>;
 };
+/** One clamped action that stepped (env_server `limits_applied`): its place in the call, what ran, the filter's reason. */
+type Applied = { index: number; action: number[]; reason: string };
 type Stepped = [Packet, number | null, boolean, boolean, Json];
 type Chunked = [Packet, (number | null)[], boolean, boolean, { executed: number; stopped?: string; info: Json }];
+
+/**
+ * The server's --limits refused an action of the call and nothing of it stepped. Told from other errors by the server's
+ * own count (`limits.refused` went up across the call), never by the message.
+ */
+class LimitsRefusal extends Error {}
 
 /** A file and memory-cell safe form of an environment name (`my_pkg.envs:make_env` -> `my_pkg.envs_make_env`). */
 export const safeName = (task: string) => task.replace(/[^\w.-]+/g, "_");
@@ -192,6 +217,17 @@ export default function gymBridge(pi: ExtensionAPI) {
 		default: "gym",
 		description: `What serves the environment: ${BACKENDS.join(" or ")} (an Isaac Lab task; --gym-kwargs set fields of its config)`,
 	});
+	pi.registerFlag("gym-limits", {
+		type: "string",
+		default: "",
+		description:
+			"Hold every action to the limits in this file (action_low, action_high, action_max_delta; YAML, or JSON when it ends in .json)",
+	});
+	pi.registerFlag("gym-limits-mode", {
+		type: "string",
+		default: "refuse",
+		description: "An action outside --gym-limits: refuse (nothing steps) or clamp (it steps clamped to them)",
+	});
 	pi.registerFlag("env-url", {
 		type: "string",
 		description: "Attach to a running env server instead of starting one",
@@ -200,6 +236,8 @@ export default function gymBridge(pi: ExtensionAPI) {
 	let env: RpcClient;
 	let packet: Packet;
 	let meta: Meta;
+	/** Under --vla-alone: the --gym-limits refusal that ended the episode, in the server's words. */
+	let limitsStop: string | undefined;
 	/** Env steps the episode has left: --gym-max-steps, else the environment's own limit, else one policy call's. */
 	const left = () => Math.max(0, (meta.max_steps || meta.env_max_steps || POLICY_MAX_STEPS) - packet.env_steps);
 	/** A policy's task: the environment's own, as lerobot-eval reads it (an older server: the planner's instruction). */
@@ -212,6 +250,8 @@ export default function gymBridge(pi: ExtensionAPI) {
 		capabilities: () => false,
 		// The simulator under the bridge, as the env server reports it.
 		envModules: () => (meta?.backend === "isaaclab" ? ["env/isaac-lab"] : []),
+		// The server held every action to --gym-limits (exec/safety), as its meta says.
+		safety: () => meta?.limits != null,
 		task: ["task", "seed"],
 		keepImages: 4,
 		video: true,
@@ -261,8 +301,8 @@ export default function gymBridge(pi: ExtensionAPI) {
 		lerobot: {
 			observe: (signal) => env.call<Json>("env.observation", {}, 60_000, [], signal),
 			act: async (action, signal) => {
-				const [p] = await env.call<Stepped>("env.step", { action }, 300_000, [], signal);
-				packet = p;
+				const [p] = await stepping(() => env.call<Stepped>("env.step", { action }, 300_000, [], signal), signal);
+				took(p);
 				const first = Object.values(p.images ?? {})[0];
 				if (first) robot.video.frame(first);
 			},
@@ -301,6 +341,17 @@ export default function gymBridge(pi: ExtensionAPI) {
 			ended: packet?.ended ?? null,
 			embodiment: meta?.embodiment ?? flag("gym-embodiment", "arm"),
 			gym: meta?.gym ?? null,
+			// What --gym-limits did in the episode, as the server counted it (null without limits), and which file it
+			// held: the digest of the one the server read, which the eval tooling compares.
+			limits: packet?.limits
+				? {
+						mode: packet.limits.mode,
+						sha256: meta?.limits?.sha256 ?? null,
+						clamped: packet.limits.clamped,
+						refused: packet.limits.refused,
+						...(limitsStop !== undefined ? { stopped: limitsStop } : {}),
+					}
+				: null,
 			...va.result(),
 		}),
 		status: () => ({ language: meta.instruction, step: packet.env_steps, solved: packet.success }),
@@ -326,18 +377,67 @@ export default function gymBridge(pi: ExtensionAPI) {
 		run: async (_name, steps) => {
 			const before = packet.env_steps;
 			// The whole budget in one run (--vla-alone-steps, else the episode's rest): the policy is never reset mid-episode.
-			const r = await robot.lerobot.run(steps || left());
+			const budget = steps || left();
+			let r: LeRobotRun | undefined;
+			try {
+				r = await robot.lerobot.run(budget);
+			} catch (e) {
+				// A refusal by --gym-limits is the filter doing its job, not a broken environment: the episode ends
+				// there, scored by the environment's own success, with the refusal under the result's limits. Any
+				// other error broke the run (an env_error).
+				if (!(e instanceof LimitsRefusal)) throw e;
+				limitsStop = e.message;
+			}
 			return {
 				tool: "lerobot_act",
 				instruction: policyTask(),
-				steps_budget: r.requested_steps,
+				steps_budget: r?.requested_steps ?? budget,
 				env_steps: packet.env_steps - before,
-				stop_reason: r.stop_reason,
+				stop_reason: r?.stop_reason ?? "limits",
 				success: packet.success,
 			};
 		},
 		ran: robot.ranWithoutPlanner,
 	});
+
+	/**
+	 * A call that steps the environment. When it fails under --gym-limits the server may have refused an action of it
+	 * (nothing stepped): the episode's counts are read again, so the result counts that refusal too, and a refusal is
+	 * thrown as a LimitsRefusal (the same message).
+	 */
+	async function stepping<T>(call: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+		const before = packet?.limits?.refused;
+		try {
+			return await call();
+		} catch (e) {
+			if (before !== undefined && !signal?.aborted) {
+				const counts = await env.call<Packet>("env.state", {}, 30_000).then(
+					(s) => s?.limits,
+					() => undefined,
+				);
+				if (counts) {
+					packet = { ...packet, limits: counts };
+					// The server counts a refusal and raises at once, at most once a call (the first refused action ends
+					// it): a count that went up is this call's refusal. The error reply carries no type of its own.
+					if (counts.refused > before) throw new LimitsRefusal(message(e), { cause: e });
+				}
+			}
+			throw e;
+		}
+	}
+
+	/**
+	 * A stepping call's observation becomes the episode's, without the call's own `limits_applied`: the actions
+	 * --gym-limits clamped in it, each as one line for the planner (`chunk`: named by their place in the chunk).
+	 */
+	function took(p: Packet, chunk = false): string[] {
+		const { limits_applied: applied = [], ...rest } = p;
+		packet = rest;
+		return applied.map(
+			(a) =>
+				`${chunk ? `actions[${a.index}]` : "the action"} ran as [${(rounded(a.action) as number[]).join(", ")}] (${a.reason})`,
+		);
+	}
 
 	/** Why no action may run now, else undefined. */
 	function refusal(): string | undefined {
@@ -387,21 +487,31 @@ export default function gymBridge(pi: ExtensionAPI) {
 	robot.tool("step", "", Type.Object({}), async (params: Json, signal) => {
 		const why = refusal();
 		if (why) return observe({ error: why }, false);
-		const [p, reward] = await env.call<Stepped>("env.step", params, 300_000, [], signal);
-		packet = p;
-		return observe({ reward });
+		const [p, reward] = await stepping(() => env.call<Stepped>("env.step", params, 300_000, [], signal), signal);
+		// What ran, when --gym-limits clamped the action asked for.
+		const clamped = took(p);
+		return observe({ reward, ...(clamped.length ? { clamped } : {}) });
 	});
 
 	robot.tool("chunk_step", "", Type.Object({}), async (params: Json, signal) => {
 		const why = refusal();
 		if (why) return observe({ error: why }, false);
 		// One observation: return_all_frames is a program's option only (the manifest refuses it here).
-		const [p, rewards, , , out] = await env.call<Chunked>("env.chunk_step", params, 600_000, [], signal);
-		packet = p;
-		return observe({ executed: out.executed, rewards, ...(out.stopped ? { stopped: out.stopped } : {}) });
+		const [p, rewards, , , out] = await stepping(
+			() => env.call<Chunked>("env.chunk_step", params, 600_000, [], signal),
+			signal,
+		);
+		const clamped = took(p, true);
+		return observe({
+			executed: out.executed,
+			rewards,
+			...(out.stopped ? { stopped: out.stopped } : {}),
+			...(clamped.length ? { clamped } : {}),
+		});
 	});
 
 	async function startEpisode() {
+		limitsStop = undefined;
 		const { task, seed } = robot.task;
 		if (!task.trim()) throw new Error("--task names the environment: a registered id or module:callable");
 		if (!/^\d+$/.test(seed)) throw new Error(`--seed must be a whole number, not ${seed}`);
@@ -429,6 +539,7 @@ export default function gymBridge(pi: ExtensionAPI) {
 		if (!(EMBODIMENTS as readonly string[]).includes(embodiment))
 			throw new Error(`unknown --gym-embodiment ${embodiment}; one of ${EMBODIMENTS.join(", ")}`);
 		const instruction = flag("gym-instruction", "").trim();
+		const limits = limitsFlags();
 		const endpoint = pi.getFlag("env-url") as string | undefined;
 		if (endpoint) env = await attach(endpoint);
 		else {
@@ -446,6 +557,8 @@ export default function gymBridge(pi: ExtensionAPI) {
 					...(instruction ? ["--instruction", instruction] : []),
 					...(pi.getFlag("gym-render") === false ? ["--no-render"] : []),
 					...(isaac ? ["--backend", backend] : []),
+					// The server runs in the services directory: the file goes by its absolute path.
+					...(limits ? ["--limits", limits.file, "--limits-mode", limits.mode] : []),
 				],
 				cwd: services,
 				env: {
@@ -473,10 +586,42 @@ export default function gymBridge(pi: ExtensionAPI) {
 			JSON.stringify(meta.imports) !== JSON.stringify(imports) && `--gym-import ${meta.imports.join(",")}`,
 			instruction && meta.instruction !== instruction && `the instruction "${meta.instruction}"`,
 			(meta.backend ?? "gym") !== backend && `--gym-backend ${meta.backend ?? "gym"}`,
+			limitsDiffer(meta.limits ?? null, limits),
 		].filter(Boolean);
 		if (differs.length) throw new Error(`the env server runs ${differs.join(", ")}, not what the flags ask for`);
 		const [p] = await env.call<[Packet, unknown]>("env.reset", {}, 300_000);
 		packet = p;
 		return [...TOOLS];
+	}
+
+	/**
+	 * How the server's --limits differ from what the flags ask for, else undefined. The file goes by its digest: an
+	 * attached server may read it by another path.
+	 */
+	function limitsDiffer(served: Meta["limits"] | null, asked: { sha256: string; mode: string } | null) {
+		if (!served) return asked ? "no --limits" : undefined;
+		if (!asked || served.sha256 !== asked.sha256) return `--limits ${served.file ?? "(not from a file)"}`;
+		if (served.mode !== asked.mode) return `--limits-mode ${served.mode}`;
+		return undefined;
+	}
+
+	/** --gym-limits and --gym-limits-mode: the file (absolute) with its SHA-256 and the mode, or null for no limits. */
+	function limitsFlags(): { file: string; sha256: string; mode: string } | null {
+		const given = flag("gym-limits", "").trim();
+		const mode = flag("gym-limits-mode", "refuse").trim();
+		if (!(LIMITS_MODES as readonly string[]).includes(mode))
+			throw new Error(`unknown --gym-limits-mode ${mode}; one of ${LIMITS_MODES.join(", ")}`);
+		if (!given) {
+			if (mode !== "refuse") throw new Error(`--gym-limits-mode ${mode} needs --gym-limits FILE`);
+			return null;
+		}
+		const file = resolve(given);
+		let bytes: Buffer;
+		try {
+			bytes = readFileSync(file);
+		} catch (e) {
+			throw new Error(`--gym-limits ${given}: ${(e as Error).message}`);
+		}
+		return { file, sha256: createHash("sha256").update(bytes).digest("hex"), mode };
 	}
 }

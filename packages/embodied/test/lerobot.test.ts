@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,8 +48,20 @@ const INFO = {
 };
 const CHECKED = { ok: true, problems: [], provided: { "observation.image": [3, 96, 96], "observation.state": [2] } };
 
+/**
+ * The bridge's env server on PushT. With `limits` (the server's counts) it refuses, as --limits does, an action whose
+ * x is above `refuseAbove`: counted, nothing steps. `crashAt` fails that step with another error.
+ */
 async function fakeBridge(
-	o: { meta?: Record<string, unknown>; solveAt?: number; endAt?: number; onStep?: (n: number) => void } = {},
+	o: {
+		meta?: Record<string, unknown>;
+		solveAt?: number;
+		endAt?: number;
+		onStep?: (n: number) => void;
+		limits?: { mode: string; clamped: number; refused: number };
+		refuseAbove?: number;
+		crashAt?: number;
+	} = {},
 ) {
 	let steps = 0;
 	const packet = () => ({
@@ -67,6 +80,7 @@ async function fakeBridge(
 					? "truncated"
 					: null,
 		info: { is_success: false },
+		...(o.limits ? { limits: { ...o.limits } } : {}),
 		images: { render: rgb(4, 6), pixels: rgb(2, 2) },
 	});
 	return fakeEnv((c: Call) => {
@@ -77,7 +91,17 @@ async function fakeBridge(
 			return [packet(), { seed: 0 }];
 		}
 		if (c.method === "env.observation") return { pixels: rgb(2, 2), agent_pos: [256 + steps, 300] };
+		if (c.method === "env.state") {
+			const { images: _images, ...state } = packet();
+			return state;
+		}
 		if (c.method === "env.step") {
+			const x = Number((c.kwargs.action as number[])[0]);
+			if (o.limits && o.refuseAbove !== undefined && x > o.refuseAbove) {
+				o.limits.refused++;
+				throw new Error(`action[0] = ${x} is outside the limits' [0, ${o.refuseAbove}] (--limits)`);
+			}
+			if (o.crashAt !== undefined && steps + 1 >= o.crashAt) throw new Error("the simulator crashed");
 			steps++;
 			o.onStep?.(steps);
 			return [packet(), 0.1, false, false, {}];
@@ -478,6 +502,65 @@ test("--vla-alone runs a long episode in one policy run, never reset in between;
 		[bounded.vla_alone.steps_budget, bounded.vla_alone.env_steps, bounded.vla_alone.stop_reason, bounded.success],
 		[50, 50, "budget", false],
 	);
+});
+
+test("--vla-alone lerobot: a policy action --gym-limits refuses ends the episode as a scored one", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "lerobot-limits-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "limits.yaml");
+	const text = "action_low: 0\naction_high: 102.5\n";
+	writeFileSync(file, text);
+	const sha256 = createHash("sha256").update(text).digest("hex");
+	const run = async (o: { crashAt?: number }) => {
+		const limits = { mode: "refuse", clamped: 0, refused: 0 };
+		const meta = { limits: { mode: "refuse", file, sha256 } };
+		const env = await fakeBridge({ meta, limits, refuseAbove: 102.5, ...o });
+		t.after(env.close);
+		// The policy's actions are [101, 200], [102, 200], [103, 200], ...: the third is past the limits.
+		const policy = await fakePolicy();
+		t.after(policy.close);
+		const flags = { "env-url": env.url, "lerobot-url": policy.url, "vla-alone": "lerobot", "gym-limits": file };
+		const { s, lines } = await start(flags);
+		assert.ok(s.active().includes("lerobot_act"), lines.join(" | "));
+		const log = console.error;
+		console.error = () => {};
+		try {
+			await s.emit("input", { text: "Solve the task.", source: "interactive" });
+			await s.emit("session_shutdown");
+		} finally {
+			console.error = log;
+		}
+		process.exitCode = undefined;
+		return s.entries.find((e) => e.type === "robot_result")?.data;
+	};
+	const refused = await run({});
+	// The filter stopped the policy: a scored episode (eval.sh's status: failure), judged by the environment, with the
+	// refusal recorded.
+	assert.equal(refused.env_error, false);
+	assert.equal(refused.error, undefined);
+	assert.ok(!refused.planner_error);
+	assert.equal(refused.success, false);
+	assert.deepEqual(refused.limits, {
+		mode: "refuse",
+		sha256,
+		clamped: 0,
+		refused: 1,
+		stopped: "env.step: action[0] = 103 is outside the limits' [0, 102.5] (--limits)",
+	});
+	assert.deepEqual(refused.vla_alone, {
+		skill: "lerobot",
+		tool: "lerobot_act",
+		instruction: "",
+		steps_budget: 300,
+		env_steps: 2,
+		stop_reason: "limits",
+		success: false,
+	});
+	// Any other failure broke the run: an env_error, as without limits.
+	const crashed = await run({ crashAt: 2 });
+	assert.equal(crashed.env_error, true);
+	assert.match(crashed.vla_alone.error, /env\.step: the simulator crashed/);
+	assert.deepEqual(crashed.limits, { mode: "refuse", sha256, clamped: 0, refused: 0 });
 });
 
 test("the policy server starts in LeRobot's Python with the flags as its arguments", async (t) => {

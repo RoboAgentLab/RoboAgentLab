@@ -262,6 +262,14 @@ test("parent_vs_candidate: the same episodes under the same composition but for 
 		/ran under different compositions: params \(max-turns\); a memory revision may differ in memory/,
 	);
 	assert.equal(decide(dir, gate(-0.2, { allowed_diff: ["params"] }).id, [parent, longer]).decision, "accepted");
+	// The limits file the actions were held to, by digest, is no memory revision's.
+	const held = report(dir, [m1], [true, true, true, true], {
+		over: { limits: { mode: "refuse", sha256: "1".repeat(64), clamped: 0, refused: 0 } },
+	});
+	assert.throws(
+		() => decide(dir, gate(-0.25).id, [parent, held]),
+		/ran under different compositions: limits \(null -> "1{64}"\); a memory revision may differ in memory/,
+	);
 	// Without a suite: reports of episodes run without one, the same episodes on both sides.
 	const bare = (of: string, ok: boolean[]) =>
 		report(dir, [of], ok, {
@@ -283,7 +291,7 @@ test("parent_vs_candidate: the same episodes under the same composition but for 
 	assert.throws(() => decide(dir, gate(-0.3).id, [parent, later]), /code \(-abc123, \+fff\)/);
 });
 
-test("a weights revision may change the model; a harness revision the code, flags, modules and prompts", () => {
+test("a weights revision may change the model; a harness revision the code, flags, modules, prompts and limits file", () => {
 	const w = store("checkpoint", 2);
 	const parent = report(w.dir, [w.ids[0]], [false, true]);
 	const cand = report(w.dir, [w.ids[1]], [true, true], { over: { model: "finetuned/ckpt-2" } });
@@ -309,6 +317,17 @@ test("a weights revision may change the model; a harness revision the code, flag
 		gate: { type: "parent_vs_candidate", suite: "libero", episodes: 2, threshold: 0 },
 	});
 	assert.equal(decide(h.dir, hr.id, [hp, hc]).decision, "accepted");
+	// The limits file the actions were held to is the harness's too (another digest at the same --gym-limits path).
+	const limits = (sha256: string) => ({ limits: { mode: "refuse", sha256, clamped: 0, refused: 0 } });
+	const hlp = report(h.dir, [h.ids[0]], [false, true], { over: limits("1".repeat(64)) });
+	const hlc = report(h.dir, [h.ids[1]], [true, true], { over: limits("2".repeat(64)) });
+	const hl = propose(h.dir, {
+		kind: "harness",
+		parent: h.ids[0],
+		candidate: h.ids[1],
+		gate: { type: "parent_vs_candidate", suite: "libero", episodes: 2, threshold: -0.5 },
+	});
+	assert.equal(decide(h.dir, hl.id, [hlp, hlc]).decision, "accepted");
 	// ... but not the model.
 	const hm = report(h.dir, [h.ids[1]], [true, true], { over: { model: "selfhost/other" } });
 	const hr2 = propose(h.dir, {

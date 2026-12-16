@@ -1,18 +1,25 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, relative } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { buildReport } from "../src/infra/eval-report.ts";
 import gymBridge, {
 	BACKENDS,
 	cellTag,
 	EMBODIMENTS,
+	LIMITS_MODES,
 	parseKwargs,
 	safeName,
 	TOOLS,
 } from "../src/robots/gym_bridge/index.ts";
 import { codeApiReply } from "./helpers/code-api.ts";
 import { type Call, checkSimExplore, fakeEnv, rgb, stubPi } from "./sim-stub.ts";
+
+const SCRIPTS = fileURLToPath(new URL("../src/scripts/", import.meta.url));
 
 const META = {
 	task: "CartPole-v1",
@@ -33,12 +40,51 @@ const META = {
 	gym: "gymnasium 1.2.0",
 };
 
+/** A limits file in a temporary directory, and its SHA-256 (what the env server reports of the file it read). */
+function limitsFile(t: { after: (fn: () => void) => void }, text = "action_low: -1\naction_high: 1\n") {
+	const dir = mkdtempSync(join(tmpdir(), "gym-bridge-limits-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "limits.yaml");
+	writeFileSync(file, text);
+	return { dir, file, sha256: createHash("sha256").update(text).digest("hex") };
+}
+
 /**
  * A fake gym bridge env server running CartPole-v1 at seed 0: each step adds a reward of 1; with `solveAt` the episode
- * succeeds at that step, with `endAt` it is truncated there.
+ * succeeds at that step, with `endAt` it is truncated there. With `limits` (the server's counts, which the test reads)
+ * it holds the first element of every action of a step or a chunk to [-1, 1] as --limits does in that mode: refused
+ * with nothing of the call stepping, or stepped clamped and named in the reply. `hold` keeps env.step's reply back
+ * until it settles (a call interrupted mid-flight).
  */
-async function fakeBridge(o: { meta?: Record<string, unknown>; solveAt?: number; endAt?: number } = {}) {
+async function fakeBridge(
+	o: {
+		meta?: Record<string, unknown>;
+		solveAt?: number;
+		endAt?: number;
+		limits?: { mode: string; clamped: number; refused: number };
+		hold?: Promise<void>;
+	} = {},
+) {
 	let steps = 0;
+	const limit = (actions: number[][], chunk: boolean) => {
+		const applied: { index: number; action: number[]; reason: string }[] = [];
+		for (const [i, x] of actions.entries()) {
+			const a = Number(x[0]);
+			if (!o.limits || Math.abs(a) <= 1) continue;
+			if (o.limits.mode === "refuse") {
+				o.limits.refused++;
+				const why = `action[0] = ${a} is outside the limits' [-1, 1] (--limits)`;
+				throw new Error(chunk ? `actions[${i}]: ${why}; nothing stepped` : why);
+			}
+			o.limits.clamped++;
+			applied.push({
+				index: i,
+				action: [Math.sign(a), ...x.slice(1)],
+				reason: `clamped: action[0] = ${a} to ${Math.sign(a)} (the limits' [-1, 1])`,
+			});
+		}
+		return applied.length ? { limits_applied: applied } : {};
+	};
 	const packet = () => ({
 		state: { obs: [0.012345678, -0.5, 0, 1] },
 		reward: steps ? 1 : null,
@@ -50,9 +96,10 @@ async function fakeBridge(o: { meta?: Record<string, unknown>; solveAt?: number;
 		truncated: o.endAt !== undefined && steps >= o.endAt,
 		ended: o.endAt !== undefined && steps >= o.endAt ? "truncated" : null,
 		info: { distance: 0.25 },
+		...(o.limits ? { limits: { ...o.limits } } : {}),
 		images: { render: rgb(4, 6), wrist: rgb(2, 2) },
 	});
-	return fakeEnv((c: Call) => {
+	return fakeEnv(async (c: Call) => {
 		if (c.method === "env.get_env_meta") return { ...META, ...o.meta };
 		if (c.method === "code.api") return codeApiReply("gym_bridge", c.kwargs.tier as string | undefined);
 		if (c.method === "env.reset") {
@@ -60,13 +107,26 @@ async function fakeBridge(o: { meta?: Record<string, unknown>; solveAt?: number;
 			return [packet(), { seed: 0 }];
 		}
 		if (c.method === "env.step") {
+			await o.hold;
+			const applied = limit([c.kwargs.action as number[]], false);
 			steps++;
-			return [packet(), 1, false, false, {}];
+			return [{ ...packet(), ...applied }, 1, false, false, {}];
+		}
+		if (c.method === "env.state") {
+			const { images: _images, ...state } = packet();
+			return state;
 		}
 		if (c.method === "env.chunk_step") {
+			const applied = limit(c.kwargs.actions as number[][], true);
 			const n = c.kwargs.actions.length;
 			steps += n;
-			return [packet(), Array(n).fill(1), false, false, { executed: n, info: {}, stopped: "success" }];
+			return [
+				{ ...packet(), ...applied },
+				Array(n).fill(1),
+				false,
+				false,
+				{ executed: n, info: {}, stopped: "success" },
+			];
 		}
 		if (c.method === "code.run")
 			return {
@@ -96,12 +156,18 @@ test("the flags: the environment, its arguments, its success rule and embodiment
 		"gym-embodiment",
 		"gym-render",
 		"gym-backend",
+		"gym-limits",
+		"gym-limits-mode",
 		"env-url",
 	])
 		assert.ok(name in s.flags, name);
 	assert.equal(s.flags.task, "CartPole-v1");
 	assert.equal(s.flags["gym-success"], "auto");
 	assert.equal(s.flags["gym-backend"], "gym");
+	// No limits unless a file names them; an action outside them is refused unless --gym-limits-mode clamp.
+	assert.equal(s.flags["gym-limits"], "");
+	assert.equal(s.flags["gym-limits-mode"], "refuse");
+	assert.deepEqual(LIMITS_MODES, ["refuse", "clamp"]);
 	assert.deepEqual(BACKENDS, ["gym", "isaaclab"]);
 	assert.ok(EMBODIMENTS.includes("quadruped"));
 	assert.equal(safeName("my_pkg.envs:make_env"), "my_pkg.envs_make_env");
@@ -183,6 +249,158 @@ test("step and chunk_step run the env server's methods; the observation, its ima
 	assert.equal(result.gym, "gymnasium 1.2.0");
 	assert.ok(result.modules.includes("env/gym-bridge"), String(result.modules));
 	assert.ok(!result.modules.includes("env/isaac-lab"), String(result.modules));
+	assert.equal(result.limits, null, "no --gym-limits, no counts");
+	assert.ok(!result.modules.includes("exec/safety"), "no limits held the actions");
+});
+
+test("--gym-limits: the server holds the flags' limits, and the result counts what they did", async (t) => {
+	for (const mode of LIMITS_MODES) {
+		const { file, sha256 } = limitsFile(t);
+		const counts = { mode, clamped: 0, refused: 0 };
+		const env = await fakeBridge({ meta: { limits: { mode, file, sha256 } }, limits: counts });
+		t.after(env.close);
+		const s = stubPi({ "env-url": env.url, "gym-limits": file, "gym-limits-mode": mode });
+		gymBridge(s.pi);
+		await s.emit("session_start");
+		assert.equal(process.exitCode, undefined, mode);
+		await s.emit("agent_start");
+		const inside = await s.run("step", { action: [0.5] });
+		assert.equal(inside.details.result.clamped, undefined, "an action inside the limits ran as asked");
+		if (mode === "clamp") {
+			const r = await s.run("step", { action: [1.5] });
+			assert.equal(r.details.step, 2);
+			assert.deepEqual(r.details.observation.limits, { mode, clamped: 1, refused: 0 });
+			// What ran, in one line the planner reads; the episode's observation keeps no call's list.
+			const line = "the action ran as [1] (clamped: action[0] = 1.5 to 1 (the limits' [-1, 1]))";
+			assert.deepEqual(r.details.result.clamped, [line]);
+			assert.ok(r.content[0].text.includes(JSON.stringify(line)), r.content[0].text);
+			assert.equal(r.details.observation.limits_applied, undefined);
+			const c = await s.run("chunk_step", { actions: [[0.2], [-1.25], [3]] });
+			assert.deepEqual(c.details.result.clamped, [
+				"actions[1] ran as [-1] (clamped: action[0] = -1.25 to -1 (the limits' [-1, 1]))",
+				"actions[2] ran as [1] (clamped: action[0] = 3 to 1 (the limits' [-1, 1]))",
+			]);
+			const v = await s.run("view_env_state", {});
+			assert.equal(v.details.observation.limits_applied, undefined, "the last call's list is not the state's");
+			assert.equal(
+				env.calls.filter((x) => x.method === "env.state").length,
+				0,
+				"a call that ran reads nothing again",
+			);
+		} else {
+			// A refusal is the server's error and nothing steps: the episode's counts are read again from the server.
+			await assert.rejects(s.run("step", { action: [1.5] }), /outside the limits' \[-1, 1\] \(--limits\)/);
+			assert.equal(env.calls.filter((c) => c.method === "env.state").length, 1);
+			const v = await s.run("view_env_state", {});
+			assert.equal(v.details.step, 1);
+			assert.deepEqual(v.details.observation.limits, { mode, clamped: 0, refused: 1 });
+			assert.deepEqual(v.details.images, ["render 6x4", "wrist 2x2"], "the last observation keeps its images");
+			// A chunk refused for one of its actions: nothing of it stepped, and the counts are read again too.
+			await assert.rejects(
+				s.run("chunk_step", { actions: [[0.2], [-1.25]] }),
+				/actions\[1\]: action\[0\] = -1\.25 is outside the limits' \[-1, 1\] \(--limits\); nothing stepped/,
+			);
+			assert.equal(env.calls.filter((c) => c.method === "env.state").length, 2);
+			const after = await s.run("view_env_state", {});
+			assert.deepEqual([after.details.step, after.details.observation.limits.refused], [1, 2]);
+		}
+		await s.run("finish", { status: "failure", summary: "held" });
+		await s.emit("agent_end", { messages: [] });
+		const result = s.entries.find((e) => e.type === "robot_result")?.data;
+		assert.deepEqual(
+			result.limits,
+			mode === "clamp" ? { mode, sha256, clamped: 3, refused: 0 } : { mode, sha256, clamped: 0, refused: 2 },
+		);
+		assert.equal(result.env_error, false);
+		assert.equal(result.params["gym-limits"], file);
+		assert.equal(result.params["gym-limits-mode"], mode);
+		// The limits held the actions: the run used exec/safety.
+		assert.ok(result.modules.includes("exec/safety"), String(result.modules));
+	}
+});
+
+test("--gym-limits: a call interrupted mid-flight reads nothing again", async (t) => {
+	const { file, sha256 } = limitsFile(t);
+	let release = () => {};
+	const hold = new Promise<void>((r) => {
+		release = r;
+	});
+	const counts = { mode: "refuse", clamped: 0, refused: 0 };
+	const env = await fakeBridge({ meta: { limits: { mode: "refuse", file, sha256 } }, limits: counts, hold });
+	t.after(env.close);
+	const s = stubPi({ "env-url": env.url, "gym-limits": file });
+	gymBridge(s.pi);
+	await s.emit("session_start");
+	assert.equal(process.exitCode, undefined);
+	await s.emit("agent_start");
+	const ac = new AbortController();
+	const call = s.run("step", { action: [0.5] }, ac.signal);
+	while (!env.calls.some((c) => c.method === "env.step")) await new Promise((r) => setTimeout(r, 5));
+	ac.abort();
+	// The server answers the step it was running; the interrupted call is already over.
+	release();
+	await assert.rejects(call, /env\.step: aborted/);
+	await new Promise((r) => setTimeout(r, 100));
+	assert.equal(env.calls.filter((c) => c.method === "env.state").length, 0, "an interrupt is no refusal to count");
+});
+
+test("--gym-limits: the eval tooling tells two files at one path apart by their SHA-256", async (t) => {
+	const { dir, file, sha256 } = limitsFile(t);
+	const counts = { mode: "refuse", clamped: 0, refused: 0 };
+	const env = await fakeBridge({ meta: { limits: { mode: "refuse", file, sha256 } }, limits: counts });
+	t.after(env.close);
+	const s = stubPi({ "env-url": env.url, "gym-limits": file });
+	gymBridge(s.pi);
+	await s.emit("session_start");
+	await s.emit("agent_start");
+	await s.run("finish", { status: "failure", summary: "nothing" });
+	await s.emit("agent_end", { messages: [] });
+	const result = s.entries.find((e) => e.type === "robot_result")?.data;
+	assert.equal(result.limits.sha256, sha256);
+	// eval.sh's check of a kept result (params-match.mjs): the same path, edited since, is another configuration.
+	const kept = join(dir, "result.json");
+	writeFileSync(kept, JSON.stringify(result));
+	const match = () =>
+		spawnSync(process.execPath, [join(SCRIPTS, "params-match.mjs"), kept], {
+			encoding: "utf8",
+			env: { ...process.env, PI_ARGS_JSON: JSON.stringify(["--gym-limits", file]) },
+		});
+	assert.equal(match().status, 0, match().stderr);
+	writeFileSync(file, "action_low: -0.5\naction_high: 0.5\n");
+	const edited = match();
+	assert.equal(edited.status, 2);
+	assert.match(
+		edited.stderr,
+		new RegExp(`--gym-limits \\S+limits\\.yaml ran a file of sha256 ${sha256}, now [0-9a-f]{64}`),
+	);
+	// A result written before --gym-limits existed ran without limits: not the configuration of a run with a file.
+	const { "gym-limits": _path, "gym-limits-mode": _mode, ...olderParams } = result.params;
+	const older = join(dir, "older.json");
+	writeFileSync(older, JSON.stringify({ ...result, params: olderParams, limits: null }));
+	const matchOlder = (args: string[]) =>
+		spawnSync(process.execPath, [join(SCRIPTS, "params-match.mjs"), older], {
+			encoding: "utf8",
+			env: { ...process.env, PI_ARGS_JSON: JSON.stringify(args) },
+		});
+	const withFile = matchOlder(["--gym-limits", file]);
+	assert.equal(withFile.status, 2, withFile.stderr);
+	assert.match(withFile.stderr, /--gym-limits ran without a file \(the result predates the flag\)/);
+	assert.doesNotMatch(withFile.stderr, /not compared: --gym-limits/);
+	assert.equal(matchOlder([]).status, 0, matchOlder([]).stderr);
+	// A report over two results with that path and different digests mixes compositions.
+	const other = { ...result, limits: { ...result.limits, sha256: "0".repeat(64) } };
+	const evalDir = (name: string, cells: Record<string, unknown>) => {
+		for (const [cell, r] of Object.entries(cells)) {
+			mkdirSync(join(dir, name, cell), { recursive: true });
+			writeFileSync(join(dir, name, cell, "result.json"), JSON.stringify(r));
+		}
+		return join(dir, name);
+	};
+	assert.throws(
+		() => buildReport(evalDir("mixed", { a_s0: result, a_s1: other })),
+		/a_s1 differs from a_s0 in limits/,
+	);
+	assert.equal(buildReport(evalDir("one", { a_s0: result, a_s1: result })).composition.limits, sha256);
 });
 
 test("an Isaac Lab task: the run records env/isaac-lab under the bridge", async (t) => {
@@ -224,7 +442,17 @@ test("after the episode ended, step and chunk_step refuse without calling the se
 });
 
 test("a server that runs something else than the flags ask for, and bad flags, refuse the start", async (t) => {
+	const { dir, file, sha256 } = limitsFile(t);
+	const held = (mode: string, digest = sha256) => ({ limits: { mode, file: "/srv/limits.yaml", sha256: digest } });
 	const cases: [Record<string, unknown>, Record<string, unknown>, RegExp][] = [
+		[held("refuse"), {}, /runs --limits \/srv\/limits\.yaml, not what the flags ask for/],
+		[{}, { "gym-limits": file }, /runs no --limits, not what the flags ask for/],
+		// Another file's limits: the digests differ.
+		[held("refuse", "0".repeat(64)), { "gym-limits": file }, /runs --limits \/srv\/limits\.yaml, not what/],
+		[held("refuse"), { "gym-limits": file, "gym-limits-mode": "clamp" }, /runs --limits-mode refuse, not what/],
+		[{}, { "gym-limits-mode": "clip" }, /unknown --gym-limits-mode clip; one of refuse, clamp/],
+		[{}, { "gym-limits-mode": "clamp" }, /--gym-limits-mode clamp needs --gym-limits FILE/],
+		[{}, { "gym-limits": join(dir, "missing.yaml") }, /--gym-limits .*missing\.yaml: ENOENT/],
 		[{ task: "Pendulum-v1" }, {}, /runs the environment Pendulum-v1, not what the flags ask for/],
 		[{ seed: 3 }, {}, /runs seed 3, not what the flags ask for/],
 		[{ success_rule: "none" }, {}, /--gym-success none/],
@@ -288,6 +516,7 @@ test("the env server starts in the environment's Python with the flags as its ar
 	process.env.PI_EMBODIED_GYM_PYTHON = py;
 	process.env.PI_EMBODIED_GYM_PATH = ["/repo/src", "/repo/extra"].join(delimiter);
 	delete process.env.MUJOCO_GL;
+	const limits = limitsFile(t);
 	const s = stubPi({
 		task: "my_pkg.envs:make_env",
 		seed: "3",
@@ -298,6 +527,9 @@ test("the env server starts in the environment's Python with the flags as its ar
 		"gym-instruction": "reach the goal",
 		"gym-embodiment": "quadruped",
 		"gym-render": false,
+		// Relative to pi's directory: the server, started in the services directory, gets it absolute.
+		"gym-limits": relative(process.cwd(), limits.file),
+		"gym-limits-mode": "clamp",
 	});
 	gymBridge(s.pi);
 	const lines: string[] = [];
@@ -321,6 +553,7 @@ test("the env server starts in the environment's Python with the flags as its ar
 		...["--import", "pkg_a", "--import", "pkg_b"],
 		...["--success", "info:goal_reached", "--max-steps", "40", "--embodiment", "quadruped"],
 		...["--instruction", "reach the goal", "--no-render"],
+		...["--limits", limits.file, "--limits-mode", "clamp"],
 	]);
 	const [pythonPath, gl] = readFileSync(join(dir, "env"), "utf8").trimEnd().split("\n");
 	assert.deepEqual(

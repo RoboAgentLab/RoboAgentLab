@@ -143,7 +143,9 @@ parallel | dexterous | suction | none, "base": none | planar | legged | aerial, 
 some | none (which of the cameras give depth), "action": {"step": the native `env.step` in words or null when the
 server has none, "motion": [pose, joint, nav: the styles its primitives offer]}, "control_hz": number or null,
 "cameras_from_config": true on a real robot (the names are the example config's), "variant": name or null,
-"contract": {"version": 1, "missing": [the methods of the env contract this server does not serve]}}`. The env
+"contract": {"version": 1, "missing": [the methods of the env contract this server does not serve]}[, "limits":
+{"mode": refuse | clamp, the bounds set} when the server holds its commands to the shared declarative filter
+(`components/limits.py`: the gym bridge's `--limits`)]}`. The env
 contract, version 1, is `code.api`, `env.describe`, `env.get_env_meta` and `env.reset` (`REQUIRED_RPC`); a server
 that lacks one still starts, and says so here. The
 block is the manifest's; a manifest may give partial blocks under `variants`, chosen by the value of the env meta
@@ -562,7 +564,18 @@ renders) and every top-level uint8 HxWx3|4 entry of the observation of at least 
 that is one such array is the camera `obs`), as RGB; `info` keeps up to
 32 keys, not the `_`-prefixed ones. `--embodiment` (arm by default) names what the environment
 drives for `env.describe` (the manifest's variants). `stop` interrupts `env.chunk_step` before each
-action (`stopped: "cancelled"`).
+action (`stopped: "cancelled"`). `--limits FILE` (YAML, or JSON when it ends in `.json`; the file's top level is the
+spec) holds every action of `env.step` and `env.chunk_step` to the shared declarative filter
+(`components/limits.py`) after the space's check and before anything steps: a Box action's `action_low` /
+`action_high` and `action_max_delta`, its largest change from the episode's previous action (each action of a chunk
+from the one before it; the episode's first action has none). `--limits-mode refuse` (the default) makes an action
+outside them an error and nothing steps; `clamp` steps it clamped to them. Another key, another space, lists of
+another length than the action, bounds that miss the space and `clamp` on an integer Box stop the start. With
+`--limits` each packet has `"limits": {"mode", "clamped", "refused"}`, what the filter did in the episode (a clamped
+action counts once it stepped, a refused one before the error). The packet a call of `env.step` or `env.chunk_step`
+returns (with `return_all_frames`, its last) has `"limits_applied": [{"index", "action", "reason"}]` when the filter
+clamped an action of the call that stepped, one entry per such action: its place in the call (0 for `env.step`),
+the action as it stepped (flat) and the filter's reason; `env.state` never has it.
 
 `--backend isaaclab` serves one environment of an Isaac Lab task instead (`robots/gym_bridge/isaaclab_backend.py`).
 The Kit app starts first, headless on the one visible GPU (cameras, and Isaac Lab 3's Kit viewport visualizer, when it
@@ -576,7 +589,7 @@ exit code 1.
 
 | method | args | result |
 |---|---|---|
-| `env.get_env_meta` | - | `{"task", "env", "seed", "instruction", "policy_task" (the task a learned policy gets, as lerobot-eval reads it: `--instruction`, else the environment's `task_description`, else its `task`, else ""), "action_space" {"type": box \| discrete \| multi_discrete \| multi_binary, "size", ...}, "action_doc", "cameras", "state_keys", "max_steps" (null: the environment's own), "env_max_steps", "success_rule", "success_doc" (the rule in words, for the planner), "reward_threshold", "embodiment", "kwargs", "imports", "backend" (gym or isaaclab), "gym"}` |
+| `env.get_env_meta` | - | `{"task", "env", "seed", "instruction", "policy_task" (the task a learned policy gets, as lerobot-eval reads it: `--instruction`, else the environment's `task_description`, else its `task`, else ""), "action_space" {"type": box \| discrete \| multi_discrete \| multi_binary, "size", ...}, "action_doc", "cameras", "state_keys", "max_steps" (null: the environment's own), "env_max_steps", "success_rule", "success_doc" (the rule in words, for the planner), "reward_threshold", "embodiment", "kwargs", "imports", "backend" (gym or isaaclab), "gym", "limits" (`{"mode", "file", "sha256"}` of `--limits`, or null)}` |
 | `env.reset` | kw `seed=null` (default: the launch seed) | `[packet, {"seed", "instruction"}]`; the same seed gives the same start |
 | `env.step` | `action` (the space's) | `[packet, reward, terminated, truncated, info]` |
 | `env.chunk_step` | `actions` (1 to 200 actions), kw `return_all_frames=false` | `[packet or list[packet], rewards[n], terminated, truncated, {"executed", "info"[, "stopped": "success" \| "terminated" \| "truncated" \| "--max-steps N" \| "cancelled"]}]`, n = executed actions; every action is checked before the first steps |

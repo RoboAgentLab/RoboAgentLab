@@ -399,7 +399,7 @@
 		{
 			"id": "exec/safety",
 			"state": "partial",
-			"title": "limit and collision filter around an executor"
+			"title": "limits on every command (TS pre-checks on the arms, the shared declarative filter components/limits.py on the gym bridge; the real robots' limit classes not yet folded in)"
 		},
 		{
 			"id": "loop/turns",

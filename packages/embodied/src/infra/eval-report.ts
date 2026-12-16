@@ -9,7 +9,9 @@
  * refuse a mixed out dir: the robot, the planner (model, thinking level, kind), the experiment flags (`params`, without
  * the cell's own and the deployment's), the modules, the auxiliary models, the code-mode API, the prompt templates, and
  * the libraries it read by digest (./libraries.ts: the memory library, `memory`, and a Flash replay's program library,
- * `skills`). An exploring run's library changes as it merges what it learnt, so its report names no memory library.
+ * `skills`), and the limits file the env server held the actions to, by digest (`limits`: the gym bridge's
+ * --gym-limits, whose path alone is in `params`). An exploring run's library changes as it merges what it learnt, so
+ * its report names no memory library.
  * The code version (`context_version.git_commit`) is listed, not compared: a resumed eval may span commits. A cell the
  * run left no row in (only the eval script's status) is an invalid episode outside the composition.
  */
@@ -34,6 +36,8 @@ export type Composition = {
 	memory: string | null;
 	/** The program library a Flash replay read, by digest (`context_version.flash_plans_digest`); null without one. */
 	skills: string | null;
+	/** The limits file the env server held the actions to, by digest (the result's `limits.sha256`); null without one. */
+	limits: string | null;
 	/** The code versions the episodes ran (`<commit>` or `<commit>+dirty`), sorted; listed, not compared. */
 	code: string[];
 };
@@ -51,6 +55,7 @@ export const COMPARED = [
 	"prompts",
 	"memory",
 	"skills",
+	"limits",
 ] as const;
 
 export type Episode = {
@@ -151,6 +156,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		prompts: cv.templates && typeof cv.templates === "object" ? (cv.templates as Record<string, unknown>) : null,
 		memory: (r.params as { explore?: unknown } | undefined)?.explore === true ? null : str(cv.memory_digest),
 		skills: str(cv.flash_plans_digest),
+		limits: str((r.limits as { sha256?: unknown } | null | undefined)?.sha256),
 		code: [commit ? `${commit}${cv.git_dirty === true ? "+dirty" : ""}` : "unknown"],
 	};
 }

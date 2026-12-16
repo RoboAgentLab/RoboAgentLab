@@ -259,6 +259,12 @@ export type RobotSpec = {
 	 * end (the gym bridge's Isaac Lab backend: `env/isaac-lab`; ./infra/modules/run.ts).
 	 */
 	envModules?: () => string[];
+	/**
+	 * Whether the env server held the episode's commands to declared limits (the services' shared filter,
+	 * components/limits.py: the gym bridge's --gym-limits), asked at the episode's end: the run then lists
+	 * `exec/safety` (./infra/modules/run.ts).
+	 */
+	safety?: () => boolean;
 	/** The `finish` tool: status/summary parameters and the result text. It always ends the episode. */
 	finish: { description: string; parameters: TSchema; result: (params: Claim) => Result };
 	/** Mount memory (../memory): the cell and the primitives that make up its recipe. */
@@ -1525,6 +1531,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				provides: [...exposed.flatMap((e) => (available(e, has) ? (e.provides ?? []) : [])), ...pointed],
 				ikPlanner: spec.ikPlansMoves ? ikService : undefined,
 				env: spec.envModules?.() ?? [],
+				safety: spec.safety?.() === true,
 				tools: activated,
 			});
 		}

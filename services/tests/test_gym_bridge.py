@@ -17,6 +17,7 @@ and over real Gymnasium environments where gymnasium is installed."""
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from types import SimpleNamespace
 
@@ -458,6 +459,254 @@ def test_make_env_takes_a_callable_or_an_id_after_its_module():
 STATE = 3
 
 
+# ---- --limits (components/limits.py) ----
+
+REACH = {"action_low": -0.5, "action_high": 0.5, "action_max_delta": 0.3}
+
+
+def steps(env) -> list:
+    return [call[1] for call in env.calls if call[0] == "step"]
+
+
+def test_limits_refuse_an_action_outside_them_and_nothing_steps():
+    env = Reacher()
+    f = bridge(env, limits=gb.Limits(REACH))
+    assert f.state()["limits"] == {"mode": "refuse", "clamped": 0, "refused": 0}
+    assert f.get_env_meta()["action_doc"] == (
+        "2 numbers (Box [2], float32), each in [-1, 1]; this run's limits hold each element to [-0.5, 0.5] and each "
+        "element's change from the previous action to at most 0.3; an action outside them is refused and nothing steps"
+    )
+    # Inside the space ([-1, 1]), outside the limits.
+    with pytest.raises(
+        ValueError,
+        match=r"action\[0\] = 0.9 is outside the limits' \[-0.5, 0.5\] \(--limits\)",
+    ):
+        f.step([0.9, 0.0])
+    assert steps(env) == [] and f.state()["env_steps"] == 0
+    assert f.step([0.25, 0.0])[0]["env_steps"] == 1
+    # The change from the previous action: 0.25 to -0.25 is 0.5, above 0.3.
+    with pytest.raises(ValueError, match="changes by -0.5 from the previous action"):
+        f.step([-0.25, 0.0])
+    # Within a chunk each action's change is from the one before it: the first passes, the second is refused,
+    # and nothing of the chunk steps.
+    with pytest.raises(
+        ValueError,
+        match=r"actions\[1\]: action\[1\] changes by -0.4 .*; nothing stepped",
+    ):
+        f.chunk_step([[0.25, 0.2], [0.25, -0.2]])
+    assert steps(env) == [[0.25, 0.0]]
+    # The space's own check runs first: an action outside the space is the space's refusal, not the limits'.
+    with pytest.raises(ValueError, match=r"outside \[-1, 1\]$"):
+        f.step([1.5, 0.0])
+    assert f.state()["limits"] == {"mode": "refuse", "clamped": 0, "refused": 3}
+    # A new episode starts the counts and has no previous action.
+    f.reset()
+    assert f.state()["limits"]["refused"] == 0
+    assert f.step([-0.5, 0.0])[0]["limits"] == {
+        "mode": "refuse",
+        "clamped": 0,
+        "refused": 0,
+    }
+
+
+def test_limits_clamp_an_action_and_it_steps_clamped():
+    env = Reacher()
+    f = bridge(env, limits=gb.Limits(REACH, mode="clamp"))
+    packet = f.step([0.9, -0.9])[0]
+    # The first action of the episode: clamped to the box only.
+    assert steps(env) == [[0.5, -0.5]]
+    assert packet["limits"] == {"mode": "clamp", "clamped": 1, "refused": 0}
+    # Then at most 0.3 from the previous action: 0.5 - 0.3.
+    f.step([-0.5, -0.5])
+    assert steps(env)[-1] == pytest.approx([0.2, -0.5])
+    out = f.chunk_step([[0.9, 0.0], [0.5, 0.0]])
+    assert out[4]["executed"] == 2
+    assert steps(env)[-2] == pytest.approx([0.5, -0.2]) and steps(env)[-1] == [0.5, 0.0]
+    # The second of the chunk was inside the limits once measured from the clamped first: three clamped in all.
+    assert out[0]["limits"] == {"mode": "clamp", "clamped": 3, "refused": 0}
+    # An action inside the limits steps as given and is not counted.
+    f.step([0.4, 0.1])
+    assert steps(env)[-1] == pytest.approx([0.4, 0.1])
+    assert f.state()["limits"]["clamped"] == 3
+
+
+def test_limits_count_the_clamped_actions_that_stepped():
+    env = Reacher()
+    f = bridge(env, limits=gb.Limits({"action_high": 0.5}, mode="clamp"))
+    # The second action reaches the goal and the chunk stops: the third, clamped too, never steps nor counts.
+    out = f.chunk_step([[0.9, 0.0]] * 3)
+    assert (out[4]["executed"], out[4]["stopped"]) == (2, "success")
+    assert steps(env) == [[0.5, 0.0], [0.5, 0.0]]
+    assert out[0]["limits"] == {"mode": "clamp", "clamped": 2, "refused": 0}
+    # Only the two that stepped are named as they ran.
+    assert [(a["index"], a["action"]) for a in out[0]["limits_applied"]] == [
+        (0, [0.5, 0.0]),
+        (1, [0.5, 0.0]),
+    ]
+
+
+def test_limits_clamp_names_what_stepped_and_why():
+    env = Reacher()
+    f = bridge(env, limits=gb.Limits(REACH, mode="clamp"))
+    # Inside the limits: the reply names nothing.
+    assert "limits_applied" not in f.step([0.1, 0.0])[0]
+    out = f.chunk_step([[0.9, 0.0], [0.2, -0.9]])
+    applied = out[0]["limits_applied"]
+    assert [a["index"] for a in applied] == [0, 1]
+    # The first to the box, then to 0.3 from 0.1; the second's y to the box, then to 0.3 from the first's 0.
+    assert applied[0]["action"] == pytest.approx([0.4, 0.0])
+    assert applied[0]["reason"] == (
+        "clamped: action[0] = 0.9 to 0.4 (the limits' [-0.5, 0.5], at most 0.3 from the previous action)"
+    )
+    assert applied[1]["action"] == pytest.approx([0.2, -0.3])
+    assert applied[1]["reason"] == (
+        "clamped: action[1] = -0.9 to -0.3 (the limits' [-0.5, 0.5], at most 0.3 from the previous action)"
+    )
+    assert np.asarray(steps(env)[-2:]) == pytest.approx(
+        np.array([[0.4, 0.0], [0.2, -0.3]])
+    )
+    # One stepped clamped: named at index 0, on env.step's observation; never on env.state's.
+    packet = f.step([0.9, -0.3])[0]
+    assert packet["limits_applied"] == [
+        {
+            "index": 0,
+            "action": pytest.approx([0.5, -0.3]),
+            "reason": "clamped: action[0] = 0.9 to 0.5 (the limits' [-0.5, 0.5])",
+        }
+    ]
+    assert "limits_applied" not in f.state()
+    # One observation per action: the call's last carries them.
+    frames = f.chunk_step([[0.5, 0.0], [-0.5, 0.0]], return_all_frames=True)[0]
+    assert "limits_applied" not in frames[0]
+    assert [(a["index"], a["action"]) for a in frames[-1]["limits_applied"]] == [
+        (1, pytest.approx([0.2, 0.0]))
+    ]
+    # Without --limits no reply names anything.
+    plain = bridge()
+    assert "limits_applied" not in plain.step([0.9, 0.0])[0]
+
+
+class Doubler(Reacher):
+    """An environment that changes the action it is given in place before it steps."""
+
+    def step(self, action):
+        action *= 2
+        return super().step(action)
+
+
+def test_limits_measure_the_change_from_the_action_sent():
+    # The delta base is what the filter passed, not what the environment made of the array.
+    for mode in ("refuse", "clamp"):
+        f = bridge(Doubler(), limits=gb.Limits({"action_max_delta": 0.15}, mode=mode))
+        f.step([0.2, 0.0])
+        packet = f.step([0.2, 0.0])[0]
+        assert packet["env_steps"] == 2
+        assert packet["limits"] == {"mode": mode, "clamped": 0, "refused": 0}
+        assert "limits_applied" not in packet
+
+
+def test_limits_measure_the_change_of_large_float32_actions_with_their_noise():
+    for mode in ("refuse", "clamp"):
+        env = Reacher()
+        env.action_space = Box(0, 2000, (2,))
+        f = bridge(env, limits=gb.Limits({"action_max_delta": 0.3}, mode=mode))
+        f.step([1000.1, 1000.0])
+        # Exactly the cap, as float32 reads it: 0.30005.
+        f.step([1000.4, 1000.0])
+        assert f.state()["limits"] == {"mode": mode, "clamped": 0, "refused": 0}
+        # The cap and 0.01 more is past it.
+        if mode == "refuse":
+            with pytest.raises(ValueError, match=r"action\[0\] changes by 0.309998"):
+                f.step([1000.71, 1000.0])
+            assert f.state()["limits"]["refused"] == 1
+        else:
+            f.step([1000.71, 1000.0])
+            assert steps(env)[-1][0] == pytest.approx(1000.7, abs=1e-3)
+            assert f.state()["limits"]["clamped"] == 1
+
+
+def test_limits_the_bridge_cannot_hold_stop_the_start():
+    for limits, error in [
+        (
+            gb.Limits({"geofence_m": 1.0}),
+            "--limits sets geofence_m: the gym bridge holds the environment's actions to action_low, action_high, action_max_delta only",
+        ),
+        (
+            gb.Limits({"action_low": [0, 0, 0]}),
+            "--limits action_low has 3 numbers; this environment's action has 2",
+        ),
+        (
+            gb.Limits({"action_low": [2, -1], "action_high": 3}),
+            r"--limits holds action\[0\] to \[2, 3\], outside the space's \[-1, 1\]: no action could step",
+        ),
+    ]:
+        with pytest.raises(ValueError, match=error):
+            bridge(limits=limits)
+    with pytest.raises(
+        ValueError,
+        match="--limits holds Box actions; this environment's action is one integer",
+    ):
+        bridge(Classic(), limits=gb.Limits({"action_high": 1}))
+    whole = Reacher()
+    whole.action_space = Box(-3, 3, (2,), dtype=np.int64)
+    with pytest.raises(
+        ValueError, match="--limits-mode clamp needs a Box of floats, not int64"
+    ):
+        bridge(whole, limits=gb.Limits({"action_high": 1}, mode="clamp"))
+    # Refusing needs no clamped value: an integer action inside the limits steps as given.
+    assert (
+        bridge(whole, limits=gb.Limits({"action_high": 1})).step([1, -3])[0][
+            "env_steps"
+        ]
+        == 1
+    )
+
+
+def test_limits_are_served_by_describe_the_meta_and_the_action_doc(tmp_path):
+    path = tmp_path / "limits.json"
+    path.write_text(
+        '{"action_low": [-0.5, -0.4], "action_high": 0.5, "action_max_delta": 0.3}'
+    )
+    f = bridge(limits=gb.limits_option(str(path), "clamp"))
+    f._manifest_ready()
+    assert f._rpc["env.describe"]()["limits"] == {
+        "mode": "clamp",
+        "action_low": [-0.5, -0.4],
+        "action_high": 0.5,
+        "action_max_delta": 0.3,
+    }
+    meta = f.get_env_meta()
+    assert meta["limits"] == {
+        "mode": "clamp",
+        "file": str(path.resolve()),
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+    assert meta["action_doc"].endswith(
+        "; this run's limits hold element i to low[i]..high[i] (low [-0.5, -0.4], high [0.5, 0.5]) and each element's "
+        "change from the previous action to at most 0.3; an action outside them steps clamped to them"
+    )
+    assert f.state()["limits"] == {"mode": "clamp", "clamped": 0, "refused": 0}
+    # Without --limits: nothing served, nothing counted.
+    plain = bridge()
+    plain._manifest_ready()
+    assert "limits" not in plain._rpc["env.describe"]()
+    assert plain.get_env_meta()["limits"] is None and "limits" not in plain.state()
+    assert "limits" not in plain.get_env_meta()["action_doc"]
+
+
+def test_the_limits_options(tmp_path):
+    assert gb.limits_option("", None) is None
+    with pytest.raises(SystemExit, match="--limits-mode needs --limits FILE"):
+        gb.limits_option("", "clamp")
+    with pytest.raises(SystemExit, match=r"--limits: .*missing\.yaml: No such file"):
+        gb.limits_option(str(tmp_path / "missing.yaml"), None)
+    (tmp_path / "wide.json").write_text('{"workspace_min": [0, 0, 0]}')
+    with pytest.raises(
+        SystemExit, match="--limits: .*workspace_min and workspace_max go together"
+    ):
+        gb.limits_option(str(tmp_path / "wide.json"), "clamp")
+
+
 def test_summaries_are_json_safe():
     assert gb.summarize(np.array([1.0, np.inf, np.nan])) == [1.0, None, None]
     assert gb.summarize(np.float32(2.5)) == 2.5 and gb.summarize(np.int64(3)) == 3
@@ -557,3 +806,45 @@ def test_real_gymnasium_discrete_and_box_environments():
     assert p.step([1.5])[0]["env_steps"] == 1
     assert p.verdict()["known"] is False, "Pendulum has no success signal"
     assert sys.modules["gymnasium"] is gym
+
+
+def test_limits_on_a_real_pendulum(tmp_path):
+    pytest.importorskip("gymnasium")
+    path = tmp_path / "limits.yaml"
+    path.write_text("action_low: -1.0\naction_high: 1.0\n")
+
+    def pendulum(mode, actions=()):
+        f = gb.GymBridgeFacade(
+            env="Pendulum-v1",
+            seed=0,
+            render=False,
+            limits=gb.limits_option(str(path), mode),
+        )
+        for a in actions:
+            f.step(a)
+        return f
+
+    def obs(f):
+        return f.state()["state"]["obs"]
+
+    # A torque of 1.5 fits the space ([-2, 2]) but not the limits: refused, and the pendulum does not move.
+    p = pendulum(None)
+    start = obs(p)
+    with pytest.raises(ValueError, match=r"outside the limits' \[-1, 1\] \(--limits\)"):
+        p.step([1.5])
+    assert obs(p) == start and p.state()["env_steps"] == 0
+    # The step after it starts from where the episode began, as on a pendulum that never saw the refusal.
+    p.step([0.5])
+    assert obs(p) == obs(pendulum("refuse", [[0.5]]))
+    assert p.state()["limits"] == {"mode": "refuse", "clamped": 0, "refused": 1}
+    # Clamped, the same torque steps as 1.0 does, not as 1.5 would.
+    c = pendulum("clamp", [[1.5]])
+    assert obs(c) == obs(pendulum("clamp", [[1.0]]))
+    free = gb.GymBridgeFacade(env="Pendulum-v1", seed=0, render=False)
+    free.step([1.5])
+    assert obs(c) != obs(free)
+    assert c.state()["limits"] == {"mode": "clamp", "clamped": 1, "refused": 0}
+    assert (
+        c.get_env_meta()["limits"]["sha256"]
+        == hashlib.sha256(path.read_bytes()).hexdigest()
+    )

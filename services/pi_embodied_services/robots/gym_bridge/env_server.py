@@ -47,6 +47,15 @@ The agent's claim never decides it (``env.verdict``). An observation is split in
 ``state``, large arrays summarised) and images: the ``render`` camera when the environment renders
 ``rgb_array`` frames, and every ``uint8 [H, W, 3|4]`` array of a dict observation under its key.
 
+``--limits FILE`` holds every action of ``env.step`` and ``env.chunk_step`` to the shared declarative filter
+(:mod:`pi_embodied_services.components.limits`) after the space's own check and before anything steps: a Box
+action's ``action_low`` / ``action_high`` and ``action_max_delta``, its largest change from the episode's previous
+action. With ``--limits-mode refuse`` (the default) the rule above stands, an action outside the limits is refused
+and nothing steps; ``clamp`` steps it clamped to them, and the observation the call returns names each clamped
+action that stepped as it ran, with the filter's reason (``limits_applied``). ``env.describe`` serves the bounds
+under ``limits``, and each observation counts what the filter did in the episode (``limits``: ``mode``,
+``clamped``, ``refused``).
+
 ``--backend isaaclab`` serves one environment of an Isaac Lab task instead (``--env Isaac-Reach-Franka``; the Kit
 app starts first, ``--kwargs`` set fields of the task's config, the termination terms are the info): see
 :mod:`.isaaclab_backend`.
@@ -68,6 +77,8 @@ from typing import Any
 import numpy as np
 
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
+from pi_embodied_services.components.limits import ACTION_KEYS, Limits, load_limits
+from pi_embodied_services.components.limits import MODES as LIMIT_MODES
 from pi_embodied_services.robots.gym_bridge import isaaclab_backend
 from pi_embodied_services.utils.code_exec import CodeRunMixin
 from pi_embodied_services.utils.gpu import add_cuda_argument, pin_egl, pin_isaac
@@ -483,12 +494,92 @@ def _num(x: float | None) -> str:
     return "-inf/inf" if x is None else f"{x:g}"
 
 
-def action_text(info: Mapping[str, Any], env: Any) -> str:
+def action_text(info: Mapping[str, Any], env: Any, limits: Limits | None = None) -> str:
     """:func:`describe_space`, then the environment's own words for its action when it has them (``action_doc``:
-    an Isaac Lab task's action terms)."""
+    an Isaac Lab task's action terms), then what --limits holds it to (:func:`limits_text`)."""
     own = getattr(env, "action_doc", None)
     text = describe_space(info)
-    return f"{text}; {own.strip()}" if isinstance(own, str) and own.strip() else text
+    text = f"{text}; {own.strip()}" if isinstance(own, str) and own.strip() else text
+    return f"{text}; {limits_text(limits)}" if limits is not None else text
+
+
+def check_limits(limits: Limits, info: Mapping[str, Any]) -> None:
+    """Refuse --limits the bridge cannot hold: it holds each element of a Box action to the ``action_*`` bounds, so
+    another space, another bound (a workspace, a speed: another executor's), a list of another length than the
+    action, bounds that miss the space and clamping an integer Box stop the start. No bound the file sets goes
+    unchecked."""
+    other = [k for k in limits.bounds if k not in ACTION_KEYS]
+    if other:
+        raise ValueError(
+            f"--limits sets {', '.join(other)}: the gym bridge holds the environment's actions to {', '.join(ACTION_KEYS)} only"
+        )
+    if info["type"] != "box":
+        raise ValueError(
+            f"--limits holds Box actions; this environment's action is {describe_space(info)}"
+        )
+    n = info["size"]
+    for key in ACTION_KEYS:
+        v = limits.bounds.get(key)
+        if isinstance(v, tuple) and len(v) != n:
+            raise ValueError(
+                f"--limits {key} has {len(v)} numbers; this environment's action has {n}"
+            )
+    # A clamped action lies inside the limits and between the previous action and the one given, so inside the
+    # space too, as long as each element's limits overlap the space's bounds.
+    low = np.broadcast_to(limits.bounds.get("action_low", -np.inf), (n,))
+    high = np.broadcast_to(limits.bounds.get("action_high", np.inf), (n,))
+    space_low = np.array([-np.inf if x is None else x for x in info["low"]])
+    space_high = np.array([np.inf if x is None else x for x in info["high"]])
+    apart = np.nonzero((low > space_high) | (high < space_low))[0]
+    if apart.size:
+        i = int(apart[0])
+        raise ValueError(
+            f"--limits holds action[{i}] to [{low[i]:g}, {high[i]:g}], outside the space's "
+            f"[{_num(info['low'][i])}, {_num(info['high'][i])}]: no action could step"
+        )
+    if limits.mode == "clamp" and np.dtype(info["dtype"]).kind != "f":
+        raise ValueError(
+            f"--limits-mode clamp needs a Box of floats, not {info['dtype']}: a clamped action may fall between "
+            "two integers (--limits-mode refuse clamps nothing)"
+        )
+
+
+def limits_text(limits: Limits) -> str:
+    """--limits in words, for the planner: what an action is held to, and what becomes of one outside it."""
+    low, high, delta = (limits.bounds.get(k) for k in ACTION_KEYS)
+    lists = [v for v in (low, high, delta) if isinstance(v, tuple)]
+    n = len(lists[0]) if lists else 0
+
+    def per(v: Any, missing: str) -> str:
+        """One bound per element (a number repeated), as JSON; an open side in words."""
+        if v is None:
+            return missing
+        return json.dumps(list(v) if isinstance(v, tuple) else [float(v)] * n)
+
+    held = []
+    boxed = low is not None or high is not None
+    if boxed and (isinstance(low, tuple) or isinstance(high, tuple)):
+        held.append(
+            f"element i to low[i]..high[i] (low {per(low, 'unbounded')}, high {per(high, 'unbounded')})"
+        )
+    elif boxed:
+        lo = "-inf" if low is None else f"{low:g}"
+        hi = "inf" if high is None else f"{high:g}"
+        held.append(f"each element to [{lo}, {hi}]")
+    if isinstance(delta, tuple):
+        held.append(
+            f"element i's change from the previous action to at most max_delta[i] (max_delta {per(delta, '')})"
+        )
+    elif delta is not None:
+        held.append(
+            f"each element's change from the previous action to at most {delta:g}"
+        )
+    rule = (
+        "is refused and nothing steps"
+        if limits.mode == "refuse"
+        else "steps clamped to them"
+    )
+    return f"this run's limits hold {' and '.join(held)}; an action outside them {rule}"
 
 
 def check_action(info: Mapping[str, Any], action: Any) -> Any:
@@ -645,6 +736,7 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         embodiment: str = "arm",
         render: bool = True,
         backend: str = "gym",
+        limits: Limits | None = None,
         make: Callable[..., Any] | None = None,
     ):
         super().__init__()
@@ -670,6 +762,10 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             make = isaaclab_backend.make if backend == "isaaclab" else make_env
         self._env = make(env, self._kwargs, self._imports, self._render)
         self._action = space_info(self._env.action_space)
+        if limits is not None:
+            check_limits(limits, self._action)
+        # --limits: env.describe serves its bounds (components/manifest.py reads this attribute).
+        self.command_limits = limits
         spec = getattr(self._env, "spec", None)
         self._threshold = (
             finite(getattr(spec, "reward_threshold", None)) if spec else None
@@ -709,7 +805,7 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             "instruction": self._instruction,
             "policy_task": self._policy_task,
             "action_space": dict(self._action),
-            "action_doc": action_text(self._action, self._env),
+            "action_doc": action_text(self._action, self._env, self.command_limits),
             "cameras": list(self._cameras),
             "state_keys": list(self._state_keys),
             "max_steps": self._max_steps or None,
@@ -722,6 +818,10 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             "imports": list(self._imports),
             "backend": self._backend,
             "gym": self._gym,
+            # Which limits the server holds actions to: pi compares the file's digest with its --gym-limits.
+            "limits": None
+            if self.command_limits is None
+            else {"mode": self.command_limits.mode, **self.command_limits.source},
         }
 
     def get_task_language(self) -> str:
@@ -737,6 +837,10 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         self._steps, self._return, self._reward = 0, 0.0, None
         self._terminated = self._truncated = False
         self._ended: str | None = None
+        # --limits, per episode: what the filter did, and the action the next one's change is measured from (the
+        # episode's first has none).
+        self._limit_counts = {"clamped": 0, "refused": 0}
+        self._last_action: Any = None
         self._success, self._known, self._judged_by = False, False, None
         self._obs, self._info = obs, info
         # An info success key at reset says the signal exists; success itself needs a step.
@@ -763,9 +867,16 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
     def step(self, action):
         """One action of the native space: ``(observation, reward, terminated, truncated, info)``."""
         self._check_live()
-        self._apply(check_action(self._action, action))
+        held, clamped = self._limited(
+            check_action(self._action, action), self._last_action
+        )
+        ran = self._step_held(held, clamped)
+        packet = self._packet(images=True)
+        if ran is not None:
+            # What stepped in place of the action asked for, and why (only when --limits clamped it).
+            packet["limits_applied"] = [{"index": 0, "action": ran, "reason": clamped}]
         return (
-            self._packet(images=True),
+            packet,
             self._reward,
             self._terminated,
             self._truncated,
@@ -784,19 +895,25 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
                 f"at most {MAX_CHUNK} actions per call, not {len(actions)}"
             )
         checked = []
+        # Each action's change is measured from the one before it in the chunk, as they will step.
+        prev = self._last_action
         for i, a in enumerate(actions):
             try:
-                checked.append(check_action(self._action, a))
+                prev, clamped = self._limited(check_action(self._action, a), prev)
             except ValueError as e:
                 raise ValueError(f"actions[{i}]: {e}; nothing stepped") from None
+            checked.append((prev, clamped))
         frames: list = []
         rewards: list = []
+        applied: list = []
         stopped = None
-        for a in checked:
+        for i, (a, clamped) in enumerate(checked):
             if self.stop_requested():
                 stopped = "cancelled"
                 break
-            self._apply(a)
+            ran = self._step_held(a, clamped)
+            if ran is not None:
+                applied.append({"index": i, "action": ran, "reason": clamped})
             rewards.append(self._reward)
             if return_all_frames:
                 frames.append(self._packet(images=True))
@@ -809,8 +926,13 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         out = {"executed": len(rewards), "info": info_view(self._info)}
         if stopped:
             out["stopped"] = stopped
+        reply = frames if return_all_frames else self._packet(images=True)
+        if applied:
+            # The clamped actions that stepped, on the call's last observation as on env.step's (one stepped, so
+            # there is a frame).
+            (frames[-1] if return_all_frames else reply)["limits_applied"] = applied
         return (
-            frames if return_all_frames else self._packet(images=True),
+            reply,
             rewards,
             self._terminated,
             self._truncated,
@@ -869,6 +991,33 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         if self._ended:
             raise ValueError(f"the episode is over ({self._ended}): call finish")
 
+    def _limited(self, action: Any, prev: Any) -> tuple[Any, str | None]:
+        """``action`` (the space's check passed) through --limits, its change measured from ``prev``: what steps,
+        and the filter's reason when it was clamped (None when it steps as given). A refusal is counted and raises,
+        so nothing of the call steps."""
+        if self.command_limits is None:
+            return action, None
+        d = self.command_limits.check_action(action, prev)
+        if d.verdict == "refused":
+            self._limit_counts["refused"] += 1
+            raise ValueError(f"{d.reason} (--limits)")
+        return d.command, d.reason if d.verdict == "clamped" else None
+
+    def _step_held(self, action: Any, clamped: str | None) -> list | None:
+        """Step an action the filter passed; the next action's change is measured from it. A clamped one
+        (``clamped``: why) counts once it stepped, so the counts say what ran, and comes back flat as it stepped."""
+        # Copied before it steps: an environment may change the array it was given in place, and the next change
+        # is measured from what was sent.
+        sent = None if self.command_limits is None else np.array(action, np.float64)
+        self._apply(action)
+        if sent is None:
+            return None
+        self._last_action = sent
+        if clamped is None:
+            return None
+        self._limit_counts["clamped"] += 1
+        return sent.reshape(-1).tolist()
+
     def _apply(self, action: Any) -> None:
         obs, reward, terminated, truncated, info = step_env(self._env, action)
         self._steps += 1
@@ -926,6 +1075,8 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             "ended": self._ended,
             "info": info_view(self._info),
         }
+        if self.command_limits is not None:
+            p["limits"] = {"mode": self.command_limits.mode, **self._limit_counts}
         if images:
             p["images"] = self._images()
         return p
@@ -980,6 +1131,18 @@ def parse_kwargs(text: str) -> dict:
     return value
 
 
+def limits_option(path: str, mode: str | None) -> Limits | None:
+    """--limits and --limits-mode as the filter (None without --limits); a file that does not load stops the start."""
+    if not path:
+        if mode is not None:
+            raise SystemExit("--limits-mode needs --limits FILE")
+        return None
+    try:
+        return load_limits(path, mode=mode or "refuse")
+    except ValueError as e:
+        raise SystemExit(f"--limits: {e}") from None
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="The gym bridge env server.")
     p.add_argument("--transport", choices=["http"], default="http")
@@ -1029,6 +1192,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="isaaclab: --env is an Isaac Lab task, --kwargs set fields of its config",
     )
     p.add_argument(
+        "--limits",
+        default="",
+        metavar="FILE",
+        help="hold every action to these limits (components/limits.py; YAML, or JSON when FILE ends in .json)",
+    )
+    p.add_argument(
+        "--limits-mode",
+        choices=LIMIT_MODES,
+        default=None,
+        help="an action outside --limits: refuse (the default: nothing steps) or clamp (it steps clamped to them)",
+    )
+    p.add_argument(
         "--parent-watch",
         action="store_true",
         help="watch parent process via stdin pipe and exit when it dies",
@@ -1036,6 +1211,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     add_cuda_argument(p)
     args = p.parse_args(argv)
     kwargs = parse_kwargs(args.kwargs)
+    limits = limits_option(args.limits, args.limits_mode)
     isaac = args.backend == "isaaclab"
     if isaac:
         # One GPU visible (utils/gpu.py pin_isaac): Kit's renderer, PhysX and CUDA on its index 0; none named, GPU 0,
@@ -1060,6 +1236,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             embodiment=args.embodiment,
             render=not args.no_render,
             backend=args.backend,
+            limits=limits,
         )
     except BaseException:
         if not isaac:
