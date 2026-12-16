@@ -4,7 +4,11 @@
  * `--name=value` per line (a flag the choice keeps at its default, or off, prints nothing), for
  * eval-options.sh to parse as if they had been given. Exit 2 with the robot's own message when the
  * arguments contradict the choice (src/infra/tiers.ts `conflicts`), so an eval run stops before its
- * first cell, as the robot would at start. Nothing is printed without a choice.
+ * first cell, as the robot would at start. Nothing is printed without a choice. What the robot cannot
+ * serve (`unsupported`) and a primitive that would give a tier without ground truth the simulator's
+ * object coordinates (`groundTruthConflict`) depend on the robot's manifest and on what its own flags
+ * mount (nav_sim's --nav-scene-graph), which the arguments alone do not say: the robot refuses those
+ * at each cell's start.
  */
 import { argvFlags } from "../infra/params.ts";
 import { choose, conflicts, norm } from "../infra/tiers.ts";

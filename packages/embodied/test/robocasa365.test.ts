@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -415,6 +415,36 @@ test("--code=true: run_code runs on the env server; the run becomes a state, its
 	assert.equal(result.env_steps, 12);
 	assert.equal(result.code, "true");
 	assert.equal(result.code_api, "low");
+});
+
+test("--code=true at the low tier: the success query is simulator truth without coordinates, so the prompt keeps the isolation rule", async (t) => {
+	const env = await fakeEnv();
+	t.after(env.close);
+	// Memory from a local corpus of one file: none is fetched and nothing outside the test is read.
+	const memory = mkdtempSync(join(tmpdir(), "robocasa-isolated-"));
+	t.after(() => rmSync(memory, { recursive: true, force: true }));
+	writeFileSync(join(memory, "MEMORY.md"), "# RoboCasa\n");
+	const s = stubPi({
+		"env-url": env.url,
+		rldx: env.url,
+		code: "true",
+		"code-api": "low",
+		services: SERVICES,
+		"memory-profile": "local",
+		"memory-dir": memory,
+	});
+	robocasa(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	const prompt = (await s.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.match(prompt, /def check_success\(/);
+	assert.match(prompt, /perception-isolated: object coordinates are never given/);
+	await s.emit("agent_start");
+	await s.run("finish", { status: "failure", summary: "stopped" });
+	await s.emit("agent_end", { messages: [] });
+	const result = s.entries.find((e) => e.type === "robot_result")?.data;
+	for (const mod of ["obs/success_query", "obs/env_source"])
+		assert.ok(result.modules.includes(mod), String(result.modules));
 });
 
 test("a program that solved the task and undid it before returning: the server's latched success is the episode's", async (t) => {

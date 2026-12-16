@@ -1,4 +1,4 @@
-"""The scene graph of the navigation robot (obs/scene_graph): the objects an episode has seen."""
+"""The scene graph of the navigation robot (obs/gt_scene_graph): the objects an episode has seen."""
 
 import pytest
 

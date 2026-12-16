@@ -1,11 +1,12 @@
 # Copyright 2026 RoboAgentLab contributors
 # SPDX-License-Identifier: Apache-2.0
-"""The objects a navigation episode has seen, as a graph (``obs/scene_graph``, kept for the episode).
+"""The objects a navigation episode has seen, as a graph (``obs/gt_scene_graph``, kept for the episode).
 
-This is ground truth and is served only to a privileged run: an object enters the graph when the simulator's own
-instance segmentation shows it in the camera frame, with the simulator's type and position for it and the
-simulator's receptacle relation to other objects. What the camera never showed is never in it, so the graph does
-not tell where an unseen target is.
+This is ground truth. The server keeps it under ``--scene-graph`` (pi's ``--nav-scene-graph``), and pi records
+``view_scene_graph`` as ``obs/gt_scene_graph``, an O3 module (simulator truth). An object enters the graph when the
+simulator's own instance segmentation shows it in the camera frame, with the simulator's type and position for it
+and the simulator's receptacle relation to other objects. What the camera never showed is never in it, so the graph
+does not tell where an unseen target is.
 
 A node is named by its type and the order it was first seen in (``Mug_1``, ``Mug_2``); its position is in the
 episode's frame (metres right of the start heading, metres ahead of the start) with its height above the floor.

@@ -425,7 +425,8 @@ entry `provides` (every robot's back-projection tools provide `obs/back_project`
 `exec/planner:curobo`, RoboCasa's `check_success` and `get_task_progress` `obs/success_query` and its
 `get_success_criteria_text` `obs/env_source`, the shared SAM 3 `detect` `obs/detector:sam3`, the shared Molmo `point`
 and `molmo_point` `obs/pointing:molmo`, the scripted `push` and `pull` of `--scripted` (LIBERO, ManiSkill)
-`exec/primitive`; `papers-check.mjs` refuses one the registry lacks or marks planned);
+`exec/primitive`, nav_sim's `view_scene_graph` `obs/gt_scene_graph` and `mem/map`; `papers-check.mjs` refuses one the
+registry lacks or marks planned);
 `exec/planner:<backend>` when the env server planned the robot's moves through the ik service (`--ik` on LIBERO or
 Franka; the backend is the one the service names, `pyroki` or `curobo`, also recorded as the result's `ik_backend` on
 every robot run with `--ik`); `act/subgoal` and
@@ -459,3 +460,24 @@ Their cells can differ too: a RoboCasa code run at the high tier listed `obs/suc
 the low tier's `check_success` and `get_success_criteria_text`, which made it O3. Where such a list differs from a later
 run's of the same configuration, an eval dir that holds both is refused, and the gate compares their reports only for a
 revision that may change modules.
+
+The tier is where the information comes from, not its form. nav_sim's scene graph (`--nav-scene-graph`) is the
+simulator's instance segmentation and receptacle relations for what the camera showed, so `view_scene_graph` provides
+`obs/gt_scene_graph` (O3), not `obs/scene_graph` (O2, a graph from perception). A pure code run at the low tier
+records it too, since its programs may call `view_scene_graph()`, and its prompt then leaves out the
+perception-isolation rule ("object coordinates are never given"), as under `--privileged`; at the raw tier, which has
+no such primitive, the run keeps the rule and lists no graph. RoboCasa's `check_success` and
+`get_success_criteria_text` are O3 too but give no coordinates, so they leave the rule in place. A CaP-X tier without
+ground truth (`--tier S2`, `S3` or `S4`, or `--preset capx-S2` to `capx-S4`) refuses to start when a primitive of its
+tier gives the programs the simulator's object coordinates (`obs/gt_poses`, `obs/gt_scene_graph`), as
+`--tier S3 --nav-scene-graph` does: its record would name that setting for a run that had them. An M tier or another
+preset leaves ground truth to the run and starts with such a primitive; its `modules` say what the run had.
+
+Runs with the flag recorded while `view_scene_graph` provided `obs/scene_graph` (`params["nav-scene-graph"]` true,
+the result's `nav_scene_graph`) list other modules: tool and `--code=both` runs list `obs/scene_graph` (O2); pure code
+runs recorded before the change above (code mode then counted an env-side primitive only as an active tool) list no
+scene-graph module (O1), and those recorded after it `obs/scene_graph`. None of them may be pooled with newer ones:
+`eval-report.mjs` refuses a dir that holds both, but nav_sim's `eval.sh` resumed in a dir that holds such runs keeps
+them, and its summary counts them with the new. The planner export (`export-planner`) leaves out of training data a
+run that lists an O3 module, and any nav_sim run recorded with `nav_scene_graph`, unless `--include-privileged` is
+given, as it leaves out `--privileged` runs.

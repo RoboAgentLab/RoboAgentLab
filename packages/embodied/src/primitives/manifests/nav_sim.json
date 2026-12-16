@@ -169,7 +169,7 @@
 			"method": "env.scene_graph",
 			"tier": "low",
 			"requires": ["scene_graph"],
-			"provides": ["obs/scene_graph", "mem/map"],
+			"provides": ["obs/gt_scene_graph", "mem/map"],
 			"params": {
 				"types": {
 					"type": "array",

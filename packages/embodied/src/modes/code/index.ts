@@ -52,6 +52,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { RpcClient } from "../../infra/rpc.ts";
+import { simCoordinates } from "../../infra/tiers.ts";
 import { withoutBoundThinking } from "../../planner/bound-thinking.ts";
 import { template } from "../../planner/context-version.ts";
 import type { Manifest, ManifestEntry, Vars } from "../../primitives/manifest.ts";
@@ -587,8 +588,11 @@ export function code(
 			p = section(p, "both", m === "both");
 			p = section(p, "helpers", helpersOn());
 			p = section(p, "privileged", base.privileged());
-			// The perception-isolation rule holds only without --privileged (its ground truth gives the poses).
-			p = section(p, "isolated", !base.privileged());
+			// The perception-isolation rule ("object coordinates are never given") holds only while no primitive hands
+			// the program the simulator's object coordinates: --privileged's ground truth, or a primitive of the tier
+			// that provides one of ../../infra/tiers.ts SIM_COORDINATES (nav_sim's view_scene_graph under
+			// --nav-scene-graph). Only the tier's own primitives count: the program can call no other.
+			p = section(p, "isolated", !base.privileged() && simCoordinates(entries) === undefined);
 			p = section(p, "stateless", pi.getFlag("stateless") === true);
 			p = section(p, "real", spec.real === true);
 			const vars: Record<string, string> = {

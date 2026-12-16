@@ -208,8 +208,8 @@
 		},
 		{
 			"id": "obs/scene_graph",
-			"state": "exists",
-			"title": "scene graph (on nav_sim from the simulator's segmentation of what the camera showed; from perception planned)",
+			"state": "planned",
+			"title": "scene graph from perception",
 			"tier": "O2"
 		},
 		{
@@ -250,8 +250,8 @@
 		},
 		{
 			"id": "obs/gt_scene_graph",
-			"state": "planned",
-			"title": "ground-truth scene graph",
+			"state": "partial",
+			"title": "ground-truth scene graph (on nav_sim: what the camera showed, from the simulator's instance segmentation and receptacles; BEHAVIOR planned)",
 			"tier": "O3"
 		},
 		{
@@ -504,7 +504,7 @@
 		{
 			"id": "mem/map",
 			"state": "exists",
-			"title": "map kept across steps (nav_sim's floor map; scene graphs planned)"
+			"title": "map kept across steps (nav_sim's floor map and its scene graph of what the camera showed)"
 		},
 		{
 			"id": "mem/preferences",

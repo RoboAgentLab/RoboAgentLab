@@ -1032,6 +1032,11 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			pi.events.emit(CODE_API_EVENT, api);
 			// Code mode fetches its tier of the registry once the robot is up and registers run_code.
 			const coded = (await co?.start()) ?? [];
+			// A tier without the simulator's ground truth refuses a primitive of its own tier that gives the programs the
+			// simulator's object coordinates (./infra/tiers.ts `groundTruthConflict`). The tier's primitives follow the
+			// robot's capabilities, read after its start, so this is the first point that knows them.
+			const isolation = tr.primitivesError(co?.entries() ?? []);
+			if (isolation) throw new Error(isolation);
 			// --xpolicy connects the policy server for this episode (fails closed) and adds xpolicy_act,
 			// as far as the manifest's `requires` for it are met.
 			const xpTools = servable((await xp?.start()) ?? []);
