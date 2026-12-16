@@ -43,6 +43,16 @@ FSIZE_BYTES = 64 << 20
 STDERR_TAIL = 4000
 #: The longest program taken.
 PROGRAM_BYTES = 64 << 10
+#: Imported before the child enters the sandbox: a root server's interpreter (under /root, mode 0700)
+#: is unreadable to the sandbox uid, so nothing may be imported afterwards. Code mode's preloads, and
+#: what writing and reading the children's arrays imports lazily.
+PRELOAD = (
+    *code_exec.PRELOAD,
+    "zipfile",
+    "encodings.cp437",
+    "numpy.lib.format",
+    "numpy.lib.npyio",
+)
 
 
 class IsolationError(RuntimeError):
@@ -82,9 +92,17 @@ def program(path: str | Path, what: str) -> str:
 
 
 def enter(setup: dict) -> None:
-    """In the child, after its imports: stdin off, the rlimits, the sandbox uid, no new processes, its directory."""
+    """In the child, after its imports: stdin off, the preloads, the rlimits, the sandbox uid, no new
+    processes, its directory, and no more imports.
+
+    The import path is emptied on every host, not only where the uid drop makes the interpreter
+    unreadable, so a module a job forgot to preload fails the same way on a laptop and in CI as on a
+    root server; a program can import what is already loaded (math, numpy and its preloaded parts)."""
+    import importlib
     import resource
 
+    for name in PRELOAD:
+        importlib.import_module(name)
     with contextlib.suppress(OSError):
         null = os.open(os.devnull, os.O_RDONLY)
         os.dup2(null, 0)
@@ -102,6 +120,10 @@ def enter(setup: dict) -> None:
     # No new processes or threads: every clone counts against NPROC and the uid already has this one.
     code_exec._set_limit(resource.RLIMIT_NPROC, 1, 1)
     os.chdir(setup["work"])
+    # (importlib.invalidate_caches would itself import importlib.metadata: emptying the path and the
+    # finders' cache is what closes it.)
+    sys.path[:] = []
+    sys.path_importer_cache.clear()
 
 
 def setup_of() -> dict:
