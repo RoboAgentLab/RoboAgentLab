@@ -8,18 +8,9 @@
  */
 
 import { createHash } from "node:crypto";
-import {
-	existsSync,
-	lstatSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	readlinkSync,
-	realpathSync,
-	type Stats,
-} from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	createFindToolDefinition,
@@ -32,6 +23,7 @@ import {
 import { Type } from "typebox";
 import { dir as cfgDir } from "../../infra/config.ts";
 import { libraryDigest } from "../../infra/libraries.ts";
+import { resolveLinks } from "../../infra/real-path.ts";
 import { SESSION_FILE_NAME } from "../../infra/session-files.ts";
 import { branchProviders, plannerOf } from "../../planner/kind.ts";
 import { hasFiles, mergeMemory, rebuildIndex, replaceFile, str, validateMemory, validTag } from "./corpus.ts";
@@ -178,59 +170,7 @@ export const respelled = (path: string) => /'| (AM|PM)\./i.test(path) || path.no
  * error names the path as written and carries the system's `code` and the `component` it came from.
  */
 export function canonicalPath(input: string | undefined, cwd: string): string {
-	const path = written(input, cwd);
-	const lost = (code: string | undefined, component: string, what = "path does not resolve") =>
-		Object.assign(new Error(`${what}: ${path}`), { code, component });
-	/** The system's realpath of `at`, which the walk found to exist (a change since is no answer either). */
-	const real = (at: string) => {
-		try {
-			return realpathSync.native(at);
-		} catch (e) {
-			throw lost((e as NodeJS.ErrnoException).code, at);
-		}
-	};
-	// A link's target is split as the system reads it (on Windows either separator).
-	const parts = (p: string) => p.split(sep === "/" ? sep : /[\\/]/);
-	let at = parse(path).root; // what is resolved so far: it exists and no link is left in it
-	let dir = true; // whether that is a directory
-	const todo = path.slice(at.length).split(sep);
-	for (let hops = 0; todo.length; ) {
-		const name = todo.shift() as string;
-		if (!dir) throw lost("ENOTDIR", at);
-		if (!name || name === ".") continue;
-		if (name === "..") {
-			at = dirname(at);
-			continue;
-		}
-		const next = join(at, name);
-		let entry: Stats;
-		try {
-			entry = lstatSync(next);
-		} catch (e) {
-			const code = (e as NodeJS.ErrnoException).code;
-			const rest = todo.filter((part) => part && part !== ".");
-			if (code !== "ENOENT" || rest.includes("..")) throw lost(code, next);
-			return join(real(at), [name, ...rest].join(sep));
-		}
-		if (!entry.isSymbolicLink()) {
-			at = next;
-			dir = entry.isDirectory();
-		} else if (++hops > 40) throw lost("ELOOP", next, "too many symbolic links");
-		else {
-			let target: string;
-			try {
-				target = readlinkSync(next);
-			} catch (e) {
-				throw lost((e as NodeJS.ErrnoException).code, next);
-			}
-			if (!target) throw lost("ENOENT", next);
-			// An absolute target starts again at its root (on Windows the root of its drive).
-			const root = parse(target).root;
-			if (root) at = parse(resolve(at, target)).root;
-			todo.unshift(...parts(target.slice(root.length)));
-		}
-	}
-	return real(at);
+	return resolveLinks(written(input, cwd));
 }
 
 /** pi's session file name in any case, Unicode's folding included (ſ as s): a volume that folds case opens it so. */

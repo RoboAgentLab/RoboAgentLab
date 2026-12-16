@@ -21,9 +21,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, sep } from "node:path";
+import { refuseUnderPi } from "./real-path.ts";
 import { canonical } from "./records.ts";
 
 /** Planner kinds (../planner/kind.ts) that are a model planning; the planner export keeps the same ones. */
@@ -124,19 +124,12 @@ export function episodeFromSession(text: string, file: string): { episode: Episo
 
 const clip = (s: string) => (s.length > MAX_ARGUMENT_CHARS ? `${s.slice(0, MAX_ARGUMENT_CHARS)}...` : s);
 
-/** Refuse a store under ~/.pi, pi's own state. */
+/**
+ * Refuse a store under ~/.pi, pi's own state: by the path as written and by where the system would open it, so a
+ * link into ~/.pi above a folder that does not exist yet is refused before the first write creates it (./real-path.ts).
+ */
 export function checkStore(store: string): string {
-	const abs = resolve(store);
-	const pi = resolve(homedir(), ".pi");
-	const real = existsSync(abs) ? realpathSync(abs) : abs;
-	const realPi = existsSync(pi) ? realpathSync(pi) : pi;
-	for (const [p, q] of [
-		[abs, pi],
-		[real, realPi],
-	])
-		if (p === q || p.startsWith(q + sep))
-			throw new Error(`episodes: a store is never under ${pi} (pi's own state): ${store}`);
-	return abs;
+	return refuseUnderPi(store, "episodes: a store");
 }
 
 const ROBOT = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -144,7 +137,8 @@ const ROBOT = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** Write an episode; false when it was already there (the same id is the same content). */
 export function writeEpisode(store: string, e: Episode): boolean {
 	if (!ROBOT.test(e.robot)) throw new Error(`episodes: robot ${JSON.stringify(e.robot)} is not a robot name`);
-	const dir = join(checkStore(store), e.robot);
+	// The robot folder is checked too: a link there into ~/.pi would take the write with it.
+	const dir = refuseUnderPi(join(checkStore(store), e.robot), "episodes: a store");
 	const file = join(dir, `${e.id}.json`);
 	if (existsSync(file)) return false;
 	mkdirSync(dir, { recursive: true });
@@ -155,7 +149,7 @@ export function writeEpisode(store: string, e: Episode): boolean {
 /** A robot's episodes in a store (a missing store or robot has none); unreadable files are skipped. */
 export function readEpisodes(store: string, robot: string): Episode[] {
 	if (!ROBOT.test(robot)) return [];
-	const dir = join(checkStore(store), robot);
+	const dir = refuseUnderPi(join(checkStore(store), robot), "episodes: a store");
 	if (!existsSync(dir)) return [];
 	const out: Episode[] = [];
 	for (const f of readdirSync(dir).sort()) {
