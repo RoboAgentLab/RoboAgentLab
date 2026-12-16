@@ -29,6 +29,11 @@ export type Evaluation = {
 	min_task_return: number;
 	mean_length: number;
 	success_rate: number | null;
+	/** Per evaluation episode, in seed order (jobs since `evo/reward`; older ones lack them). */
+	task_returns?: number[];
+	lengths?: number[];
+	/** The environment's success flag per episode; null for an episode that reported none. */
+	successes?: (boolean | null)[];
 };
 export type CurvePoint = {
 	steps: number;

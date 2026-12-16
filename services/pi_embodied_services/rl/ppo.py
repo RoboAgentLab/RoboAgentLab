@@ -356,11 +356,13 @@ def evaluate(env, policy: dict, episodes: int, seed: int) -> dict:
     """``episodes`` episodes of the policy without sampling, scored by the environment's own reward.
 
     ``success_rate`` is the share of episodes whose last ``info`` says ``is_success`` or ``success``,
-    or None when the environment reports neither.
+    or None when the environment reports neither. ``task_returns``, ``lengths`` and ``successes``
+    are the same per episode, in seed order (``successes`` holds None for an episode that reported
+    neither), so a report (``infra/eval``'s record, for ``evo/reward``) can score each episode.
     """
     if episodes < 1:
         raise ValueError(f"episodes must be >= 1, not {episodes!r}")
-    totals, lengths, wins, reports = [], [], 0, 0
+    totals, lengths, flags, wins, reports = [], [], [], 0, 0
     for e in range(episodes):
         obs, info = env.reset(seed=seed + e)
         total, length, over = 0.0, 0, False
@@ -374,6 +376,7 @@ def evaluate(env, policy: dict, episodes: int, seed: int) -> dict:
         flag = next(
             (info[key] for key in ("is_success", "success") if key in info), None
         )
+        flags.append(None if flag is None else bool(flag))
         if flag is not None:
             reports += 1
             wins += bool(flag)
@@ -383,6 +386,9 @@ def evaluate(env, policy: dict, episodes: int, seed: int) -> dict:
         "min_task_return": float(np.min(totals)),
         "mean_length": float(np.mean(lengths)),
         "success_rate": wins / reports if reports == episodes else None,
+        "task_returns": [float(t) for t in totals],
+        "lengths": lengths,
+        "successes": flags,
     }
 
 

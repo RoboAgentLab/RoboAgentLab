@@ -505,6 +505,9 @@ def test_evaluation_scores_by_the_environments_own_reward_from_its_own_seeds_and
         "min_task_return": 36.0,
         "mean_length": 3.0,
         "success_rate": None,
+        "task_returns": [36.0, 36.0],
+        "lengths": [3, 3],
+        "successes": [None, None],
     }
     assert env.seeds == [40, 41] and env.actions == [1] * 6
     assert (
@@ -549,7 +552,8 @@ def test_evaluation_scores_by_the_environments_own_reward_from_its_own_seeds_and
                 out[4]["is_success"] = True
             return out
 
-    assert ppo.evaluate(Half(), _constant_policy([0, 0]), 2, 0)["success_rate"] is None
+    half = ppo.evaluate(Half(), _constant_policy([0, 0]), 2, 0)
+    assert half["success_rate"] is None and half["successes"] == [True, None]
 
     class Uneven(Count):
         def reset(self, seed=None):

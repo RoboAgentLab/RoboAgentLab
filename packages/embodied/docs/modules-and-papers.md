@@ -299,6 +299,24 @@ the evidence cannot decide). `current` gives the record a run of that kind reads
 from the parent (where two were accepted on one parent, the one decided last). Revisions are kept under
 `revisions/<id>.json` in the store.
 
+`evo/reward` (`src/infra/rl-report.ts`, `src/scripts/rl-report.mjs`) makes a training job's evaluation the evidence of
+a `reward` revision. Each policy is trained under its reward program (`rl-train.mjs`, `reward-loop.mjs`) and reported
+as an `eval_report` whose parent is that reward record:
+
+```bash
+node packages/embodied/src/scripts/rl-report.mjs <job of reward A> --parent <reward A> --store <dir>
+node packages/embodied/src/scripts/rl-report.mjs <job of reward B> --parent <reward B> --store <dir>
+node packages/embodied/src/scripts/gate.mjs propose --kind reward --parent <reward A> --candidate <reward B> \
+  --gate parent_vs_candidate --episodes 20 --threshold 0 --store <dir>
+node packages/embodied/src/scripts/gate.mjs decide <revision> --evidence <report A> --evidence <report B> --store <dir>
+```
+
+The report has one scored episode per evaluation episode, in seed order. An episode is judged by the job's checker
+when it had one (`--checker`), else by the environment's success flag; a job whose episodes were not all judged is no
+evidence. The composition is the environment, the trainer and its config, the seed, the evaluation's size, the judge
+and the starting policy, so only two rewards trained alike are compared; the reward program is the one thing that may
+differ. Jobs trained before this change record no per-episode results and must be trained again.
+
 ### Memory and program libraries
 
 `mem/lessons` (the memory library) and `mem/skills` (the plans Flash replays from `dirs.flash_plans`) are versioned
