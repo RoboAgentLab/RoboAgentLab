@@ -289,6 +289,45 @@ last. Each turn writes a `planner_roles` entry with every role's text, and the t
 cost. The last role's tools are the session's (restrict them with `--only-tools`); per-role tool subsets and concurrent
 agents with contexts of their own (separate pi sessions on one env server) are not part of this.
 
+`loop/search:sample_and_score` (`src/planner/score.ts`) samples several candidate turns from the same state and keeps
+one of them unchanged, as RoboVerify keeps one of K samples picked by a fresh-context call of the same model:
+
+```bash
+pi -p -e packages/embodied/src/robots/<robot> --model score/<provider/id> --score-n 5 "Solve the task."
+pi -p -e packages/embodied/src/robots/<robot> --model score/<provider/id> --score-by classifier:<provider/id> "Solve the task."
+```
+
+The candidates are the base model sampled `--score-n` (5) times at `--score-temperature` (1.0), or the models of
+`--score-models`, each once at its own temperature. They answer the same transcript in parallel, and one that fails or
+runs past `--score-timeout` (180 s) is left out. A sampling temperature that pi-ai would leave out of a candidate's
+request, by its own rule for that model's API, is refused before any call: Anthropic with thinking on, an OpenAI model
+that takes a temperature only at the reasoning effort none while the request has another, a model that takes none,
+Codex, and a temperature the model's sampling parameters send in its place. The same rule refuses `--ensemble-temps`.
+The scorer sees each candidate's text and proposed tool calls, none of which has run. By default it is the base model,
+asked for one JSON object of probabilities over the candidates and its choice; the reply is refused unless every
+candidate has a finite non-negative probability and the choice has the highest, a refused reply is asked for once more
+with the reason, and `--score-by model:<provider/id>` names another chat model. `--score-by classifier:<provider/id>`
+asks a pi-ai classifier one choice question whose options are the candidates: a llama.cpp model answers with the
+softmax over its label tokens' log-probabilities (recorded as kind `logprob`), a hosted decision API with its own
+probabilities (`decision`). `--score-context latest` shows the scorer the system prompt and the latest observation, its
+images included when the scorer takes images, instead of the whole transcript. A chat scorer shown the transcript gets
+the session's tool definitions with it, unchanged, since Anthropic's and Bedrock's APIs refuse the transcript's tool
+calls and results in a request without tools, and is asked to call none, also by the tool choice `none` where its API
+takes one and pi-ai's adapter keeps the tools with it (Bedrock's Converse API has no such choice); shown the latest
+context, which gives the tool results as text, it gets no tool definitions. Its text is what is read.
+`--score-when acting` asks one candidate first and the others only when it failed or one of its calls is of a tool
+outside the read-only set the closed loop uses (`NON_MOTION`). The candidate with the highest probability is the turn,
+ties going to the lower number: the message its model returned, in that model's name, so that pi-ai sends its thinking
+and signatures back to that model on later turns. A scorer that fails, or whose answer is refused twice, fails the turn,
+and no candidate is taken in its place; pi's retry judges the scorer's error as it judges a model's. Only the session's
+own turns are sampled and scored: any other request to the planner (the model check, pi's compaction and summaries, a
+side call that defaults to the session's model) goes to the base model once, as it came, and is counted nowhere. Each
+turn writes a `planner_score` entry with every candidate, the scorer's probabilities and its choice, and the refused
+reply when the scorer was asked again; the turn's message carries every call's cost, and the result's `score_planner`
+counts the turns, the scored ones, the failures and the scorer's second asks. A robot's own `score`, such as RoboDojo's
+partial credit, stays as the robot gave it. Option catalogues (SayCan, KnowNo), simulating a candidate before choosing
+it, and search over whole episodes are not part of this.
+
 `mem/episodes` and `mem/retrieval` (`src/infra/episodes.ts`) keep finished episodes and retrieve them by task, as the
 works that show a planner its own earlier solutions do (retrieved in-context examples):
 
@@ -431,8 +470,9 @@ registry lacks or marks planned);
 Franka; the backend is the one the service names, `pyroki` or `curobo`, also recorded as the result's `ik_backend` on
 every robot run with `--ik`); `act/subgoal` and
 `exec/vla` when a VLA skill is among the tools; the planner kind when it is a loop feature (`loop/finetuned`,
-`loop/replay`, `loop/human`, `loop/search:ensemble`, `loop/roles`); `loop/critic` with `--critic after_failure` (a model's diagnosis
-is appended to a failed robot call's result: one that ended in an error, or whose details report an error or
+`loop/replay`, `loop/human`, `loop/search:ensemble`, `loop/search:sample_and_score`, `loop/roles`); `loop/critic`
+with `--critic after_failure` (a model's diagnosis is appended to a failed robot call's result: one that ended in an
+error, or whose details report an error or
 `ok: false`; a `success` field is the task's on most robots and is read only by a robot that declares `failedCall`);
 `loop/verifier` when a finish check is on (`--verify` on tool and code runs, `--units-verify` in units mode), whether or
 not the episode reached `finish`, so every episode of one configuration lists the same modules; `mem/lessons` when
@@ -481,3 +521,9 @@ scene-graph module (O1), and those recorded after it `obs/scene_graph`. None of 
 them, and its summary counts them with the new. The planner export (`export-planner`) leaves out of training data a
 run that lists an O3 module, and any nav_sim run recorded with `nav_scene_graph`, unless `--include-privileged` is
 given, as it leaves out `--privileged` runs.
+
+The result's `planner` is read from the turns' messages, except on a `loop/roles` or `loop/search:sample_and_score`
+run: each of its turns is in the name of the model that answered it, so the run is marked `roles` or `score` from the
+module that played them, and `context_version.planner_models` names the models that answered. A planner module's block
+never replaces a field of the robot's own result: such a field stays as the robot gave it, and the planner's value of
+it is kept under `planner_result_clash`.

@@ -37,7 +37,8 @@
  * gives `planner_models`, the turns each model planned, for the `robot_result` row.
  *
  * `--model ensemble/fallback/<primary>` (./ensemble.ts) registers the same model for the ensemble's
- * candidates and synthesis to plan through; their turns count in `planner_models` one by one.
+ * candidates and synthesis to plan through, and `--model score/fallback/<primary>` (./score.ts) for the samples
+ * and the default scorer; their turns count in `planner_models` one by one.
  *
  * pi resolves `--model` when it loads the extensions, before any session runs, and reads the flags into
  * the runtime only after that; so the module reads `--model` and `--fallback-model` from `argv` itself
@@ -45,8 +46,9 @@
  * with `-e packages/embodied/src/planner/fallback.ts`. The registered model carries placeholder limits; at
  * session start the session's model object (what pi compacts against and checks cut replies with) is
  * sized to the smaller delegate's contextWindow and maxTokens, so the backup never receives a request
- * the primary's window would allow but its own would not. pi forwards no maxTokens to the delegates;
- * each uses its own.
+ * the primary's window would allow but its own would not; an ensemble or score session that plans
+ * through this model is sized by the same rule (`fallbackLimits`). pi forwards no maxTokens to the
+ * delegates; each uses its own.
  */
 
 import {
@@ -82,11 +84,28 @@ export function fallbackArgs(argv: readonly string[]): FallbackArgs {
 		const i = argv.map((a) => a === flag || a.startsWith(`${flag}=`)).lastIndexOf(true);
 		return i < 0 ? undefined : argv[i] === flag ? argv[i + 1] : argv[i].slice(flag.length + 1);
 	};
-	// `ensemble/fallback/<primary>` (./ensemble.ts) plans each candidate through this provider.
-	const model = value("--model")?.replace(/^ensemble\//, "");
+	// `ensemble/fallback/<primary>` (./ensemble.ts) and `score/fallback/<primary>` (./score.ts) plan each candidate
+	// through this provider.
+	const model = value("--model")?.replace(/^(ensemble|score)\//, "");
 	return {
 		primary: model?.startsWith("fallback/") ? model.slice("fallback/".length) : undefined,
 		fallback: value("--fallback-model"),
+	};
+}
+
+/** A model's contextWindow and maxTokens: what pi compacts a session against and checks cut replies with. */
+export type Limits = { contextWindow: number; maxTokens: number };
+
+/**
+ * The limits a `fallback/<primary>` model plans within: the smaller of its primary's and its backup's, so that the backup
+ * never receives a request the primary's window would allow but its own would not. Undefined while either is unknown.
+ * The session of a `fallback/...` model is sized by it, and so is one that plans through such a model (./fan-out.ts).
+ */
+export function fallbackLimits(primary: Limits | undefined, backup: Limits | undefined): Limits | undefined {
+	if (!primary || !backup) return undefined;
+	return {
+		contextWindow: Math.min(primary.contextWindow, backup.contextWindow),
+		maxTokens: Math.min(primary.maxTokens, backup.maxTokens),
 	};
 }
 
@@ -168,10 +187,10 @@ export function fallback(pi: ExtensionAPI, argv: readonly string[] = process.arg
 	}
 	/** Size the session's `fallback/...` model object, which pi compacts against, to the smaller delegate. */
 	function fit(model: Model<Api>) {
-		const both = [find(refs.primary), find(refs.fallback)];
-		if (!both[0] || !both[1]) return;
-		model.contextWindow = Math.min(both[0].contextWindow, both[1].contextWindow);
-		model.maxTokens = Math.min(both[0].maxTokens, both[1].maxTokens);
+		const limits = fallbackLimits(find(refs.primary), find(refs.fallback));
+		if (!limits) return;
+		model.contextWindow = limits.contextWindow;
+		model.maxTokens = limits.maxTokens;
 	}
 	function switchTo(to: Role, reason: string, turn: number) {
 		const from = active;
@@ -336,7 +355,9 @@ export function fallback(pi: ExtensionAPI, argv: readonly string[] = process.arg
 		if (ctx.model?.provider === "fallback") fit(ctx.model);
 	});
 	pi.on("before_agent_start", (_event, ctx) => {
-		const through = ctx.model?.provider === "ensemble" && ctx.model.id.startsWith("fallback/");
+		const through =
+			(ctx.model?.provider === "ensemble" || ctx.model?.provider === "score") &&
+			ctx.model.id.startsWith("fallback/");
 		if (ctx.model?.provider === "fallback" || through || warned) return;
 		warned = true;
 		const s = `--fallback-model is set but the model is not fallback/<primary>; nothing fails over`;

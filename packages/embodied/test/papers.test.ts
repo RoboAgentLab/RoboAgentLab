@@ -380,6 +380,7 @@ test("a run's modules follow what ran: the surface, the feedback, the capabiliti
 		["replay", "loop/replay"],
 		["human", "loop/human"],
 		["ensemble", "loop/search:ensemble"],
+		["score", "loop/search:sample_and_score"],
 		["roles", "loop/roles"],
 	])
 		assert.ok(runModules(facts({ planner })).includes(module), planner);

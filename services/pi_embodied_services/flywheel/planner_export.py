@@ -28,10 +28,10 @@ registry tiers O3 among the result's ``modules``, ``GROUND_TRUTH_MODULES``, such
 scene graph or RoboCasa's success query, skipped as ``ground_truth``) and ``operator`` runs
 (a human judged or ended the episode). Only
 sessions a model planned are exported unless ``planners`` names other types: the result's
-``planner`` field (packages/embodied/src/planner/kind.ts; ``model``, ``ensemble``, ``fallback`` and
-``finetuned`` are a model planning), or the same rule over the session's planner providers without
-it (flash and replay re-run a recording, human is a person in the model's place); every row records
-its ``planner`` (under ``extra_info.source`` for ``verl-rl``).
+``planner`` field (packages/embodied/src/planner/kind.ts; ``model``, ``ensemble``, ``fallback``,
+``roles``, ``score`` and ``finetuned`` are a model planning), or the same rule over the session's
+planner providers without it (flash and replay re-run a recording, human is a person in the model's
+place); every row records its ``planner`` (under ``extra_info.source`` for ``verl-rl``).
 
 The conversation is what the planner saw at the end of the session's branch (the path to its
 last entry), projected as pi projects it (coding-agent session-manager.ts): after a compaction,
@@ -138,8 +138,9 @@ GROUND_TRUTH_MODULES = (
 # person answering in the model's place); their sessions are not the planner's own data.
 NON_MODEL_PROVIDERS = ("flash", "replay", "human")
 # Planner types a robot result records (packages/embodied/src/planner/kind.ts) that are a model
-# planning: a fallback, ensemble, roles or fine-tuned planner is still a model; exported by default.
-MODEL_PLANNERS = ("model", "ensemble", "fallback", "roles", "finetuned")
+# planning: a fallback, ensemble, roles, sample-and-score or fine-tuned planner is still a model;
+# exported by default.
+MODEL_PLANNERS = ("model", "ensemble", "fallback", "roles", "score", "finetuned")
 # pi's summary framing (coding-agent/src/core/messages.ts).
 COMPACTION_SUMMARY_PREFIX = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n"
 COMPACTION_SUMMARY_SUFFIX = "\n</summary>"
@@ -718,7 +719,7 @@ def planner_type(result: dict[str, Any], entries: list[dict[str, Any]]) -> str:
     ``model_change`` in force when it was written, or the message's own ``provider``), not only
     the last ``model_change``: ``human`` when any turn was a person's (an operator who hands over
     to a model mid-episode wrote assistant turns no model planned), else the last turn's
-    (``flash``, ``replay``, ``ensemble``, ``fallback``, ``finetuned``), else ``model``."""
+    (``flash``, ``replay``, ``ensemble``, ``fallback``, ``score``, ``finetuned``), else ``model``."""
     recorded = result.get("planner")
     if isinstance(recorded, str) and recorded:
         return recorded

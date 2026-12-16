@@ -644,6 +644,7 @@ test("plannerOf: any human turn makes the episode human-planned, else the last t
 	assert.equal(plannerOf(["openai", "selfhost"]), "model");
 	assert.equal(plannerOf(["fallback", "fallback"]), "fallback");
 	assert.equal(plannerOf(["ensemble"]), "ensemble");
+	assert.equal(plannerOf(["selfhost", "score"]), "score");
 	assert.equal(plannerOf(["flash", "human", "flash"]), "human");
 	assert.equal(plannerOf(["replay"]), "replay");
 	assert.deepEqual(

@@ -27,9 +27,10 @@
  * exactly once, and nothing goes through VLM_COST_EVENT. Streaming is per turn: the synthesis
  * events are relayed once it has completed.
  *
- * Temperatures are only sent where they take effect: a candidate whose delegate would drop them
- * (pi-ai's Anthropic adapter with thinking on, or a model that takes no temperature) fails the
- * turn with a configuration error instead of recording a temperature the model never saw.
+ * Temperatures are only sent where they take effect: a candidate whose delegate's request would not
+ * carry them, by pi-ai's own rule (./fan-out.ts droppedTemperature: the Anthropic adapter with thinking
+ * on, an OpenAI model that takes one only at the reasoning effort none, a model that takes none), fails
+ * the turn with a configuration error instead of recording a temperature the model never saw.
  *
  * A delegate may be another wrapper: `--model ensemble/fallback/<primary> --fallback-model <backup>`
  * runs every candidate and the synthesis through ./fallback.ts's `fallback/<primary>`.
@@ -46,10 +47,14 @@
  * lane and the synthesis use it, and each further parallel lane takes a slot of its own through
  * `acquire`, so with n = 1 the candidates run one after another.
  *
+ * What it shares with the sample-and-score planner (./score.ts) is ./fan-out.ts: the buffered calls, the
+ * fan-out under the gate, the cost sum, the refusals above and the sizing below.
+ *
  * Like ./fallback.ts, the module reads `--model` from `argv` (pi resolves the model before it reads
  * the flags) and registers nothing unless it is `ensemble/<base>`; `defineRobot` mounts it, or
  * `-e packages/embodied/src/planner/ensemble.ts` without a robot. At session start the session's model object
- * is sized to the smallest delegate's contextWindow and maxTokens.
+ * is sized to the smallest delegate's contextWindow and maxTokens (a `fallback/<primary>` delegate's being the smaller
+ * of its primary's and its backup's, as ./fallback.ts sizes its own session).
  */
 
 import {
@@ -63,32 +68,37 @@ import {
 	type Model,
 	type SimpleStreamOptions,
 	type TranscriptContext,
-	type Usage,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agent";
-import { API_GATE_EVENT, acquire, release } from "./api-gate.ts";
-import { fallbackArgs } from "./fallback.ts";
+import {
+	brief,
+	type Candidate,
+	call,
+	callsOf,
+	commaList,
+	crossCandidates,
+	droppedTemperature,
+	errored,
+	fanOut,
+	findModel,
+	fit,
+	label,
+	limitsOf,
+	ok,
+	playerAmong,
+	sumCost,
+	textOf,
+	USAGE,
+	usd,
+	watchGate,
+	ZERO_COST,
+} from "./fan-out.ts";
+
+export { type Candidate, ignoresTemperature, PLAYS_TURNS, playsTurns } from "./fan-out.ts";
 
 /** The custom entry written for each ensemble turn. */
 export const ENSEMBLE_ENTRY = "planner_ensemble";
 export const DEFAULT_TEMPS = [0.3, 0.7, 1.0];
-/**
- * The providers whose model plays the session's own episode and takes each request of the session's own loop for a
- * turn of it:
- * Flash's replay (../capabilities/flash), the fine-tuned policy (../modes/finetuned), HumanCLAW's planner
- * (../robots/humanclaw/provider.ts), MotorMind (../modes/motormind/provider.ts) and a recorded session's replay
- * (../capabilities/replay).
- */
-export const PLAYS_TURNS: readonly string[] = ["flash", "finetuned", "humanclaw-psv", "motormind", "replay"];
-
-/**
- * The provider of PLAYS_TURNS a delegate `provider/id` would ask, else undefined: its own, or for a
- * `fallback/<primary>` delegate (./fallback.ts) its primary's or its backup's (`backup`, the --fallback-model).
- */
-export function playsTurns(ref: string, backup = ""): string | undefined {
-	const asked = ref.startsWith("fallback/") ? [ref.slice("fallback/".length), backup] : [ref];
-	return asked.map((r) => r.slice(0, Math.max(0, r.indexOf("/")))).find((p) => PLAYS_TURNS.includes(p));
-}
 
 /** `--model ensemble/<base>` from `argv` (`--model value` or `--model=value`; the last one, which pi uses). */
 export function ensembleArgs(argv: readonly string[]): { base?: string } {
@@ -97,49 +107,14 @@ export function ensembleArgs(argv: readonly string[]): { base?: string } {
 	return { base: model?.startsWith("ensemble/") ? model.slice("ensemble/".length) : undefined };
 }
 
-export type Candidate = { model: string; temperature?: number };
-
 /** The candidate calls: every model (default the base) at every temperature (default DEFAULT_TEMPS, none with --ensemble-models). */
 export function candidates(base: string, models?: string, temps?: string): Candidate[] {
-	const list = (s?: string) =>
-		(s ?? "")
-			.split(",")
-			.map((x) => x.trim())
-			.filter(Boolean);
-	const ms = list(models);
-	const ts = list(temps).map(Number);
+	const ms = commaList(models);
+	const ts = commaList(temps).map(Number);
 	if (ts.some((t) => !Number.isFinite(t) || t < 0)) throw new Error(`ensemble: bad --ensemble-temps ${temps}`);
 	const temperatures: (number | undefined)[] = ts.length ? ts : ms.length ? [undefined] : DEFAULT_TEMPS;
-	return (ms.length ? ms : [base]).flatMap((model) =>
-		temperatures.map((temperature) => (temperature === undefined ? { model } : { model, temperature })),
-	);
+	return crossCandidates(ms.length ? ms : [base], temperatures);
 }
-
-type Outcome = { message: AssistantMessage; events: AssistantMessageEvent[]; ms: number };
-
-const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-const USAGE: Usage = { ...ZERO_COST, totalTokens: 0, cost: { ...ZERO_COST, total: 0 } };
-const brief = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}...` : s);
-const label = (c: Candidate) => (c.temperature === undefined ? c.model : `${c.model}@${c.temperature}`);
-const textOf = (m: AssistantMessage) =>
-	m.content
-		.filter((c) => c.type === "text")
-		.map((c) => c.text)
-		.join("\n")
-		.trim();
-const callsOf = (m: AssistantMessage) =>
-	m.content.flatMap((c) => (c.type === "toolCall" ? [{ name: c.name, arguments: c.arguments }] : []));
-/**
- * Whether pi-ai leaves `temperature` out of this delegate's request: its Anthropic adapter drops it
- * with thinking on (and for models flagged supportsMidConvoEffort or supportsTemperature: false).
- * A `fallback/...` delegate is not inspected (its planners are chosen per turn).
- */
-export function ignoresTemperature(model: Model<Api>, options: SimpleStreamOptions): boolean {
-	if (model.api !== "anthropic-messages") return false;
-	const compat = (model.compat ?? {}) as { supportsMidConvoEffort?: boolean; supportsTemperature?: boolean };
-	return Boolean(options.reasoning) || compat.supportsMidConvoEffort === true || compat.supportsTemperature === false;
-}
-const ok = (m: AssistantMessage) => m.stopReason !== "error" && m.stopReason !== "aborted";
 
 /** The user note the synthesis model sees after the transcript: the candidates' text and proposed calls. */
 export function synthesisPrompt(answered: { candidate: Candidate; message: AssistantMessage }[]): string {
@@ -180,10 +155,7 @@ export function ensemble(pi: ExtensionAPI, argv: readonly string[] = process.arg
 	});
 
 	let registry: ModelRegistry | undefined;
-	let gate: { dir: string; n: number } | undefined;
-	pi.events.on(API_GATE_EVENT, (g) => {
-		gate = g as { dir: string; n: number };
-	});
+	const gate = watchGate(pi);
 	const counts = { turns: 0, candidate_calls: 0, candidate_failures: 0, synth_failures: 0, cost_usd: 0 };
 	const config = () => {
 		const list = candidates(
@@ -193,119 +165,11 @@ export function ensemble(pi: ExtensionAPI, argv: readonly string[] = process.arg
 		);
 		return { list, synth: String(pi.getFlag("ensemble-synth-model") || base) };
 	};
-
-	const errored = (model: { api: Api; provider: string; id: string }, err: unknown, aborted = false) =>
-		({
-			role: "assistant",
-			content: [],
-			api: model.api,
-			provider: model.provider,
-			model: model.id,
-			usage: { ...USAGE, cost: { ...USAGE.cost } },
-			stopReason: aborted ? "aborted" : "error",
-			errorMessage: err instanceof Error ? err.message : String(err),
-			timestamp: Date.now(),
-		}) as AssistantMessage;
-	const find = (ref: string) => {
-		const i = ref.indexOf("/");
-		return i > 0 ? registry?.find(ref.slice(0, i), ref.slice(i + 1)) : undefined;
-	};
 	const delegate = (ref: string) => {
-		const m = find(ref);
+		const m = findModel(registry, ref);
 		if (!m) throw new Error(`ensemble: unknown model ${ref}`);
 		return m;
 	};
-
-	/** One buffered delegate call. */
-	/** One buffered delegate call; with `seconds` > 0 it is aborted and reported as an error after that long. */
-	async function call(
-		model: Model<Api>,
-		messages: Message[],
-		options: SimpleStreamOptions,
-		seconds = 0,
-	): Promise<Outcome> {
-		const started = Date.now();
-		const events: AssistantMessageEvent[] = [];
-		let message: AssistantMessage | undefined;
-		const own = new AbortController();
-		const outer = options.signal;
-		const onAbort = () => own.abort();
-		if (outer?.aborted) own.abort();
-		else outer?.addEventListener("abort", onAbort, { once: true });
-		let timedOut = false;
-		// A plain (ref'd) timer: a hung call with nothing else open must still time out.
-		const timer =
-			seconds > 0
-				? setTimeout(() => {
-						timedOut = true;
-						own.abort();
-					}, seconds * 1000)
-				: undefined;
-		try {
-			if (!registry) throw new Error("ensemble: no session");
-			for await (const ev of registry.streamSimple(model, { messages }, { ...options, signal: own.signal })) {
-				events.push(ev);
-				if (ev.type === "done") message = ev.message;
-				if (ev.type === "error") message = ev.error;
-				if (message) break;
-			}
-		} catch (err) {
-			message = errored(model, err, outer?.aborted);
-		} finally {
-			clearTimeout(timer);
-			outer?.removeEventListener("abort", onAbort);
-		}
-		message ??= errored(model, new Error("stream ended without a result"));
-		if (timedOut && !outer?.aborted) {
-			const failed = errored(model, new Error(`timed out after ${seconds} s`));
-			failed.usage = message.usage ?? failed.usage;
-			message = failed;
-		}
-		return { message, events, ms: Date.now() - started };
-	}
-
-	/** Run the candidates on at most as many lanes as the gate allows; lane 0 is the turn's own slot. */
-	async function fanOut(
-		list: Candidate[],
-		models: Model<Api>[],
-		context: TranscriptContext,
-		rest: SimpleStreamOptions,
-	): Promise<Outcome[]> {
-		const out: (Outcome | undefined)[] = list.map(() => undefined);
-		let next = 0;
-		const drained = new AbortController();
-		const worker = async () => {
-			for (let i = next++; i < list.length; i = next++) {
-				const t = list[i].temperature;
-				out[i] = await call(
-					models[i],
-					context.messages,
-					t === undefined ? rest : { ...rest, temperature: t },
-					Number(pi.getFlag("ensemble-timeout")) || 0,
-				);
-			}
-		};
-		const extra = async () => {
-			let slot: string | undefined;
-			try {
-				if (gate) {
-					const signals = [drained.signal, rest.signal].filter((s): s is AbortSignal => s !== undefined);
-					slot = await acquire(gate.dir, gate.n, 250, AbortSignal.any(signals));
-				}
-			} catch {
-				return; // the queue ran dry (or the turn was aborted) before a slot came free
-			}
-			try {
-				await worker();
-			} finally {
-				if (slot) release(slot);
-			}
-		};
-		const lanes = Math.min(list.length, gate ? gate.n : list.length);
-		const first = worker().finally(() => drained.abort());
-		await Promise.all([first, ...Array.from({ length: lanes - 1 }, extra)]);
-		return out.map((o, i) => o ?? { message: errored(models[i], new Error("aborted"), true), events: [], ms: 0 });
-	}
 
 	async function run(
 		context: TranscriptContext,
@@ -323,28 +187,37 @@ export function ensemble(pi: ExtensionAPI, argv: readonly string[] = process.arg
 		let synthModel: Model<Api>;
 		try {
 			({ list, synth: synthRef } = config());
-			// pi gives a flag only to the extension that registered it: the backup is read as ./fallback.ts reads it.
-			const backup = fallbackArgs(argv).fallback ?? "";
-			for (const ref of [...list.map((c) => c.model), synthRef]) {
-				const played = playsTurns(ref, backup);
-				if (played)
-					throw new Error(
-						`ensemble: a ${played} model plays the session's own episode and takes each request of the session for a turn of it, so it can be neither an ensemble candidate nor the synthesis model`,
-					);
-			}
+			const player = playerAmong([...list.map((c) => c.model), synthRef], argv);
+			if (player)
+				throw new Error(
+					`ensemble: a ${player.played} model plays the session's own episode and takes each request of the session for a turn of it, so it can be neither an ensemble candidate nor the synthesis model`,
+				);
 			models = list.map((c) => delegate(c.model));
 			synthModel = delegate(synthRef);
-			for (const [i, c] of list.entries())
-				if (c.temperature !== undefined && ignoresTemperature(models[i], rest))
+			for (const [i, c] of list.entries()) {
+				const dropped =
+					c.temperature === undefined
+						? undefined
+						: droppedTemperature(models[i], { ...rest, temperature: c.temperature });
+				if (dropped)
 					throw new Error(
-						`ensemble: ${c.model} would silently ignore --ensemble-temps (${models[i].api} drops temperature ${rest.reasoning ? `with thinking ${rest.reasoning}` : "for this model"}); use --thinking off or --ensemble-models`,
+						`ensemble: ${c.model} would silently ignore --ensemble-temps (${dropped.why}); use ${dropped.thinkingOff ? "--thinking off or " : ""}--ensemble-models`,
 					);
+			}
 		} catch (err) {
 			return end(errored(MODEL, err));
 		}
 		const turn = ++counts.turns;
-		const results = await fanOut(list, models, context, rest);
-		const usd = (m: AssistantMessage) => m.usage?.cost?.total ?? 0;
+		const results = await fanOut(
+			registry,
+			gate(),
+			list,
+			models,
+			context.messages,
+			rest,
+			Number(pi.getFlag("ensemble-timeout")) || 0,
+			"ensemble",
+		);
 		let spent = results.reduce((a, r) => a + usd(r.message), 0);
 		const entry = {
 			turn,
@@ -367,10 +240,10 @@ export function ensemble(pi: ExtensionAPI, argv: readonly string[] = process.arg
 		const answered = results.flatMap((r, i) => (ok(r.message) ? [{ candidate: list[i], message: r.message }] : []));
 		const finish = (message: AssistantMessage, events?: AssistantMessageEvent[]) => {
 			// One message carries the whole turn's cost; its tokens stay the synthesis call's own.
-			const cost = { ...USAGE.cost, ...message.usage?.cost };
-			for (const r of results)
-				for (const k of ["input", "output", "cacheRead", "cacheWrite", "total"] as const)
-					cost[k] += r.message.usage?.cost?.[k] ?? 0;
+			const cost = sumCost(
+				message.usage?.cost,
+				results.map((r) => r.message.usage),
+			);
 			message.usage = { ...(message.usage ?? USAGE), cost };
 			entry.cost_usd = Number(spent.toFixed(6));
 			counts.cost_usd += spent;
@@ -394,7 +267,7 @@ export function ensemble(pi: ExtensionAPI, argv: readonly string[] = process.arg
 			content: [{ type: "text", text: synthesisPrompt(answered) }],
 			timestamp: Date.now(),
 		};
-		const s = await call(synthModel, [...context.messages, note], rest);
+		const s = await call(registry, synthModel, [...context.messages, note], rest, 0, "ensemble");
 		spent += usd(s.message);
 		entry.synth = {
 			model: synthRef,
@@ -446,10 +319,10 @@ export function ensemble(pi: ExtensionAPI, argv: readonly string[] = process.arg
 		if (ctx.model?.provider !== "ensemble") return;
 		try {
 			const { list, synth } = config();
-			const all = [...list.map((c) => c.model), synth].map(find);
-			if (all.some((m) => !m)) return;
-			ctx.model.contextWindow = Math.min(...all.map((m) => m!.contextWindow));
-			ctx.model.maxTokens = Math.min(...all.map((m) => m!.maxTokens));
+			fit(
+				ctx.model,
+				[...list.map((c) => c.model), synth].map((ref) => limitsOf(registry, ref, argv)),
+			);
 		} catch {}
 	});
 
