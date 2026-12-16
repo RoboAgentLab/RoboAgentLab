@@ -28,6 +28,8 @@ export type EnvDescription = {
 	max_episode_steps: number | null;
 	reward_threshold: number | null;
 	first_observation: number[];
+	/** The keys of the numbers one step's info reports (what a generated task's checker sees). */
+	info_keys?: string[];
 };
 
 export type Candidate = {
@@ -155,11 +157,11 @@ export function bestOf(candidates: Candidate[]): Loop["best"] {
 
 export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
-/** The last line of a job's stderr that says why it refused or failed (its `rl.isolated: ` line), else the tail. */
+/** The last line of a job's stderr that says why it refused or failed (its `rl.<job>: ` line), else the tail. */
 export function jobReason(stderr: string): string {
 	const lines = stderr.trim().split("\n").filter(Boolean);
-	const own = lines.filter((l) => l.startsWith("rl.isolated: ")).at(-1);
-	const text = (own ?? lines.at(-1) ?? "the job failed without a reason").replace(/^rl\.isolated: /, "");
+	const own = lines.filter((l) => /^rl\.\w+: /.test(l)).at(-1);
+	const text = (own ?? lines.at(-1) ?? "the job failed without a reason").replace(/^rl\.\w+: /, "");
 	return text.length > 600 ? `${text.slice(0, 600)}...` : text;
 }
 
@@ -171,7 +173,8 @@ export const refusedProgram = (reason: string) =>
 export function loopText(l: Loop): string {
 	const n = (s: Candidate["status"]) => l.candidates.filter((c) => c.status === s).length;
 	// Ranked by the success rate only where the environment reported one for every trained candidate (`score`).
-	const rate = l.fitness === "success_rate" && l.candidates.some((c) => c.evaluation && c.evaluation.success_rate !== null);
+	const rate =
+		l.fitness === "success_rate" && l.candidates.some((c) => c.evaluation && c.evaluation.success_rate !== null);
 	const measure = rate ? "success rate" : "mean task return";
 	const lines = [
 		`${l.env}: ${l.candidates.length} candidates over ${l.rounds} rounds (${n("trained")} trained, ${n("refused")} refused, ${n("failed")} failed), ranked by ${measure}`,

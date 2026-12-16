@@ -558,12 +558,12 @@
 		},
 		{
 			"id": "infra/gen_task",
-			"state": "planned",
+			"state": "partial",
 			"title": "task generation"
 		},
 		{
 			"id": "infra/gen_checker",
-			"state": "planned",
+			"state": "partial",
 			"title": "success-checker generation"
 		},
 		{
@@ -578,7 +578,7 @@
 		},
 		{
 			"id": "infra/gen_expert",
-			"state": "planned",
+			"state": "partial",
 			"title": "expert or demonstration generation"
 		},
 		{

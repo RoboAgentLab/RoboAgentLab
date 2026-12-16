@@ -33,11 +33,19 @@ def reward_sha256(source: str) -> str:
 
 def check_reward(source: str) -> None:
     """Raise RewardError unless ``source`` is a reward program."""
+    check_function(source, "reward", SIGNATURE, "reward program")
+
+
+def check_function(
+    source: str, name: str, signature: tuple[str, ...], what: str
+) -> None:
+    """Raise RewardError unless ``source`` parses, imports math and numpy only, and defines ``name`` once at
+    its top level with exactly ``signature`` (no defaults, no ``*args``). ``what`` names it in the refusal."""
     try:
         tree = ast.parse(source)
     except SyntaxError as e:
         raise RewardError(
-            f"the reward program does not parse: line {e.lineno}: {e.msg}"
+            f"the {what} does not parse: line {e.lineno}: {e.msg}"
         ) from None
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -46,23 +54,21 @@ def check_reward(source: str) -> None:
             names = [(node.module or "").split(".")[0]] if node.level == 0 else [""]
         else:
             continue
-        for name in names:
-            if name not in IMPORTS:
+        for module in names:
+            if module not in IMPORTS:
                 raise RewardError(
-                    f"the reward program imports {name or 'a relative module'!r} (line {node.lineno}): "
+                    f"the {what} imports {module or 'a relative module'!r} (line {node.lineno}): "
                     f"it may import {' and '.join(IMPORTS)} only"
                 )
-    found = [
-        n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "reward"
-    ]
+    found = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name]
     if len(found) != 1:
         raise RewardError(
-            f"the reward program defines `reward` {len(found)} times at its top level: once is required"
+            f"the {what} defines `{name}` {len(found)} times at its top level: once is required"
         )
     a = found[0].args
-    plain = not (a.vararg or a.kwarg or a.defaults)
-    if not plain or tuple(p.arg for p in a.args) != SIGNATURE:
-        raise RewardError(f"`reward` must take exactly ({', '.join(SIGNATURE)})")
+    plain = not (a.vararg or a.kwarg or a.defaults or a.kwonlyargs or a.posonlyargs)
+    if not plain or tuple(p.arg for p in a.args) != signature:
+        raise RewardError(f"`{name}` must take exactly ({', '.join(signature)})")
 
 
 def load_reward(source: str):

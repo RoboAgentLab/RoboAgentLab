@@ -175,6 +175,25 @@ environment. A candidate is ranked by its success rate when the environment repo
 return (`--fitness`). `<dir>/loop.json` is the account; with a store every trained candidate is a `reward` record
 whose parent is the best reward of the rounds before it, with its `checkpoint`.
 
+`infra/gen_task`, `infra/gen_checker` and `infra/gen_expert` (`src/infra/gen-task.ts`) generate tasks for a gymnasium
+environment: a proposer writes an instruction, a checker `check(observations, actions, infos)` and an expert
+`act(obs, step)`, and the task is admitted only when they agree, as GenSim and RoboGen filter theirs:
+
+```bash
+node packages/embodied/src/scripts/gen-task.mjs <dir> --env CartPole-v1 --idea "balance tasks" --model <provider/id> \
+  --samples 4 --store <dir>
+node packages/embodied/src/scripts/gen-task.mjs <dir> --env CartPole-v1 --proposals <dir>   # <k>.md, read as replies
+```
+
+The admission job (`python -m pi_embodied_services.rl.gen_task`) runs each program in its own sandboxed child, as the
+reward loop does (`rl/sandbox.py`). The expert's child returns only its actions. They are replayed in an environment the
+job owns, from the same seeds, beside a random policy, and the checker's child then judges those trajectories. A task is
+admitted when the checker passes at least `--min-expert` (0.8) of the expert's episodes and at most `--max-random` (0.2)
+of the random policy's. The expert cannot tell the checker what it did, and neither program writes the account. Each
+later proposal is told the tasks already admitted. An admitted task is a `task` record whose parents are its `checker`
+and `expert` records; scenes and assets (`infra/gen_scene`, `infra/gen_asset`) need a simulator's scene format and are
+not part of this.
+
 `evo/gate` (`src/infra/gate.ts`, `src/scripts/gate.mjs`) keeps a candidate only when its gate accepts it on stored
 reports:
 
