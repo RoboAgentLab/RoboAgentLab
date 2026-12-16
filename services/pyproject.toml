@@ -312,6 +312,7 @@ include = ["pi_embodied_services*"]
 "pi_embodied_services.robots.ur5e" = ["config/*.yaml"]
 "pi_embodied_services.robots.robolab" = ["assets/*.usda", "assets/Props/*.usd"]
 "pi_embodied_services.components" = ["xpolicy_env_cfg/*.yml", "xpolicy_env_cfg/robot/*.json"]
+"pi_embodied_services.symbolic" = ["worlds/*/*.pddl", "worlds/*/*.md"]
 
 [tool.uv]
 prerelease = "allow"

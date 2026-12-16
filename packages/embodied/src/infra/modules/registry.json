@@ -113,8 +113,8 @@
 		},
 		{
 			"id": "env/mock",
-			"state": "planned",
-			"title": "symbolic or mock world"
+			"state": "partial",
+			"title": "symbolic world (PDDL true state, plans checked step by step; not yet a robot for the planner loop)"
 		},
 		{
 			"id": "obs/rgb",
@@ -322,8 +322,8 @@
 		},
 		{
 			"id": "act/symbolic",
-			"state": "planned",
-			"title": "a PDDL problem or a behaviour tree",
+			"state": "partial",
+			"title": "a PDDL goal or problem (behaviour trees not yet)",
 			"level": "A3"
 		},
 		{
@@ -378,8 +378,8 @@
 		},
 		{
 			"id": "exec/pddl",
-			"state": "planned",
-			"title": "symbolic planner"
+			"state": "partial",
+			"title": "symbolic planner (built-in STRIPS planner; Fast Downward not yet)"
 		},
 		{
 			"id": "exec/tamp",
