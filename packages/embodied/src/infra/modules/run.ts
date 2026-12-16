@@ -61,6 +61,8 @@ export type RunFacts = {
 	memory: boolean;
 	/** `--progress` was on: the planner kept a subtask list. */
 	progress?: boolean;
+	/** `--demos` was above 0: earlier episodes were retrieved into the prompt. */
+	demos?: boolean;
 	/** The ik service's backend when the env server planned the robot's moves through it (--ik, `RobotSpec.ikPlansMoves`). */
 	ikPlanner?: string;
 	/** The simulators under the robot's own env module (`RobotSpec.envModules`, e.g. `env/isaac-lab`). */
@@ -93,6 +95,10 @@ export function runModules(f: RunFacts): string[] {
 	if (f.xpolicy) out.add("exec/policy:xpolicylab");
 	if (f.memory) out.add("mem/lessons");
 	if (f.progress) out.add("mem/progress");
+	if (f.demos) {
+		out.add("mem/episodes");
+		out.add("mem/retrieval");
+	}
 	if (f.verified) out.add("loop/verifier");
 	if (f.critic) out.add("loop/critic");
 	for (const cap of f.requires) if (CAPABILITY_MODULES[cap]) out.add(CAPABILITY_MODULES[cap]);

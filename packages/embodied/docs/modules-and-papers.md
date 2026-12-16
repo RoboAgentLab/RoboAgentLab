@@ -250,6 +250,25 @@ last. Each turn writes a `planner_roles` entry with every role's text, and the t
 cost. The last role's tools are the session's (restrict them with `--only-tools`); per-role tool subsets and concurrent
 agents with contexts of their own (separate pi sessions on one env server) are not part of this.
 
+`mem/episodes` and `mem/retrieval` (`src/infra/episodes.ts`) keep finished episodes and retrieve them by task, as the
+works that show a planner its own earlier solutions do (retrieved in-context examples):
+
+```bash
+node packages/embodied/src/scripts/episodes.mjs add <store> runs/libero/*/          # recorded sessions → episodes
+node packages/embodied/src/scripts/episodes.mjs search <store> --robot libero --task '{"suite":"libero_10","task":"3"}'
+pi -p -e packages/embodied/src/robots/<robot> --demos 3 --demos-dir <store> ...         # in a run
+```
+
+An episode is built from a pi session file: the robot, the task fields, the environment's verdict, the finish summary
+and the tool calls on the result's branch with their arguments (at most 60). Only a model's planning is kept (a person or
+a replay planning is not, as in the planner export), and an episode whose environment or planner failed is not kept
+either. A store is `<store>/<robot>/<id>.json`, the id a digest of the content, so adding a session twice stores it once;
+it is never under `~/.pi`. Retrieval ranks a robot's successful episodes by TF-IDF over the task text (the task fields
+but the seed; stopwords and Gymnasium version suffixes left out) and always leaves out the same task instance. With
+`--demos <k>` (store: `--demos-dir`, else the deployment's `dirs.episodes`) the k most similar episodes are appended to
+the robot's prompt once per session, and the result's `demos` records which were retrieved. Embedding search and
+storing episodes as a run ends are not part of this.
+
 `evo/gate` (`src/infra/gate.ts`, `src/scripts/gate.mjs`) keeps a candidate only when its gate accepts it on stored
 reports:
 
@@ -360,5 +379,5 @@ is appended to a failed robot call's result: one that ended in an error, or whos
 not the episode reached `finish`, so every episode of one configuration lists the same modules; `mem/lessons` when
 memory's section was in the prompt;
 `mem/progress` with `--progress` (the planner keeps a subtask list with `update_progress`; the result's `progress` has
-the final list). `cellOf`
+the final list); `mem/episodes` and `mem/retrieval` with `--demos` above 0. `cellOf`
 gives the observation tier and action level the list amounts to. A run that failed to start records none.

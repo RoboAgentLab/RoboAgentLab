@@ -493,13 +493,13 @@
 		},
 		{
 			"id": "mem/episodes",
-			"state": "planned",
-			"title": "episodic store"
+			"state": "partial",
+			"title": "episodic store (finished episodes from session files; vector search not yet)"
 		},
 		{
 			"id": "mem/retrieval",
-			"state": "planned",
-			"title": "retrieval over stored records"
+			"state": "partial",
+			"title": "retrieval over stored episodes by task (TF-IDF; embeddings not yet)"
 		},
 		{
 			"id": "mem/map",
