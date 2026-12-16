@@ -8,7 +8,8 @@
  * The perception servers are skills too (`probePerception`, run by ../robot.ts after the robot's
  * start for every robot): `sam3` (segment, detect, select_detection, reject_detection), `unidepth`
  * (enhance_depth), `molmo` (point, molmo_point). A tool whose server does not answer stays inactive
- * instead of failing its first call.
+ * instead of failing its first call, and a code primitive that needs it is left out of the run's
+ * `modules` (`needsOffServer`).
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -128,6 +129,20 @@ export async function probePerception(
 		for (const t of needed) drop.add(t);
 	}
 	return { keep: tools.filter((t) => !drop.has(t)), off };
+}
+
+/**
+ * Whether a manifest entry needs a perception server that `off` (probePerception's verdict) names: it is one of the
+ * tools the probe drops for that server, or its `requires` name the server. A code program calls its tier's
+ * primitives through the env server whatever the probe found, so the run's record (../robot.ts) asks this of them.
+ */
+export function needsOffServer(
+	entry: { name: string; requires?: readonly string[] },
+	off: Record<string, SkillState>,
+): boolean {
+	return PERCEPTION_SKILLS.some(
+		(p) => off[p.skill]?.on === false && (p.tools.includes(entry.name) || (entry.requires ?? []).includes(p.skill)),
+	);
 }
 
 /** The result row with the perception skills that were off merged into the robot's `skills_off`. */

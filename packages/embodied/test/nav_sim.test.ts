@@ -599,6 +599,18 @@ test("--nav-map in code mode: a program reads the map's numbers and walks with g
 	process.exitCode = undefined;
 	const plainPrompt = (await plain.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
 	assert.doesNotMatch(plainPrompt, /view_map|go_to|view_scene_graph/);
+	// The runs record the modules of the primitives their programs may call, though none of them is an active tool.
+	const navModules = async (run: typeof s) => {
+		await run.emit("agent_start");
+		await run.run("finish", { status: "failure", summary: "not found" });
+		await run.emit("agent_end", { messages: [] });
+		const result = run.entries.find((e) => e.type === "robot_result")?.data;
+		return ["obs/map", "mem/map", "exec/nav", "act/nav"].filter((m) => result.modules.includes(m));
+	};
+	assert.deepEqual(
+		[await navModules(s), await navModules(plain)],
+		[["obs/map", "mem/map", "exec/nav", "act/nav"], ["act/nav"]],
+	);
 });
 
 test("--nav-scene-graph: view_scene_graph lists what the camera has shown; a run without the flag has no such tool", async (t) => {

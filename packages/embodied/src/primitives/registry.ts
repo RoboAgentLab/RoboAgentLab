@@ -81,29 +81,43 @@ export function stripExamples(doc: string): string {
 	return out.join("\n").trimEnd();
 }
 
-/** The manifest's code primitives of `tier` this run has (the same rule as the server's `CodeApi.primitives`). */
+/**
+ * The manifest entries of the code primitives of `tier` this run has (the same rule as the server's
+ * `CodeApi.primitives`), whatever their side: an env tool with a code doc is a primitive too.
+ */
+export function codeEntries(
+	m: Manifest,
+	tier: CodeApiTier | undefined,
+	has: (capability: string) => boolean,
+): ManifestEntry[] {
+	const code = m.primitives.filter((e) => e.side !== "ts" && e.doc.code && available(e, has));
+	const plus = tier?.endsWith(PRIVILEGED_SUFFIX) ?? false;
+	const named = plus ? (tier as string).slice(0, -PRIVILEGED_SUFFIX.length) : tier;
+	const base = named === NO_EXAMPLES ? "low" : named;
+	if (plus) {
+		const priv = code.filter((e) => e.tier === "privileged");
+		const names = new Set(priv.map((e) => e.name));
+		return [...code.filter((e) => e.tier === base && !names.has(e.name)), ...priv];
+	}
+	if (base === undefined) return code.filter((e) => e.tier !== "privileged");
+	if (base === "privileged") {
+		const priv = new Set(code.filter((e) => e.tier === "privileged").map((e) => e.name));
+		return code.filter((e) => e.tier === "privileged" || (e.tier === "high" && !priv.has(e.name)));
+	}
+	return code.filter((e) => e.tier === base);
+}
+
+/** The manifest's code primitives of `tier` this run has (codeEntries), as the prompt shows them. */
 export function codePrimitives(
 	m: Manifest,
 	tier: CodeApiTier | undefined,
 	has: (capability: string) => boolean,
 	vars: Vars = {},
 ): CodeApiPrimitive[] {
-	const code = m.primitives.filter((e) => e.side !== "ts" && e.doc.code && available(e, has));
-	const plus = tier?.endsWith(PRIVILEGED_SUFFIX) ?? false;
-	const named = plus ? (tier as string).slice(0, -PRIVILEGED_SUFFIX.length) : tier;
-	const noExamples = named === NO_EXAMPLES;
-	const base = noExamples ? "low" : named;
-	let chosen: ManifestEntry[];
-	if (plus) {
-		const priv = code.filter((e) => e.tier === "privileged");
-		const names = new Set(priv.map((e) => e.name));
-		chosen = [...code.filter((e) => e.tier === base && !names.has(e.name)), ...priv];
-	} else if (base === undefined) chosen = code.filter((e) => e.tier !== "privileged");
-	else if (base === "privileged") {
-		const priv = new Set(code.filter((e) => e.tier === "privileged").map((e) => e.name));
-		chosen = code.filter((e) => e.tier === "privileged" || (e.tier === "high" && !priv.has(e.name)));
-	} else chosen = code.filter((e) => e.tier === base);
-	return chosen.map((e) => ({
+	// The S4 tier, with or without the ground truth, drops the docs' examples.
+	const noExamples =
+		(tier?.endsWith(PRIVILEGED_SUFFIX) ? tier.slice(0, -PRIVILEGED_SUFFIX.length) : tier) === NO_EXAMPLES;
+	return codeEntries(m, tier, has).map((e) => ({
 		name: e.name,
 		method: e.method as string,
 		doc: fill(noExamples ? stripExamples(e.doc.code as string) : (e.doc.code as string), vars),

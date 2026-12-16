@@ -54,11 +54,12 @@ import { Type } from "typebox";
 import type { RpcClient } from "../../infra/rpc.ts";
 import { withoutBoundThinking } from "../../planner/bound-thinking.ts";
 import { template } from "../../planner/context-version.ts";
-import type { Manifest, Vars } from "../../primitives/manifest.ts";
+import type { Manifest, ManifestEntry, Vars } from "../../primitives/manifest.ts";
 import {
 	type CodeApi,
 	type CodeApiPrimitive,
 	type CodeApiTier,
+	codeEntries,
 	codePrimitives,
 	fetchCodeApi,
 } from "../../primitives/registry.ts";
@@ -207,7 +208,7 @@ export function renderHelpers(helpers: Helper[]): string {
 	return helpers.map((h) => `def ${h.name}${h.signature}:${h.doc.trim() ? `\n${indent(h.doc)}` : ""}`).join("\n\n");
 }
 
-/** Register the code-mode flags and `run_code`; `mode()`, `start()`, `tools()`, `prompt()` and `result()` are read by ../robot.ts. */
+/** Register the code-mode flags and `run_code`; `mode()`, `start()`, `tools()`, `entries()`, `prompt()` and `result()` are read by ../robot.ts. */
 export function code(
 	pi: ExtensionAPI,
 	spec: CodeSpec,
@@ -314,6 +315,8 @@ export function code(
 	let api: CodeApi | undefined;
 	/** The tier's primitives as the prompt shows them (from the manifest, checked against the server). */
 	let primitives: CodeApiPrimitive[] = [];
+	/** The manifest entries behind them, whatever their side: the ones the run's `modules` count (../../robot.ts). */
+	let entries: ManifestEntry[] = [];
 	let helpers: Helper[] = [];
 	let registered = "";
 
@@ -556,6 +559,7 @@ export function code(
 					`the env server runs primitive manifest ${api.manifest_digest.slice(0, 12)}, this pi ${m.digest.slice(0, 12)}: start the server from this checkout`,
 				);
 			primitives = codePrimitives(m, tier() as CodeApiTier, base.has ?? (() => false), base.vars?.() ?? {});
+			entries = codeEntries(m, tier() as CodeApiTier, base.has ?? (() => false));
 			const mine = primitives.map((p) => p.name).sort();
 			const theirs = [...api.available].sort();
 			if (JSON.stringify(mine) !== JSON.stringify(theirs))
@@ -574,6 +578,8 @@ export function code(
 		},
 		/** The code-mode tool (pure mode adds finish). */
 		tools: () => (mode() ? ["run_code"] : []),
+		/** The manifest entries of the primitives this session's programs may call (its tier's, fetched at `start`). */
+		entries: (): ManifestEntry[] => (mode() ? entries : []),
 		/** Pure mode: the whole prompt. Both mode: the section appended to the robot's prompt. */
 		prompt: () => {
 			const m = mode();

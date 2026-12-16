@@ -16,7 +16,14 @@
 			"doc": { "tool": "Servo to xyz.", "code": "Servo to xyz." },
 			"result": "motion"
 		},
-		{ "name": "get_state", "side": "code", "method": "env.get_state", "tier": "high", "doc": { "code": "Proprioception." } },
+		{
+			"name": "get_state",
+			"provides": ["obs/proprio"],
+			"side": "code",
+			"method": "env.get_state",
+			"tier": "high",
+			"doc": { "code": "Proprioception." }
+		},
 		{
 			"name": "move_delta",
 			"side": "code",

@@ -766,7 +766,12 @@ export default function libero(pi: ExtensionAPI) {
 			wrist: true,
 			// Measured: fingers closed on nothing read <= 0.003 (sum of both finger joints); a held can reads ~0.06.
 			emptyWidthM: 0.004,
-			point: { cameras: ["agentview", "wrist"], locate: (camera, points) => locate(camera as Camera, points) },
+			point: {
+				cameras: ["agentview", "wrist"],
+				locate: (camera, points) => locate(camera as Camera, points),
+				// Each mark becomes a world xyz through the depth world map back_project reads; Molmo is molmo_point.
+				provides: ["obs/back_project"],
+			},
 		},
 		// MotorMind mode (../../modes/motormind): the env server's mm RPCs; `home` (--mm-home reset) is the
 		// episode reset, after which the server has remounted the side camera and settled. Every mm call

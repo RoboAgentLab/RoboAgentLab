@@ -169,6 +169,8 @@ async function toyRobot(
 		preflight?: Record<string, unknown> | Error;
 		/** The fixture manifest (default toy: high and low tiers). */
 		manifest?: string;
+		/** RobotSpec.capabilities (default: none). */
+		has?: (capability: string) => boolean;
 	} = {},
 ) {
 	const f = fakePi(flags, o.hasUI ?? true, o.confirm);
@@ -183,6 +185,7 @@ async function toyRobot(
 		start: async () => ["move_to", "segment"],
 		prompt: () => "ROBOT PROMPT",
 		result: () => ({}),
+		...(o.has ? { capabilities: o.has } : {}),
 		...(o.units ? { units: UNITS } : {}),
 		...(o.real ? { operator: { step: () => 0 } } : {}),
 		code: {
@@ -760,6 +763,55 @@ test("--code-api defaults to the robot's highest tier; an explicit tier it lacks
 	assert.ok(!bad.active().includes("run_code"));
 	const r = bad.entries.find((e) => e.type === RESULT_ENTRY)?.data ?? (await result(bad));
 	assert.match(String(r.error), /--code-api=high: this robot has no high-tier code primitives; its tiers are low/);
+});
+
+test("a pure code run records the modules of its tier's primitives, an env tool's and a code primitive's", async () => {
+	// move_to is an env tool with a code doc (toy.json: high tier, provides exec/planner), get_state a code primitive
+	// (high tier, provides obs/proprio). --code=true hides the tool, and the high tier's programs call both all the
+	// same; the low tier has neither.
+	const listed = async (flags: Record<string, unknown>) => {
+		const r = await result(await toyRobot(flags));
+		return ["exec/planner", "obs/proprio"].filter((m) => r.modules.includes(m));
+	};
+	assert.deepEqual(
+		[await listed({ code: true }), await listed({ code: true, "code-api": "low" })],
+		[["exec/planner", "obs/proprio"], []],
+	);
+});
+
+test("a code run counts no primitive that needs a perception server the probe found off, as tool mode", async () => {
+	// ./fixtures/manifests/toyperception.json is LIBERO's low tier in small: segment requires SAM 3, detect requires
+	// detections (which LIBERO grants with a SAM 3 URL) and provides obs/detector:sam3, and the code primitive locate
+	// requires SAM 3 and provides obs/back_project. The toy's start lists segment, so the robot probes SAM 3: one that
+	// does not answer is in skills_off, and tool mode drops segment and detect.
+	const has = (c: string) => c === "sam3" || c === "detections";
+	const sam = ["obs/back_project", "obs/detector:sam3", "obs/segmenter:sam3"];
+	/** The SAM 3 modules a run lists, and what its skills_off says of SAM 3. */
+	const run = async (flags: Record<string, unknown>) => {
+		const r = await result(
+			await toyRobot(flags, {
+				manifest: "toyperception",
+				has,
+				codeApi: () => codeApiReply("toyperception", "low", has),
+			}),
+		);
+		return [sam.filter((m) => r.modules.includes(m)), r.skills_off?.sam3?.split(":")[0]];
+	};
+	const off = "http://127.0.0.1:9";
+	assert.deepEqual(
+		[
+			await run({ code: true, sam3: off }),
+			await run({ code: "both", sam3: off }),
+			await run({ code: true }),
+			await run({ code: "both" }),
+		],
+		[
+			[[], "unreachable"],
+			[[], "unreachable"],
+			[sam, undefined],
+			[sam, undefined],
+		],
+	);
 });
 
 test("an oracle's tier hint names flags --code-api accepts", () => {

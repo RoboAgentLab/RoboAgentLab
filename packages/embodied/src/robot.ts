@@ -21,7 +21,13 @@ import { type MemoryOptions, memory } from "./capabilities/memory/index.ts";
 import { objectMemory } from "./capabilities/objects.ts";
 import { approval, operator } from "./capabilities/operator.ts";
 import { progress } from "./capabilities/progress.ts";
-import { probePerception, registerSkillFlags, type SkillState, withSkillsOff } from "./capabilities/skills.ts";
+import {
+	needsOffServer,
+	probePerception,
+	registerSkillFlags,
+	type SkillState,
+	withSkillsOff,
+} from "./capabilities/skills.ts";
 import { webTools } from "./capabilities/web.ts";
 import { robotCheck } from "./infra/check.ts";
 import { auxModels, configProblem, deploymentRecord, registerConfig, servicesDir } from "./infra/config.ts";
@@ -802,11 +808,15 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			: capability === "motormind"
 				? mm?.on() === true
 				: (spec.capabilities?.(capability) ?? false);
-	/** Drop the tools whose manifest entry this run cannot serve (unmet `requires`). */
+	/**
+	 * Drop the tools whose manifest entry this run cannot serve (unmet `requires`). The entry is the one the tool is
+	 * registered from (`manifestTool`): under --privileged a privileged twin that needs no SAM 3 serves without it,
+	 * though the twin listed first needs it.
+	 */
 	const servable = (names: string[]) =>
 		manifest
 			? names.filter((n) => {
-					const e = manifest.primitives.find((p) => p.name === n && p.side !== "code");
+					const e = manifestTool(n) ?? manifest.primitives.find((p) => p.name === n && p.side !== "code");
 					return !e || available(e, has);
 				})
 			: names;
@@ -1479,11 +1489,21 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		// The modules the run used (./infra/modules/run.ts): from the fields above and the manifest entries it exposed.
 		if (failed === undefined) {
 			const done = r as Json;
-			const exposed = (manifest?.primitives ?? []).filter((e) =>
-				e.side === "code"
-					? (api?.available.includes(e.name) ?? false) && co?.mode() !== undefined
-					: activated.includes(e.name),
-			);
+			// An entry counts when it is the one behind what ran, not when it shares a name with it: each activated
+			// tool's is the entry it was registered from (its privileged twin under --privileged), and code mode's are
+			// the primitives of the run's tier, whatever their side, except one that needs a perception server the
+			// start's probe found off (skills_off): no program's call of it could be served, and tool mode activates no
+			// such tool. The units' own tools stand for act/units, and the point plugin's point also for what the
+			// robot's point spec says its locate provides; the shared entry named point is Molmo's, which LIBERO mounts
+			// as molmo_point beside the units' point. --code=both exposes a primitive both ways; it counts once.
+			const unitTools = un?.mode() ? un.tools() : [];
+			const exposed = [
+				...new Set([
+					...activated.flatMap((t) => (unitTools.includes(t) ? [] : (manifestTool(t) ?? []))),
+					...(co?.entries() ?? []).filter((e) => !needsOffServer(e, perceptionOff)),
+				]),
+			];
+			const pointed = unitTools.includes("point") ? (spec.units?.point?.provides ?? []) : [];
 			done.modules = runModules({
 				robot: name,
 				code: done.code,
@@ -1502,7 +1522,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				skills: only.on(),
 				planner: String(done.planner),
 				requires: exposed.flatMap((e) => (available(e, has) ? (e.requires ?? []) : [])),
-				provides: exposed.flatMap((e) => (available(e, has) ? (e.provides ?? []) : [])),
+				provides: [...exposed.flatMap((e) => (available(e, has) ? (e.provides ?? []) : [])), ...pointed],
 				ikPlanner: spec.ikPlansMoves ? ikService : undefined,
 				env: spec.envModules?.() ?? [],
 				tools: activated,
