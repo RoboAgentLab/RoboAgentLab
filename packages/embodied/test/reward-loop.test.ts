@@ -200,7 +200,7 @@ if (a[1] === "pi_embodied_services.rl.describe") {
 	process.exit(0);
 }
 const src = fs.readFileSync(arg("--reward"), "utf8");
-if (src.includes("# unisolated")) { console.error("rl.isolated: a reward program from a model is refused: no sandbox uid"); process.exit(3); }
+if (src.includes("# unisolated")) { console.error("rl.isolated: a program from a model is refused: no sandbox uid"); process.exit(3); }
 if (src.includes("# refuse")) { console.error("rl.isolated: the reward program imports 'os' (line 1): it may import math and numpy only"); process.exit(1); }
 if (src.includes("# fail")) { console.error("rl.isolated: training exited 1: RewardError: \`reward\` returned str, not a number"); process.exit(1); }
 const s = Number(/# score=(\\d+)/.exec(src)[1]);
@@ -374,7 +374,7 @@ test("reward-loop.mjs: a host that cannot isolate the program stops the loop; us
 		assert.equal(stopped.status, 1);
 		assert.equal(
 			stopped.stderr.split("\n").at(-2),
-			"reward-loop: a reward program from a model is refused: no sandbox uid",
+			"reward-loop: a program from a model is refused: no sandbox uid",
 		);
 		assert.ok(
 			!readFileSync(join(work, "calls"), "utf8").includes(join("round-0", "1")),

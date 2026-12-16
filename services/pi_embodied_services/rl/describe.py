@@ -5,7 +5,8 @@
 Prints one JSON object: the environment's id, its observation and action spaces as gymnasium
 prints them, the trainer's reading of them (``ppo.spaces_of``: obs_dim, kind, act_dim and the
 action bounds), the episode step limit and reward threshold its registration states (null when it
-states none), and the first observation of a reset from seed 0. No reward program is involved.
+states none), the first observation of a reset from seed 0, and the keys of the numbers the info of
+one random step reports (what a generated task's checker sees). No program of a model's is involved.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import sys
 import numpy as np
 
 from pi_embodied_services.rl import ppo
+from pi_embodied_services.rl.gen_task import info_numbers
 
 
 def describe(env_id: str, imports: list[str]) -> dict:
@@ -29,6 +31,9 @@ def describe(env_id: str, imports: list[str]) -> dict:
     try:
         sp = ppo.spaces_of(env)
         obs, _ = env.reset(seed=0)
+        first = np.asarray(obs, dtype=np.float64).reshape(-1).round(4).tolist()
+        env.action_space.seed(0)
+        _, _, _, _, info = env.step(env.action_space.sample())
         spec = env.spec
         return {
             "env": env_id,
@@ -41,10 +46,8 @@ def describe(env_id: str, imports: list[str]) -> dict:
             "action_high": None if sp["high"] is None else sp["high"].tolist(),
             "max_episode_steps": getattr(spec, "max_episode_steps", None),
             "reward_threshold": getattr(spec, "reward_threshold", None),
-            "first_observation": np.asarray(obs, dtype=np.float64)
-            .reshape(-1)
-            .round(4)
-            .tolist(),
+            "first_observation": first,
+            "info_keys": sorted(info_numbers(info)),
         }
     finally:
         env.close()

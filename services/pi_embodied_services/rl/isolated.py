@@ -37,61 +37,32 @@ import argparse
 import contextlib
 import hashlib
 import importlib
+import io
 import json
 import math
-import os
-import shutil
-import subprocess
 import sys
-import tempfile
-import time
 from dataclasses import fields
 from pathlib import Path
 
 import numpy as np
 
-from pi_embodied_services.rl import ppo
+from pi_embodied_services.rl import ppo, sandbox
 from pi_embodied_services.rl.reward import RewardError, check_reward, reward_sha256
-from pi_embodied_services.utils import code_exec
+from pi_embodied_services.rl.sandbox import (  # noqa: F401 (the names this job's callers and tests use)
+    EXIT_NOT_ISOLATED,
+    FSIZE_BYTES,
+    PROGRAM_BYTES,
+    STDERR_TAIL,
+    IsolationError,
+    SandboxError,
+    isolation,
+)
 
 #: Wall-clock limit of one training child, in seconds (--timeout).
 DEFAULT_TIMEOUT_S = 1800.0
-#: The child's address-space allowance above what it had mapped when it set its limits.
-AS_BYTES = 4 << 30
-#: Files the child writes are cut here (RLIMIT_FSIZE): the policy of a small network is far less.
-FSIZE_BYTES = 64 << 20
-#: What is read back of the child's curve, and of its stderr for a refusal's reason.
+#: What is read back of the child's policy and curve.
+POLICY_BYTES = FSIZE_BYTES
 CURVE_BYTES = 4 << 20
-STDERR_TAIL = 4000
-#: The exit status when the host cannot isolate the program and isolation was not waived (1: any other refusal).
-EXIT_NOT_ISOLATED = 3
-#: The longest reward program taken.
-PROGRAM_BYTES = 64 << 10
-
-
-class IsolationError(RuntimeError):
-    """The job cannot run the program isolated, and isolation was not waived."""
-
-
-class SandboxError(RuntimeError):
-    """The training child failed, timed out, or left files that are not a policy for this environment."""
-
-
-def isolation() -> dict:
-    """``{"uid": n, "waiver": None}`` with a sandbox uid, ``{"uid": None, "waiver": "NAME=value"}`` when
-    isolation was waived; IsolationError otherwise (code mode's refusal, which says what to do)."""
-    error = code_exec.code_isolation_error()
-    if error is not None:
-        raise IsolationError(
-            error.replace(
-                "run_code refused", "a reward program from a model is refused", 1
-            )
-        )
-    uid = code_exec.sandbox_uid()
-    return {
-        "uid": uid,
-        "waiver": None if uid is not None else code_exec.unisolated_allowed(),
-    }
 
 
 def _make(env_id: str):
@@ -105,15 +76,8 @@ def _make(env_id: str):
 
 
 def _child() -> None:
-    """Entry of the training child: its setup is the JSON file named by argv[1], in its directory."""
-    import resource
-
-    setup = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    work = setup["work"]
-    with contextlib.suppress(OSError):
-        null = os.open(os.devnull, os.O_RDONLY)
-        os.dup2(null, 0)
-        os.close(null)
+    """Entry of the training child (``sandbox.run_child``)."""
+    setup = sandbox.setup_of()
     # Everything training needs is imported while the interpreter is still readable (a root
     # server's under /root may not be once the uid is dropped).
     for name in setup["imports"]:
@@ -121,29 +85,17 @@ def _child() -> None:
     from pi_embodied_services.rl.reward import RewardEnv, load_reward
 
     env = _make(setup["env"])
-    source = Path(work, "reward.py").read_text(encoding="utf-8")
     config = ppo.Config(**setup["config"])
-    cap = code_exec._mapped_bytes() + setup["as_bytes"]
-    code_exec._set_limit(resource.RLIMIT_AS, cap, cap)
-    used = resource.getrusage(resource.RUSAGE_SELF)
-    cpu = int(math.ceil(used.ru_utime + used.ru_stime)) + setup["cpu_s"]
-    code_exec._set_limit(resource.RLIMIT_CPU, cpu, cpu + 5)
-    code_exec._set_limit(
-        resource.RLIMIT_FSIZE, setup["fsize_bytes"], setup["fsize_bytes"]
-    )
-    if setup["uid"] is not None:
-        code_exec._drop_privileges(setup["uid"])
-    code_exec._set_limit(resource.RLIMIT_NPROC, 1, 1)
-    os.chdir(work)
-    fn = load_reward(source)
+    sandbox.enter(setup)
+    fn = load_reward(Path("reward.py").read_text(encoding="utf-8"))
     wrapped = RewardEnv(env, fn)
     try:
         policy, curve = ppo.train(wrapped, config, setup["seed"])
     finally:
         with contextlib.suppress(Exception):
             wrapped.close()
-    np.savez(Path(work, "policy.npz"), **policy)
-    Path(work, "curve.json").write_text(json.dumps(curve), encoding="utf-8")
+    np.savez("policy.npz", **policy)
+    Path("curve.json").write_text(json.dumps(curve), encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -166,17 +118,10 @@ def _expected_shapes(sp: dict, hidden: int) -> dict[str, tuple[int, ...]]:
 def read_policy(path: Path, sp: dict, hidden: int) -> dict:
     """The policy the child wrote, as plain float arrays with exactly the names and shapes the trainer
     makes for these spaces; the action bounds are the environment's own. SandboxError otherwise."""
-    if path.is_symlink() or not path.is_file():
-        raise SandboxError(
-            "the training child wrote no policy (or a link in its place)"
-        )
-    if path.stat().st_size > FSIZE_BYTES:
-        raise SandboxError(
-            "the policy file is larger than a policy of this size can be"
-        )
+    data = sandbox.read_file(path, POLICY_BYTES, "policy")
     want = _expected_shapes(sp, hidden)
     try:
-        with np.load(path, allow_pickle=False) as npz:
+        with np.load(io.BytesIO(data), allow_pickle=False) as npz:
             got = {k: np.asarray(npz[k]) for k in npz.files}
     except Exception as e:  # noqa: BLE001 (any unreadable file is the same refusal)
         raise SandboxError(
@@ -202,12 +147,9 @@ def read_policy(path: Path, sp: dict, hidden: int) -> dict:
 
 def read_curve(path: Path) -> list[dict]:
     """The child's curve: a list of ``{steps, episodes, mean_return, mean_task_return}``; SandboxError otherwise."""
-    if path.is_symlink() or not path.is_file():
-        raise SandboxError("the training child wrote no curve (or a link in its place)")
-    if path.stat().st_size > CURVE_BYTES:
-        raise SandboxError("the curve file is too large")
+    data = sandbox.read_file(path, CURVE_BYTES, "curve")
     try:
-        curve = json.loads(path.read_text(encoding="utf-8"))
+        curve = json.loads(data.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         raise SandboxError("the curve file is not JSON") from None
     out = []
@@ -239,13 +181,6 @@ def read_curve(path: Path) -> list[dict]:
 # The job
 
 
-def _reason(text: str) -> str:
-    """What a failed child says last: its exception's own line (a traceback ends with it), capped."""
-    lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
-    last = lines[-1] if lines else ""
-    return last if len(last) <= STDERR_TAIL else last[:STDERR_TAIL] + "..."
-
-
 def run(args) -> dict:
     out = Path(args.out)
     if (out / "train.json").exists():
@@ -256,16 +191,11 @@ def run(args) -> dict:
         raise ValueError(f"--eval-episodes must be >= 1, not {args.eval_episodes}")
     if not args.timeout > 0:
         raise ValueError(f"--timeout must be > 0, not {args.timeout}")
-    raw = Path(args.reward).read_bytes()
-    if len(raw) > PROGRAM_BYTES:
-        raise RewardError(
-            f"the reward program is {len(raw)} bytes; at most {PROGRAM_BYTES} are taken"
-        )
-    source = raw.decode("utf-8")
+    source = sandbox.program(args.reward, "reward program")
     check_reward(source)
     config = ppo.Config(**{f.name: getattr(args, f.name) for f in fields(ppo.Config)})
     config.check()
-    where = isolation()
+    where = sandbox.isolation()
     for module in args.imports:
         importlib.import_module(module)
     import gymnasium
@@ -275,64 +205,22 @@ def run(args) -> dict:
         sp = ppo.spaces_of(probe)
     finally:
         probe.close()
-    work = Path(tempfile.mkdtemp(prefix="pi-reward-"))
-    try:
-        (work / "reward.py").write_text(source, encoding="utf-8")
-        setup = {
-            "work": str(work),
-            "env": args.env,
-            "imports": list(args.imports),
-            "config": ppo.config_dict(config),
-            "seed": args.seed,
-            "uid": where["uid"],
-            "as_bytes": AS_BYTES,
-            # CPU time cannot pass the wall clock in a one-thread child: the wall-clock timeout ends it first.
-            "cpu_s": int(math.ceil(args.timeout)) + 10,
-            "fsize_bytes": FSIZE_BYTES,
-        }
-        (work / "setup.json").write_text(json.dumps(setup), encoding="utf-8")
-        if where["uid"] is not None:
-            for p in (work, work / "reward.py", work / "setup.json"):
-                os.chown(p, where["uid"], where["uid"])
-            os.chmod(work, 0o700)
-        stderr = tempfile.TemporaryFile()
-        child = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                "from pi_embodied_services.rl.isolated import _child; _child()",
-                str(work / "setup.json"),
-            ],  # fmt: skip
-            cwd=work,
-            env=code_exec.child_env(os.environ, str(work)),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=stderr,
-            start_new_session=True,
-        )
-        started = time.monotonic()
-        try:
-            child.wait(timeout=args.timeout)
-        except subprocess.TimeoutExpired:
-            code_exec.kill_tree(child.pid, where["uid"])
-            child.wait()
-            raise SandboxError(
-                f"training did not finish within {args.timeout:g} s"
-            ) from None
-        finally:
-            code_exec.kill_tree(child.pid, where["uid"])
-        if child.returncode != 0:
-            stderr.seek(max(0, os.fstat(stderr.fileno()).st_size - 4 * STDERR_TAIL))
-            reason = _reason(stderr.read().decode("utf-8", "replace"))
-            raise SandboxError(
-                f"training exited {child.returncode}"
-                + (f": {reason}" if reason else "")
-            )
+    setup = {
+        "env": args.env,
+        "imports": list(args.imports),
+        "config": ppo.config_dict(config),
+        "seed": args.seed,
+    }
+    with sandbox.run_child(
+        "pi_embodied_services.rl.isolated:_child",
+        setup,
+        {"reward.py": source},
+        where,
+        args.timeout,
+        "training",
+    ) as (work, seconds):
         policy = read_policy(work / "policy.npz", sp, config.hidden)
         curve = read_curve(work / "curve.json")
-        seconds = time.monotonic() - started
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
     env = _make(args.env)
     try:
         evaluation = ppo.evaluate(
@@ -385,7 +273,7 @@ def main(argv=None) -> int:
         run(args)
     except IsolationError as e:
         print(f"rl.isolated: {e}", file=sys.stderr)
-        return EXIT_NOT_ISOLATED
+        return sandbox.EXIT_NOT_ISOLATED
     except (RewardError, ValueError, OSError, ImportError, SandboxError) as e:
         print(f"rl.isolated: {e}", file=sys.stderr)
         return 1

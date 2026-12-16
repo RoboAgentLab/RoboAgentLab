@@ -1,0 +1,333 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+	type Admission,
+	admissionError,
+	admissionLine,
+	extractTask,
+	readAdmission,
+	SYSTEM_PROMPT,
+	taskPrompt,
+	taskRecords,
+} from "../src/infra/gen-task.ts";
+import { readArtifact } from "../src/infra/records.ts";
+import type { EnvDescription } from "../src/infra/reward-loop.ts";
+
+const SCRIPT = fileURLToPath(new URL("../src/scripts/gen-task.mjs", import.meta.url));
+const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
+const CARTPOLE: EnvDescription = {
+	env: "CartPole-v1",
+	observation_space: "Box(-inf, inf, (4,), float32)",
+	action_space: "Discrete(2)",
+	obs_dim: 4,
+	kind: "discrete",
+	act_dim: 2,
+	action_low: null,
+	action_high: null,
+	max_episode_steps: 500,
+	reward_threshold: 475,
+	first_observation: [0.01, -0.02, -0.05, -0.05],
+	info_keys: [],
+};
+const CHECK = "def check(observations, actions, infos):\n    return len(actions) >= 200\n";
+const ACT = "def act(obs, step):\n    return 1 if obs[2] + 0.5 * obs[3] > 0 else 0\n";
+const reply = (instruction: string, extra = "") =>
+	`Idea.\n\`\`\`json\n{"instruction": "${instruction}", "horizon": 200${extra}}\n\`\`\`\n\`\`\`python\n${CHECK}\`\`\`\n\`\`\`python\n${ACT}\`\`\`\n`;
+
+test("the prompt states the environment, the idea and the tasks already admitted", () => {
+	const p = taskPrompt(CARTPOLE, "balance tasks", ["Balance for 200 steps."]);
+	assert.match(p, /^Task: balance tasks\n\nEnvironment: CartPole-v1\n/);
+	assert.match(p, /Numbers each step's info reports: none\n/);
+	assert.match(
+		p,
+		/Tasks already admitted \(propose a different one\):\n- Balance for 200 steps\.\n\nWrite the instruction/,
+	);
+	assert.match(
+		taskPrompt({ ...CARTPOLE, info_keys: undefined }, null, []),
+		/^Task: propose a new task for this environment\./,
+	);
+	assert.doesNotMatch(taskPrompt(CARTPOLE, null, []), /already admitted/);
+	assert.match(SYSTEM_PROMPT, /check\(observations, actions, infos\)/);
+	assert.match(SYSTEM_PROMPT, /act\(obs, step\)/);
+});
+
+test("a reply is an instruction in JSON and the last Python blocks that define check and act", () => {
+	assert.deepEqual(extractTask(reply("Balance.")), {
+		instruction: "Balance.",
+		horizon: 200,
+		checker: CHECK,
+		expert: ACT,
+	});
+	const both = `\`\`\`json\n{"instruction": " Push. "}\n\`\`\`\n\`\`\`\n${CHECK}\n${ACT}\`\`\``;
+	const got = extractTask(both);
+	assert.ok(!("error" in got));
+	assert.equal(got.instruction, "Push.");
+	assert.equal(got.horizon, null);
+	assert.equal(got.checker, got.expert, "one block defining both is both programs");
+	const errors: [string, string][] = [
+		["no blocks", "the reply holds no fenced JSON block with the instruction"],
+		['```json\n{"instruction": \n```', "the reply's JSON block does not parse"],
+		['```json\n{"horizon": 3}\n```', "the reply's JSON block has no instruction"],
+		['```json\n{"instruction": "x", "horizon": 0}\n```', "the reply's horizon is not a whole number of steps"],
+		[
+			`\`\`\`json\n{"instruction": "x"}\n\`\`\`\n\`\`\`python\n${ACT}\`\`\``,
+			"the reply holds no fenced Python block that defines check",
+		],
+		[
+			`\`\`\`json\n{"instruction": "x"}\n\`\`\`\n\`\`\`python\n${CHECK}\`\`\``,
+			"the reply holds no fenced Python block that defines act",
+		],
+	];
+	for (const [text, error] of errors) assert.deepEqual(extractTask(text), { error }, text);
+	const big = extractTask(reply("x").replace(CHECK, `${CHECK}${"#".repeat(70_000)}\n`));
+	assert.ok("error" in big && /the checker is \d+ bytes; at most 65536/.test(big.error));
+});
+
+/** An admission's directory as the job writes it. */
+function admission(dir: string, over: Partial<Admission> = {}) {
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "checker.py"), CHECK);
+	writeFileSync(join(dir, "expert.py"), ACT);
+	writeFileSync(join(dir, "expert_actions.npz"), "actions");
+	const side = (rate: number) => ({
+		verdicts: [rate > 0.5, rate > 0.5],
+		checker_rate: rate,
+		mean_task_return: 50,
+		env_success_rate: null,
+		lengths: [200, 200],
+	});
+	const a: Admission = {
+		env: "CartPole-v1",
+		imports: [],
+		gymnasium: "1.4.0",
+		horizon: 200,
+		seed: 0,
+		episodes: 2,
+		checker_sha256: sha(CHECK),
+		expert_sha256: sha(ACT),
+		actions: { file: "expert_actions.npz", sha256: sha("actions") },
+		thresholds: { min_expert: 0.8, max_random: 0.2 },
+		expert: side(1),
+		random: side(0),
+		admitted: true,
+		reasons: [],
+		isolation: { uid: null, waiver: "PI_EMBODIED_CODE_ALLOW_UNISOLATED=1" },
+		...over,
+	};
+	writeFileSync(join(dir, "task.json"), JSON.stringify(a));
+	return a;
+}
+
+test("an admission's directory is read only when its files are the ones task.json names; an admitted task becomes three records", () => {
+	const work = mkdtempSync(join(tmpdir(), "gen-task-"));
+	try {
+		const a = admission(join(work, "a"));
+		const read = readAdmission(join(work, "a"));
+		assert.deepEqual(read, { admission: a, checker: CHECK, expert: ACT });
+		assert.equal(
+			admissionLine(a),
+			"admitted: the checker passes 100% of the expert's episodes and 0% of a random policy's",
+		);
+		const r = taskRecords(join(work, "a"), "Balance.", read, { env: "CartPole-v1" });
+		assert.equal(r.checker.kind, "checker");
+		assert.equal(r.checker.produced_by.pipeline, "infra/gen_checker");
+		assert.deepEqual(r.checker.body.signature, ["observations", "actions", "infos"]);
+		assert.equal(r.expert.kind, "expert");
+		assert.deepEqual(r.expert.body.signature, ["obs", "step"]);
+		assert.equal(r.task.kind, "task");
+		assert.deepEqual(r.task.parents, [r.checker.id, r.expert.id].sort());
+		assert.equal(r.task.body.instruction, "Balance.");
+		assert.equal(r.task.body.admission.expert_rate, 1);
+		assert.equal(r.task.body.admission.random_rate, 0);
+		// Not admitted: no records.
+		admission(join(work, "b"), { admitted: false, reasons: ["too lax"] });
+		assert.throws(
+			() => taskRecords(join(work, "b"), "x", readAdmission(join(work, "b"))),
+			/was not admitted \(too lax\)/,
+		);
+		// A file that is not the one named.
+		writeFileSync(join(work, "a", "checker.py"), `${CHECK}# changed\n`);
+		assert.throws(() => readAdmission(join(work, "a")), /checker\.py is not the checker .* names/);
+		assert.throws(() => readAdmission(join(work, "none")), /no such file \(the admission job writes it last\)/);
+		assert.equal(admissionError({ ...a, admitted: false }), "admitted disagrees with its reasons");
+		assert.equal(admissionError({ ...a, horizon: 0 }), "horizon is not a step count");
+		assert.equal(
+			admissionError({ ...a, expert: { ...a.expert, verdicts: [true] } }),
+			"expert is not one verdict per episode",
+		);
+		assert.equal(admissionError({ ...a, checker_sha256: "x" }), "checker_sha256 is not a SHA-256");
+		assert.equal(admissionError(null), "not an object");
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+/** A stand-in python: describe prints CartPole; gen_task admits a checker marked `# lax` as rejected, `# unisolated` exits 3, `# fail` fails. */
+function standIns(work: string) {
+	const python = join(work, "python");
+	writeFileSync(
+		python,
+		`#!/usr/bin/env node
+const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
+const a = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(join(work, "calls"))}, JSON.stringify(a) + "\\n");
+const arg = (n) => a[a.indexOf(n) + 1];
+if (a[1] === "pi_embodied_services.rl.describe") { console.log(JSON.stringify(${JSON.stringify(CARTPOLE)})); process.exit(0); }
+const check = fs.readFileSync(arg("--checker"), "utf8"), act = fs.readFileSync(arg("--expert"), "utf8");
+if (check.includes("# unisolated")) { console.error("rl.gen_task: a program from a model is refused: no sandbox uid"); process.exit(3); }
+if (check.includes("# fail")) { console.error("rl.gen_task: the checker exited 1: RewardError: \`check\` returned int, not True or False"); process.exit(1); }
+const lax = check.includes("# lax");
+const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
+const out = arg("--out"); fs.mkdirSync(out, { recursive: true });
+fs.writeFileSync(path.join(out, "checker.py"), check); fs.writeFileSync(path.join(out, "expert.py"), act);
+fs.writeFileSync(path.join(out, "expert_actions.npz"), "actions");
+const side = (r) => ({ verdicts: [r > 0.5, r > 0.5], checker_rate: r, mean_task_return: 9, env_success_rate: null, lengths: [5, 5] });
+const reasons = lax ? ["the checker passes 100% of a random policy's episodes, above 20%"] : [];
+fs.writeFileSync(path.join(out, "task.json"), JSON.stringify({ env: arg("--env"), imports: [], gymnasium: "1.4.0",
+	horizon: Number(a.includes("--horizon") ? arg("--horizon") : 500), seed: 0, episodes: 2, checker_sha256: sha(check), expert_sha256: sha(act),
+	actions: { file: "expert_actions.npz", sha256: sha("actions") }, thresholds: { min_expert: 0.8, max_random: 0.2 },
+	expert: side(1), random: side(lax ? 1 : 0), admitted: !lax, reasons, isolation: { uid: null, waiver: "W=1" } }));
+`,
+	);
+	chmodSync(python, 0o755);
+	const pi = join(work, "pi");
+	writeFileSync(
+		pi,
+		`#!/usr/bin/env node
+const fs = require("node:fs"), path = require("node:path");
+const dir = ${JSON.stringify(join(work, "replies"))};
+const n = fs.readdirSync(dir).filter((f) => f.startsWith("asked")).length;
+fs.writeFileSync(path.join(dir, "asked" + n + ".json"), JSON.stringify(process.argv.slice(2)));
+process.stdout.write(fs.readFileSync(path.join(dir, n + ".md"), "utf8"));
+`,
+	);
+	chmodSync(pi, 0o755);
+	mkdirSync(join(work, "replies"));
+	return { python, pi };
+}
+
+const run = (args: string[], env: Record<string, string> = {}) =>
+	spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, ...args], {
+		encoding: "utf8",
+		env: { ...process.env, PI_EMBODIED_DIRS_RECORDS: "", PI_EMBODIED_RL_PYTHON: "", PI_EMBODIED_PI: "", ...env },
+	});
+
+test("gen-task.mjs: a model proposes through pi without tools; admitted tasks are stored and named to the next proposal", () => {
+	const work = mkdtempSync(join(tmpdir(), "gen-task-"));
+	try {
+		const { python, pi } = standIns(work);
+		const replies = [
+			reply("Balance."),
+			"no task here",
+			reply("Anything.").replace("return len(actions) >= 200", "return True  # lax"),
+			reply("Swing."),
+		];
+		for (const [i, t] of replies.entries()) writeFileSync(join(work, "replies", `${i}.md`), t);
+		const store = join(work, "store");
+		const dir = join(work, "gen");
+		const r = run(
+			[dir, "--env", "CartPole-v1", "--idea", "balance", "--model", "selfhost/qwen", "--samples", "4", "--episodes", "2",
+				"--python", python, "--store", store],
+			{ PI_EMBODIED_PI: pi },
+		); // biome-ignore format: one call
+		assert.equal(r.status, 0, r.stderr);
+		const gen = JSON.parse(r.stdout);
+		assert.deepEqual(JSON.parse(readFileSync(join(dir, "gen.json"), "utf8")), gen);
+		assert.deepEqual(
+			gen.samples.map((s: { status: string; instruction: string | null }) => [s.status, s.instruction]),
+			[["admitted", "Balance."], ["refused", null], ["rejected", "Anything."], ["admitted", "Swing."]],
+		); // biome-ignore format: a table
+		assert.equal(gen.samples[1].error, "the reply holds no fenced JSON block with the instruction");
+		assert.deepEqual(gen.samples[2].admission.reasons, [
+			"the checker passes 100% of a random policy's episodes, above 20%",
+		]);
+		const task = readArtifact(store, gen.samples[0].records.task);
+		assert.equal((task.body as { instruction: string }).instruction, "Balance.");
+		assert.deepEqual(task.parents, [gen.samples[0].records.checker, gen.samples[0].records.expert].sort());
+		assert.equal(gen.samples[2].records, null);
+		const asked = (n: number) =>
+			JSON.parse(readFileSync(join(work, "replies", `asked${n}.json`), "utf8")) as string[];
+		assert.deepEqual(asked(0).slice(0, 8), ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills",
+			"--no-context-files", "--model", "selfhost/qwen"]); // biome-ignore format: one list
+		assert.doesNotMatch(asked(0).at(-1) as string, /already admitted/);
+		assert.match(asked(3).at(-1) as string, /Tasks already admitted \(propose a different one\):\n- Balance\.\n\n/);
+		const calls = readFileSync(join(work, "calls"), "utf8")
+			.trim()
+			.split("\n")
+			.map((l) => JSON.parse(l));
+		const job = calls[1];
+		assert.deepEqual(job.slice(0, 4), ["-m", "pi_embodied_services.rl.gen_task", "--env", "CartPole-v1"]);
+		assert.deepEqual(
+			job.slice(-4),
+			["--horizon", "200", "--episodes", "2"],
+			"the reply's horizon, the line's episodes",
+		);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("gen-task.mjs: replies from files; a host that cannot isolate stops the run; usage errors name what is wrong", () => {
+	const work = mkdtempSync(join(tmpdir(), "gen-task-"));
+	try {
+		const { python } = standIns(work);
+		const props = join(work, "props");
+		mkdirSync(props);
+		writeFileSync(
+			join(props, "0.md"),
+			reply("Balance.").replace("return len(actions) >= 200", "return len(actions) >= 200  # fail"),
+		);
+		writeFileSync(join(props, "1.md"), reply("Hold."));
+		const base = ["--env", "CartPole-v1", "--python", python];
+		const r = run([join(work, "a"), ...base, "--proposals", props, "--samples", "5", "--horizon", "50", "--text"]);
+		assert.equal(r.status, 0, r.stderr);
+		assert.equal(
+			r.stdout,
+			"0 failed: Balance. (the checker exited 1: RewardError: `check` returned int, not True or False)\n1 admitted: Hold.\n",
+		);
+		writeFileSync(
+			join(props, "0.md"),
+			reply("Balance.").replace("return len(actions) >= 200", "return True  # unisolated"),
+		);
+		const stopped = run([join(work, "b"), ...base, "--proposals", props]);
+		assert.equal(stopped.status, 1);
+		assert.equal(
+			stopped.stderr.trim().split("\n").at(-1),
+			"gen-task: a program from a model is refused: no sandbox uid",
+		);
+		const refused = (args: string[], why: RegExp) => {
+			const x = run(args);
+			assert.equal(x.status, 1, args.join(" "));
+			assert.match(x.stderr, why);
+		};
+		refused([join(work, "c"), "--proposals", props], /^gen-task: usage:/);
+		refused([join(work, "c"), ...base], /name one proposer/);
+		refused([join(work, "c"), ...base, "--proposals", props, "--thinking", "low"], /--thinking is the model's/);
+		refused(
+			[join(work, "c"), ...base, "--proposals", props, "--samples", "0"],
+			/--samples must be a whole number >= 1/,
+		);
+		refused(
+			[join(work, "c"), ...base, "--proposals", props, "--max-random", "1.5"],
+			/--max-random must be a rate in \[0, 1\]/,
+		);
+		refused([join(work, "c"), ...base, "--proposals", props, "--timeout=0"], /--timeout must be > 0/);
+		refused([join(work, "a"), ...base, "--proposals", props], /gen\.json already exists/);
+		// No admitted task at all: exit 1 after the account.
+		const none = join(work, "none");
+		mkdirSync(none);
+		writeFileSync(join(none, "0.md"), "nothing");
+		refused(
+			[join(work, "d"), ...base, "--proposals", none],
+			/^sample 0: refused: the reply holds no fenced JSON block with the instruction\n$/,
+		);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});

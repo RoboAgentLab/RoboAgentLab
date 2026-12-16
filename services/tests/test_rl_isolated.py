@@ -67,7 +67,7 @@ def test_without_a_uid_of_its_own_or_a_waiver_a_programme_from_a_model_is_refuse
     assert status == isolated.EXIT_NOT_ISOLATED == 3 and not out.exists()
     assert (
         capsys.readouterr().err
-        == "rl.isolated: a reward program from a model is refused: no sandbox uid here\n"
+        == "rl.isolated: a program from a model is refused: no sandbox uid here\n"
     )
     with pytest.raises(isolated.IsolationError):
         isolated.isolation()
