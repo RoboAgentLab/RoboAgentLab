@@ -588,7 +588,7 @@
 		},
 		{
 			"id": "infra/reward_loop",
-			"state": "planned",
+			"state": "partial",
 			"title": "reward design loop"
 		},
 		{
