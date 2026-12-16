@@ -278,3 +278,13 @@ def test_a_programme_that_floods_stderr_is_cut_at_the_file_limit_and_the_parent_
         err.startswith("rl.isolated: training exited ")
         and len(err) < 2 * isolated.STDERR_TAIL
     )
+
+
+def test_inside_the_sandbox_nothing_new_can_be_imported_on_any_host(
+    tmp_path, waived, capsys
+):
+    # A root server's interpreter is unreadable to the sandbox uid; the path is closed everywhere so this
+    # fails the same way on every host (only what was loaded before, math and numpy among it, is there).
+    sneaky = "def reward(obs, action, next_obs, info):\n    __import__('csv')\n    return 1.0\n"
+    out, status = job(tmp_path, sneaky)
+    assert status == 1 and "No module named 'csv'" in capsys.readouterr().err
