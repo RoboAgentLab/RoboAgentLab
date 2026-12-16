@@ -310,3 +310,57 @@ test("curriculum.mjs: a failed stage ends the run, a host that cannot isolate st
 		rmSync(work, { recursive: true, force: true });
 	}
 });
+
+test("curriculum.mjs: an operator's target checker judges the final policy as it is and the baseline, instead of the proposer's last checker", () => {
+	const work = mkdtempSync(join(tmpdir(), "curriculum-"));
+	try {
+		const { python } = standIns(work);
+		const file = join(work, "r.md");
+		writeFileSync(
+			file,
+			reply([
+				["Stand up.", "1"],
+				["Hold it.", "1"],
+			]),
+		);
+		const target = join(work, "target.py");
+		writeFileSync(target, check("0.4,0.7").replace("> 10", ">= 450"));
+		const base = [
+			"--env",
+			"CartPole-v1",
+			"--task",
+			"Balance.",
+			"--proposal",
+			file,
+			"--python",
+			python,
+			"--stage-steps",
+			"100",
+		];
+		const r = run([join(work, "c"), ...base, "--target-checker", target, "--text"]);
+		assert.equal(r.status, 0, r.stderr);
+		const c = JSON.parse(readFileSync(join(work, "c", "curriculum.json"), "utf8"));
+		assert.equal(c.outcome, "completed");
+		assert.equal(c.target_checker.file, target);
+		const jobs = calls(work);
+		assert.deepEqual(jobs.slice(2).map((j) => [opt(j, "--steps"), opt(j, "--init")?.slice(work.length + 3) ?? null]), [
+			["0", "stage-1/attempt-0/train/policy.npz"],
+			["200", null],
+		]); // biome-ignore format: a table
+		for (const j of jobs.slice(2)) {
+			assert.equal(readFileSync(opt(j, "--checker") as string, "utf8"), readFileSync(target, "utf8"));
+			assert.equal(readFileSync(opt(j, "--reward") as string, "utf8"), reward("s1"));
+		}
+		assert.deepEqual([c.final.train, c.final.checker_rate, c.baseline.checker_rate], ["final/train", 0.4, 0.7]);
+		assert.match(
+			r.stdout,
+			/\ncurriculum \(200 steps\): target checker 40%, mean task return 40\nbaseline from scratch \(200 steps\): target checker 70%/,
+		);
+		writeFileSync(target, "def judge(x):\n    return True\n");
+		const x = run([join(work, "d"), ...base, "--target-checker", target]);
+		assert.equal(x.status, 1);
+		assert.equal(x.stderr, `curriculum: --target-checker ${target} defines no check(...)\n`);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});

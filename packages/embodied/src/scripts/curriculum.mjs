@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * curriculum.mjs <dir> --env <id> --task <text> (--model <provider/id> | --proposal <file.md>)
- *                [--stage-steps 20000] [--attempts 2] [--advance 0.8] [--no-baseline] [--seed <n>]
+ *                [--stage-steps 20000] [--attempts 2] [--advance 0.8] [--target-checker <check.py>] [--no-baseline] [--seed <n>]
  *                [--eval-episodes 10] [--horizon <n>] [--timeout <s>] [--import <module>]... [--set <name>=<value>]...
  *                [--python <exe>] [--pi <exe>] [--thinking <level>] [--store <dir>] [--text]
  *
@@ -14,6 +14,11 @@
  * at least --advance the next stage begins, else the stage is trained again from its own policy, up to --attempts
  * times, and then the curriculum stalls. Unless --no-baseline, the last stage's reward is then trained from scratch for
  * the steps the curriculum used in all, and judged the same way.
+ *
+ * The final judgement is on the target task. By default that is the last stage's checker, the proposer's own; a
+ * --target-checker (the operator's `check(observations, actions, infos)` for the task in words) replaces it there, so
+ * a proposer whose stages drift from the task is judged on the task and not on its own terms: the curriculum's last
+ * policy is judged by it as it is (no steps), and the baseline trains on the last stage's reward and is judged by it.
  *
  * Both programs of every stage run in code mode's sandbox; a host that cannot give them a uid of their own (not a
  * root Linux server) refuses them unless PI_EMBODIED_CODE_ALLOW_UNISOLATED=1 says it is isolated another way, and the
@@ -39,7 +44,7 @@ import {
 	sha256,
 } from "../infra/curriculum.ts";
 import { writeArtifact } from "../infra/records.ts";
-import { jobReason } from "../infra/reward-loop.ts";
+import { jobReason, PROGRAM_BYTES } from "../infra/reward-loop.ts";
 import { checkpointRecord, readTraining, rewardRecord } from "../infra/rl-train.ts";
 
 const USAGE =
@@ -64,6 +69,7 @@ try {
 			attempts: { type: "string" },
 			advance: { type: "string" },
 			"no-baseline": { type: "boolean" },
+			"target-checker": { type: "string" },
 			seed: { type: "string" },
 			"eval-episodes": { type: "string" },
 			horizon: { type: "string" },
@@ -106,6 +112,14 @@ try {
 	const imports = (values.import ?? []).flatMap((m) => ["--import", m]);
 	const store = values.store?.trim() || process.env.PI_EMBODIED_DIRS_RECORDS?.trim();
 	const task = values.task.trim();
+	let targetChecker = null;
+	if (values["target-checker"] !== undefined) {
+		const file = resolve(values["target-checker"]);
+		targetChecker = readFileSync(file, "utf8");
+		if (Buffer.byteLength(targetChecker) > PROGRAM_BYTES)
+			throw new Error(`--target-checker is ${Buffer.byteLength(targetChecker)} bytes; at most ${PROGRAM_BYTES} are taken`);
+		if (!/^def\s+check\s*\(/m.test(targetChecker)) throw new Error(`--target-checker ${file} defines no check(...)`);
+	}
 
 	mkdirSync(dir, { recursive: true });
 	let reply;
@@ -145,6 +159,7 @@ try {
 		attempts: [],
 		outcome: "running",
 		passed: 0,
+		target_checker: targetChecker && { file: resolve(values["target-checker"]), sha256: sha256(targetChecker) },
 		final: null,
 		baseline: null,
 	};
@@ -221,8 +236,10 @@ try {
 	if (c.outcome === "running") c.outcome = "completed";
 	// The final judgement is on the last stage, the target task: a curriculum that stopped earlier has its last policy
 	// judged there as it is (no steps).
-	if (c.final && c.attempts.filter((a) => a.train).at(-1).stage !== stages.length - 1) {
-		const r = train(join(dir, "final"), stages.at(-1), policy, 0);
+	// With a target checker the last stage is trained under its own reward and judged by the operator's checker.
+	const target = targetChecker ? { ...stages.at(-1), checker: targetChecker } : stages.at(-1);
+	if (c.final && (targetChecker || c.attempts.filter((a) => a.train).at(-1).stage !== stages.length - 1)) {
+		const r = train(join(dir, "final"), target, policy, 0);
 		if ("error" in r) {
 			console.error(`final judgement: failed: ${r.error}`);
 			c.final = null;
@@ -230,7 +247,7 @@ try {
 			c.final = { train: rel(r.out), steps: used, checker_rate: r.training.checker.checker_rate, evaluation: r.training.evaluation };
 	}
 	if (c.final && !values["no-baseline"]) {
-		const r = train(join(dir, "baseline"), stages.at(-1), null, used);
+		const r = train(join(dir, "baseline"), target, null, used);
 		if ("error" in r) console.error(`baseline: failed: ${r.error}`);
 		else c.baseline = { train: rel(r.out), steps: used, checker_rate: r.training.checker.checker_rate, evaluation: r.training.evaluation };
 	}
