@@ -65,6 +65,7 @@ export function rlReport(t: Training): EvalReport {
 		prompts: null,
 		memory: null,
 		skills: null,
+		limits: null,
 		code: [],
 	};
 	const episodes: Episode[] = verdicts.map((v, e) => ({

@@ -67,6 +67,8 @@ export type RunFacts = {
 	ikPlanner?: string;
 	/** The simulators under the robot's own env module (`RobotSpec.envModules`, e.g. `env/isaac-lab`). */
 	env?: string[];
+	/** The env server held the commands to declared limits (`RobotSpec.safety`: the gym bridge's --gym-limits). */
+	safety?: boolean;
 	/** `--only-tools` narrowed the robot's tools to a fixed skill list. */
 	skills?: boolean;
 	/** `--critic` was on. */
@@ -108,6 +110,7 @@ export function runModules(f: RunFacts): string[] {
 	}
 	if (f.verified) out.add("loop/verifier");
 	if (f.critic) out.add("loop/critic");
+	if (f.safety) out.add("exec/safety");
 	for (const cap of f.requires) if (CAPABILITY_MODULES[cap]) out.add(CAPABILITY_MODULES[cap]);
 	for (const ref of f.provides ?? []) out.add(ref);
 	if (f.ikPlanner) out.add(`exec/planner:${f.ikPlanner}`);

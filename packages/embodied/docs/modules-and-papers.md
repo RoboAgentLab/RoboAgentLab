@@ -99,9 +99,10 @@ The report holds each cell's verdict (the eval script's `status`: `success` and 
 invalid episode), steps, turns, tool calls, cost and tokens; the totals; with a suite, each split's rate and the
 suite's score. It also holds the composition every episode ran under: the robot, the model, thinking level and
 planner kind, the experiment flags (`params` without the cell's and the deployment's), the modules, the auxiliary
-models, the code-mode API, the prompt templates, and by digest the libraries it read (`memory`: the memory library;
+models, the code-mode API, the prompt templates, by digest the libraries it read (`memory`: the memory library;
 `skills`: the program library of a Flash replay; an exploring run's report names no memory library, as it merges
-what it learns between cells). A dir whose episodes differ in any of these is refused, as the eval scripts' own
+what it learns between cells), and by digest the limits file the actions were held to (`limits`: the gym bridge's
+`--gym-limits`). A dir whose episodes differ in any of these is refused, as the eval scripts' own
 summaries refuse it; an episode that left no result row (the robot refused to start) is an invalid episode outside
 the composition. The code versions are listed. `--parent` names the record the episodes ran with (a memory
 library, a program library, a checkpoint).
@@ -234,6 +235,44 @@ runs through ends the run, and the operator's goal judges the state it left; tha
 `symbolic.json` but never shown to the writer. Behaviour trees, Fast Downward and the symbolic world as a robot for the
 planner loop are not part of this yet.
 
+`exec/safety` holds what an executor sends to declared limits. The shared filter is the services'
+`pi_embodied_services/components/limits.py`: one spec, a file of its own whose top level is the spec, and one
+decision per kind of command: a vector action against the previous one (`check_action`), a position
+target (`check_target`), a joint target (`check_joints`) and a velocity command (`check_twist`, which expires on an
+injected clock). Each returns the command as given, clamped, or refused, with the reason. The gym bridge is the first
+executor to use it:
+
+```bash
+pi -e packages/embodied/src/robots/gym_bridge --task Pendulum-v1 --gym-limits limits.yaml [--gym-limits-mode clamp]
+```
+
+```yaml
+action_low: -1.0          # a number for every element, or a list of one per element
+action_high: [1.0]
+action_max_delta: 0.25    # the largest change of an element from the previous action
+```
+
+The other keys are for the executors to come: `workspace_min` and `workspace_max` (`[x, y, z]` in m), `z_floor_m`,
+`max_move_m` and `max_rotate_rad` per call for position targets; `max_joint_step_rad` and `max_joint_radps` for joint
+targets; `max_linear_mps`, `max_angular_radps` and `command_expiry_s` for velocity commands; `altitude_min_m`,
+`altitude_max_m` and `geofence_m` for aerial bases. The geofence is a square around home: `|x|` and `|y|` each at most
+`geofence_m`. Every key is optional and null leaves it unset; an unknown key, a number that is not finite and a minimum
+above its maximum are refused when the file is read. The bridge holds a Box action to the `action_*` keys after the
+space's own check and before anything steps, on `step` and on every action of `chunk_step` (each measured from the one
+before it). The first action of an episode has no change check, as no action ran before it. By default an action
+outside the limits is refused and nothing steps, as an action outside the space is; with `--gym-limits-mode clamp` it
+steps clamped to them, and the call's result gives the planner one line per clamped action, what ran and why
+(`clamped`; the server's reply names them under `limits_applied`). Under `--vla-alone lerobot` a refused policy
+action ends the episode as a scored one, judged by the environment's own success: the result's `vla_alone` stops for
+`limits`, with the server's reason in `limits.stopped`. Another key, lists of another length than the action, and
+bounds that miss the space stop the start. `env.describe` serves the bounds under `limits`, the planner reads them in
+the action's description, the result's `limits` counts what the filter did in the episode and names the file by its
+SHA-256 (`{mode, sha256, clamped, refused}`), and the run's modules list `exec/safety`. An attached server
+(`--env-url`) must hold the same file, compared by its SHA-256, and so must the episodes of one eval dir:
+`params-match.mjs` counts a kept result whose file at the same path has changed since as another configuration, and a
+report refuses a dir that mixes two (`limits` in its composition). A robot YAML is no limits file (its `limits:` key
+is refused): the real robots' own limit classes and pi's move checks on the arms are not folded into the filter yet.
+
 `loop/roles` (`src/planner/roles.ts`) is the shape most multi-agent works take: a fixed sequence of prompts inside one
 decision (decompose, then act; an analyst before an actor; a planner model above a coder model), not concurrent agents:
 
@@ -293,8 +332,8 @@ it names among its parents; for a `memory` or `skill` revision, only when it als
 composition names the record's digest). A report with an invalid episode or fewer scored episodes than the gate's
 `episodes` decides nothing, and neither do reports of parent and candidate that differ in episodes or composition.
 Only what the revision's kind changes may differ: the memory library for `memory`; the program library for `skill`;
-the model for `weights`; the code, flags, modules, prompts and code-mode API for `harness`; nothing for the others,
-unless the revision names the field (`--allow`). With `--regressions-suite` the candidate must also not score below its parent
+the model for `weights`; the code, flags, modules, prompts, code-mode API and limits file for `harness`; nothing for
+the others, unless the revision names the field (`--allow`). With `--regressions-suite` the candidate must also not score below its parent
 there. A decision is stored with its reason and evidence and is final (`decide` exits 0 accepted, 2 rejected, 1 when
 the evidence cannot decide). `current` gives the record a run of that kind reads: the accepted candidates followed
 from the parent (where two were accepted on one parent, the one decided last). Revisions are kept under

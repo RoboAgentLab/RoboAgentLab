@@ -293,6 +293,9 @@ test("a run's modules follow what ran: the surface, the feedback, the capabiliti
 		runModules(facts({ robot: "gym_bridge", env: ["env/isaac-lab"] })).filter((m) => m.startsWith("env/")),
 		["env/gym-bridge", "env/isaac-lab"],
 	);
+	// Commands held to declared limits (the gym bridge's --gym-limits) are exec/safety.
+	assert.ok(runModules(facts({ robot: "gym_bridge", safety: true })).includes("exec/safety"));
+	assert.ok(!runModules(facts({ robot: "gym_bridge" })).includes("exec/safety"));
 	// A mode with its own tools replaces the tool surface; --code=both keeps both.
 	assert.deepEqual(runModules(facts({ code: "true", keepImages: 0 })), ["act/code", "env/libero", "mem/history"]);
 	assert.deepEqual(

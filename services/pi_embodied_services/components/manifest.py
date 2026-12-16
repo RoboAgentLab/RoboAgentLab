@@ -526,7 +526,7 @@ def serve_code_api(
                 if "env.get_env_meta" in facade._rpc
                 else {}
             )
-            return {
+            out = {
                 "robot": manifest["robot"],
                 "manifest_digest": manifest["digest"],
                 **embodiment(manifest, meta if isinstance(meta, Mapping) else {}),
@@ -536,6 +536,12 @@ def serve_code_api(
                     "missing": [m for m in REQUIRED_RPC if m not in facade._rpc],
                 },
             }
+            # A server that holds its commands to the shared filter (components/limits.py) serves its bounds, so a
+            # planner can read them before it acts.
+            held = getattr(facade, "command_limits", None)
+            if held is not None:
+                out["limits"] = held.to_dict()
+            return out
 
         # Not a read-only method: it asks the server's meta, so it waits its turn like any call.
         facade._rpc["env.describe"] = describe

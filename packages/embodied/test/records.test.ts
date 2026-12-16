@@ -128,6 +128,7 @@ test("an eval dir's report: verdicts, totals, the composition without the cell's
 		prompts: { "closed-loop.md": "d89" },
 		memory: null,
 		skills: null,
+		limits: null,
 		code: ["abc123", "def456+dirty"],
 	});
 	assert.deepEqual(
@@ -190,6 +191,11 @@ test("a report refuses an eval dir that mixes compositions, or ran another robot
 		evalDir({ a: result({ context_version: cv({ memory_digest: "m1", flash_plans_digest: "p1" }) }) }),
 	).composition;
 	assert.deepEqual([libs.memory, libs.skills], ["m1", "p1"]);
+	// The limits file the env server held the actions to, by digest: the same --gym-limits path may hold another file.
+	const held = (sha256: string) => ({ limits: { mode: "refuse", sha256, clamped: 0, refused: 1 } });
+	mixes(held("1".repeat(64)), /a_t1_s0 differs from a_t0_s0 in limits/);
+	const both = evalDir({ a: result(held("2".repeat(64))), b: result({ task: 1, ...held("2".repeat(64)) }) });
+	assert.equal(buildReport(both).composition.limits, "2".repeat(64));
 	// An exploring run merges what it learnt between cells: its report names no memory library.
 	const explore = (digest: string) =>
 		result({
