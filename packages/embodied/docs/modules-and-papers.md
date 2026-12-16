@@ -234,6 +234,22 @@ runs through ends the run, and the operator's goal judges the state it left; tha
 `symbolic.json` but never shown to the writer. Behaviour trees, Fast Downward and the symbolic world as a robot for the
 planner loop are not part of this yet.
 
+`loop/roles` (`src/planner/roles.ts`) is the shape most multi-agent works take: a fixed sequence of prompts inside one
+decision (decompose, then act; an analyst before an actor; a planner model above a coder model), not concurrent agents:
+
+```bash
+pi -p -e packages/embodied/src/robots/<robot> --model roles/<provider/id> --roles roles.json "Solve the task."
+```
+
+`roles.json` is `{"roles": [{"name", "prompt", "model"?, "when"?}, ...]}`, one to eight roles in order. Each role is
+asked with the session's transcript plus a note: its place in the sequence, its prompt, and what the roles before it
+said. Only the last role acts; the others answer in text, and a tool call one of them makes anyway does not run. A
+`first_turn` role speaks once and is shown to every later turn (a plan written once, then followed). A role may name its
+own model. A failing role fails the turn, so pi's retry applies; `--roles-timeout` (180 s) bounds each role before the
+last. Each turn writes a `planner_roles` entry with every role's text, and the turn's message carries every call's
+cost. The last role's tools are the session's (restrict them with `--only-tools`); per-role tool subsets and concurrent
+agents with contexts of their own (separate pi sessions on one env server) are not part of this.
+
 `evo/gate` (`src/infra/gate.ts`, `src/scripts/gate.mjs`) keeps a candidate only when its gate accepts it on stored
 reports:
 
@@ -337,7 +353,7 @@ and `molmo_point` `obs/pointing:molmo`, the scripted `push` and `pull` of `--scr
 Franka; the backend is the one the service names, `pyroki` or `curobo`, also recorded as the result's `ik_backend` on
 every robot run with `--ik`); `act/subgoal` and
 `exec/vla` when a VLA skill is among the tools; the planner kind when it is a loop feature (`loop/finetuned`,
-`loop/replay`, `loop/human`, `loop/search:ensemble`); `loop/critic` with `--critic after_failure` (a model's diagnosis
+`loop/replay`, `loop/human`, `loop/search:ensemble`, `loop/roles`); `loop/critic` with `--critic after_failure` (a model's diagnosis
 is appended to a failed robot call's result: one that ended in an error, or whose details report an error or
 `ok: false`; a `success` field is the task's on most robots and is read only by a robot that declares `failedCall`);
 `loop/verifier` when a finish check is on (`--verify` on tool and code runs, `--units-verify` in units mode), whether or

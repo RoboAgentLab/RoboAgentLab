@@ -377,6 +377,7 @@ test("a run's modules follow what ran: the surface, the feedback, the capabiliti
 		["replay", "loop/replay"],
 		["human", "loop/human"],
 		["ensemble", "loop/search:ensemble"],
+		["roles", "loop/roles"],
 	])
 		assert.ok(runModules(facts({ planner })).includes(module), planner);
 	assert.deepEqual(

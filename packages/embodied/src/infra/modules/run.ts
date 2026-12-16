@@ -37,6 +37,7 @@ const PLANNER_MODULES: Record<string, string> = {
 	replay: "loop/replay",
 	human: "loop/human",
 	ensemble: "loop/search:ensemble",
+	roles: "loop/roles",
 };
 
 export type RunFacts = {

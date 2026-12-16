@@ -62,6 +62,7 @@ import {
 	replayThinking,
 	replayThinkingError,
 } from "./planner/replay-thinking.ts";
+import { roles } from "./planner/roles.ts";
 import { verify } from "./planner/verify.ts";
 import { strayArguments, strayRefusal, toolArguments } from "./primitives/arguments.ts";
 import { ikBackend } from "./primitives/ik.ts";
@@ -557,7 +558,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	registerSkillFlags(pi);
 	pi.on("session_start", (_event, ctx) => {
 		// The session's planner provider: its PROVIDER_DEFAULTS (./infra/params.ts) stand in for the
-		// registered defaults of the flags they name, unless given (a fallback/ or ensemble/ model is its own provider).
+		// registered defaults of the flags they name, unless given (a fallback/, ensemble/ or roles/ model is its own provider).
 		tracked.provider = ctx.model?.provider;
 		perceptionOff = {};
 		ikService = undefined;
@@ -599,6 +600,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	const fb = fallback(pi);
 	// The `ensemble/<base>` planner (../ensemble.ts), only with `--model ensemble/...` on the command line.
 	const en = ensemble(pi);
+	// The `roles/<base>` planner (../roles.ts), only with `--model roles/...` on the command line.
+	const ro = roles(pi);
 	// The `motormind/<base>` mission player (./modes/motormind/provider.ts), only with --model motormind/... on the
 	// command line; its agent_end wrap-up is registered here, before the result's (DESIGN §1.2).
 	const mp = motormindProvider(pi);
@@ -1433,6 +1436,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						// With --fallback-model: the turns each planner model planned (../fallback.ts).
 						...fb?.result(),
 						...en?.result(),
+						...ro?.result(),
 						// Which primitive API (code.api) the episode ran with.
 						...(api ? { code_api_digest: api.digest, code_api_tier: api.tier } : {}),
 						...ap.result(),
@@ -1451,8 +1455,10 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						turns,
 						// Which budget ended the episode: "turns", "time" (a planner timeout), "cost", "tool_calls", "tokens", or null.
 						planner_budget_exhausted: outOfBudget ?? null,
-						// Who planned: model, human (a person answered as the model), ensemble, fallback, finetuned, flash, replay.
-						planner: actedBy ?? plannerOf(providers),
+						// Who planned: model, human (a person answered as the model), ensemble, fallback, roles, finetuned, flash, replay.
+						// A roles turn's message carries the acting role's provider: the run is marked roles when one ran.
+						planner:
+							actedBy ?? (ro?.planned() && plannerOf(providers) === "model" ? "roles" : plannerOf(providers)),
 						// Every experiment flag's effective value and default (./infra/params.ts): the eval scripts compare them.
 						...params(pi),
 						...deploymentRecord(pi),
