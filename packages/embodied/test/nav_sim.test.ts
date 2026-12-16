@@ -3,6 +3,8 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { loadRegistry } from "../src/infra/modules/index.ts";
+import { cellOf } from "../src/infra/modules/run.ts";
 import navSim, { cellTag, GRAPH_TOOL, MAP_TOOLS, TASKS, TOOLS } from "../src/robots/nav_sim/index.ts";
 import { codeApiReply } from "./helpers/code-api.ts";
 import { type Call, checkSimExplore, fakeEnv, rgb, stubPi } from "./sim-stub.ts";
@@ -661,8 +663,16 @@ test("--nav-scene-graph: view_scene_graph lists what the camera has shown; a run
 	await s.emit("agent_end", { messages: [] });
 	const result = s.entries.find((e) => e.type === "robot_result")?.data;
 	assert.deepEqual([result.nav_scene_graph, result.nav_map], [true, false]);
-	assert.ok(result.modules.includes("obs/scene_graph"), String(result.modules));
+	// The graph is the simulator's segmentation of what was seen, not perception: simulator truth, an O3 run.
+	assert.ok(result.modules.includes("obs/gt_scene_graph"), String(result.modules));
+	assert.equal(result.modules.includes("obs/scene_graph"), false);
 	assert.equal(result.modules.includes("obs/map"), false);
+	// The graph is kept across steps, so the run keeps a map too, without --nav-map.
+	assert.ok(result.modules.includes("mem/map"), String(result.modules));
+	assert.equal(cellOf(result.modules, loadRegistry()).o, "O3");
+	// The registry says the same: ground truth exists on nav_sim, a graph from perception does not yet.
+	const state = (id: string) => loadRegistry().find((m) => m.id === id)?.state;
+	assert.deepEqual([state("obs/gt_scene_graph"), state("obs/scene_graph")], ["partial", "planned"]);
 
 	// Without the flag: no tool, no module, no line in the prompt.
 	const plainEnv = await fakeNav();
@@ -679,8 +689,9 @@ test("--nav-scene-graph: view_scene_graph lists what the camera has shown; a run
 	await plain.emit("agent_end", { messages: [] });
 	const plainResult = plain.entries.find((e) => e.type === "robot_result")?.data;
 	assert.equal(plainResult.nav_scene_graph, false);
-	assert.equal(plainResult.modules.includes("obs/scene_graph"), false);
-	assert.equal(plainResult.modules.includes("mem/map"), false);
+	for (const mod of ["obs/gt_scene_graph", "obs/scene_graph", "mem/map"])
+		assert.equal(plainResult.modules.includes(mod), false, mod);
+	assert.equal(cellOf(plainResult.modules, loadRegistry()).o, "O1");
 
 	// With the map too: both sets of tools, the map's first.
 	const bothEnv = await fakeNav({ meta: { scene_graph: true, map: true } });
@@ -761,4 +772,104 @@ test("--nav-scene-graph and the env server must agree; the server is started wit
 	const prompt = (await code.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
 	assert.match(prompt, /view_scene_graph\(/);
 	assert.doesNotMatch(prompt, /view_map\(/);
+	// The graph gives each seen object's position from the simulator, so the prompt does not claim that no object
+	// coordinates are given; a code run without the graph keeps that rule.
+	assert.doesNotMatch(prompt, /perception-isolated/);
+	const plainEnv = await fakeNav();
+	t.after(plainEnv.close);
+	const plain = stubPi({ "env-url": plainEnv.url, code: "true", "code-api": "low" });
+	navSim(plain.pi);
+	await plain.emit("session_start");
+	process.exitCode = undefined;
+	const plainPrompt = (await plain.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.match(plainPrompt, /perception-isolated: object coordinates are never given/);
+	// A pure code run records the graph its programs may call, though view_scene_graph is no active tool: an O3 run.
+	await code.emit("agent_start");
+	await code.run("finish", { status: "failure", summary: "not found" });
+	await code.emit("agent_end", { messages: [] });
+	const result = code.entries.find((e) => e.type === "robot_result")?.data;
+	assert.deepEqual(code.active().includes("view_scene_graph"), false);
+	assert.ok(
+		result.modules.includes("obs/gt_scene_graph") && result.modules.includes("mem/map"),
+		String(result.modules),
+	);
+	assert.equal(cellOf(result.modules, loadRegistry()).o, "O3");
+});
+
+test("a CaP-X tier without ground truth refuses the scene graph its programs could call; without the graph it starts", async (t) => {
+	// No M tier runs on nav_sim (M1 to M3 need high-tier primitives, M4 the VDM), so an M tier beside such a
+	// primitive, which starts and records it among its modules, is ./tiers.test.ts's toytruth robot.
+	/** The robot under `flags`, its server keeping a graph when they ask for one; the start's refusal, if it refused. */
+	const start = async (flags: Record<string, unknown>) => {
+		const env = await fakeNav({ meta: { scene_graph: flags["nav-scene-graph"] === true } });
+		t.after(env.close);
+		const s = stubPi({ "env-url": env.url, ...flags });
+		navSim(s.pi);
+		const lines: string[] = [];
+		const log = console.error;
+		console.error = (line: string) => lines.push(String(line));
+		try {
+			await s.emit("session_start");
+		} finally {
+			console.error = log;
+		}
+		process.exitCode = undefined;
+		const refused = lines.find((l) => l.startsWith("[nav_sim] unavailable: "));
+		return { s, refused: refused?.slice("[nav_sim] unavailable: ".length) };
+	};
+	for (const [choice, flag] of [
+		[{ tier: "S3" }, "--tier S3"],
+		[{ preset: "capx-S3" }, "--preset capx-S3"],
+		[{ tier: "S4" }, "--tier S4"],
+	] as const) {
+		const { s, refused } = await start({ ...choice, "nav-scene-graph": true });
+		assert.equal(
+			refused,
+			`${flag} runs without the simulator's ground truth, but its programs may call view_scene_graph, which gives them obs/gt_scene_graph (simulator truth)`,
+		);
+		assert.deepEqual(s.active(), []);
+		// The run records the refused start, not the tier.
+		const log = console.error;
+		console.error = () => {};
+		try {
+			await s.emit("session_shutdown");
+		} finally {
+			console.error = log;
+		}
+		const r = s.entries.find((e) => e.type === "robot_result")?.data;
+		assert.deepEqual([r.env_error, r.error, r.tier, r.preset], [true, refused, undefined, undefined]);
+	}
+	// Without the graph it is CaP-X's S3 on nav_sim: it starts, and its prompt keeps the perception-isolation rule.
+	const { s, refused } = await start({ tier: "S3" });
+	assert.equal(refused, undefined);
+	assert.ok(s.active().includes("run_code"), String(s.active()));
+	const prompt = (await s.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.match(prompt, /perception-isolated: object coordinates are never given/);
+	await s.emit("agent_start");
+	await s.run("finish", { status: "failure", summary: "not found" });
+	await s.emit("agent_end", { messages: [] });
+	const result = s.entries.find((e) => e.type === "robot_result")?.data;
+	assert.equal(result.tier, "S3");
+	assert.deepEqual(result.axes, { turns: "single", feedback: "none", api: "low", privileged: false });
+	assert.equal(result.modules.includes("obs/gt_scene_graph"), false, String(result.modules));
+});
+
+test("--nav-scene-graph at the raw tier: no primitive of the tier gives the graph, so the prompt keeps the isolation rule", async (t) => {
+	const env = await fakeNav({ meta: { scene_graph: true } });
+	t.after(env.close);
+	const s = stubPi({ "env-url": env.url, code: "true", "code-api": "raw", "nav-scene-graph": true });
+	navSim(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	// The raw tier is step and chunk_step; view_scene_graph is in the manifest's low tier, which the programs never reach.
+	const prompt = (await s.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.match(prompt, /def step\(/);
+	assert.doesNotMatch(prompt, /view_scene_graph/);
+	assert.match(prompt, /perception-isolated: object coordinates are never given/);
+	await s.emit("agent_start");
+	await s.run("finish", { status: "failure", summary: "not found" });
+	await s.emit("agent_end", { messages: [] });
+	const result = s.entries.find((e) => e.type === "robot_result")?.data;
+	assert.equal(result.code_api, "raw");
+	for (const mod of ["obs/gt_scene_graph", "mem/map"]) assert.equal(result.modules.includes(mod), false, mod);
 });

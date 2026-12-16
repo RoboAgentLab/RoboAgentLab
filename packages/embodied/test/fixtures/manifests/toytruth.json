@@ -1,0 +1,35 @@
+{
+	"robot": "toytruth",
+	"internal": [],
+	"primitives": [
+		{
+			"name": "move_delta",
+			"side": "code",
+			"method": "env.move_delta",
+			"tier": "low",
+			"mutating": true,
+			"params": { "dxyz": { "type": "vec3", "required": true, "description": "[dx, dy, dz]" } },
+			"doc": { "code": "Move by dxyz.\n\nExample:\n    move_delta([0, 0, 0.05])" }
+		},
+		{
+			"name": "move_to",
+			"side": "code",
+			"method": "env.move_to",
+			"tier": "high",
+			"mutating": true,
+			"params": { "xyz": { "type": "vec3", "required": true, "description": "[x, y, z]" } },
+			"doc": { "code": "Move to xyz.\n\nExample:\n    move_to([0.4, 0, 0.2])" }
+		},
+		{
+			"name": "seen_objects",
+			"provides": ["obs/gt_scene_graph"],
+			"requires": ["seen_graph"],
+			"side": "code",
+			"method": "env.seen_objects",
+			"tier": "low",
+			"doc": { "code": "The objects the camera has shown, with the simulator's positions." }
+		},
+		{ "name": "segment", "side": "ts", "tier": "low", "doc": { "tool": "Segment." } },
+		{ "use": "modules/run_code" }
+	]
+}

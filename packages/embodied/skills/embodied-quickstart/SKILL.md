@@ -104,7 +104,7 @@ whether it is ported and the preset:
 | rpent | RPent | O1 × A2 | `--preset rpent` (memory + the robot's own VLA skill; the Frankas add `--vla`) | LIBERO, RoboCasa, RoboTwin, Franka (RLinf), dual Franka |
 | openeta | OpenETA | O2 × A2 | `--preset openeta` (VDM + anchor image; loads OpenETA's task skills, §4) | any |
 | capx-S1 | CaP-X S1 | O3 × A3 | `--tier S1` (ground truth, high API) | simulators with high-level code primitives: LIBERO, Robosuite, RoboCasa |
-| capx-S2, S3, S4 | CaP-X S2–S4 | O2 × A3 | `--tier S2\|S3\|S4` (one program; high / low / low-noexamples API) | S3, S4: any with code; S2: robots with high-level primitives (LIBERO, Robosuite, RoboCasa, the real arms) |
+| capx-S2, S3, S4 | CaP-X S2–S4 | O2 × A3 | `--tier S2\|S3\|S4` (one program; high / low / low-noexamples API) | S3, S4: any with code; S2: robots with high-level primitives (LIBERO, Robosuite, RoboCasa, the real arms); refused beside a primitive that gives programs the simulator's object coordinates (nav_sim's `--nav-scene-graph`) |
 | capx-M1 … M4 | CaP-X M1–M4 | O2 × A3 | `--tier M1\|M2\|M3\|M4` (multi-turn; text / image / VDM / VDM + low API) | M4: any with code; M1–M3: robots with high-level primitives. The robot's manifest decides (`src/infra/setup/caps.ts`); a low/raw-only robot (ManiSkill, RoboTwin, Metaworld, …) refuses the high-API tiers at start |
 | pyrua-coder | PyRUA-Coder | O2 × A3 | `--preset pyrua-coder` (multi-turn programs over the low API, SAM3 detections; the 27B planner is served only by its hosted API) | RoboDojo, RoboTwin, LIBERO |
 | manipisa | ManipISA | O2 × A3 | `--preset manipisa` (multi-turn programs over the low API, SAM3 detections) | RoboDojo, RoboTwin |

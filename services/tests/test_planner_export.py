@@ -26,7 +26,9 @@ import pytest
 from pi_embodied_services.flywheel import cli
 from pi_embodied_services.flywheel.planner_export import (
     FORMATS,
+    GROUND_TRUTH_MODULES,
     compute_score,
+    excluded,
     export_planner,
     find_sessions,
     is_pi_session,
@@ -583,6 +585,91 @@ def test_privileged_and_operator_runs_only_on_request(tmp_path: Path) -> None:
         assert summary["episodes"] == 3, fmt
     with pytest.raises(ValueError, match="include takes"):
         export_planner([runs], tmp_path / "x", include=["everything"])
+
+
+def test_runs_whose_modules_hold_simulator_truth_only_on_request(
+    tmp_path: Path, capsys
+) -> None:
+    runs = tmp_path / "runs"
+    # nav_sim's --nav-scene-graph: the simulator's segmentation of what was seen (obs/gt_scene_graph).
+    graph = ["act/nav", "act/tools", "env/nav-sim", "mem/history", "mem/map"]
+    write_session(
+        runs / "graph",
+        outcome={
+            "success": True,
+            "robot": "nav_sim",
+            "nav_scene_graph": True,
+            "modules": [*graph, "obs/gt_scene_graph", "obs/rgb"],
+        },
+    )
+    # RoboCasa's low code tier: its programs may ask the environment for success and read the task's source.
+    write_session(
+        runs / "query",
+        outcome={
+            "success": True,
+            "robot": "robocasa",
+            "code": "true",
+            "modules": [
+                "act/code",
+                "env/robocasa",
+                "obs/env_source",
+                "obs/rgb",
+                "obs/success_query",
+            ],
+        },
+    )
+    # O1 and O2 only (an implementation after the colon is the module's): a plain run.
+    write_session(
+        runs / "plain",
+        outcome={
+            "success": True,
+            "modules": ["act/tools", "env/libero", "obs/rgb", "obs/segmenter:sam3"],
+        },
+    )
+    for fmt in FORMATS:
+        summary = export_planner([runs], tmp_path / f"{fmt}-default", fmt=fmt)
+        assert summary["skipped"] == {"ground_truth": 2}, fmt
+        assert [r["robot"] for r in rows(tmp_path / f"{fmt}-default")] == ["toy"], fmt
+        summary = export_planner(
+            [runs], tmp_path / f"{fmt}-all", fmt=fmt, include=["privileged"]
+        )
+        assert summary["episodes"] == 3 and summary["skipped"] == {}, fmt
+    out = ["export-planner", str(runs), "--output"]
+    assert cli.main([*out, str(tmp_path / "cli-default")]) == 0
+    assert json.loads(capsys.readouterr().out)["skipped"] == {"ground_truth": 2}
+    assert cli.main([*out, str(tmp_path / "cli-all"), "--include-privileged"]) == 0
+    assert json.loads(capsys.readouterr().out)["episodes"] == 3
+    # A reference with its implementation after the colon is that module.
+    assert excluded({"modules": ["obs/gt_poses:sim"]}, {}, set()) == "ground_truth"
+    assert excluded({"modules": ["obs/gt_poses:sim"]}, {}, {"privileged"}) is None
+    # nav_sim runs recorded before the graph was tiered O3 list obs/scene_graph, or nothing for it in
+    # pure code runs; their nav_scene_graph field says the graph was on offer.
+    older = [
+        "act/nav",
+        "act/tools",
+        "env/nav-sim",
+        "mem/map",
+        "obs/rgb",
+        "obs/scene_graph",
+    ]
+    for modules in (older, ["act/code", "env/nav-sim", "obs/rgb"]):
+        old = {"robot": "nav_sim", "nav_scene_graph": True, "modules": modules}
+        assert excluded(old, {}, set()) == "ground_truth"
+        assert excluded(old, {}, {"privileged"}) is None
+    no_graph = {"robot": "nav_sim", "nav_scene_graph": False, "modules": older}
+    assert excluded(no_graph, {}, set()) is None
+
+
+def test_the_ground_truth_modules_are_the_registrys_o3_modules() -> None:
+    """packages/embodied/src/infra/modules/registry.json: the export leaves out what it tiers O3."""
+    root = Path(__file__).resolve().parents[2]
+    registry = json.loads(
+        (root / "packages/embodied/src/infra/modules/registry.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    o3 = [m["id"] for m in registry["modules"] if m.get("tier") == "O3"]
+    assert sorted(GROUND_TRUTH_MODULES) == sorted(o3)
 
 
 def test_explore_attempts_before_the_last_reset_are_dropped_unless_asked(

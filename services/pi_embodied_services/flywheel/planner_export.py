@@ -23,7 +23,10 @@ with ``result.json`` next to it. Its outcome is ``result.json``'s ``status`` (ev
 ``robot_result`` entry judged by the same rule: ``env_error`` / ``planner_error`` are invalid,
 else ``success`` (``terminated`` for LIBERO) decides. Invalid, timed-out or unfinished episodes
 are never exported. Left out unless ``include`` names them: ``privileged`` runs (simulator
-ground truth was on offer) and ``operator`` runs (a human judged or ended the episode). Only
+ground truth was on offer: ``--privileged``, skipped as ``privileged``, or a module the
+registry tiers O3 among the result's ``modules``, ``GROUND_TRUTH_MODULES``, such as nav_sim's
+scene graph or RoboCasa's success query, skipped as ``ground_truth``) and ``operator`` runs
+(a human judged or ended the episode). Only
 sessions a model planned are exported unless ``planners`` names other types: the result's
 ``planner`` field (packages/embodied/src/planner/kind.ts; ``model``, ``ensemble``, ``fallback`` and
 ``finetuned`` are a model planning), or the same rule over the session's planner providers without
@@ -120,6 +123,17 @@ TASK_ENTRY = "robot_task"
 RESULT_ENTRY = "robot_result"
 # What is left out unless asked for (export_planner's ``include``).
 INCLUDES = ("privileged", "operator", "explore_attempts")
+# The modules packages/embodied/src/infra/modules/registry.json tiers O3 (simulator truth): a run whose
+# ``modules`` hold one had simulator ground truth on offer, whatever its ``privileged`` says. The list is
+# kept here rather than read from the registry, since this package runs where it is installed, outside a
+# checkout too; services/tests/test_planner_export.py holds it to the registry's O3 ids.
+GROUND_TRUTH_MODULES = (
+    "obs/sim_state",
+    "obs/gt_poses",
+    "obs/success_query",
+    "obs/gt_scene_graph",
+    "obs/env_source",
+)
 # Planner providers that are not a model planning (flash and replay re-run a recording, human is a
 # person answering in the model's place); their sessions are not the planner's own data.
 NON_MODEL_PROVIDERS = ("flash", "replay", "human")
@@ -733,10 +747,25 @@ def planner_type(result: dict[str, Any], entries: list[dict[str, Any]]) -> str:
 def excluded(
     result: dict[str, Any], conv: dict[str, Any], include: set[str]
 ) -> str | None:
-    """Why an episode is left out by default: ``privileged`` (simulator ground truth was on offer),
-    ``operator`` (a human judged or ended it), or None."""
-    if result.get("privileged") and "privileged" not in include:
-        return "privileged"
+    """Why an episode is left out by default: ``privileged`` (``--privileged``: the simulator's
+    ground truth was on offer), ``ground_truth`` (its ``modules`` hold one the registry tiers O3,
+    ``GROUND_TRUTH_MODULES``, or it is a nav_sim run with ``nav_scene_graph``: simulator truth was on
+    offer another way), ``operator`` (a human judged or ended it), or None. ``include``
+    ``privileged`` takes both kinds of ground truth."""
+    if "privileged" not in include:
+        if result.get("privileged"):
+            return "privileged"
+        modules = result.get("modules")
+        # A reference may name its implementation after a colon (obs/segmenter:sam3).
+        if isinstance(modules, list) and any(
+            isinstance(m, str) and m.split(":")[0] in GROUND_TRUTH_MODULES
+            for m in modules
+        ):
+            return "ground_truth"
+        # nav_sim's scene graph was recorded as obs/scene_graph (or, in pure code runs, not at all)
+        # before it was tiered O3; its own field has said that the graph was on offer since it came.
+        if result.get("nav_scene_graph") is True:
+            return "ground_truth"
     judged = (
         result.get("operator_verdict")
         or result.get("operator_finished")
@@ -762,7 +791,9 @@ def export_planner(
     name: str = "pi_embodied_planner",
 ) -> dict[str, Any]:
     """Export the sessions below ``roots`` to ``output/planner.jsonl``; returns counts, skip
-    reasons, and the sessions a directory search passed over (``sessions_passed_over``). ``include`` opts into what is left out by default: ``privileged``, ``operator``,
+    reasons, and the sessions a directory search passed over (``sessions_passed_over``).
+    ``include`` opts into what is left out by default: ``privileged`` (the runs skipped as
+    ``privileged`` and as ``ground_truth``, ``excluded``), ``operator``,
     ``explore_attempts`` (the attempts before an explore ``reset``). ``planners``: the planner
     types exported (``planner_type``; default the model types, ``MODEL_PLANNERS``; ``all`` takes
     every type).

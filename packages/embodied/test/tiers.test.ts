@@ -18,6 +18,7 @@ import {
 	axesFlags,
 	choose,
 	conflicts,
+	groundTruthConflict,
 	PRESET_NAMES,
 	PRESETS,
 	TIER_NAMES,
@@ -30,7 +31,7 @@ import { codeApiReply } from "./helpers/code-api.ts";
 import { fakeIk } from "./helpers/fake-ik.ts";
 
 // The toy robot's primitive manifests (./fixtures/manifests/toy.json: high and low tiers; toylow.json: low only;
-// toysam.json: low only with SAM3's detect).
+// toysam.json: low only with SAM3's detect; toytruth.json: high move_to, and low with a ground-truth scene graph behind a capability).
 process.env.PI_EMBODIED_MANIFESTS = new URL("./fixtures/manifests/", import.meta.url).pathname;
 
 import { defineRobot, RESULT_ENTRY } from "../src/robot.ts";
@@ -105,6 +106,8 @@ async function toy(
 		failedCall?: (details: Record<string, unknown>) => boolean;
 		/** Register --ik; `plans`: the env server plans the moves through the ik service (RobotSpec.ikPlansMoves). */
 		ik?: "plans" | "reach";
+		/** The run's capabilities (RobotSpec.capabilities); the fake server's code.api serves the same primitives. */
+		capabilities?: (capability: string) => boolean;
 	} = {},
 ) {
 	const f = fakePi(flags);
@@ -114,7 +117,8 @@ async function toy(
 		interrupt: async () => {},
 		call: async <T>(method: string, kwargs: Record<string, unknown> = {}): Promise<T> => {
 			calls.push({ method, kwargs });
-			if (method === "code.api") return codeApiReply(o.manifest ?? "toy", kwargs.tier as string | undefined) as T;
+			if (method === "code.api")
+				return codeApiReply(o.manifest ?? "toy", kwargs.tier as string | undefined, o.capabilities) as T;
 			if (method === "code.helpers") return [] as T;
 			if (method === "code.preflight") return { isolated: true, error: null } as T;
 			throw new Error(`unexpected ${method}`);
@@ -139,6 +143,7 @@ async function toy(
 			...(o.xpolicy ? { xpolicy: () => undefined } : {}),
 			...(o.failedCall ? { failedCall: o.failedCall } : {}),
 			...(o.ik === "plans" ? { ikPlansMoves: true } : {}),
+			...(o.capabilities ? { capabilities: o.capabilities } : {}),
 			...(o.code === false
 				? {}
 				: {
@@ -380,6 +385,71 @@ test("--tier S1 runs the privileged registry with ground_truth_poses; an M tier 
 	assert.equal(r3.tier, "M3");
 	assert.equal(r3.vdm, true);
 	assert.deepEqual(r3.axes, { turns: "multi", feedback: "vdm", api: "high", privileged: false });
+});
+
+test("groundTruthConflict: a choice that fixes the privileged axis false refuses a primitive of the simulator's object coordinates", () => {
+	const graph = [{ name: "move_delta" }, { name: "view_scene_graph", provides: ["obs/gt_scene_graph", "mem/map"] }];
+	const c = (tier: string, preset = "") => choose(tier, preset) as Exclude<ReturnType<typeof choose>, undefined>;
+	for (const n of ["S2", "S3", "S4"])
+		assert.equal(
+			groundTruthConflict(c(n), graph),
+			`--tier ${n} runs without the simulator's ground truth, but its programs may call view_scene_graph, which gives them obs/gt_scene_graph (simulator truth)`,
+		);
+	// S1 has the ground truth; an M tier and a preset leave the axis to the run, which records what it had.
+	for (const n of ["S1", "M1", "M2", "M3", "M4"]) assert.equal(groundTruthConflict(c(n), graph), undefined, n);
+	for (const p of PRESET_NAMES) {
+		const refused = ["capx-S2", "capx-S3", "capx-S4"].includes(p);
+		assert.equal(groundTruthConflict(c("", p), graph)?.startsWith(`--preset ${p} runs without`) ?? false, refused, p);
+	}
+	// An implementation after the colon is the same module; the success query and the environment's source hold no
+	// coordinates.
+	assert.match(
+		String(groundTruthConflict(c("S3"), [{ name: "poses", provides: ["obs/gt_poses:sim"] }])),
+		/obs\/gt_poses:sim/,
+	);
+	const robocasa = [
+		{ name: "check_success", provides: ["obs/success_query"] },
+		{ name: "get_success_criteria_text", provides: ["obs/env_source"] },
+	];
+	assert.equal(groundTruthConflict(c("S3"), robocasa), undefined);
+	assert.equal(groundTruthConflict(c("S3"), [{ name: "move_delta" }]), undefined);
+});
+
+test("a tier without ground truth refuses at start a primitive of its tier that gives the simulator's object coordinates; an M tier runs with it", async () => {
+	// toytruth.json's low tier has seen_objects (obs/gt_scene_graph) when the run has the seen_graph capability, as
+	// nav_sim's view_scene_graph needs --nav-scene-graph.
+	const graph = { manifest: "toytruth", capabilities: (c: string) => c === "seen_graph" };
+	const s3 = await toy({ tier: "S3" }, graph);
+	assert.equal(
+		s3.refused,
+		"--tier S3 runs without the simulator's ground truth, but its programs may call seen_objects, which gives them obs/gt_scene_graph (simulator truth)",
+	);
+	assert.deepEqual(s3.active(), []);
+	// Without the capability the tier has no such primitive: S3 starts, and keeps the perception-isolation rule.
+	const plain = await toy({ tier: "S3" }, { manifest: "toytruth" });
+	assert.equal(plain.refused, undefined);
+	assert.deepEqual(plain.active(), ["run_code", "finish"]);
+	const prompt = async (f: typeof plain) =>
+		(await f.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.match(await prompt(plain), /perception-isolated: object coordinates are never given/);
+	// The rule reads the run's own tier only: S2 (high) has move_to and no seen_objects (low), so it starts beside
+	// the capability, keeps the isolation rule and records no graph.
+	const s2 = await toy({ tier: "S2" }, graph);
+	assert.equal(s2.refused, undefined);
+	assert.deepEqual(s2.active(), ["run_code", "finish"]);
+	assert.match(await prompt(s2), /perception-isolated: object coordinates are never given/);
+	assert.ok(!(await result(s2)).modules.includes("obs/gt_scene_graph"));
+	// An M tier does not fix the axis, so it runs: its axes.privileged records --privileged alone (false here, as the toy
+	// registers none; with it the tier is M4+privileged), and the scene graph its programs could call is in its modules
+	// (O3). Nothing in its record says the run went without the simulator's coordinates, as S3's tier would.
+	const m4 = await toy({ tier: "M4" }, { ...graph, vdm: true });
+	assert.equal(m4.refused, undefined);
+	assert.deepEqual(m4.active(), ["run_code", "finish"]);
+	assert.doesNotMatch(await prompt(m4), /perception-isolated/);
+	const r = await result(m4);
+	assert.equal(r.tier, "M4");
+	assert.deepEqual(r.axes, { turns: "multi", feedback: "vdm", api: "low", privileged: false });
+	assert.ok(r.modules.includes("obs/gt_scene_graph"), String(r.modules));
 });
 
 test("a flag named on the command line at its registered default is given: --tier S3 --max-turns 0 is refused, as tier-flags.mjs refuses it", async () => {

@@ -17,8 +17,10 @@
  * value than the tier's is a start-time error naming both (`configError`), never a silent override;
  * an M tier leaves --privileged free and is recorded as `M2+privileged`, a combination, not one of
  * the eight. A tier the robot cannot serve (no code mode, no high-tier primitives, no VDM, no ground
- * truth) is refused at start too. The result records `tier` and `axes` (the expanded turns /
- * feedback / api / privileged).
+ * truth) is refused at start too, and so is a tier without ground truth (S2, S3, S4) whose own
+ * primitives would give its programs the simulator's object coordinates (`groundTruthConflict`:
+ * nav_sim's view_scene_graph under --nav-scene-graph), once the robot is up and code mode knows them.
+ * The result records `tier` and `axes` (the expanded turns / feedback / api / privileged).
  *
  * `--preset <name>` (`PRESETS`) is the same for the other ported repositories, which do not write
  * code but call a tool or pick an action each step, so their settings are multi-turn with image
@@ -270,6 +272,42 @@ export function conflicts(c: Choice, explicit: Map<string, unknown>): string[] {
 	return out;
 }
 
+/**
+ * Registry modules whose primitives give a program object coordinates read from the simulator (O3): ground-truth poses
+ * and the ground-truth scene graph (nav_sim's view_scene_graph). The environment's success query and its source code
+ * (obs/success_query, obs/env_source) are simulator truth too but hold no coordinates, so they are not among them.
+ */
+export const SIM_COORDINATES: ReadonlySet<string> = new Set(["obs/gt_poses", "obs/gt_scene_graph"]);
+
+/** The first of `entries` that provides a SIM_COORDINATES module (with or without an implementation), and that module. */
+export function simCoordinates(
+	entries: readonly { name: string; provides?: readonly string[] }[],
+): { name: string; module: string } | undefined {
+	for (const e of entries) {
+		const module = (e.provides ?? []).find((id) => SIM_COORDINATES.has(id.split(":")[0]));
+		if (module !== undefined) return { name: e.name, module };
+	}
+	return undefined;
+}
+
+/**
+ * Why a run of `c` must not start with `entries`, the code primitives of its tier, else undefined. A tier that fixes
+ * the privileged axis false (S2, S3, S4, also as capx-S2..S4) is CaP-X's setting without ground truth, so a run of it
+ * must not have a primitive that hands its programs the simulator's object coordinates: its record would name that
+ * setting for a run that had them. An M tier and a preset leave the axis to the run, and their record says what the
+ * run had: --privileged as `axes.privileged` (an M tier stacked on it is `M2+privileged`), and the simulator truth a
+ * primitive gave in `modules` (obs/gt_scene_graph, O3). So they run with such a primitive.
+ */
+export function groundTruthConflict(
+	c: Choice,
+	entries: readonly { name: string; provides?: readonly string[] }[],
+): string | undefined {
+	if ("error" in c || c.axes.privileged !== false) return undefined;
+	const hit = simCoordinates(entries);
+	if (!hit) return undefined;
+	return `${c.flag} runs without the simulator's ground truth, but its programs may call ${hit.name}, which gives them ${hit.module} (simulator truth)`;
+}
+
 /** What a robot can serve, read by `tiers` to refuse a choice it cannot run. */
 export type Caps = {
 	robot: string;
@@ -394,6 +432,15 @@ export function tiers(pi: ExtensionAPI, caps: Caps) {
 	});
 	return {
 		configError,
+		/**
+		 * Why the robot must not start with `entries`, the code primitives of the run's tier (`groundTruthConflict`),
+		 * else undefined. Which primitives a tier has follows the robot's capabilities, read after its start, so
+		 * ../robot.ts asks once code mode has them rather than in `configError`.
+		 */
+		primitivesError: (entries: readonly { name: string; provides?: readonly string[] }[]): string | undefined => {
+			const c = choice();
+			return c ? groundTruthConflict(c, entries) : undefined;
+		},
 		/** `tier` or `preset` (with `+privileged` when ground truth was stacked on a choice that leaves it free) and the expanded `axes`. */
 		result: (): Record<string, unknown> => {
 			const c = choice();

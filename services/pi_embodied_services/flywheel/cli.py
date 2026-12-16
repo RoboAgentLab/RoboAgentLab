@@ -118,7 +118,9 @@ def main(argv: list[str] | None = None) -> int:
     planner.add_argument(
         "--include-privileged",
         action="store_true",
-        help="also export --privileged runs (simulator ground truth on offer)",
+        help="also export runs where simulator ground truth was on offer: --privileged runs, and runs "
+        "whose modules hold one the registry tiers O3 (nav_sim's --nav-scene-graph, RoboCasa's success "
+        "query), and nav_sim runs recorded with nav_scene_graph",
     )
     planner.add_argument(
         "--include-operator",
