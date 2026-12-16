@@ -1,8 +1,8 @@
 /**
  * The modules a run used, for its result entry (`modules`): the env, the action surface, what the planner was fed
  * back, what its tools and code primitives stood on or implement, the planner kind and the memory. Read from the
- * result's own fields and from the manifest entries the run exposed (their `requires` and `provides`), so it
- * records what ran, not what a flag asked for.
+ * result's own fields, from the manifest entries the run exposed (their `requires` and `provides`) and from what the
+ * robot's observations carried, so it records what ran, not what a flag asked for.
  *
  * A reference is a registry id (./registry.json), with the implementation after a colon when the run names one
  * (`obs/segmenter:sam3`). `cellOf` is the O and A tier the list amounts to.
@@ -74,6 +74,11 @@ export type RunFacts = {
 	 * (`env/isaac-lab`), what its observations carry (`obs/proprio`).
 	 */
 	env?: string[];
+	/**
+	 * What every observation of the run carried (`RobotSpec.observes`, e.g. nav_sim's range scan), whichever manifest
+	 * entries it exposed.
+	 */
+	observes?: readonly string[];
 	/** The env server held the commands to declared limits (`RobotSpec.safety`: the gym bridge's --gym-limits). */
 	safety?: boolean;
 	/** `--only-tools` narrowed the robot's tools to a fixed skill list. */
@@ -122,6 +127,7 @@ export function runModules(f: RunFacts): string[] {
 	if (f.safety) out.add("exec/safety");
 	for (const cap of f.requires) if (CAPABILITY_MODULES[cap]) out.add(CAPABILITY_MODULES[cap]);
 	for (const ref of f.provides ?? []) out.add(ref);
+	for (const ref of f.observes ?? []) out.add(ref);
 	if (f.ikPlanner) out.add(`exec/planner:${f.ikPlanner}`);
 	if (f.tools.some((t) => VLA_SKILLS.has(t))) {
 		out.add("act/subgoal");

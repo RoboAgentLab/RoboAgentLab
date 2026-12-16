@@ -275,6 +275,12 @@ export type RobotSpec = {
 	 */
 	envModules?: () => string[];
 	/**
+	 * The modules the robot's observations carry while the run is on, as registry ids, asked at the episode's end.
+	 * Every observation feeds them to the planner, so the run lists them whatever tools or code tier it exposed
+	 * (nav_sim's range scan under --nav-scan, `obs/lidar:depth_scan`; ./infra/modules/run.ts).
+	 */
+	observes?: () => readonly string[];
+	/**
 	 * Whether the env server held the episode's commands to declared limits (the services' shared filter,
 	 * components/limits.py: the gym bridge's --gym-limits), asked at the episode's end: the run then lists
 	 * `exec/safety` (./infra/modules/run.ts).
@@ -1565,6 +1571,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				provides: [...exposed.flatMap((e) => (available(e, has) ? (e.provides ?? []) : [])), ...pointed],
 				ikPlanner: spec.ikPlansMoves ? ikService : undefined,
 				env: spec.envModules?.() ?? [],
+				observes: spec.observes?.() ?? [],
 				safety: spec.safety?.() === true,
 				tools: activated,
 			});

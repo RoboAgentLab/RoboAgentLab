@@ -397,6 +397,61 @@ test("ros2_bridge/eval.sh keeps a result under a config it cannot parse, and sto
 	}
 });
 
+test("nav_sim/eval.sh never keeps a result written before a navigation flag existed as a result of a run with it", () => {
+	const positional = ["-", "0"];
+	// Written before the flags: its params name none of them (params-match.mjs skips them), its result no boolean.
+	const older = { params: { "nav-max-steps": "500" }, params_default: { "nav-max-steps": "500" } };
+	for (const [flag, field] of [
+		["--nav-map", "nav_map"],
+		["--nav-scene-graph", "nav_scene_graph"],
+		["--nav-scan", "nav_scan"],
+	]) {
+		const [a, b] = rerun("nav_sim", positional, [], [flag], older);
+		assert.equal(a.status, 0, a.stdout + a.stderr);
+		assert.equal(b.status, 1, `${flag} after a result that predates it`);
+		assert.match(b.stderr, /or navigation flags; use another out dir/);
+		// A result that records the flag on is one of a run with it, however the flag is spelled; off, it is not.
+		const [, same] = rerun("nav_sim", positional, [flag], [`${flag}=true`], { ...older, [field]: true });
+		assert.equal(same.status, 0, same.stdout + same.stderr);
+		const [, off] = rerun("nav_sim", positional, [], [flag], { ...older, [field]: false });
+		assert.equal(off.status, 1, `${flag} after a result recorded without it`);
+		const [, dropped] = rerun("nav_sim", positional, [flag], [], { ...older, [field]: true });
+		assert.equal(dropped.status, 1, `no ${flag} after a result recorded with it`);
+	}
+	const [, kept] = rerun("nav_sim", positional, [], [], older);
+	assert.equal(kept.status, 0, kept.stdout + kept.stderr);
+});
+
+test("nav_sim/eval.sh never keeps a result of the other task, and refuses boolean spellings pi would misread", () => {
+	const positional = ["-", "0"];
+	// A cell is named by scene and seed, so the task is the result's own.
+	const [a, b] = rerun("nav_sim", positional, [], ["--task", "pointnav"], { task: "objectnav" });
+	assert.equal(a.status, 0, a.stdout + a.stderr);
+	assert.equal(b.status, 1, "pointnav after an objectnav result");
+	assert.match(b.stderr, /task or navigation flags; use another out dir/);
+	const [, same] = rerun("nav_sim", positional, ["--task=pointnav"], ["--task", "pointnav"], { task: "pointnav" });
+	assert.equal(same.status, 0, same.stdout + same.stderr);
+	// A result without a task ran the flag's default, ObjectNav.
+	const [, older] = rerun("nav_sim", positional, [], ["--task", "objectnav"]);
+	assert.equal(older.status, 0, older.stdout + older.stderr);
+	const [, other] = rerun("nav_sim", positional, [], ["--task=pointnav"]);
+	assert.equal(other.status, 1, "pointnav after a result without a task");
+	for (const flag of ["--nav-map", "--nav-scene-graph", "--nav-scan"]) {
+		// pi would turn these on (or swallow the word): they stop before any cell runs.
+		for (const args of [[`${flag}=false`], [`${flag}=0`], [flag, "false"], [flag, "objectnav"]]) {
+			const r = run("nav_sim", positional, "FloorPlan_Train1_1_s0", args);
+			assert.equal(r.status, 2, args.join(" "));
+			assert.equal(r.argv, undefined, `pi never ran for ${args.join(" ")}`);
+			assert.ok(r.stderr.includes(flag), r.stderr);
+		}
+		for (const args of [[flag], [`${flag}=true`], [flag, "true"], [flag, "--max-turns", "5"]]) {
+			const r = run("nav_sim", positional, "FloorPlan_Train1_1_s0", args);
+			assert.ok(r.argv, `${args.join(" ")} runs: ${r.stderr}`);
+			assert.equal(r.result?.status, "env_error", args.join(" "));
+		}
+	}
+});
+
 test("robosuite/eval.sh records --max-move (the robot's default without it) and never mixes caps in one out dir", () => {
 	const positional = ["Lift", "0"];
 	const run1 = (args: string[]) => run("robosuite", positional, "Lift_s0", args);

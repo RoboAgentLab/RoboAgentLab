@@ -30,6 +30,8 @@ packages/embodied/src/primitives/manifests/nav_sim.json:
   in the episode's frame;
 - with ``--map``: ``env.nav_map()``, the floor map the episode's depth frames built (mapping.py), and
   ``env.go_to(right, ahead)``, which walks the shortest path that map has to a point of the episode's frame;
+- with ``--scan``: ``env.scan(beams, sectors)``, the planar range scan of the current depth frame over the camera's
+  field of view (scan.py), whose summary also rides in every observation as ``state.scan``;
 - ``env.nav_metrics()`` (pi's, not a program's): SPL, the path lengths and the shortest distance left to the goal,
   for the run's record.
 
@@ -66,6 +68,12 @@ from pi_embodied_services.robots.nav_sim.mapping import (
     OCCUPIED,
     FloorMap,
     headings,
+)
+from pi_embodied_services.robots.nav_sim.scan import (
+    LOCOBOT_BODY,
+    Scan,
+    planar_scan,
+    summarize,
 )
 from pi_embodied_services.robots.nav_sim.scene_graph import SceneGraph
 from pi_embodied_services.utils.gpu import add_cuda_argument, resolve_gpu
@@ -133,6 +141,7 @@ class NavSimFacade(GymBridgeFacade):
         gpu: int | None = None,
         mapping: bool = False,
         scene_graph: bool = False,
+        scan: bool = False,
         controller: Callable[..., Any] | None = None,
     ):
         if backend not in BACKENDS:
@@ -142,6 +151,9 @@ class NavSimFacade(GymBridgeFacade):
         self._map: FloorMap | None = None
         self._graphing = bool(scene_graph)
         self._graph: SceneGraph | None = None
+        # Set before the bridge's first reset, whose observation already carries the scan.
+        self._scanning = bool(scan)
+        self._scan: Scan | None = None
         nav = dict(
             task=task,
             scene=scene,
@@ -181,11 +193,14 @@ class NavSimFacade(GymBridgeFacade):
         self._rpc["env.nav_map"] = self.nav_map
         self._rpc["env.go_to"] = self.go_to
         self._rpc["env.scene_graph"] = self.scene_graph
+        self._rpc["env.scan"] = self.scan
 
     def _has(self, capability: str) -> bool:
-        return {"nav_map": self._mapping, "scene_graph": self._graphing}.get(
-            capability, False
-        )
+        return {
+            "nav_map": self._mapping,
+            "scene_graph": self._graphing,
+            "lidar": self._scanning,
+        }.get(capability, False)
 
     # ---- the contract ----
 
@@ -209,12 +224,17 @@ class NavSimFacade(GymBridgeFacade):
             simulator=ai2thor_version(),
             map=self._mapping,
             scene_graph=self._graphing,
+            scan=self._scanning,
         )
+        if self._scanning:
+            meta["state_keys"] = [*meta["state_keys"], "scan"]
         return meta
 
     # ---- the floor map (mapping.py) ----
 
     def reset(self, seed: int | None = None):
+        # The bridge's reset returns the new episode's first observation: no scan of the last episode's frame in it.
+        self._scan = None
         out = super().reset(seed)
         if self._mapping:
             # The floor is the start's own height below the agent: its height above the floor, which a robot knows.
@@ -237,6 +257,8 @@ class NavSimFacade(GymBridgeFacade):
 
     def _see(self, action: Any) -> None:
         """Add what the camera sees now, and what the last action told, to the map and to the scene graph."""
+        # What the camera sees may have changed: the scan is read again when next asked for (_current_scan).
+        self._scan = None
         if self._graph is not None:
             self._graph.observe(self._steps, self._env.seen_objects())
         m = self._map
@@ -279,6 +301,48 @@ class NavSimFacade(GymBridgeFacade):
                 "this run keeps no scene graph: start it with --nav-scene-graph"
             )
         return self._graph.view(types)
+
+    # ---- the range scan (scan.py) ----
+
+    def scan(self, beams: int | None = None, sectors: int | None = None) -> dict:
+        """The planar range scan of what the camera sees now (see scan.py): ``beams`` ranges over its horizontal field
+        of view, how they were read, and their summary over ``sectors`` (by default 5, or every beam when there are
+        fewer)."""
+        if not self._scanning:
+            raise ValueError("this run reads no range scan: start it with --nav-scan")
+        s = self._current_scan() if beams is None else self._read_scan(beams)
+        if s is None:
+            raise ValueError("the simulator gave no depth frame")
+        return s.view(self._steps, sectors)
+
+    def _current_scan(self) -> Scan | None:
+        """The scan of the current frame at its default beams, read once per frame (None without a depth frame)."""
+        if self._scan is None:
+            self._scan = self._read_scan(None)
+        return self._scan
+
+    def _read_scan(self, beams: int | None) -> Scan | None:
+        if self._env.depth is None:
+            return None
+        return planar_scan(
+            self._env.depth,
+            self._env.camera_intrinsics(),
+            self._env.camera_pose(),
+            # The floor the map uses: the start's own height below the agent.
+            floor_z=-float(self._env.episode.start["y"]),
+            beams=beams,
+            # A RoboTHOR scene's agent is the LoCoBot (ai2thor_env's agentMode), whose camera tilted down sees its
+            # own base; iTHOR's agent never sees itself.
+            body=LOCOBOT_BODY if self._env.robothor else None,
+        )
+
+    def _packet(self, *, images: bool) -> dict:
+        p = super()._packet(images=images)
+        if self._scanning:
+            # The summary only, never the ranges: env.scan gives those.
+            s = self._current_scan()
+            p["state"]["scan"] = None if s is None else summarize(s)
+        return p
 
     def _success_doc(self) -> str:
         env: AI2ThorNav = self._env
@@ -498,6 +562,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="keep a graph of the objects the camera has shown, from the simulator's segmentation (env.scene_graph)",
     )
     p.add_argument(
+        "--scan",
+        action="store_true",
+        help="read a planar range scan from each depth frame over the camera's field of view (env.scan, state.scan)",
+    )
+    p.add_argument(
         "--parent-watch",
         action="store_true",
         help="watch parent process via stdin pipe and exit when it dies",
@@ -519,6 +588,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         gpu=gpu,
         mapping=args.map,
         scene_graph=args.scene_graph,
+        scan=args.scan,
     )
     try:
         facade.serve(

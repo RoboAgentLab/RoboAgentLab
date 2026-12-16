@@ -4926,6 +4926,27 @@
 				}
 			},
 			{
+				"name": "view_scan",
+				"description": "A planar range scan of what the camera sees now, read from its depth frame: along beams across the camera's horizontal field of view only (fov_deg, about 75 degrees on the LoCoBot; nothing beside or behind the robot), the horizontal distance in metres to the nearest thing 0.15 to 1.5 m above the floor, null when there is nothing within 5 m. Angles are degrees right of where the robot faces; tilting the camera changes no range it still sees, and the LoCoBot's own base, which its camera sees tilted down, is left out (body: the radius_m and top_m of what was left out; null: nothing was). The summary rides in every observation as state.scan: the field of view in sectors from left to right with each one's nearest range, the nearest return of all, ahead_m (how far ahead, along the heading, the nearest thing in the robot's path is: within 0.2 m to either side of the heading; null: none; read from the depth points, not the beams, so it and status are the same whatever beams), blind_m (how far ahead the camera sees nothing 0.15 to 1.5 m above the floor; null: it sees none of that within 5 m), low_m (the lowest height above the floor it sees 0.35 m ahead; 0: down to the floor; null: none of 0.15 to 1.5 m there), and status: unknown while blind_m is null or beyond 0.35 m, else blocked when ahead_m is within 0.35 m (a move ahead would be blocked), slow within 0.5 m (it may be), clear otherwise. Clear says nothing seen, not nothing there: what is lower than low_m within 0.35 m ahead is not seen (tilting the camera down lowers low_m), nor are the path's sides nearer than about 0.26 m on the LoCoBot (0.15 m on iTHOR's agent). It moves nothing.",
+				"parameters": {
+					"type": "object",
+					"properties": {
+						"beams": {
+							"type": "integer",
+							"description": "How many equal beams span the field of view (default: one per degree; at most one per pixel at the frame's centre)",
+							"minimum": 1,
+							"maximum": 360
+						},
+						"sectors": {
+							"type": "integer",
+							"description": "How many equal sectors, left to right, the summary splits the field of view into (default 5, or beams when fewer; at most beams)",
+							"minimum": 1,
+							"maximum": 360
+						}
+					}
+				}
+			},
+			{
 				"name": "view_map",
 				"description": "The floor map of the episode so far, built from what the camera has seen: a picture from above with the start heading up (free floor white, obstacles black, unseen grey, your trail blue, you red with a line along your heading, the start ringed, frontiers green, a darker line every metre), and its numbers: your cell, the map's extent, and the frontiers (free floor next to unseen space, largest first) as points you can give `go_to`. It moves nothing.",
 				"parameters": {

@@ -45,6 +45,10 @@ const NAV_TOOLS = ["move_ahead", "turn", "tilt_camera", "stop_here"] as const;
 export const MAP_TOOLS = ["view_map", "go_to"] as const;
 /** The tool of `--nav-scene-graph`: the objects the camera has shown, from the simulator's segmentation. */
 export const GRAPH_TOOL = "view_scene_graph";
+/** The tool of `--nav-scan`: a planar range scan read from the depth frame, over the camera's field of view only. */
+export const SCAN_TOOL = "view_scan";
+/** The module of `--nav-scan`, which view_scan's manifest entry provides and every observation's `state.scan` carries. */
+export const SCAN_MODULE = "obs/lidar:depth_scan";
 /** The simulators' env modules, by the backend the env server reports. */
 const ENV_MODULES: Record<string, string> = { ai2thor: "env/ai2-thor" };
 
@@ -68,6 +72,8 @@ type Meta = {
 	map?: boolean;
 	/** The env server keeps the scene graph (`--scene-graph`). */
 	scene_graph?: boolean;
+	/** The env server reads a range scan from each depth frame (`--scan`). */
+	scan?: boolean;
 };
 /** One observation (the gym bridge's packet): the numbers, the episode's flags, the camera image. */
 type Packet = {
@@ -94,6 +100,32 @@ type Outcome = {
 type Moved = [Packet, (number | null)[], boolean, boolean, Outcome];
 /** The floor map (env_server `nav_map`): its numbers and its picture from above. */
 type FloorMap = { image: NdArray } & Record<string, unknown>;
+/**
+ * A planar range scan (env_server `scan`, services/.../robots/nav_sim/scan.py): ranges over the camera's horizontal field
+ * of view, angles in degrees right of the heading, null where nothing is within `max_range_m`. `body` is the robot's
+ * own base the ranges leave out (the LoCoBot's; null: nothing was). `ahead_m` is the robot's path: the nearest distance
+ * along the heading of the depth points at most 0.2 m to its side (null: none), read from the points, not the beams,
+ * so the same whatever `beams`; `blind_m` is how far ahead no height of the band is in view (null: none within
+ * `max_range_m`); `low_m` the lowest height above the floor in view 0.35 m ahead (null: no band height there); `status`
+ * is read from `ahead_m` (blocked within 0.35 m, slow within 0.5 m), unknown while `blind_m` is null or beyond 0.35 m.
+ * Observations carry the summary (`sectors` to `status`) as `state.scan`.
+ */
+export type Scan = {
+	angles_deg: number[];
+	ranges_m: (number | null)[];
+	fov_deg: number;
+	max_range_m: number;
+	band_m: [number, number];
+	body: { radius_m: number; top_m: number } | null;
+	source: "depth";
+	step: number;
+	sectors: { from_deg: number; to_deg: number; min_m: number | null }[];
+	nearest: { range_m: number; angle_deg: number } | null;
+	ahead_m: number | null;
+	blind_m: number | null;
+	low_m: number | null;
+	status: "clear" | "slow" | "blocked" | "unknown";
+};
 /** The episode's record (env_server `nav_metrics`). */
 export type Metrics = {
 	success: boolean;
@@ -152,6 +184,12 @@ export default function navSim(pi: ExtensionAPI) {
 		description:
 			"Keep a graph of the objects the camera has shown, with positions and what rests on what, from the simulator's segmentation (ground truth about what was seen): view_scene_graph",
 	});
+	pi.registerFlag("nav-scan", {
+		type: "boolean",
+		default: false,
+		description:
+			"Read a planar range scan from each depth frame, over the camera's field of view only (not 360 degrees): view_scan gives the ranges, every observation the summary as state.scan",
+	});
 	pi.registerFlag("env-url", {
 		type: "string",
 		description: "Attach to a running env server instead of starting one",
@@ -163,6 +201,7 @@ export default function navSim(pi: ExtensionAPI) {
 	let metrics: Metrics | undefined;
 	const mapOn = () => pi.getFlag("nav-map") === true;
 	const graphOn = () => pi.getFlag("nav-scene-graph") === true;
+	const scanOn = () => pi.getFlag("nav-scan") === true;
 
 	const robot = defineRobot(pi, {
 		name: "nav_sim",
@@ -170,9 +209,14 @@ export default function navSim(pi: ExtensionAPI) {
 		manifest: "nav_sim",
 		// `nav_map`: the map tools and primitives, under --nav-map.
 		// `scene_graph`: the graph of seen objects, under --nav-scene-graph.
-		capabilities: (c) => (c === "nav_map" && mapOn()) || (c === "scene_graph" && graphOn()),
+		// `lidar`: the range scan of the depth frames, under --nav-scan.
+		capabilities: (c) =>
+			(c === "nav_map" && mapOn()) || (c === "scene_graph" && graphOn()) || (c === "lidar" && scanOn()),
 		// The simulator under the navigation contract, as the env server reports it.
 		envModules: () => (meta && ENV_MODULES[meta.backend] ? [ENV_MODULES[meta.backend]] : []),
+		// The scan's summary rides in every observation under --nav-scan, whether or not view_scan is a tool or a
+		// primitive of the run's code tier (the start refused a server that disagrees with the flag).
+		observes: () => (scanOn() ? [SCAN_MODULE] : []),
 		task: ["task", "scene", "target", "seed"],
 		keepImages: 4,
 		video: true,
@@ -227,8 +271,11 @@ export default function navSim(pi: ExtensionAPI) {
 			},
 		},
 		start: startEpisode,
+		// The paragraph on `state.scan` follows --nav-scan, not view_scan: every observation carries the summary
+		// whatever tools are active. view_scan's own sentence inside it is a tool block.
 		prompt: () =>
-			SYSTEM.replaceAll("{{task_language}}", meta.instruction)
+			SYSTEM.replace(/\[nav-scan\]([\s\S]*?)\[\/nav-scan\]/g, scanOn() ? "$1" : "")
+				.replaceAll("{{task_language}}", meta.instruction)
 				.replaceAll("{{scene}}", meta.scene)
 				.replaceAll("{{success_doc}}", meta.success_doc)
 				.replaceAll("{{limit}}", String(meta.env_max_steps ?? flag("nav-max-steps", "500")))
@@ -258,6 +305,7 @@ export default function navSim(pi: ExtensionAPI) {
 			simulator: meta?.simulator ?? null,
 			nav_map: mapOn(),
 			nav_scene_graph: graphOn(),
+			nav_scan: scanOn(),
 		}),
 		status: () => ({ language: meta.instruction, step: packet.env_steps, solved: packet.success }),
 		finish: {
@@ -348,6 +396,13 @@ export default function navSim(pi: ExtensionAPI) {
 		return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
 	});
 
+	// The scan moves nothing either: it reads the current frame, after the episode's end too.
+	robot.tool(SCAN_TOOL, "", Type.Object({}), async (params: Json, signal) => {
+		const scan = await env.call<Scan>("env.scan", params, 60_000, [], signal);
+		const details = { scan: rounded(scan) };
+		return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
+	});
+
 	// The map moves nothing, so it is there after the episode's end too.
 	robot.tool("view_map", "", Type.Object({}), async (_params: Json, signal) => {
 		const { image, ...numbers } = await env.call<FloorMap>("env.nav_map", {}, 60_000, [], signal);
@@ -388,6 +443,7 @@ export default function navSim(pi: ExtensionAPI) {
 					...(target.trim() ? ["--target", target.trim()] : []),
 					...(mapOn() ? ["--map"] : []),
 					...(graphOn() ? ["--scene-graph"] : []),
+					...(scanOn() ? ["--scan"] : []),
 				],
 				cwd: services,
 				env: { ...process.env, PYTHONPATH: services },
@@ -407,13 +463,21 @@ export default function navSim(pi: ExtensionAPI) {
 			(meta.map ?? false) !== mapOn() && (meta.map ? "with its map" : "without a map (--nav-map asks for one)"),
 			(meta.scene_graph ?? false) !== graphOn() &&
 				(meta.scene_graph ? "with its scene graph" : "without a scene graph (--nav-scene-graph asks for one)"),
+			(meta.scan ?? false) !== scanOn() &&
+				(meta.scan ? "with its range scan" : "without a range scan (--nav-scan asks for one)"),
 		].filter(Boolean);
 		if (differs.length) throw new Error(`the env server runs ${differs.join(", ")}, not what the flags ask for`);
 		const [p] = await env.call<[Packet, unknown]>("env.reset", {}, 300_000);
 		packet = p;
 		await record();
-		// The map and graph tools sit before finish; a run without their flags has none (their manifest entries
-		// require nav_map and scene_graph).
-		return [...TOOLS.slice(0, -1), ...(mapOn() ? MAP_TOOLS : []), ...(graphOn() ? [GRAPH_TOOL] : []), "finish"];
+		// The map, graph and scan tools sit before finish; a run without their flags has none (their manifest entries
+		// require nav_map, scene_graph and lidar).
+		return [
+			...TOOLS.slice(0, -1),
+			...(mapOn() ? MAP_TOOLS : []),
+			...(graphOn() ? [GRAPH_TOOL] : []),
+			...(scanOn() ? [SCAN_TOOL] : []),
+			"finish",
+		];
 	}
 }
