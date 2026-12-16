@@ -211,6 +211,12 @@ export type UnitsSpecCommon = {
 			points: [number, number][],
 			signal: AbortSignal | undefined,
 		) => Promise<{ image?: Buffer; xyz: (number[] | null)[] }>;
+		/**
+		 * The registry modules `locate` implements (LIBERO's turns a pixel into world xyz through its depth world
+		 * map: `obs/back_project`). The run records them while the point plugin's tool is active (../../robot.ts);
+		 * the marks themselves are the planner's, so the tool stands for no pointing model.
+		 */
+		provides?: readonly string[];
 	};
 };
 

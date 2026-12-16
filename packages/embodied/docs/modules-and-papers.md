@@ -400,3 +400,23 @@ memory's section was in the prompt;
 `mem/progress` with `--progress` (the planner keeps a subtask list with `update_progress`; the result's `progress` has
 the final list); `mem/episodes` and `mem/retrieval` with `--demos` above 0. `cellOf`
 gives the observation tier and action level the list amounts to. A run that failed to start records none.
+
+An exposed entry is the one behind what ran, not one that shares its name. An activated tool's is the entry it was
+registered from: under `--privileged` the privileged twin of a tool that has one, which also decides whether the tool is
+served (a twin that reads the simulator needs no perception server). Code
+mode's are the primitives of the run's tier, whatever their side: a pure `--code=true` run on nav_sim, at its low tier,
+lists `act/nav` from its motions, and with `--nav-map` also `obs/map`, `mem/map` and `exec/nav` from `view_map` and
+`go_to`, though none of them is an active tool. A primitive that needs a perception server the start's probe found off
+(`skills_off` names the server) is left out: one of the tools the probe drops for that server, which tool mode leaves
+inactive, or one whose `requires` name it. So a LIBERO `--code=true` run whose SAM 3 does not answer lists neither
+`obs/segmenter:sam3` nor `obs/detector:sam3`. The units' own tools (`act`, `plan`, the point plugin's `point`) stand for
+`act/units`, and `point` also for what the robot's point spec says its `locate` provides: LIBERO's turns each mark into
+a world xyz through the depth map its `back_project` reads, `obs/back_project`. The shared entry named `point` is
+Molmo's, which LIBERO mounts as `molmo_point`. Results recorded before this change keep the lists they were written
+with: those counted every entry that shares an activated tool's name (Molmo, without the back-projection, for LIBERO's
+units `point`) and, in code mode, the code-side primitives of the robot's registry whatever their tier (of its
+privileged tier under `--privileged`) and whatever the probe found, and an env-side one only as an active tool.
+Their cells can differ too: a RoboCasa code run at the high tier listed `obs/success_query` and `obs/env_source`, from
+the low tier's `check_success` and `get_success_criteria_text`, which made it O3. Where such a list differs from a later
+run's of the same configuration, an eval dir that holds both is refused, and the gate compares their reports only for a
+revision that may change modules.

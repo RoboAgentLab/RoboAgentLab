@@ -73,9 +73,16 @@ export type RunFacts = {
 	critic?: boolean;
 	/** The result's `planner`. */
 	planner: string;
-	/** The `requires` of every manifest entry the run exposed: an activated tool, or a code primitive of its tier. */
+	/**
+	 * The `requires` of every manifest entry the run exposed: the one each activated tool was registered from (its
+	 * privileged twin under --privileged; the units' own tools have none), and each code primitive of its tier,
+	 * whatever its side, but one that needs a perception server the start's probe found off.
+	 */
 	requires: string[];
-	/** The `provides` of those entries: the modules they implement (a back-projection tool, a motion planner). */
+	/**
+	 * The `provides` of those entries: the modules they implement (a back-projection tool, a motion planner); and
+	 * those of the robot's units point spec while the point plugin's tool is active.
+	 */
 	provides?: string[];
 	/** The tools the session activated. */
 	tools: string[];

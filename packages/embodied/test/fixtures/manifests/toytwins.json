@@ -1,0 +1,54 @@
+{
+	"robot": "toytwins",
+	"internal": [],
+	"primitives": [
+		{
+			"name": "get_object_pose",
+			"side": "env",
+			"method": "env.get_object_pose",
+			"tier": "high",
+			"requires": [
+				"sam3"
+			],
+			"params": {
+				"object_name": {
+					"type": "string",
+					"required": true,
+					"description": "The object in words"
+				}
+			},
+			"doc": {
+				"tool": "Pose of an object named in words, from SAM 3 masks and depth.",
+				"code": "Pose of an object named in words (SAM 3 and depth)."
+			},
+			"result": "read"
+		},
+		{
+			"name": "get_object_pose",
+			"side": "env",
+			"method": "env.get_object_pose_privileged",
+			"tier": "privileged",
+			"provides": [
+				"obs/sim_state"
+			],
+			"params": {
+				"object_name": {
+					"type": "string",
+					"required": true,
+					"description": "The object in words"
+				}
+			},
+			"doc": {
+				"tool": "Privileged: the simulator's pose of an object named in words.",
+				"code": "The simulator's pose of an object named in words (privileged)."
+			},
+			"result": "read"
+		},
+		{
+			"use": "sim/ground_truth_poses"
+		},
+		{
+			"use": "modules/run_code"
+		}
+	]
+}

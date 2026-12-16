@@ -1,0 +1,15 @@
+{
+	"robot": "toypoint",
+	"internal": [],
+	"primitives": [
+		{
+			"use": "modules/act"
+		},
+		{
+			"use": "modules/plan"
+		},
+		{
+			"use": "modules/point"
+		}
+	]
+}

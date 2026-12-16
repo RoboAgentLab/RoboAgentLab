@@ -32,6 +32,7 @@ import dualFranka from "../src/robots/dual_franka/index.ts";
 import franka from "../src/robots/franka/index.ts";
 import { deployFlags } from "./helpers/deployment.ts";
 import { fakePerception } from "./helpers/fake-perception.ts";
+import { withFixtureManifests } from "./helpers/fixture-manifests.ts";
 
 const SAM3 = await fakePerception();
 
@@ -196,6 +197,10 @@ async function toyRobot(
 		point?: UnitsSpec["point"];
 		/** The robot has a motion tool of its own (`move_to`) beside `act`. */
 		ownMove?: boolean;
+		/** The robot's own Molmo tool is named `point`, as most robots name it (then give no units `point`). */
+		molmoPoint?: boolean;
+		/** The toy's manifest in ./fixtures/manifests/ (default: none). */
+		manifest?: string;
 	} = {},
 ) {
 	// The Show-Harness step rules: fixed 2 cm steps unless a test turns variable_step on.
@@ -240,13 +245,14 @@ async function toyRobot(
 		instruction: () => o.instruction ?? "put the cube in the bowl",
 		emptyWidthM: 0.005,
 	};
-	const robot = defineRobot(f.pi, {
+	const robot = (o.manifest ? withFixtureManifests(defineRobot) : defineRobot)(f.pi, {
 		name: "toy",
+		...(o.manifest ? { manifest: o.manifest } : {}),
 		task: [],
 		keepImages: 2,
 		start: async () => {
 			o.onStart?.();
-			return ["move_to", "segment", "finish"];
+			return [...(o.molmoPoint ? ["point"] : []), "move_to", "segment", "finish"];
 		},
 		...(o.prompt ? { prompt: () => o.prompt } : {}),
 		...(o.reset ? { operator: { step: () => 0, reset: o.reset } } : {}),
@@ -261,6 +267,11 @@ async function toyRobot(
 	if (o.ownMove)
 		robot.tool("move_to", "move", Type.Object({}), async () => ({
 			content: [{ type: "text" as const, text: "moved" }],
+			details: {},
+		}));
+	if (o.molmoPoint)
+		robot.tool("point", "Molmo points at what a phrase names.", Type.Object({}), async () => ({
+			content: [{ type: "text" as const, text: "pointed" }],
 			details: {},
 		}));
 	await f.emit("session_start");
@@ -1977,6 +1988,44 @@ test("point: each mark is drawn alone, checked by a side VLM call and corrected,
 	assert.equal(located.length, 1);
 	assert.equal(h.asked.length, 0);
 	assert.equal(off.details.points[0].verified, undefined);
+});
+
+test("the units' point records what the robot's locate provides and no Molmo, which a robot's Molmo point records", async () => {
+	// The shared manifest entry named point is Molmo's. LIBERO's manifest declares it because the units' point plugin
+	// registers its tool under that name (LIBERO's Molmo is molmo_point); ./fixtures/manifests/toypoint.json does too.
+	// The marks are the planner's; LIBERO's locate turns each into world xyz through its depth map, and says so.
+	const point: UnitsSpec["point"] = {
+		cameras: ["agentview"],
+		locate: async () => ({ xyz: [] }),
+		provides: ["obs/back_project"],
+	};
+	/** Whether the episode's tools had a point, and whether its result lists Molmo and the back-projection. */
+	const episode = async (f: Awaited<ReturnType<typeof toyRobot>>) => {
+		const active = f.active().includes("point");
+		await f.emit("agent_start");
+		await f.emit("session_shutdown");
+		const result = f.entries.find((e) => e.customType === RESULT_ENTRY)?.data;
+		return [active, ...["obs/pointing:molmo", "obs/back_project"].map((m) => result.modules.includes(m))];
+	};
+	const pure = await episode(await toyRobot({ "units-plugins": "point" }, { point, manifest: "toypoint" }));
+	const both = await episode(
+		await toyRobot({ units: "both", "units-plugins": "point" }, { point, manifest: "toypoint" }),
+	);
+	// The plugin off: the spec is there, the tool is not.
+	const off = await episode(await toyRobot({ "units-plugins": "" }, { point, manifest: "toypoint" }));
+	// Molmo's point is mounted only when its server answers: the stand-in answers for it.
+	const molmo = await episode(
+		await toyRobot({ units: "both", "units-plugins": "", molmo: SAM3 }, { molmoPoint: true, manifest: "toypoint" }),
+	);
+	assert.deepEqual(
+		[pure, both, off, molmo],
+		[
+			[true, false, true],
+			[true, false, true],
+			[false, false, false],
+			[true, true, false],
+		],
+	);
 });
 
 /** A fake humanoid with three units: WALK (enum speed), TURN (degrees, clamped), STOP (terminal). */
