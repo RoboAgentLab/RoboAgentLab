@@ -153,8 +153,27 @@ training process, for the operator who handed it over. The job is a PPO in numpy
 `policy.npz` and the program it trained under. The environment's own reward stays in `info["task_reward"]`: the curve
 carries both returns, and the final policy is evaluated by the environment's own, so a reward that trains the wrong
 behaviour shows in the record. The reader refuses a directory whose policy or program is not the one `train.json`
-names. Writing the reward from a task description and revising it from the curve (`infra/reward_loop`), and trainers
-for simulators with many parallel environments, come over the same records.
+names. Trainers for simulators with many parallel environments come over the same records.
+
+`infra/reward_loop` (`src/infra/reward-loop.ts`) writes the reward from a task in words and revises it from the
+curve, as Eureka does: every round a proposer writes reward programs, each is trained, and the next round's prompt
+carries the best program so far with its evaluation and curve, and the reasons the failed ones gave:
+
+```bash
+node packages/embodied/src/scripts/reward-loop.mjs <dir> --env CartPole-v1 --task "Keep the pole upright." \
+  --model <provider/id> --rounds 3 --samples 4 --store <dir>
+node packages/embodied/src/scripts/reward-loop.mjs <dir> --env CartPole-v1 --task "..." --proposals <dir>  # r<round>-<k>.py
+```
+
+The proposer is a planner model asked through pi in print mode, without tools, extensions, skills or context files,
+or a folder of programs. A program a model wrote is not run like an operator's: the isolated job
+(`python -m pi_embodied_services.rl.isolated`) trains it in code mode's sandbox (a fresh interpreter with a scrubbed
+environment and rlimits, on a root Linux server under a uid of its own; elsewhere refused unless
+`PI_EMBODIED_CODE_ALLOW_UNISOLATED=1` says the host is isolated another way, and the loop then stops), and evaluates
+the policy in a process that never loads the program, after checking the arrays it left are a policy for this
+environment. A candidate is ranked by its success rate when the environment reports one, else by its mean task
+return (`--fitness`). `<dir>/loop.json` is the account; with a store every trained candidate is a `reward` record
+whose parent is the best reward of the rounds before it, with its `checkpoint`.
 
 `evo/gate` (`src/infra/gate.ts`, `src/scripts/gate.mjs`) keeps a candidate only when its gate accepts it on stored
 reports:

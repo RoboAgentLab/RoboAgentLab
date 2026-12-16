@@ -1,0 +1,213 @@
+#!/usr/bin/env node
+/**
+ * reward-loop.mjs <dir> --env <id> --task <text> (--model <provider/id> | --proposals <dir>)
+ *                 [--rounds 3] [--samples 4] [--fitness success_rate|mean_task_return] [--steps <n>] [--seed <n>]
+ *                 [--eval-episodes <n>] [--timeout <s>] [--import <module>]... [--set <name>=<value>]...
+ *                 [--python <exe>] [--pi <exe>] [--thinking <level>] [--store <dir>] [--text]
+ *
+ * `infra/reward_loop` (src/infra/reward-loop.ts): every round, the proposer writes --samples reward programs for the
+ * gymnasium environment --env and the task in words --task; each is trained by the isolated job
+ * (`python -m pi_embodied_services.rl.isolated`: in code mode's sandbox, scored outside it by the environment's own
+ * reward), and the next round's prompt carries the best program so far with its training curve. The proposer is a
+ * planner model (--model, asked through pi in print mode without tools, extensions, skills or context files: --pi,
+ * else $PI_EMBODIED_PI, else pi), or a folder of programs (--proposals: `r<round>-<k>.py`, a missing one ends the
+ * loop's proposals; for a replay, or a run without a model).
+ *
+ * The isolated job refuses a host where the program cannot get a uid of its own (a root Linux server) unless
+ * PI_EMBODIED_CODE_ALLOW_UNISOLATED=1 says the host is isolated another way: the same switch as code mode's. The loop
+ * then stops at its first candidate.
+ *
+ * <dir> must not hold a loop.json yet. The interpreter is --python, else $PI_EMBODIED_RL_PYTHON, else python3 (numpy
+ * and gymnasium). loop.json is printed at the end (--text: the summary); with a record store (--store, else
+ * $PI_EMBODIED_DIRS_RECORDS) every trained candidate is a `reward` record whose parent is the best reward of the
+ * rounds before it, and its `checkpoint` record. Exit 1 on a usage error, a proposer or environment that does not
+ * answer, or no trained candidate at all.
+ */
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import {
+	bestOf,
+	describeTask,
+	extractProgram,
+	feedback,
+	jobReason,
+	loopText,
+	refusedProgram,
+	roundPrompt,
+	SYSTEM_PROMPT,
+	score,
+	sha256,
+} from "../infra/reward-loop.ts";
+import { writeArtifact } from "../infra/records.ts";
+import { checkpointRecord, readTraining, rewardRecord } from "../infra/rl-train.ts";
+
+const USAGE =
+	"usage: reward-loop.mjs <dir> --env <id> --task <text> (--model <provider/id> | --proposals <dir>) [--rounds 3] [--samples 4] ...";
+const FITNESS = ["success_rate", "mean_task_return"];
+/** How long one proposal may take (a thinking model writes a few hundred lines at most). */
+const PROPOSE_MS = 10 * 60_000;
+
+const count = (name, v, min) => {
+	if (v === undefined) return undefined;
+	if (!/^\d+$/.test(v) || Number(v) < min) throw new Error(`--${name} must be a whole number >= ${min}, not ${v}`);
+	return Number(v);
+};
+
+try {
+	const { values, positionals } = parseArgs({
+		allowPositionals: true,
+		options: {
+			env: { type: "string" },
+			task: { type: "string" },
+			model: { type: "string" },
+			proposals: { type: "string" },
+			rounds: { type: "string" },
+			samples: { type: "string" },
+			fitness: { type: "string" },
+			steps: { type: "string" },
+			seed: { type: "string" },
+			"eval-episodes": { type: "string" },
+			timeout: { type: "string" },
+			import: { type: "string", multiple: true },
+			set: { type: "string", multiple: true },
+			python: { type: "string" },
+			pi: { type: "string" },
+			thinking: { type: "string" },
+			store: { type: "string" },
+			text: { type: "boolean" },
+		},
+	});
+	if (positionals.length !== 1 || !values.env?.trim() || !values.task?.trim()) throw new Error(USAGE);
+	if ((values.model === undefined) === (values.proposals === undefined))
+		throw new Error("name one proposer: --model <provider/id> or --proposals <dir>");
+	if (values.thinking !== undefined && values.model === undefined) throw new Error("--thinking is the model's: it needs --model");
+	const dir = resolve(positionals[0]);
+	if (existsSync(join(dir, "loop.json"))) throw new Error(`${join(dir, "loop.json")} already exists: a loop never overwrites another's`);
+	const rounds = count("rounds", values.rounds, 1) ?? 3;
+	const samples = count("samples", values.samples, 1) ?? 4;
+	count("steps", values.steps, 1);
+	count("seed", values.seed, 0);
+	count("eval-episodes", values["eval-episodes"], 1);
+	if (values.timeout !== undefined && !(Number(values.timeout) > 0)) throw new Error(`--timeout must be > 0, not ${values.timeout}`);
+	const fitness = values.fitness ?? "success_rate";
+	if (!FITNESS.includes(fitness)) throw new Error(`--fitness is ${FITNESS.join(" or ")}, not ${fitness}`);
+	const sets = (values.set ?? []).map((s) => {
+		const m = /^([a-z_]+)=(.*)$/s.exec(s);
+		if (!m) throw new Error(`--set ${s}: expected <name>=<value>`);
+		return [`--${m[1]}`, m[2]];
+	});
+	const python = values.python?.trim() || process.env.PI_EMBODIED_RL_PYTHON?.trim() || "python3";
+	const pi = values.pi?.trim() || process.env.PI_EMBODIED_PI?.trim() || "pi";
+	const services = fileURLToPath(new URL("../../../../services/", import.meta.url));
+	const pyEnv = { ...process.env, PYTHONPATH: [services, process.env.PYTHONPATH].filter(Boolean).join(":") };
+	const imports = (values.import ?? []).flatMap((m) => ["--import", m]);
+	const store = values.store?.trim() || process.env.PI_EMBODIED_DIRS_RECORDS?.trim();
+
+	const described = spawnSync(python, ["-m", "pi_embodied_services.rl.describe", "--env", values.env, ...imports], {
+		env: pyEnv,
+		encoding: "utf8",
+	});
+	if (described.error) throw new Error(`${python}: ${described.error.message}`);
+	if (described.status !== 0) throw new Error(described.stderr.trim() || `rl.describe exited ${described.status}`);
+	const head = describeTask(values.task, JSON.parse(described.stdout));
+
+	mkdirSync(dir, { recursive: true });
+	/** @type {import("../infra/reward-loop.ts").Loop} */
+	const loop = {
+		env: values.env,
+		task: values.task.trim(),
+		proposer: values.model ? { kind: "model", model: values.model } : { kind: "files", dir: resolve(values.proposals) },
+		rounds,
+		samples,
+		fitness,
+		candidates: [],
+		best: null,
+	};
+	const save = () => writeFileSync(join(dir, "loop.json"), `${JSON.stringify(loop, null, 2)}\n`);
+	const sources = new Map(); // sha256 -> {source, feedback, reward record id}
+	let ended = false;
+	for (let r = 0; r < rounds && !ended; r++) {
+		const best = loop.best ? sources.get(loop.best.sha256) : null;
+		const parent = best?.record ?? null;
+		const failed = loop.candidates.filter((c) => c.status !== "trained" && c.error).map((c) => ({ error: c.error }));
+		const prompt = roundPrompt(head, r, best ?? null, failed);
+		for (let k = 0; k < samples; k++) {
+			const here = join(dir, `round-${r}`, String(k));
+			const rel = (p) => p.slice(dir.length + 1);
+			/** @type {import("../infra/reward-loop.ts").Candidate} */
+			const c = { round: r, index: k, status: "refused", sha256: null, error: null, score: null, evaluation: null, train: null, records: null };
+			let source;
+			if (values.proposals) {
+				const file = join(resolve(values.proposals), `r${r}-${k}.py`);
+				if (!existsSync(file)) {
+					ended = true;
+					break;
+				}
+				source = readFileSync(file, "utf8");
+				mkdirSync(here, { recursive: true });
+			} else {
+				mkdirSync(here, { recursive: true });
+				writeFileSync(join(here, "prompt.md"), `${prompt}\n`);
+				const args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files",
+					"--model", values.model, "--system-prompt", SYSTEM_PROMPT]; // biome-ignore format: one list
+				if (values.thinking) args.push("--thinking", values.thinking);
+				const asked = spawnSync(pi, [...args, prompt], { encoding: "utf8", timeout: PROPOSE_MS, maxBuffer: 16 << 20 });
+				if (asked.error) throw new Error(`${pi}: ${asked.error.message}`);
+				if (asked.status !== 0)
+					throw new Error(`the proposer exited ${asked.status ?? asked.signal}: ${(asked.stderr || "").trim().slice(-400)}`);
+				writeFileSync(join(here, "reply.md"), asked.stdout);
+				const got = extractProgram(asked.stdout);
+				if ("error" in got) {
+					c.error = got.error;
+					loop.candidates.push(c);
+					save();
+					console.error(`round ${r} candidate ${k}: refused: ${c.error}`);
+					continue;
+				}
+				source = got.source;
+			}
+			c.sha256 = sha256(source);
+			writeFileSync(join(here, "reward.py"), source);
+			const train = join(here, "train");
+			const job = ["-m", "pi_embodied_services.rl.isolated", "--env", values.env, "--reward", join(here, "reward.py"), "--out", train, ...imports]; // biome-ignore format: one list
+			for (const k2 of ["steps", "seed", "eval-episodes", "timeout"]) if (values[k2] !== undefined) job.push(`--${k2}`, values[k2]);
+			for (const s of sets) job.push(...s);
+			const ran = spawnSync(python, job, { env: pyEnv, encoding: "utf8", maxBuffer: 16 << 20 });
+			if (ran.error) throw new Error(`${python}: ${ran.error.message}`);
+			if (ran.status !== 0) {
+				c.error = jobReason(ran.stderr);
+				c.status = refusedProgram(c.error) ? "refused" : "failed";
+				// 3: this host cannot isolate a program and isolation was not waived; no program will run here.
+				if (ran.status === 3) throw new Error(c.error);
+			} else {
+				const { training } = readTraining(train);
+				c.status = "trained";
+				c.evaluation = training.evaluation;
+				c.score = score(training.evaluation, fitness);
+				c.train = rel(train);
+				let record = null;
+				if (store) {
+					const rw = writeArtifact(store, rewardRecord(source, values.env, parent ? [parent] : []));
+					const ck = writeArtifact(store, checkpointRecord(train, training, [rw.record.id]));
+					c.records = { reward: rw.record.id, checkpoint: ck.record.id };
+					record = rw.record.id;
+				}
+				sources.set(c.sha256, { source, feedback: feedback(training), record });
+			}
+			loop.candidates.push(c);
+			loop.best = bestOf(loop.candidates);
+			save();
+			const measure = fitness === "success_rate" && c.evaluation?.success_rate !== null ? "success rate" : "mean task return";
+			console.error(`round ${r} candidate ${k}: ${c.status}${c.score === null ? `: ${c.error}` : `, ${measure} ${c.score}`}`);
+		}
+	}
+	save();
+	console.log(values.text ? loopText(loop) : JSON.stringify(loop, null, 2));
+	if (!loop.best) process.exit(1);
+} catch (e) {
+	console.error(`reward-loop: ${e instanceof Error ? e.message : e}`);
+	process.exit(1);
+}

@@ -1,0 +1,70 @@
+"""What a reward program for a gymnasium environment is written against (``infra/reward_loop``).
+
+    python -m pi_embodied_services.rl.describe --env CartPole-v1 [--import <module>]
+
+Prints one JSON object: the environment's id, its observation and action spaces as gymnasium
+prints them, the trainer's reading of them (``ppo.spaces_of``: obs_dim, kind, act_dim and the
+action bounds), the episode step limit and reward threshold its registration states (null when it
+states none), and the first observation of a reset from seed 0. No reward program is involved.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import sys
+
+import numpy as np
+
+from pi_embodied_services.rl import ppo
+
+
+def describe(env_id: str, imports: list[str]) -> dict:
+    for module in imports:
+        importlib.import_module(module)
+    import gymnasium
+
+    env = gymnasium.make(env_id)
+    try:
+        sp = ppo.spaces_of(env)
+        obs, _ = env.reset(seed=0)
+        spec = env.spec
+        return {
+            "env": env_id,
+            "observation_space": str(env.observation_space),
+            "action_space": str(env.action_space),
+            "obs_dim": sp["obs_dim"],
+            "kind": sp["kind"],
+            "act_dim": sp["act_dim"],
+            "action_low": None if sp["low"] is None else sp["low"].tolist(),
+            "action_high": None if sp["high"] is None else sp["high"].tolist(),
+            "max_episode_steps": getattr(spec, "max_episode_steps", None),
+            "reward_threshold": getattr(spec, "reward_threshold", None),
+            "first_observation": np.asarray(obs, dtype=np.float64)
+            .reshape(-1)
+            .round(4)
+            .tolist(),
+        }
+    finally:
+        env.close()
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--env", required=True)
+    ap.add_argument("--import", dest="imports", action="append", default=[])
+    args = ap.parse_args(argv)
+    try:
+        print(json.dumps(describe(args.env, args.imports)))
+    except (ValueError, ImportError, OSError) as e:
+        print(f"rl.describe: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:  # noqa: BLE001 (gymnasium's own errors for an unknown id)
+        print(f"rl.describe: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
