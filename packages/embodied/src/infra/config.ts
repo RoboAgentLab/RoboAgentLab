@@ -92,6 +92,7 @@ export const DIR_KINDS = [
 	"flywheel",
 	"flash_plans",
 	"api_slots",
+	"episodes",
 ] as const;
 export type DirKind = (typeof DIR_KINDS)[number];
 

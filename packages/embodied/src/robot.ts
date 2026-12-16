@@ -13,6 +13,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { type ImageContent, validateToolArguments } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
+import { demos } from "./capabilities/demos.ts";
 import { explore } from "./capabilities/explore.ts";
 import { type FlashHook, flash } from "./capabilities/flash/index.ts";
 import { type FlywheelSpec, flywheel } from "./capabilities/flywheel.ts";
@@ -1437,6 +1438,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...fb?.result(),
 						...en?.result(),
 						...ro?.result(),
+						...dm.result(),
 						// Which primitive API (code.api) the episode ran with.
 						...(api ? { code_api_digest: api.digest, code_api_tier: api.tier } : {}),
 						...ap.result(),
@@ -1495,6 +1497,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				keepImages: Number(pi.getFlag("keep-images")) || 0,
 				memory: mem?.section() !== undefined,
 				progress: prog.on(),
+				demos: dm.on(),
 				critic: cr.on(),
 				skills: only.on(),
 				planner: String(done.planner),
@@ -1534,6 +1537,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	});
 	pi.on("session_shutdown", stop);
 
+	// --demos: earlier episodes retrieved by task, appended to the robot's prompt (./capabilities/demos.ts).
+	const dm = demos(pi, { robot: name, task: () => task });
 	// After the robot's before_agent_start and tool_call gate: exploration rewrites that prompt and guards `finish`.
 	if (spec.explore && mem)
 		explore(pi, {
