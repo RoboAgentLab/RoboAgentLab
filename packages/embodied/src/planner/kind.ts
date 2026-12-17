@@ -1,11 +1,12 @@
 /**
  * Who planned an episode, from the providers of its assistant messages: `human` (./human.ts) when
  * any turn was a person's, else the planner provider of the last turn (`ensemble`, `fallback`, `roles`, `score`,
- * `finetuned`, `flash`, `motormind`, `replay`), else `model`. A roles or score turn is in the name of the model that
- * answered it, so the robot base marks those runs from the planner module that played them (../robot.ts). `vla` is
- * no provider: a VLA-alone baseline (./vla-alone.ts) asks no planner, and the robot base records it. The robot's
- * result (`planner`), the memory recipe sidecar (../capabilities/memory) and planner export (services
- * flywheel/planner_export.py) read it, so a human or replayed solve is never counted or trained on as a model's.
+ * `finetuned`, `flash`, `motormind`, `replay`), else `model`. A roles, score or ensemble turn is in the name of the
+ * model that answered it (the acting role, the chosen candidate, the synthesis model), so the robot base marks those
+ * runs from the planner module that played them (../robot.ts). `vla` is no provider: a VLA-alone baseline
+ * (./vla-alone.ts) asks no planner, and the robot base records it. The robot's result (`planner`), the memory recipe
+ * sidecar (../capabilities/memory) and planner export (services flywheel/planner_export.py) read it, so a human or
+ * replayed solve is never counted or trained on as a model's.
  */
 
 export const PLANNERS = [

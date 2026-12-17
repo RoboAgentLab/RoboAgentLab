@@ -12,13 +12,32 @@
  * once with the same transcript plus a user note listing the candidates that answered (their text
  * and proposed tool calls, none of which ran); its reply, tool calls included, is the turn. A
  * candidate that fails, or runs past `--ensemble-timeout` seconds (default 180; 0 = none), is
- * left out; the turn fails only when all of them fail (with the first
- * candidate's error, so pi's own retry judges it as usual) or the synthesis fails. An abort ends
+ * left out; the turn fails only when all of them fail (with the first candidate's error message) or the synthesis
+ * fails (with the synthesis model's), in the ensemble's own name: pi's own retry reads only the stop reason and the
+ * message, so it judges it as usual. An abort ends
  * the turn as aborted. Each turn writes a `planner_ensemble` entry {turn, candidates: [{model,
  * temperature, ok, error?, text, tool_calls, cost_usd, tokens, ms}], synth, cost_usd}, with each
  * candidate's full text and call arguments; `result()`
  * gives `ensemble` {candidates, synth, turns, candidate_calls, candidate_failures, synth_failures,
  * cost_usd} for the `robot_result` row.
+ *
+ * The turn's message is the synthesis model's, as that model returned it but for the cost (below), in its name (api,
+ * provider, model, responseModel): pi-ai sends a turn's thinking and signatures back only to the model that made
+ * them, so the synthesis model's go back to it on later turns, and the run's planner_models names it. Who planned is
+ * then not the last turn's provider (./kind.ts): `planned()` tells ../robot.ts that an ensemble turn ran, as score's
+ * and roles' do, and the run records planner `ensemble` and the module loop/search:ensemble. Every error the ensemble
+ * ends a turn with (all candidates failed, the synthesis failed, a configuration error, an abort) is in its own name,
+ * as score's are, and keeps the failed delegate's error text: in the name of a `fallback/...` candidate or synthesis
+ * model, as the fallback planner's own errors are (its configuration error among them), a last turn that failed would
+ * make the run the fallback planner's.
+ *
+ * Only a turn of the session's own loop is fanned out (./fan-out.ts ownTurn): pi sends the session's id with each,
+ * and marks its one-off summaries as not to be cached. Any other request (the dashboard's model check and
+ * /robot-check, pi's compaction and summaries, a side call that defaults to the session's model, such as --verify's
+ * or --critic's) is the synthesis model's, the one whose message ends every turn: it is asked once with the caller's
+ * options as they came (temperature, maxTokens, signal) and answered as it answered; it writes no entry and counts in
+ * no total. Fanning it out would multiply a one-token check by the candidates, and a summary is no step of the
+ * episode to synthesize.
  *
  * Cost: the turn's message is the synthesis reply with `usage.cost` replaced by the sum over every
  * call of the turn (the candidates, failed ones that reported usage included, and the synthesis);
@@ -43,18 +62,28 @@
  * directly or as the primary or backup (--fallback-model, read from the command line as ./fallback.ts reads it) of
  * a `fallback/...` delegate, fails with a configuration error before any delegate is asked.
  *
+ * Nor is an `ensemble/` model a delegate, directly or as the primary or backup of a `fallback/...` one (./fan-out.ts
+ * selfAmong): pi registers one ensemble, so such a model is this one (or no model), and asking it would bring the
+ * request back here, without end; as a backup, each request that fails over to it would go round the failing primary,
+ * the backup and the ensemble. A turn whose candidates or synthesis model would ask one ends with a configuration
+ * error before any delegate is asked, and so does any other request under that configuration: a model check that
+ * passed would hide a configuration no turn can run with.
+ *
  * `--max-api-concurrency` (./api-gate.ts): the gate holds one slot for the turn; the first candidate
  * lane and the synthesis use it, and each further parallel lane takes a slot of its own through
  * `acquire`, so with n = 1 the candidates run one after another.
  *
  * What it shares with the sample-and-score planner (./score.ts) is ./fan-out.ts: the buffered calls, the
- * fan-out under the gate, the cost sum, the refusals above and the sizing below.
+ * fan-out under the gate, the cost sum, the refusals of a temperature a delegate would drop, of a model that plays
+ * the session's own episode and of the planner's own model, the answer to a request that is no turn, and the sizing
+ * below.
  *
  * Like ./fallback.ts, the module reads `--model` from `argv` (pi resolves the model before it reads
  * the flags) and registers nothing unless it is `ensemble/<base>`; `defineRobot` mounts it, or
- * `-e packages/embodied/src/planner/ensemble.ts` without a robot. At session start the session's model object
- * is sized to the smallest delegate's contextWindow and maxTokens (a `fallback/<primary>` delegate's being the smaller
- * of its primary's and its backup's, as ./fallback.ts sizes its own session).
+ * `-e packages/embodied/src/planner/ensemble.ts` without a robot. At session start the session's model object, which
+ * pi compacts against, is sized to the smallest contextWindow and maxTokens of the candidates and the synthesis model
+ * (which also answers the requests that are no turn, pi's compaction among them), a `fallback/<primary>` one's being
+ * the smaller of its primary's and its backup's, as ./fallback.ts sizes its own session.
  */
 
 import {
@@ -71,6 +100,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import {
+	answerAside,
 	brief,
 	type Candidate,
 	call,
@@ -85,7 +115,9 @@ import {
 	label,
 	limitsOf,
 	ok,
+	ownTurn,
 	playerAmong,
+	selfAmong,
 	sumCost,
 	textOf,
 	USAGE,
@@ -115,6 +147,13 @@ export function candidates(base: string, models?: string, temps?: string): Candi
 	const temperatures: (number | undefined)[] = ts.length ? ts : ms.length ? [undefined] : DEFAULT_TEMPS;
 	return crossCandidates(ms.length ? ms : [base], temperatures);
 }
+
+/**
+ * The configuration error of a turn, or of any other request, whose candidates or synthesis model would ask `asks`, an
+ * `ensemble/` model, as `ref` itself or through it (./fan-out.ts selfAmong).
+ */
+const selfRefusal = ({ ref, asks }: { ref: string; asks: string }) =>
+	`ensemble: ${ref === asks ? `${ref} is` : `${ref} would ask ${asks},`} an ensemble planner, which would bring each request back to this ensemble without end, so it can be neither an ensemble candidate nor the synthesis model`;
 
 /** The user note the synthesis model sees after the transcript: the candidates' text and proposed calls. */
 export function synthesisPrompt(answered: { candidate: Candidate; message: AssistantMessage }[]): string {
@@ -155,15 +194,28 @@ export function ensemble(pi: ExtensionAPI, argv: readonly string[] = process.arg
 	});
 
 	let registry: ModelRegistry | undefined;
+	/** The session's id, which pi sends with every request of the session's own loop. */
+	let session: string | undefined;
 	const gate = watchGate(pi);
 	const counts = { turns: 0, candidate_calls: 0, candidate_failures: 0, synth_failures: 0, cost_usd: 0 };
+	/** The synthesis model's reference: --ensemble-synth-model, else the base. */
+	const synthesis = () => String(pi.getFlag("ensemble-synth-model") || base);
 	const config = () => {
 		const list = candidates(
 			base,
 			pi.getFlag("ensemble-models") as string | undefined,
 			pi.getFlag("ensemble-temps") as string | undefined,
 		);
-		return { list, synth: String(pi.getFlag("ensemble-synth-model") || base) };
+		return { list, synth: synthesis() };
+	};
+	/**
+	 * The models a turn asks, as `config()` lists them: the candidates' (--ensemble-models, else the base) and the
+	 * synthesis model. It leaves out --ensemble-temps, which a request that is no turn does not use, so a bad one fails
+	 * only the turns.
+	 */
+	const asked = () => {
+		const models = commaList(pi.getFlag("ensemble-models") as string | undefined);
+		return [...(models.length ? models : [base]), synthesis()];
 	};
 	const delegate = (ref: string) => {
 		const m = findModel(registry, ref);
@@ -181,17 +233,28 @@ export function ensemble(pi: ExtensionAPI, argv: readonly string[] = process.arg
 			out.end();
 		};
 		const { apiKey: _apiKey, headers: _headers, env: _env, ...rest } = options ?? {};
+		// A request that is not the session's own turn (see the header) is the synthesis model's, once, as it came: its
+		// message is the one that ends every turn, and the session is sized for it. A model a turn asks that would ask an
+		// ensemble/ one is refused first, as a turn refuses it: as the synthesis model it would take this request again.
+		if (!ownTurn(session, options)) {
+			const itself = selfAmong(asked(), argv, "ensemble");
+			if (itself) return end(errored(MODEL, selfRefusal(itself)));
+			return answerAside(registry, MODEL, synthesis(), context.messages, rest, out, "ensemble");
+		}
 		let list: Candidate[];
 		let synthRef: string;
 		let models: Model<Api>[];
 		let synthModel: Model<Api>;
 		try {
 			({ list, synth: synthRef } = config());
-			const player = playerAmong([...list.map((c) => c.model), synthRef], argv);
+			const refs = [...list.map((c) => c.model), synthRef];
+			const player = playerAmong(refs, argv);
 			if (player)
 				throw new Error(
 					`ensemble: a ${player.played} model plays the session's own episode and takes each request of the session for a turn of it, so it can be neither an ensemble candidate nor the synthesis model`,
 				);
+			const itself = selfAmong(refs, argv, "ensemble");
+			if (itself) throw new Error(selfRefusal(itself));
 			models = list.map((c) => delegate(c.model));
 			synthModel = delegate(synthRef);
 			for (const [i, c] of list.entries()) {
@@ -255,11 +318,9 @@ export function ensemble(pi: ExtensionAPI, argv: readonly string[] = process.arg
 		if (rest.signal?.aborted) return finish(errored(MODEL, new Error("aborted"), true));
 		if (!answered.length) {
 			const first = results[0].message;
+			// The first candidate's message, which pi's retry reads, in the ensemble's own name (see the header).
 			return finish(
-				errored(
-					models[0],
-					`${first.errorMessage ?? "no reply"} (ensemble: all ${results.length} candidates failed)`,
-				),
+				errored(MODEL, `${first.errorMessage ?? "no reply"} (ensemble: all ${results.length} candidates failed)`),
 			);
 		}
 		const note: Message = {
@@ -279,7 +340,15 @@ export function ensemble(pi: ExtensionAPI, argv: readonly string[] = process.arg
 		};
 		if (!ok(s.message)) {
 			if (s.message.stopReason === "error") counts.synth_failures++;
-			return finish(s.message);
+			// The synthesis model's error text, which pi's retry reads, in the ensemble's own name (see the header), with
+			// what usage the call reported, so its cost still counts.
+			const failed = errored(
+				MODEL,
+				s.message.errorMessage ?? s.message.stopReason,
+				s.message.stopReason === "aborted",
+			);
+			failed.usage = s.message.usage ?? failed.usage;
+			return finish(failed);
 		}
 		// `done` carries the final message (also the shared partial): it is patched before the relay.
 		finish(s.message, s.events);
@@ -314,11 +383,13 @@ export function ensemble(pi: ExtensionAPI, argv: readonly string[] = process.arg
 	);
 
 	pi.on("session_start", (_event, ctx) => {
+		session = ctx.sessionManager.getSessionId();
 		registry = ctx.modelRegistry;
 		counts.turns = counts.candidate_calls = counts.candidate_failures = counts.synth_failures = counts.cost_usd = 0;
 		if (ctx.model?.provider !== "ensemble") return;
 		try {
 			const { list, synth } = config();
+			// The synthesis model also answers the requests that are no turn, pi's compaction among them.
 			fit(
 				ctx.model,
 				[...list.map((c) => c.model), synth].map((ref) => limitsOf(registry, ref, argv)),
@@ -327,6 +398,8 @@ export function ensemble(pi: ExtensionAPI, argv: readonly string[] = process.arg
 	});
 
 	return {
+		/** Whether an ensemble turn ran this session: its messages are the synthesis model's, not this provider's. */
+		planned: () => counts.turns > 0,
 		result: () => {
 			let setup: { candidates: string[]; synth: string } | { error: string };
 			try {
