@@ -376,6 +376,16 @@ test("a run's modules follow what ran: the surface, the feedback, the capabiliti
 		runModules(facts({ provides: ["exec/planner", "exec/planner:curobo"] })).filter((m) => m.startsWith("exec/")),
 		["exec/planner:curobo"],
 	);
+	// What every observation carried is listed with no entry exposed that provides it (nav_sim's scan under
+	// --nav-scan at the raw tier), as its implementation; an entry that also provides it lists it once.
+	for (const provides of [[], ["obs/lidar:depth_scan"]])
+		assert.deepEqual(
+			runModules(facts({ robot: "nav_sim", observes: ["obs/lidar:depth_scan"], provides })).filter((m) =>
+				m.startsWith("obs/"),
+			),
+			["obs/lidar:depth_scan", "obs/rgb"],
+		);
+	assert.ok(!runModules(facts({ robot: "nav_sim" })).some((m) => m.startsWith("obs/lidar")));
 	for (const [planner, module] of [
 		["finetuned", "loop/finetuned"],
 		["flash", "loop/replay"],

@@ -148,8 +148,8 @@
 		},
 		{
 			"id": "obs/lidar",
-			"state": "planned",
-			"title": "lidar scan",
+			"state": "partial",
+			"title": "planar range scan (nav_sim, from the depth camera over its field of view; 360-degree ray-cast scans planned)",
 			"tier": "O1"
 		},
 		{

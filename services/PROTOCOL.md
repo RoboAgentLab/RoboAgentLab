@@ -634,6 +634,7 @@ metres ahead of the start, degrees turned right), `horizon` (the camera tilt, do
 | `env.nav_map` | `pixels` (4 to 32 a cell; default 16) | with `--map`: `{"cell_m", "free_cells", "occupied_cells", "extent" {"right", "ahead"}, "agent" {"right", "ahead", "heading"}, "frontiers" [{"right", "ahead", "cells"}], "frames", "image"}`: the floor map of the episode so far and its picture from above, the start heading up (free white, occupied black, unknown grey, the trail blue, frontiers green, the agent red); a program gets it without the image |
 | `env.go_to` | `right`, `ahead` (metres in the episode's frame), `max_actions` (1 to 200; default 60) | with `--map`: as `env.move_ahead`, with `"arrived"`, `"at"`, `"goal"` (the cell aimed at: the free cell within 0.5 m of an occupied point) and `"plans"`; `stopped` is `no_path`, `blocked` (8 plans did not get there), `max_actions`, the episode's end or `cancelled` |
 | `env.scene_graph` | `types` (a list of object type names; default all) | with `--scene-graph`: `{"objects" [{"name", "type", "right", "ahead", "height", "first_seen", "last_seen", "in_view"}], "relations" [[name, "on", name]], "types" {type: count}, "step"}`: the objects the episode's camera has shown so far |
+| `env.scan` | `beams` (1 to one per pixel at the frame's centre; default one per degree), `sectors` (1 to `beams`; default 5, or `beams` when fewer) | with `--scan`: `{"angles_deg", "ranges_m", "fov_deg", "max_range_m", "band_m", "body" {"radius_m", "top_m"} or null, "source": "depth", "step", "sectors" [{"from_deg", "to_deg", "min_m"}], "nearest" {"range_m", "angle_deg"} or null, "ahead_m", "blind_m", "low_m", "status"}`: the planar range scan of the current depth frame over the camera's horizontal field of view |
 | `env.nav_metrics` | - | `{"success", "spl", "path_length", "shortest_path_length", "distance_to_goal"}`: pi's record of the episode (SPL: success weighted by the shortest path's length over the longer of it and the path taken); not a program's primitive |
 
 With `--map` the server keeps a floor map (`robots/nav_sim/mapping.py`) and `env.get_env_meta` reports `"map": true`.
@@ -650,6 +651,29 @@ its instance segmentation with each frame, and an object enters the graph when i
 of a frame, with the simulator's type and position for it (in the episode's frame, the height above the floor) and
 the simulator's receptacle relation to other seen objects. The floor is left out. What the camera has not shown is
 not in it.
+
+With `--scan` the server reads a planar range scan from each depth frame (`robots/nav_sim/scan.py`) and
+`env.get_env_meta` reports `"scan": true`. It covers the camera's horizontal field of view only (about 75 degrees for
+the LoCoBot, 106 for iTHOR's agent at 400x300), not 360 degrees. Each beam's range is the horizontal distance from the
+camera to the nearest back-projected point 0.15 to 1.5 m above the floor (the map's obstacle band) whose bearing falls
+in the beam, null when none is within 5 m; angles are degrees right of the heading, and a tilted camera gives the
+ranges a level one gives where it still sees the band. The LoCoBot's camera tilted down sees the robot's own base: in
+a RoboTHOR scene the points within 0.25 m of the camera, horizontally, and at most 0.3 m above the floor are left out,
+and `body` says so (`{"radius_m": 0.25, "top_m": 0.3}`; null in an iTHOR scene, whose agent never sees itself).
+`ahead_m` is the robot's path: of the points the ranges are read from, those at most 0.2 m to the side of the heading,
+the nearest distance along it, null when none is; it is read from the points, not the beams, so every `beams` gives
+the same `ahead_m` and `status`. The camera sees the path's whole width only from 0.2 / tan(fov / 2) m ahead (about
+0.26 m on the LoCoBot, 0.15 m on iTHOR's agent). `blind_m` is how far ahead, along the heading, no height of the band
+is in the camera's view, from its pitch, its height and its vertical field of view (0 when the camera sits within the
+band and sees the horizon, null when no band height is in view within 5 m). `low_m` is the lowest height above the
+floor the camera sees 0.35 m ahead along the heading, from the same three (0 when its lowest ray meets the floor
+before that or points straight down or past it, null when no band height is in view there): an obstacle lower than
+that within 0.35 m ahead is not in the scan, the blind zone of any scan read from a depth camera, and tilting the
+camera down lowers it. `status` is `unknown` while `blind_m` is null or beyond 0.35 m, else `blocked` when `ahead_m`
+is within 0.35 m (one 0.25 m move plus the body in front of the camera), `slow` within 0.5 m, `clear` otherwise, which
+says nothing of what the camera cannot see. Every observation's numbers then carry `scan`, the summary (`sectors`,
+`nearest`, `ahead_m`, `blind_m`, `low_m`, `status`) of its own frame, without the ranges or `body`, which is the same
+in every observation of a run.
 
 A named GPU (`--cuda-device`, else the deployment's) is AI2-THOR's `gpu_device`, which it maps to its Vulkan device
 with `vulkaninfo`; `CUDA_VISIBLE_DEVICES` is cleared for the Unity process.

@@ -17,8 +17,11 @@
 # configuration too, and the summary totals the turns each planner model planned (planner_models).
 # So is code mode (--code, --code-api, and --code-oracle, a reference program run instead of the model), e.g.
 #   eval.sh runs/nav-code - 0-9 --code=true --code-api=low --model <provider/model>
-# The robot's own flags (--task, --target, --nav-max-steps, --nav-map, --nav-scene-graph) are recorded params, which
-# params-match.mjs compares: an out dir never mixes them either.
+# The robot's own flags (--target, --nav-max-steps, --nav-map, --nav-scene-graph, --nav-scan) are recorded params,
+# which params-match.mjs compares. It skips a flag an older result does not record, so valid() also reads the
+# result's nav_map, nav_scene_graph and nav_scan: a result written before one of those flags existed ran without it.
+# --task is a cell flag, which params-match.mjs leaves to the cell's name; a cell here is named by scene and seed, so
+# valid() compares the result's task (objectnav when the flag is not given) and an out dir never mixes the two tasks.
 set -uo pipefail
 out=$1 tasks=$2 seeds=$3
 [ "$tasks" = - ] && tasks=FloorPlan_Train1_1
@@ -32,9 +35,34 @@ expand() { for part in ${1//,/ }; do seq "${part%-*}" "${part#*-}"; done; }
 # Common flags have one implementation; only robot-specific options live here.
 source "$here/../../scripts/eval-options.sh"
 eval_options_defaults
-eval_robot_option() { :; }
+# The robot's boolean flags. pi sets a boolean to true whatever value it is given and takes a following word as that
+# value, so only the forms that say what pi runs are accepted, as eval-options.sh does for the shared ones.
+nav_map=false nav_scene_graph=false nav_scan=false task=objectnav
+nav_bool() { # <flag> <next argument>: returns when pi turns the flag on and swallows nothing it should not
+	case $2 in "" | -* | @* | true) return 0 ;; esac
+	echo "$1 takes no value: pi would turn it on and swallow '$2'" >&2
+	exit 2
+}
+eval_robot_option() {
+	case $1 in
+	--nav-map) nav_bool "$1" "$2" && nav_map=true ;;
+	--nav-scene-graph) nav_bool "$1" "$2" && nav_scene_graph=true ;;
+	--nav-scan) nav_bool "$1" "$2" && nav_scan=true ;;
+	--nav-map=true) nav_map=true ;;
+	--nav-scene-graph=true) nav_scene_graph=true ;;
+	--nav-scan=true) nav_scan=true ;;
+	--nav-map=* | --nav-scene-graph=* | --nav-scan=*)
+		echo "$1: pi ignores a boolean flag's value and would turn it on; omit ${1%%=*} to leave it off" >&2
+		exit 2
+		;;
+	--task) task=$2 ;;
+	--task=*) task=${1#*=} ;;
+	esac
+}
 eval_parse_options "$@"
 eval_normalize_options
+# Read by valid().
+export NAV_MAP=$nav_map NAV_SCENE_GRAPH=$nav_scene_graph NAV_SCAN=$nav_scan NAV_TASK=$task
 
 # --time-limit (default $TIME_LIMIT, 1800 s; 0 = none) ends the planner gracefully, as a failure;
 # `timeout` is only the backstop for a hung process, and a killed episode is invalid.
@@ -98,7 +126,13 @@ const same = r.model === (model || null) && r.thinking === (thinking || null) &&
 	&& (r.code ?? "false") === codeMode && (codeMode === "false" ? (r.code_api ?? null) === null : codeApi ? r.code_api === codeApi : r.code_api_auto === true || (r.code_api_auto === undefined && r.code_api === "high"))
 	&& (r.code_oracle ?? null) === (codeMode === "false" ? null : codeOracle || null)
 	// A code-mode result without its budget key predates the key: whether its helpers were on is unknown, so it is another configuration.
-	&& (codeMode === "false" || r.code_budget_flags === process.env.CODE_BUDGET_FLAGS);
+	&& (codeMode === "false" || r.code_budget_flags === process.env.CODE_BUDGET_FLAGS)
+	// Results written before --nav-map, --nav-scene-graph or --nav-scan existed ran without them.
+	&& (r.nav_map ?? false) === (process.env.NAV_MAP === "true")
+	&& (r.nav_scene_graph ?? false) === (process.env.NAV_SCENE_GRAPH === "true")
+	&& (r.nav_scan ?? false) === (process.env.NAV_SCAN === "true")
+	// A cell is named without its task: a result of the other task is another configuration.
+	&& (r.task ?? "objectnav") === process.env.NAV_TASK;
 process.exit(same && [...(r.extras ?? [])].sort().join(",") === (extras ?? "") ? 0 : 2);
 ' "$1/result.json" "${config[@]}" 2>/dev/null || return $?
 	# Every experiment flag the robot recorded (params) against this run's (../../scripts/params-match.mjs).
@@ -114,7 +148,7 @@ for task in ${tasks//,/ }; do
 		valid "$dir"
 		case $? in
 		0) continue ;;
-		2) echo "$dir holds a result of another model, thinking level, --max-turns, --time-limit, units mode, code mode, vdm, fallback, --privileged, --anchor-image, --approval, --max-tool-calls, --max-tokens or navigation flags; use another out dir" >&2 && exit 1 ;;
+		2) echo "$dir holds a result of another model, thinking level, --max-turns, --time-limit, units mode, code mode, vdm, fallback, --privileged, --anchor-image, --approval, --max-tool-calls, --max-tokens, task or navigation flags; use another out dir" >&2 && exit 1 ;;
 		esac
 		rm -rf "$dir" && mkdir -p "$dir"
 		echo "== $task seed $seed"

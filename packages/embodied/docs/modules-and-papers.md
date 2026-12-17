@@ -543,8 +543,8 @@ entry `provides` (every robot's back-projection tools provide `obs/back_project`
 `exec/planner:curobo`, RoboCasa's `check_success` and `get_task_progress` `obs/success_query` and its
 `get_success_criteria_text` `obs/env_source`, the shared SAM 3 `detect` `obs/detector:sam3`, the shared Molmo `point`
 and `molmo_point` `obs/pointing:molmo`, the scripted `push` and `pull` of `--scripted` (LIBERO, ManiSkill)
-`exec/primitive`, nav_sim's `view_scene_graph` `obs/gt_scene_graph` and `mem/map`; `papers-check.mjs` refuses one the
-registry lacks or marks planned);
+`exec/primitive`, nav_sim's `view_scene_graph` `obs/gt_scene_graph` and `mem/map` and its `view_scan`
+`obs/lidar:depth_scan`; `papers-check.mjs` refuses one the registry lacks or marks planned);
 `exec/planner:<backend>` when the env server planned the robot's moves through the ik service (`--ik` on LIBERO or
 Franka; the backend is the one the service names, `pyroki` or `curobo`, also recorded as the result's `ik_backend` on
 every robot run with `--ik`); `act/subgoal` and
@@ -560,8 +560,9 @@ memory's section was in the prompt;
 the final list); `loop/demos` with `--demos` above 0 or `--demos-file`, with `mem/episodes` when the examples come
 from the episode store and `mem/retrieval` when they are retrieved by task, whatever was found (runs recorded before
 `--demos-file` list only `mem/episodes` and `mem/retrieval` for `--demos`, so they differ in modules from later
-`--demos` runs and are not pooled with them). `cellOf`
-gives the observation tier and action level the list amounts to. A run that failed to start records none.
+`--demos` runs and are not pooled with them); and what every observation of the run carried (`RobotSpec.observes`:
+nav_sim's `obs/lidar:depth_scan` under `--nav-scan`), whatever tools or code tier the run exposed. `cellOf` gives the
+observation tier and action level the list amounts to. A run that failed to start records none.
 
 An exposed entry is the one behind what ran, not one that shares its name. An activated tool's is the entry it was
 registered from: under `--privileged` the privileged twin of a tool that has one, which also decides whether the tool is
@@ -594,6 +595,35 @@ ground truth (`--tier S2`, `S3` or `S4`, or `--preset capx-S2` to `capx-S4`) ref
 tier gives the programs the simulator's object coordinates (`obs/gt_poses`, `obs/gt_scene_graph`), as
 `--tier S3 --nav-scene-graph` does: its record would name that setting for a run that had them. An M tier or another
 preset leaves ground truth to the run and starts with such a primitive; its `modules` say what the run had.
+
+An O1 module may give a typed result, a shape its readers can rely on. The first is `Scan`, nav_sim's planar range
+scan under `--nav-scan` (`view_scan`, `obs/lidar:depth_scan`), read from the depth frame over the camera's horizontal
+field of view only, never 360 degrees; Touch and Heard will follow it.
+
+```json
+{"angles_deg": [-37.09, ...], "ranges_m": [2.51, null, ...], "fov_deg": 75.2, "max_range_m": 5, "band_m": [0.15, 1.5],
+ "body": {"radius_m": 0.25, "top_m": 0.3}, "source": "depth", "step": 3,
+ "sectors": [{"from_deg": -37.6, "to_deg": -22.6, "min_m": 2.18}, ...],
+ "nearest": {"range_m": 2.0, "angle_deg": 0}, "ahead_m": 2.0, "blind_m": 0, "low_m": 0.67, "status": "clear"}
+```
+
+Angles are each beam's middle, in degrees right of the heading; a range is the horizontal distance to the nearest point
+0.15 to 1.5 m above the floor in that beam, null when none is within `max_range_m`; the LoCoBot's own base, which its
+camera sees tilted down, is left out, and `body` gives its `radius_m` and `top_m` (null for iTHOR's agent, whose camera
+never sees itself). `ahead_m` is the robot's path: of the points the ranges are read from, those at most 0.2 m to the
+side of the heading, the nearest distance along it, null when none is, read from the points rather than the beams, so
+every beam count gives the same `ahead_m` and `status`; the camera sees the path's whole width only from
+0.2 / tan(fov / 2) m ahead (about 0.26 m on the LoCoBot, 0.15 m on iTHOR's agent). `blind_m` is how far ahead no height
+of that band is in the camera's view, from its pitch, height and vertical field of view (0 when the camera sits within
+the band and sees the horizon, null when none is in view within `max_range_m`), and `low_m` the lowest height above the
+floor in its view 0.35 m ahead (0 when it sees down to the floor there, null when no band height is in view there): an
+obstacle lower than that within 0.35 m ahead is not seen, the blind zone of any scan read from a depth camera, and
+tilting the camera down lowers it. `status` is `unknown` while `blind_m` is null or beyond 0.35 m, else `blocked` when
+`ahead_m` is within 0.35 m (a 0.25 m move plus the body in front of the camera), `slow` within 0.5 m, `clear` otherwise,
+which says nothing of what the camera cannot see. Every observation carries the summary (`sectors` to `status`) as
+`state.scan`, so `--nav-scan` records the module whatever tools or code tier the run exposes, the raw tier's included.
+It stays O1: the robot's own sensor, no object named, so S3 starts with it and a code prompt keeps the
+perception-isolation rule.
 
 Runs with the flag recorded while `view_scene_graph` provided `obs/scene_graph` (`params["nav-scene-graph"]` true,
 the result's `nav_scene_graph`) list other modules: tool and `--code=both` runs list `obs/scene_graph` (O2); pure code

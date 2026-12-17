@@ -42,6 +42,7 @@ export const NON_MOTION: ReadonlySet<string> = new Set([
 	"get_robot_position",
 	"view_map",
 	"view_scene_graph",
+	"view_scan",
 	"view_camera_meta",
 	"view_perception_setup",
 	"describe_dual_franka_setup",

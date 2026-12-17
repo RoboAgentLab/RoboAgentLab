@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { loadRegistry } from "../src/infra/modules/index.ts";
 import { cellOf } from "../src/infra/modules/run.ts";
-import navSim, { cellTag, GRAPH_TOOL, MAP_TOOLS, TASKS, TOOLS } from "../src/robots/nav_sim/index.ts";
+import navSim, { cellTag, GRAPH_TOOL, MAP_TOOLS, SCAN_TOOL, TASKS, TOOLS } from "../src/robots/nav_sim/index.ts";
 import { codeApiReply } from "./helpers/code-api.ts";
 import { type Call, checkSimExplore, fakeEnv, rgb, stubPi } from "./sim-stub.ts";
 
@@ -29,7 +29,8 @@ const META = {
 /**
  * A fake nav-sim env server: every navigation call is one action; `stop_here` ends the episode, a success when
  * `near`; with `endAt` the episode is truncated at that step. The record's distances are never in an observation
- * but on the ending step's info, as the env server gives them.
+ * but on the ending step's info, as the env server gives them. With `meta.scan` every observation carries the range
+ * scan's summary, as the env server's does under --scan.
  */
 async function fakeNav(o: { meta?: Record<string, unknown>; near?: boolean; endAt?: number } = {}) {
 	let steps = 0;
@@ -37,6 +38,19 @@ async function fakeNav(o: { meta?: Record<string, unknown>; near?: boolean; endA
 	const ended = () => (stopped ? "terminated" : o.endAt !== undefined && steps >= o.endAt ? "truncated" : null);
 	const success = () => stopped && o.near === true;
 	const mapped = () => o.meta?.map === true;
+	const scanning = () => o.meta?.scan === true;
+	/** The summary of a scan whose nearest return is 1.23456789 m ahead (env_server `scan` minus its beams). */
+	const summary = () => ({
+		sectors: [
+			{ from_deg: -37.58908946, to_deg: 0, min_m: null },
+			{ from_deg: 0, to_deg: 37.58908946, min_m: 1.23456789 },
+		],
+		nearest: { range_m: 1.23456789, angle_deg: 0.7 },
+		ahead_m: 1.23456789,
+		blind_m: 0,
+		low_m: 0.66792893,
+		status: "clear",
+	});
 	const metrics = () => ({
 		success: success(),
 		spl: success() ? 0.8 : 0,
@@ -45,7 +59,7 @@ async function fakeNav(o: { meta?: Record<string, unknown>; near?: boolean; endA
 		distance_to_goal: 1.2345678,
 	});
 	const packet = () => ({
-		state: { pose: [0, 0.25 * steps, 0.012345678], horizon: [0] },
+		state: { pose: [0, 0.25 * steps, 0.012345678], horizon: [0], ...(scanning() ? { scan: summary() } : {}) },
 		reward: steps ? 0 : null,
 		return: 0,
 		env_steps: steps,
@@ -63,8 +77,26 @@ async function fakeNav(o: { meta?: Record<string, unknown>; near?: boolean; endA
 			return codeApiReply(
 				"nav_sim",
 				c.kwargs.tier as string | undefined,
-				(cap) => (cap === "nav_map" && mapped()) || (cap === "scene_graph" && o.meta?.scene_graph === true),
+				(cap) =>
+					(cap === "nav_map" && mapped()) ||
+					(cap === "scene_graph" && o.meta?.scene_graph === true) ||
+					(cap === "lidar" && scanning()),
 			);
+		if (c.method === "env.scan") {
+			const beams = Number(c.kwargs.beams ?? 2);
+			return {
+				angles_deg: Array.from({ length: beams }, (_, i) => -37.58908946 + (i + 0.5) * (75.17817892 / beams)),
+				ranges_m: Array.from({ length: beams }, (_, i) => (i ? 1.23456789 : null)),
+				fov_deg: 75.17817892,
+				max_range_m: 5,
+				band_m: [0.15, 1.5],
+				// As the env server's: a RoboTHOR scene's LoCoBot leaves out its own base, iTHOR's agent nothing.
+				body: String(o.meta?.scene ?? META.scene).startsWith("FloorPlan_") ? { radius_m: 0.25, top_m: 0.3 } : null,
+				source: "depth",
+				step: steps,
+				...summary(),
+			};
+		}
 		if (c.method === "env.scene_graph") {
 			const objects = [
 				{
@@ -163,10 +195,21 @@ async function fakeNav(o: { meta?: Record<string, unknown>; near?: boolean; endA
 test("the flags and the memory cell", () => {
 	const s = stubPi();
 	navSim(s.pi);
-	for (const name of ["task", "scene", "target", "seed", "nav-max-steps", "nav-map", "nav-scene-graph", "env-url"])
+	for (const name of [
+		"task",
+		"scene",
+		"target",
+		"seed",
+		"nav-max-steps",
+		"nav-map",
+		"nav-scene-graph",
+		"nav-scan",
+		"env-url",
+	])
 		assert.ok(name in s.flags, name);
 	assert.equal(s.flags["nav-map"], false, "the map is off by default");
 	assert.equal(s.flags["nav-scene-graph"], false, "the scene graph is off by default");
+	assert.equal(s.flags["nav-scan"], false, "the range scan is off by default");
 	assert.equal(s.flags.task, "objectnav");
 	assert.equal(s.flags.scene, "FloorPlan_Train1_1");
 	assert.equal(s.flags["nav-max-steps"], "500");
@@ -872,4 +915,294 @@ test("--nav-scene-graph at the raw tier: no primitive of the tier gives the grap
 	const result = s.entries.find((e) => e.type === "robot_result")?.data;
 	assert.equal(result.code_api, "raw");
 	for (const mod of ["obs/gt_scene_graph", "mem/map"]) assert.equal(result.modules.includes(mod), false, mod);
+});
+
+test("--nav-scan: view_scan reads the range scan of the current frame, every observation its summary; a run without the flag has neither", async (t) => {
+	const env = await fakeNav({ meta: { scan: true } });
+	t.after(env.close);
+	const s = stubPi({ "env-url": env.url, "nav-scan": true });
+	navSim(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	const mine = [...TOOLS, ...MAP_TOOLS, GRAPH_TOOL, SCAN_TOOL] as readonly string[];
+	assert.deepEqual(
+		s.active().filter((n) => mine.includes(n)),
+		["view_env_state", "move_ahead", "turn", "tilt_camera", "stop_here", "view_scan", "finish"],
+	);
+	const prompt = (await s.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.match(prompt, /`state\.scan` sums up a range scan read from the depth frame, over the camera's view only/);
+	// The way ahead is the robot's path, not the beam straight ahead, and each status says what a move would meet.
+	assert.match(
+		prompt,
+		/`ahead_m` how far ahead the nearest thing in your path is \(within 0\.2 m to either side of where you face, measured along your heading/,
+	);
+	assert.match(prompt, /`blind_m` how far ahead the camera sees nothing 0\.15 to 1\.5 m above the floor/);
+	assert.match(prompt, /`low_m` the lowest height above the floor it sees 0\.35 m ahead/);
+	assert.match(
+		prompt,
+		/`status`: unknown while `blind_m` is null or beyond 0\.35 m \(the camera does not see what a move would meet\), else blocked when `ahead_m` is within 0\.35 m \(a move ahead would be blocked\), slow within 0\.5 m \(it may be\), clear otherwise \(nothing seen in your path\)/,
+	);
+	assert.match(prompt, /`view_scan` gives every beam's range/);
+	assert.match(
+		prompt,
+		/its `ahead_m` and `status` are read from the depth points, not the beams, so they are the same whatever `beams` you ask for/,
+	);
+	// What clear leaves out: what is under the camera's view, which tilting it down lowers, and the path's near sides.
+	assert.match(
+		prompt,
+		/Clear means nothing seen, not nothing there: something lower than `low_m` within 0\.35 m ahead is not in the scan \(tilting the camera down lowers `low_m`\)/,
+	);
+	assert.match(
+		prompt,
+		/the sides of your path are out of view nearer than about 0\.26 m on the LoCoBot \(0\.15 m on iTHOR's agent\)/,
+	);
+	assert.doesNotMatch(prompt, /view_map|view_scene_graph|\[\/?(tool:|nav-scan\])/);
+	await s.emit("agent_start");
+
+	// Every observation carries the summary, rounded like the rest.
+	const v = await s.run("view_env_state", {});
+	assert.deepEqual(v.details.observation.state.scan.nearest, { range_m: 1.2346, angle_deg: 0.7 });
+	assert.deepEqual(
+		[v.details.observation.state.scan.low_m, v.details.observation.state.scan.status],
+		[0.66793, "clear"],
+	);
+	const scan = await s.run("view_scan", {});
+	assert.deepEqual(env.calls.find((c) => c.method === "env.scan")!.kwargs, {});
+	assert.deepEqual(
+		scan.content.map((c: { type: string }) => c.type),
+		["text"],
+	);
+	assert.deepEqual(scan.details.scan.ranges_m, [null, 1.2346], "numbers are rounded for the planner");
+	assert.deepEqual([scan.details.scan.fov_deg, scan.details.scan.status], [75.178, "clear"]);
+	assert.deepEqual(JSON.parse(scan.content[0].text), scan.details);
+	// What the ranges left out as the LoCoBot's own reaches the planner; the observations' summary does not repeat it.
+	assert.deepEqual(scan.details.scan.body, { radius_m: 0.25, top_m: 0.3 });
+	assert.equal("body" in v.details.observation.state.scan, false);
+	const fine = await s.run("view_scan", { beams: 9, sectors: 3 });
+	assert.deepEqual(env.calls.filter((c) => c.method === "env.scan")[1].kwargs, { beams: 9, sectors: 3 });
+	assert.equal(fine.details.scan.ranges_m.length, 9);
+	await assert.rejects(s.run("view_scan", { fov: 360 }), /fov/);
+
+	// It moves nothing: no step is counted, and it is there after the episode's end.
+	assert.equal((await s.run("view_env_state", {})).details.step, 0);
+	await s.run("stop_here", {});
+	assert.ok((await s.run("view_scan", {})).details.scan);
+	await s.run("finish", { status: "failure", summary: "not found" });
+	await s.emit("agent_end", { messages: [] });
+	const result = s.entries.find((e) => e.type === "robot_result")?.data;
+	assert.deepEqual([result.nav_scan, result.nav_map, result.nav_scene_graph], [true, false, false]);
+	// The scan is read from the camera's own depth, a sensor the robot has: an O1 run.
+	assert.ok(result.modules.includes("obs/lidar:depth_scan"), String(result.modules));
+	assert.equal(
+		result.modules.includes("obs/lidar"),
+		false,
+		"the implementation named makes the bare module redundant",
+	);
+	assert.equal(cellOf(result.modules, loadRegistry()).o, "O1");
+	const lidar = loadRegistry().find((m) => m.id === "obs/lidar");
+	assert.deepEqual([lidar?.state, lidar?.tier], ["partial", "O1"]);
+
+	// Without the flag: no tool, no module, no line in the prompt.
+	const plainEnv = await fakeNav();
+	t.after(plainEnv.close);
+	const plain = stubPi({ "env-url": plainEnv.url });
+	navSim(plain.pi);
+	await plain.emit("session_start");
+	process.exitCode = undefined;
+	assert.equal(plain.active().includes(SCAN_TOOL), false);
+	const plainPrompt = (await plain.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.doesNotMatch(plainPrompt, /scan/);
+	await plain.emit("agent_start");
+	assert.equal("scan" in (await plain.run("view_env_state", {})).details.observation.state, false);
+	await plain.run("finish", { status: "failure", summary: "none" });
+	await plain.emit("agent_end", { messages: [] });
+	const plainResult = plain.entries.find((e) => e.type === "robot_result")?.data;
+	assert.equal(plainResult.nav_scan, false);
+	assert.equal(
+		plainResult.modules.some((m: string) => m.startsWith("obs/lidar")),
+		false,
+		String(plainResult.modules),
+	);
+
+	// With the map and the graph: every set of tools, the scan's last before finish.
+	const allEnv = await fakeNav({ meta: { scene_graph: true, map: true, scan: true } });
+	t.after(allEnv.close);
+	const all = stubPi({ "env-url": allEnv.url, "nav-scene-graph": true, "nav-map": true, "nav-scan": true });
+	navSim(all.pi);
+	await all.emit("session_start");
+	process.exitCode = undefined;
+	assert.deepEqual(
+		all
+			.active()
+			.filter((n) => mine.includes(n))
+			.slice(-5),
+		["view_map", "go_to", "view_scene_graph", "view_scan", "finish"],
+	);
+
+	// iTHOR's agent never sees itself: its scan says it left nothing out.
+	const ithorEnv = await fakeNav({ meta: { scan: true, scene: "FloorPlan1" } });
+	t.after(ithorEnv.close);
+	const ithor = stubPi({ "env-url": ithorEnv.url, scene: "FloorPlan1", "nav-scan": true });
+	navSim(ithor.pi);
+	await ithor.emit("session_start");
+	process.exitCode = undefined;
+	await ithor.emit("agent_start");
+	const bare = await ithor.run("view_scan", {});
+	assert.ok("body" in bare.details.scan && bare.details.scan.body === null, JSON.stringify(bare.details.scan));
+});
+
+test("--nav-scan and the env server must agree; the server is started with --scan; a code run records the scan too", async (t) => {
+	for (const [meta, flags, why] of [
+		[{}, { "nav-scan": true }, /runs without a range scan \(--nav-scan asks for one\)/],
+		[{ scan: true }, {}, /runs with its range scan, not what the flags ask for/],
+	] as const) {
+		const env = await fakeNav({ meta });
+		t.after(env.close);
+		const s = stubPi({ "env-url": env.url, ...flags });
+		navSim(s.pi);
+		const lines: string[] = [];
+		const log = console.error;
+		console.error = (line: string) => lines.push(String(line));
+		try {
+			await s.emit("session_start");
+		} finally {
+			console.error = log;
+		}
+		assert.deepEqual(s.active(), []);
+		assert.ok(
+			lines.some((l) => why.test(l)),
+			lines.join(" | "),
+		);
+		assert.equal(env.calls.filter((c) => c.method === "env.reset").length, 0, "nothing was reset");
+		process.exitCode = undefined;
+	}
+	const dir = mkdtempSync(join(tmpdir(), "nav-scan-py-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const py = join(dir, "python");
+	writeFileSync(py, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${dir}/argv"\nexit 3\n`);
+	chmodSync(py, 0o755);
+	const saved = process.env.PI_EMBODIED_NAV_PYTHON;
+	t.after(() => {
+		if (saved === undefined) delete process.env.PI_EMBODIED_NAV_PYTHON;
+		else process.env.PI_EMBODIED_NAV_PYTHON = saved;
+	});
+	process.env.PI_EMBODIED_NAV_PYTHON = py;
+	for (const [flags, has] of [
+		[{ "nav-scan": true }, true],
+		[{ "nav-map": true }, false],
+	] as const) {
+		const s = stubPi(flags);
+		navSim(s.pi);
+		const log = console.error;
+		console.error = () => {};
+		try {
+			await s.emit("session_start");
+		} finally {
+			console.error = log;
+		}
+		process.exitCode = undefined;
+		const argv = readFileSync(join(dir, "argv"), "utf8").trimEnd().split("\n");
+		assert.equal(argv.slice(0, argv.indexOf("--transport")).includes("--scan"), has);
+	}
+	delete process.env.PI_EMBODIED_NAV_PYTHON;
+
+	const env = await fakeNav({ meta: { scan: true } });
+	t.after(env.close);
+	const code = stubPi({ "env-url": env.url, code: "true", "code-api": "low", "nav-scan": true });
+	navSim(code.pi);
+	await code.emit("session_start");
+	process.exitCode = undefined;
+	const prompt = (await code.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.match(prompt, /view_scan\(/);
+	assert.doesNotMatch(prompt, /view_map\(|view_scene_graph\(/);
+	// Ranges from the camera's depth name no object: the isolation rule stays.
+	assert.match(prompt, /perception-isolated: object coordinates are never given/);
+	const plainEnv = await fakeNav();
+	t.after(plainEnv.close);
+	const plain = stubPi({ "env-url": plainEnv.url, code: "true", "code-api": "low" });
+	navSim(plain.pi);
+	await plain.emit("session_start");
+	process.exitCode = undefined;
+	const plainPrompt = (await plain.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.doesNotMatch(plainPrompt, /view_scan/);
+	// A pure code run records the scan its programs may call, though view_scan is no active tool; still O1.
+	const lidar = async (run: typeof code) => {
+		await run.emit("agent_start");
+		await run.run("finish", { status: "failure", summary: "not found" });
+		await run.emit("agent_end", { messages: [] });
+		const result = run.entries.find((e) => e.type === "robot_result")?.data;
+		return [
+			result.modules.filter((m: string) => m.startsWith("obs/lidar")),
+			cellOf(result.modules, loadRegistry()).o,
+		];
+	};
+	assert.equal(code.active().includes(SCAN_TOOL), false);
+	assert.deepEqual(
+		[await lidar(code), await lidar(plain)],
+		[
+			[["obs/lidar:depth_scan"], "O1"],
+			[[], "O1"],
+		],
+	);
+	// No simulator truth either: CaP-X's S3 (no ground truth) starts with it and lists it.
+	const s3Env = await fakeNav({ meta: { scan: true } });
+	t.after(s3Env.close);
+	const s3 = stubPi({ "env-url": s3Env.url, tier: "S3", "nav-scan": true });
+	navSim(s3.pi);
+	await s3.emit("session_start");
+	assert.equal(process.exitCode, undefined);
+	assert.ok(s3.active().includes("run_code"), String(s3.active()));
+	assert.deepEqual(await lidar(s3), [["obs/lidar:depth_scan"], "O1"]);
+});
+
+test("--nav-scan: a run whose tools or code tier leave out view_scan still records the scan its observations carry", async (t) => {
+	/** The run's lidar modules and its O tier, after one step; the step's observation is the planner's. */
+	const ended = async (run: ReturnType<typeof stubPi>, step: () => Promise<{ details: unknown }>) => {
+		await run.emit("agent_start");
+		const seen = JSON.stringify((await step()).details);
+		await run.run("finish", { status: "failure", summary: "not found" });
+		await run.emit("agent_end", { messages: [] });
+		const result = run.entries.find((e) => e.type === "robot_result")?.data;
+		return {
+			seen: seen.includes('"scan":'),
+			lidar: result.modules.filter((m: string) => m.startsWith("obs/lidar")),
+			o: cellOf(result.modules, loadRegistry()).o,
+			modules: result.modules as string[],
+		};
+	};
+	const start = async (flags: Record<string, unknown>, scan: boolean) => {
+		const env = await fakeNav({ meta: scan ? { scan: true } : {} });
+		t.after(env.close);
+		const run = stubPi({ "env-url": env.url, ...flags, ...(scan ? { "nav-scan": true } : {}) });
+		navSim(run.pi);
+		await run.emit("session_start");
+		assert.equal(process.exitCode, undefined, JSON.stringify(flags));
+		const prompt = (await run.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+		return { run, prompt };
+	};
+	for (const scan of [true, false]) {
+		// The raw tier is step and chunk_step: no view_scan, but every observation it returns carries state.scan.
+		const raw = await start({ code: "true", "code-api": "raw" }, scan);
+		assert.equal(raw.run.active().includes(SCAN_TOOL), false);
+		assert.doesNotMatch(raw.prompt, /view_scan/);
+		const r = await ended(raw.run, () => raw.run.run("run_code", { code: "step(0)" }));
+		assert.deepEqual([r.seen, r.lidar, r.o], [scan, scan ? ["obs/lidar:depth_scan"] : [], "O1"], "raw tier");
+
+		// A fixed skill list without view_scan: the tool is gone, the summary and its explanation are not.
+		const only = await start({ "only-tools": "move_ahead,turn" }, scan);
+		const mine = [...TOOLS, ...MAP_TOOLS, GRAPH_TOOL, SCAN_TOOL] as readonly string[];
+		assert.deepEqual(
+			only.run.active().filter((n) => mine.includes(n)),
+			["move_ahead", "turn", "finish"],
+		);
+		assert.doesNotMatch(only.prompt, /view_scan|\[\/?(tool:|nav-scan\])/);
+		if (scan) {
+			assert.match(only.prompt, /`state\.scan` sums up a range scan read from the depth frame/);
+			assert.match(only.prompt, /status`: unknown while `blind_m` is null or beyond 0\.35 m/);
+			assert.match(only.prompt, /something lower than `low_m` within 0\.35 m ahead is not in the scan/);
+		} else assert.doesNotMatch(only.prompt, /scan|blind_m|low_m/);
+		const o = await ended(only.run, () => only.run.run("move_ahead", { distance: 0.25 }));
+		assert.deepEqual([o.seen, o.lidar, o.o], [scan, scan ? ["obs/lidar:depth_scan"] : [], "O1"], "--only-tools");
+		assert.ok(o.modules.includes("act/skills"), String(o.modules));
+	}
 });
