@@ -65,6 +65,7 @@ export function rlReport(t: Training): EvalReport {
 		prompts: null,
 		memory: null,
 		skills: null,
+		profile: null,
 		limits: null,
 		demos: null,
 		code: [],

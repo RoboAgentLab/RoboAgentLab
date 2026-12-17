@@ -72,6 +72,7 @@ the same episodes:
 | `robotwin` | `demo_randomized`, 50 tasks x 5 seeds | 250 | successes over episodes | the eval script's seed file |
 | `robocasa` | Target50: atomic, composite seen, composite unseen | 340 | successes over episodes | the eval script's protocol file |
 | `robodojo` | Generalization (standard, random), Precision, Memory, Long-Horizon | 1,700 | equal-weight mean of the four dimensions | RPent's leaderboard |
+| `turtlesim-reach` | `reach`: the turtlesim profile, seeds 0 to 19 | 20 | successes over episodes | the ROS 2 bridge's eval script |
 
 A suite gives its robot and env module, the eval script and flags that run it, the result field that says an episode
 succeeded, and per split the tasks, seeds and episodes. A count its source does not give is `null` and explained
@@ -101,13 +102,16 @@ suite's score. It also holds the composition every episode ran under: the robot,
 planner kind, the experiment flags (`params` without the cell's and the deployment's), the modules, the auxiliary
 models, the code-mode API, the prompt templates, the in-context examples' demos file by digest (`demos`), by digest
 the libraries it read (`memory`: the memory library; `skills`: the program library of a Flash replay; an exploring
-run's report names no memory library, as it merges what it learns between cells), and by digest the limits file the
-actions were held to (`limits`: the gym bridge's `--gym-limits`). A dir whose episodes differ in any of these is
-refused, as the eval scripts' own summaries refuse it; an episode that left no result row (the robot refused to start)
-is an invalid episode outside the composition. The code versions are listed. `--parent` names the record the episodes
-ran with (a memory library, a program library, a checkpoint). Results written before `demos` existed, and the reports
-built from them, do not compose with later ones: every later result records the `demos-file` flag in its `params`,
-and theirs lack it.
+run's report names no memory library, as it merges what it learns between cells), by digest the limits file the
+actions were held to (`limits`: the gym bridge's `--gym-limits`, the ROS 2 bridge's `--ros-limits`), and by digest the
+robot profile file the env server ran (`profile`: the ROS 2 bridge's `--ros-profile`, which `params` names only by its
+name or path). Without `--ros-limits` the actions were held to the profile's own limits, and `limits` is null:
+`profile` names that file already, so an edited profile differs in `profile` alone, and a switch to or from a
+`--ros-limits` file differs in `limits`. A dir whose episodes differ in any of these is refused, as the eval scripts'
+own summaries refuse it; an episode that left no result row (the robot refused to start) is an invalid episode
+outside the composition. The code versions are listed. `--parent` names the record the episodes ran with (a memory
+library, a program library, a checkpoint). Results written before `demos` existed, and the reports built from them,
+do not compose with later ones: every later result records the `demos-file` flag in its `params`, and theirs lack it.
 
 `infra/diagnose` (`src/infra/diagnose.ts`) turns the same dir into a `diagnosis`: every episode that did not
 succeed, with the cause its own records show.
@@ -274,6 +278,35 @@ SHA-256 (`{mode, sha256, clamped, refused}`), and the run's modules list `exec/s
 `params-match.mjs` counts a kept result whose file at the same path has changed since as another configuration, and a
 report refuses a dir that mixes two (`limits` in its composition). A robot YAML is no limits file (its `limits:` key
 is refused): the real robots' own limit classes and pi's move checks on the arms are not folded into the filter yet.
+The ROS 2 bridge, below, is the second executor on the filter: its velocity commands go through `check_twist`.
+
+`env/ros2-bridge` puts a ROS 2 robot behind the env contract through rosbridge's websocket. The ROS graph runs outside
+pi and outside the env server, which needs no ROS of its own; the bundled profile drives RoboStack's turtlesim:
+
+```bash
+services/setup.sh ros2-bridge          # the env server's Python, and turtlesim and rosbridge_server through pixi
+bash services/pi_embodied_services/robots/ros2_bridge/setup_robostack.sh start
+pi -e packages/embodied/src/robots/ros2_bridge --seed 0 [--ros-goal 8,3] [--ros-limits-mode clamp]
+```
+
+A profile names the robot (`--ros-profile`: the bundled `turtlesim`, or a JSON file): its velocity and pose topics,
+its reset and teleport services, all by their ROS 2 names, with the control rate, the workspace box, the default
+speeds and the velocity limits. A field that is missing, unknown or out of range stops the start, and so does `real:
+true`: a stop on a ROS graph only stops sending velocities, and the hardware lock and the motion gate of the real arms
+are not there yet. `env.reset` calls the reset service and teleports the robot to a start drawn from `--seed`, which
+draws the goal too unless `--ros-goal` names it. `move_ahead` and `turn` close the loop on the pose topic: the server
+streams velocities at the profile's rate until the pose says the move is done, and refuses before anything moves a
+move whose end leaves the box, a move on a stale pose and one that would take longer than a call may. Every velocity
+goes through the filter with the profile's limits, or those of `--ros-limits FILE` (no cap below the profile's default
+speed for it), stamped with the time its pose arrived, so a frozen pose stops the move; a speed above a cap is
+refused, or with `--ros-limits-mode clamp` runs at the cap, recorded as on the gym bridge (`limits_applied`, and the
+result's `limits` with the SHA-256 of the file the limits came from). `stop_here` ends the episode, and success is the
+pose there within `--ros-tolerance` (0.3 m) of the goal; the result records the distance. The suite `turtlesim-reach`
+is seeds 0 to 19 of the turtlesim profile, run one after another on one graph (`eval.sh <out> 0-19`); an out dir never
+mixes profile files: it keeps only results of the file the command names now, and its summary refuses results of two
+(an env server attached with `--env-url` reads its own), as an eval report does (`profile` in its composition). ROS
+MCP Server's declaration names the suite, with its setting as `--preset ros-mcp-server`: the same tools in a tool
+loop, the pose as text.
 
 `loop/roles` (`src/planner/roles.ts`) is the shape most multi-agent works take: a fixed sequence of prompts inside one
 decision (decompose, then act; an analyst before an actor; a planner model above a coder model), not concurrent agents:
@@ -409,8 +442,9 @@ it names among its parents; for a `memory` or `skill` revision, only when it als
 composition names the record's digest). A report with an invalid episode or fewer scored episodes than the gate's
 `episodes` decides nothing, and neither do reports of parent and candidate that differ in episodes or composition.
 Only what the revision's kind changes may differ: the memory library for `memory`; the program library for `skill`;
-the model for `weights`; the code, flags, modules, prompts, code-mode API, limits file and in-context examples
-(`demos`) for `harness`; nothing for the others, unless the revision names the field (`--allow`). With
+the model for `weights`; the code, flags, modules, prompts, code-mode API, limits file, in-context examples (`demos`)
+and robot profile for `harness`; the robot profile for `environment`; nothing for the others, unless the revision
+names the field (`--allow`). With
 `--regressions-suite` the candidate must also not score below its parent there. A decision is stored with its reason
 and evidence and is final (`decide` exits 0 accepted, 2 rejected, 1 when the evidence cannot decide). `current` gives
 the record a run of that kind reads: the accepted candidates followed from the parent (where two were accepted on one

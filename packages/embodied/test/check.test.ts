@@ -22,6 +22,7 @@ import {
 	specFor,
 } from "../src/infra/check.ts";
 import { parseEndpoint } from "../src/infra/rpc.ts";
+import { ROSBRIDGE_URL } from "../src/robots/ros2_bridge/index.ts";
 import { useDeployment } from "./helpers/deployment.ts";
 
 /** A services-style RPC server answering healthz with `ok`. */
@@ -106,6 +107,35 @@ test("the gym bridge under --gym-backend isaaclab is checked in Isaac Lab's Pyth
 	assert.deepEqual(nav?.imports?.slice(1), ["ai2thor", "gymnasium"]);
 	assert.match(String(nav?.imports?.[0]), /robots\.nav_sim\.env_server$/);
 	assert.equal(nav?.gpu, process.platform === "linux", "headless Vulkan on Linux, Metal on macOS");
+});
+
+test("the ROS 2 bridge's preflight probes rosbridge where the robot would connect, and not under --env-url", async (t) => {
+	const spec = SPECS.ros2_bridge;
+	assert.deepEqual(spec.python, { venv: "ros2_bridge", env: ["PI_EMBODIED_ROS2_PYTHON"] });
+	assert.deepEqual(spec.imports?.slice(1), ["websockets"]);
+	assert.match(String(spec.imports?.[0]), /robots\.ros2_bridge\.env_server$/);
+	assert.equal(spec.gpu, false);
+	assert.equal(spec.endpoints?.[0].default, ROSBRIDGE_URL, "the robot's own default");
+	// A stand-in for rosbridge: a ws:// endpoint is probed by TCP connect.
+	const srv = createServer((sock) => sock.destroy());
+	await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+	t.after(() => srv.close());
+	const up = `ws://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+	const endpoints = [{ ...spec.endpoints![0], default: up }];
+	useDeployment({ python: { ros2_bridge: "/nonexistent/ros2-python" } });
+	const row = async (flags: Record<string, string>) =>
+		(await runChecks("ros2_bridge", flags, { spec: { ...spec, endpoints }, dashboard: "skip", timeoutMs: 1 })).find(
+			(r) => r.check === "--ros-url",
+		);
+	const unset = await row({});
+	assert.equal(unset?.status, "PASS", unset?.detail);
+	assert.match(unset?.detail ?? "", /accepts connections/);
+	const down = await row({ "ros-url": `ws://127.0.0.1:${await closedPort()}` });
+	assert.equal(down?.status, "FAIL", down?.detail);
+	assert.match(down?.detail ?? "", /rosbridge websocket of the ROS 2 graph/);
+	// An attached env server reaches its own rosbridge: only a --ros-url given is probed then.
+	const attached = await row({ "env-url": `http://127.0.0.1:${await closedPort()}` });
+	assert.equal(attached?.status, "SKIP", attached?.detail);
 });
 
 test("/robot-check on the gym bridge looks for the Python its --gym-backend runs", async () => {

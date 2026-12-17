@@ -1,0 +1,27 @@
+{
+	"id": "turtlesim-reach",
+	"title": "ROS 2 turtlesim through rosbridge, reach-goal episodes of seeds 0 to 19",
+	"robot": "ros2_bridge",
+	"env": "env/ros2-bridge",
+	"source": "packages/embodied/src/robots/ros2_bridge/eval.sh",
+	"metric": "success_rate",
+	"success": "success",
+	"score": "episodes",
+	"eval": {
+		"script": "robots/ros2_bridge/eval.sh",
+		"args": [
+			"<seeds>"
+		],
+		"flags": []
+	},
+	"splits": [
+		{
+			"id": "reach",
+			"select": "0-19",
+			"tasks": 1,
+			"seeds": 20,
+			"episodes": 20
+		}
+	],
+	"episodes": 20
+}

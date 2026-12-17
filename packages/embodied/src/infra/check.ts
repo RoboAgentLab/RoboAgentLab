@@ -65,6 +65,11 @@ type EndpointSpec = {
 	why: string;
 	toolsOnly?: boolean;
 	calls?: string[];
+	/**
+	 * The robot's own default for `flag`, probed when the flag is not given, as the robot would use it. Not with
+	 * --env-url: an attached env server reaches the endpoint itself (the ROS 2 bridge's rosbridge).
+	 */
+	default?: string;
 };
 /** What a running env server is asked beyond healthz: its facade methods are served under `env.` (as the robots call them). */
 export const ENV_CALLS = ["env.get_env_meta"];
@@ -181,6 +186,14 @@ export const SPECS: Record<string, RobotCheckSpec> = {
 						gpu: true,
 					}
 				: undefined,
+	},
+	// The env server's Python (setup.sh ros2-bridge): websockets for rosbridge. The ROS graph runs outside it
+	// (setup_robostack.sh start), so its rosbridge is probed where the robot would connect.
+	ros2_bridge: {
+		python: PY("ros2_bridge", "PI_EMBODIED_ROS2_PYTHON"),
+		imports: [ENV_SERVER("ros2_bridge"), "websockets"],
+		endpoints: [{ flag: "ros-url", default: "ws://127.0.0.1:9090", why: "rosbridge websocket of the ROS 2 graph" }],
+		gpu: false,
 	},
 	robosuite: {
 		python: PY("robosuite"),
@@ -566,7 +579,11 @@ async function endpointRows(spec: RobotCheckSpec, flags: Flags): Promise<Row[]> 
 		...(spec.endpoints ?? []).map((e) => ({
 			...e,
 			flag: e.flag ?? `services.${e.service}`,
-			url: e.flag ? str(flags[e.flag]) : e.service ? service(configPi(flags), e.service) || undefined : undefined,
+			url: e.flag
+				? (str(flags[e.flag]) ?? (str(flags["env-url"]) ? undefined : e.default))
+				: e.service
+					? service(configPi(flags), e.service) || undefined
+					: undefined,
 		})),
 		...(str(flags["env-url"])
 			? [

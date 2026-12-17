@@ -20,6 +20,7 @@ test("the shipped suites are sound and every declaration reproduces on one of th
 			["robocasa", 340],
 			["robodojo", 1700],
 			["robotwin", 250],
+			["turtlesim-reach", 20],
 		],
 	);
 });

@@ -28,6 +28,9 @@
 #                   (robots/gym_bridge/install_isaaclab.sh)
 #   nav-sim         [nav-sim] py3.11 (AI2-THOR 5.0 for the navigation robot; its Unity build, about 1 GB, is
 #                   downloaded at the first start and renders through Vulkan on Linux)
+#   ros2-bridge     [ros2-bridge] py3.11 (websockets, for the ROS 2 bridge's rosbridge client), and unless --no-assets
+#                   the ROS 2 graph its turtlesim profile drives: turtlesim and rosbridge_server from RoboStack in a
+#                   pixi workspace under the weights dir (needs pixi; robots/ros2_bridge/setup_robostack.sh)
 #   robolab         Isaac Sim 6.1 venv + patched RoboLab (robots/robolab/install_isaac61.sh)
 #   robodojo        Isaac Sim 6.1 venv + patched RoboDojo + its cuRobo v2 fork (robots/robodojo/install_isaac61.sh);
 #                   Assets/ (~41 GB) under the weights dir unless --no-assets
@@ -100,6 +103,7 @@ metaworld) extra=metaworld py=3.11 ;;
 genesis) extra=genesis py=3.11 ;;
 gym-bridge) extra=gym-bridge py=3.11 ;;
 nav-sim) extra=nav-sim py=3.11 ;;
+ros2-bridge) extra=ros2-bridge py=3.11 ;;
 robosuite) extra=robosuite py=3.11 ;;
 graspnet1b) extra=graspnet1b py=3.11 ;;
 flywheel) extra=flywheel py=3.11 ;;
@@ -392,6 +396,16 @@ assert v == "v3.0", f"lerobot writes {v}, the Flywheel export needs v3.0 (lerobo
 	nav-sim)
 		export_env PI_EMBODIED_NAV_PYTHON "$PY"
 		;;
+	ros2-bridge)
+		# The venv only speaks to rosbridge's websocket; the ROS 2 graph behind it is RoboStack's conda packages, in a
+		# pixi workspace of its own. --no-assets leaves it out, for a graph that runs elsewhere.
+		robostack=$SERVICES/pi_embodied_services/robots/ros2_bridge/setup_robostack.sh
+		if $assets; then
+			run env PI_EMBODIED_WEIGHTS="$wdir" bash "$robostack" install
+			note "start the graph with: PI_EMBODIED_WEIGHTS=$wdir bash $robostack start"
+		fi
+		export_env PI_EMBODIED_ROS2_PYTHON "$PY"
+		;;
 	lerobot-policy)
 		# LeRobot's default torch wheel can be built for a newer CUDA than the host's driver: torch then sees no
 		# GPU and LeRobot quietly runs every checkpoint on the CPU. Refused here, where another torch can go in.
@@ -425,6 +439,7 @@ franka-polymetis) robot=franka ;;
 dual-franka) robot=dual_franka ;;
 gym-bridge) robot=gym_bridge ;;
 nav-sim) robot=nav_sim ;;
+ros2-bridge) robot=ros2_bridge ;;
 isaaclab) robot="gym_bridge --gym-backend isaaclab" ;;
 libero-pro | libero-plus) robot=libero ;;
 finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy) robot="" ;;

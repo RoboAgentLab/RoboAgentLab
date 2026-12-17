@@ -319,6 +319,16 @@ export const ROBOTS: Robot[] = [
 		task: "--task objectnav --scene FloorPlan_Train1_1 --seed 0",
 	},
 	{
+		// A ROS 2 robot through rosbridge, named by a profile: turtlesim's reach-goal episode.
+		id: "ros2-bridge",
+		kind: "sim",
+		label: "ROS 2 bridge",
+		extension: "src/robots/ros2_bridge/index.ts",
+		needs: "the ROS 2 graph outside pi: RoboStack's turtlesim and rosbridge_server through pixi (setup.sh ros2-bridge installs them, setup_robostack.sh start runs them); the env server's Python (python.ros2_bridge or PI_EMBODIED_ROS2_PYTHON) with websockets",
+		axes: GYM,
+		task: "--ros-profile turtlesim --seed 0",
+	},
+	{
 		id: "robocasa",
 		kind: "sim",
 		flash: true,

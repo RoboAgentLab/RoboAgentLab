@@ -92,6 +92,7 @@ export function implied(c: Choice): string[] {
 		motormind: [],
 		code: ["act/code"],
 		detections: ["obs/segmenter"],
+		rosbridge: ["env/ros2-bridge"],
 	};
 	for (const n of c.needs) for (const m of needs[n]) out.add(m);
 	return [...out].sort();

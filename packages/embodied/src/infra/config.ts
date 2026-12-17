@@ -263,6 +263,12 @@ export function python(pi: ExtensionAPI, venv: string, env: string[] = []): stri
 /** The pi-embodied services tree the env servers run from. */
 export const servicesDir = (pi: ExtensionAPI) =>
 	deployment(pi).services_dir?.trim() || process.env.PI_EMBODIED_SERVICES || BUILTIN_SERVICES_DIR;
+/**
+ * The services tree a pi started in `cwd` runs its env servers from, with `--deployment <asked>` when its command line
+ * gives one (`servicesDir`): for an eval script, which reads a file there before pi runs.
+ */
+export const servicesDirAt = (cwd: string, asked = "") =>
+	deploymentAt(cwd, asked).services_dir?.trim() || process.env.PI_EMBODIED_SERVICES || BUILTIN_SERVICES_DIR;
 
 /**
  * An output/input directory; `fallback` is the robot's default (e.g. under the session dir).

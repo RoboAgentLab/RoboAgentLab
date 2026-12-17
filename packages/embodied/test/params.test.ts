@@ -34,6 +34,7 @@ const ROBOTS: Record<string, () => Promise<{ default: (pi: ExtensionAPI) => unkn
 	robolab: () => import("../src/robots/robolab/index.ts"),
 	robosuite: () => import("../src/robots/robosuite/index.ts"),
 	robotwin: () => import("../src/robots/robotwin/index.ts"),
+	ros2_bridge: () => import("../src/robots/ros2_bridge/index.ts"),
 	ur5e: () => import("../src/robots/ur5e/index.ts"),
 };
 

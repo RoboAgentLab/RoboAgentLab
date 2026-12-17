@@ -69,7 +69,10 @@ export type RunFacts = {
 	demos?: { source: "store" | "file"; kind: "fixed" | "retrieved" };
 	/** The ik service's backend when the env server planned the robot's moves through it (--ik, `RobotSpec.ikPlansMoves`). */
 	ikPlanner?: string;
-	/** The simulators under the robot's own env module (`RobotSpec.envModules`, e.g. `env/isaac-lab`). */
+	/**
+	 * What the env server stands for beyond the robot's own env module (`RobotSpec.envModules`): a simulator it runs
+	 * (`env/isaac-lab`), what its observations carry (`obs/proprio`).
+	 */
 	env?: string[];
 	/** The env server held the commands to declared limits (`RobotSpec.safety`: the gym bridge's --gym-limits). */
 	safety?: boolean;

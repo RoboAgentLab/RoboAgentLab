@@ -156,6 +156,8 @@ export const PI_FLAGS: ReadonlySet<string> = new Set([
 export const DEPLOYMENT: ReadonlySet<string> = new Set([
 	"deployment",
 	"env-url",
+	// Where the ROS 2 bridge's rosbridge runs (its robot is the profile's, which is a parameter).
+	"ros-url",
 	"serve-lock",
 	"dashboard",
 	"dashboard-port",

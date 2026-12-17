@@ -556,9 +556,10 @@ test("the presets expand to each repository's native flags; capx-<tier> is that 
 		"pyrua-coder",
 		"manipisa",
 		"mibot-rua",
+		"ros-mcp-server",
 	]);
 	assert.deepEqual(
-		PRESET_NAMES.slice(9),
+		PRESET_NAMES.slice(10),
 		TIER_NAMES.map((n) => `capx-${n}`),
 	);
 	const multi = (api: string, feedback = "image") => ({ turns: "multi", feedback, api });
@@ -586,6 +587,17 @@ test("the presets expand to each repository's native flags; capx-<tier> is that 
 	assert.deepEqual(PRESETS.manipisa.needs, ["code", "detections"]);
 	assert.deepEqual(PRESETS["mibot-rua"].flags, { ...coder, stateless: false });
 	assert.deepEqual(PRESETS["mibot-rua"].needs, ["code", "memory"]);
+	// ROS-MCP-Server: a tool loop with the messages as text, no frames, on the ROS 2 bridge only.
+	assert.deepEqual(PRESETS["ros-mcp-server"].axes, multi("low", "text"));
+	assert.deepEqual(PRESETS["ros-mcp-server"].flags, {
+		code: null,
+		units: null,
+		vdm: false,
+		"vdm-video": false,
+		"keep-images": "0",
+		"anchor-image": false,
+	});
+	assert.deepEqual(PRESETS["ros-mcp-server"].needs, ["rosbridge"]);
 	// None of them pins --privileged: stacked, it is recorded as <preset>+privileged.
 	for (const p of Object.values(PRESETS)) assert.equal(p.axes.privileged, undefined);
 	const capx = choose("", "capx-M3") as Chosen;
@@ -596,7 +608,7 @@ test("the presets expand to each repository's native flags; capx-<tier> is that 
 	assert.deepEqual(capx.flags, axesFlags(TIERS.M3));
 	assert.match(
 		String((choose("", "capx-S9") as { error: string }).error),
-		/no such preset; the presets are showharness, humanclaw, rpent, openeta, xpolicylab, motormind, pyrua-coder, manipisa, mibot-rua, capx-S1/,
+		/no such preset; the presets are showharness, humanclaw, rpent, openeta, xpolicylab, motormind, pyrua-coder, manipisa, mibot-rua, ros-mcp-server, capx-S1/,
 	);
 	assert.match(String((choose("", "rlbench") as { error: string }).error), /--preset rlbench: no such preset/);
 });
@@ -664,6 +676,11 @@ test("a preset needs what it stands for mounted", () => {
 		unsupported(c("mibot-rua"), { ...none, code: true, memory: true, codeTiers: () => ["low"] }),
 		undefined,
 	);
+	assert.equal(
+		unsupported(c("ros-mcp-server"), { ...none, code: true, units: true }),
+		"--preset ros-mcp-server drives a ROS 2 robot through rosbridge (the ros2_bridge robot); toy is not it",
+	);
+	assert.equal(unsupported(c("ros-mcp-server"), { ...none, robot: "ros2_bridge" }), undefined);
 	assert.equal(unsupported(c("capx-S3"), { ...none, code: true, codeTiers: () => ["low"] }), undefined);
 	assert.equal(
 		unsupported(c("capx-S2"), { ...none, code: true, codeTiers: () => ["low"] }),
@@ -834,7 +851,7 @@ test("--preset reads as the repository's flags, records preset and axes, and ref
 	const unknown = await toy({ preset: "rlbench" });
 	assert.match(
 		String(unknown.refused),
-		/^--preset rlbench: no such preset; the presets are showharness, humanclaw, rpent, openeta, xpolicylab, motormind, pyrua-coder, manipisa, mibot-rua, capx-S1, /,
+		/^--preset rlbench: no such preset; the presets are showharness, humanclaw, rpent, openeta, xpolicylab, motormind, pyrua-coder, manipisa, mibot-rua, ros-mcp-server, capx-S1, /,
 	);
 });
 

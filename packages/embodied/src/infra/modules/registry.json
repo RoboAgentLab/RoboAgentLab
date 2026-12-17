@@ -108,8 +108,8 @@
 		},
 		{
 			"id": "env/ros2-bridge",
-			"state": "planned",
-			"title": "a ROS 2 or MCP robot, generic"
+			"state": "partial",
+			"title": "a ROS 2 robot through rosbridge, named by a profile (turtlesim's reach-goal episode; not yet real robots, or a robot behind an MCP server of its own)"
 		},
 		{
 			"id": "env/mock",
@@ -399,7 +399,7 @@
 		{
 			"id": "exec/safety",
 			"state": "partial",
-			"title": "limits on every command (TS pre-checks on the arms, the shared declarative filter components/limits.py on the gym bridge; the real robots' limit classes not yet folded in)"
+			"title": "limits on every command (TS pre-checks on the arms, the shared declarative filter components/limits.py on the gym bridge and the ROS 2 bridge; the real robots' limit classes not yet folded in)"
 		},
 		{
 			"id": "loop/turns",

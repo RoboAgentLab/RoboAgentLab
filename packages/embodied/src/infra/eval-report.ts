@@ -9,12 +9,16 @@
  * refuse a mixed out dir: the robot, the planner (model, thinking level, kind), the experiment flags (`params`, without
  * the cell's own and the deployment's), the modules, the auxiliary models, the code-mode API, the prompt templates, the
  * in-context examples' demos file by digest (`demos`), the libraries it read by digest (./libraries.ts: the memory
- * library, `memory`, and a Flash replay's program library, `skills`), and the limits file the env server held the
- * actions to, by digest (`limits`: the gym bridge's --gym-limits, whose path alone is in `params`). An exploring run's
- * library changes as it merges what it learnt, so its report names no memory library. Results written before `demos`
- * existed, and the reports built from them, do not compose with later ones: every later result records the `demos-file`
- * flag in `params`, and theirs lack it. A field a stored report lacks compares as null, so a training job's report
- * (./rl-report.ts), whose `params` hold no flags, composes with one written before `demos` existed.
+ * library, `memory`, and a Flash replay's program library, `skills`), the limits file the env server held the actions
+ * to, by digest (`limits`: the gym bridge's --gym-limits or the ROS 2 bridge's --ros-limits, whose path alone is in
+ * `params`), and the robot profile file the env server ran, by digest (`profile`: the ROS 2 bridge's --ros-profile,
+ * whose name or path alone is in `params`). Without --ros-limits the limits are the profile's own and the result's
+ * `limits.sha256` is its `profile_sha256`: then `limits` is null, as `profile` names that file already, so an edit of
+ * the profile differs in `profile` alone, and a switch to or from a --ros-limits file differs in `limits`. An exploring
+ * run's library changes as it merges what it learnt, so its report names no memory library. Results written before
+ * `demos` existed, and the reports built from them, do not compose with later ones: every later result records the
+ * `demos-file` flag in `params`, and theirs lack it. A field a stored report lacks compares as null, so a training
+ * job's report (./rl-report.ts), whose `params` hold no flags, composes with one written before `demos` existed.
  * The code version (`context_version.git_commit`) is listed, not compared: a resumed eval may span commits. A cell the
  * run left no row in (only the eval script's status) is an invalid episode outside the composition.
  */
@@ -39,7 +43,15 @@ export type Composition = {
 	memory: string | null;
 	/** The program library a Flash replay read, by digest (`context_version.flash_plans_digest`); null without one. */
 	skills: string | null;
-	/** The limits file the env server held the actions to, by digest (the result's `limits.sha256`); null without one. */
+	/**
+	 * The robot profile file the env server ran, by digest (the result's `profile_sha256`); null without one. It names
+	 * the file of the limits too when they are the profile's own (`limits` is null then).
+	 */
+	profile: string | null;
+	/**
+	 * The limits file the env server held the actions to, by digest (the result's `limits.sha256`); null without one,
+	 * and null for limits that are the robot profile's own, whose file `profile` names.
+	 */
 	limits: string | null;
 	/** The demos file the prompt's examples came from, by digest (`context_version.demos_digest`); null without one. */
 	demos: string | null;
@@ -60,6 +72,7 @@ export const COMPARED = [
 	"prompts",
 	"memory",
 	"skills",
+	"profile",
 	"limits",
 	"demos",
 ] as const;
@@ -150,6 +163,8 @@ function experimentParams(r: Record<string, unknown>): Record<string, unknown> |
 function compositionOf(r: Record<string, unknown>): Composition {
 	const cv = (r.context_version ?? {}) as Record<string, unknown>;
 	const commit = str(cv.git_commit);
+	const profile = str(r.profile_sha256);
+	const limits = str((r.limits as { sha256?: unknown } | null | undefined)?.sha256);
 	return {
 		robot: str(r.robot) ?? "",
 		model: str(r.model),
@@ -162,7 +177,11 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		prompts: cv.templates && typeof cv.templates === "object" ? (cv.templates as Record<string, unknown>) : null,
 		memory: (r.params as { explore?: unknown } | undefined)?.explore === true ? null : str(cv.memory_digest),
 		skills: str(cv.flash_plans_digest),
-		limits: str((r.limits as { sha256?: unknown } | null | undefined)?.sha256),
+		profile,
+		// Limits read from the profile file belong to the file `profile` names. Counted in `limits` too, an edit of the
+		// profile would differ in both fields, and an environment revision, which may change the profile, would be
+		// refused on `limits`.
+		limits: limits === profile ? null : limits,
 		demos: str(cv.demos_digest),
 		code: [commit ? `${commit}${cv.git_dirty === true ? "+dirty" : ""}` : "unknown"],
 	};
