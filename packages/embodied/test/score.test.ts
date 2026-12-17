@@ -26,6 +26,7 @@ import { plannerOf } from "../src/planner/kind.ts";
 import scoreExtension, { SCORE_ENTRY, score, scoreArgs, scoreBy, scoreCandidates } from "../src/planner/score.ts";
 import { defineRobot, plannerFields, RESULT_ENTRY } from "../src/robot.ts";
 import { deployFlags } from "./helpers/deployment.ts";
+import { within } from "./helpers/pi-session.ts";
 
 type Handler = (event: any, ctx: any) => unknown;
 /**
@@ -123,7 +124,8 @@ const textIn = (m: { content: any }) =>
  * A stub pi and registry (as test/ensemble.test.ts's). Replies are scripted per call key `<ref>@<temperature>` (or
  * `<ref>` without one), one script for every call of the key or a list taken in call order; `scorer` scripts the chat
  * call whose last message is the score note (by default every candidate shown gets 1, the choice the first). The
- * registry's classifiers answer with `classify`.
+ * registry's classifiers answer with `classify`. A registered wrapper (fallback/..., the score planner itself)
+ * resolves to its own model and answers through it, like pi's registry.
  */
 function fakePi(flagValues: Record<string, unknown> = {}) {
 	flagValues = deployFlags(flagValues);
@@ -175,7 +177,7 @@ function fakePi(flagValues: Record<string, unknown> = {}) {
 	const registry = {
 		find: (provider: string, id: string) => {
 			const ref = `${provider}/${id}`;
-			const wrapper = providers.find((p) => p.id === provider && p.id !== "score");
+			const wrapper = providers.find((p) => p.id === provider);
 			if (wrapper) return wrapper.getModels().find((m: Model<any>) => m.id === id);
 			return [BASE, OTHER, VISION, CLAUDE, GPT, BEDROCK, BIG, SMALL].includes(ref) ? model(ref) : undefined;
 		},
@@ -215,7 +217,7 @@ function fakePi(flagValues: Record<string, unknown> = {}) {
 			};
 		},
 		streamSimple(m: Model<any>, context: { messages: any[] }, options: any) {
-			const wrapper = providers.find((p) => p.id === m.provider && p.id !== "score");
+			const wrapper = providers.find((p) => p.id === m.provider);
 			if (wrapper) return wrapper.streamSimple(m, context, options);
 			const ref = `${m.provider}/${m.id}`;
 			const last = context.messages.at(-1);
@@ -381,6 +383,19 @@ function fakePi(flagValues: Record<string, unknown> = {}) {
 const row = (sc: ReturnType<typeof score>) => sc!.result().score_planner as Record<string, any>;
 /** The scorer the result row names: `by` and `kind` (a configuration error has neither). */
 const setup = (sc: ReturnType<typeof score>) => ({ by: row(sc).by, kind: row(sc).kind });
+/**
+ * The dashboard's model check and /robot-check (../src/infra/check.ts) through the score provider: no session id, one
+ * output token, 1 s to answer in. A check that outlives its deadline by five seconds fails the test rather than leaving
+ * it waiting.
+ */
+const check = (f: ReturnType<typeof fakePi>) => {
+	const provider = f.providers.find((p) => p.id === "score");
+	return within(
+		6_000,
+		llmCheck({ streamSimple: provider.streamSimple } as any, provider.getModels()[0], 1_000),
+		"the model check",
+	);
+};
 
 /** A classifier's choice answer over the candidates. */
 const choice = (probabilities: Record<string, number>, picked: string, confidence = 0.25) => ({
@@ -901,8 +916,10 @@ test("an abort ends the turn as aborted, and a scorer the abort stopped is no sc
 	assert.equal(f.turns().length, 2);
 });
 
-test("a model that plays the session's own episode, or a score/ model, is neither a candidate nor the scorer: refused before any call", async () => {
-	const cases: [string[], Record<string, unknown>, RegExp][] = [
+test("a model that plays the session's own episode, or a score/ model, is neither a candidate nor the scorer: refused before any call, a score/ one at the model check as well as at a turn", async () => {
+	// The refusal of a score/ model; its two cases below expect it from the model check as well.
+	const refusal = `score: score/${BASE} is a sample-and-score planner, so it can be neither a candidate nor the scorer nor the base model`;
+	const cases: [string[], Record<string, unknown>, RegExp, string?][] = [
 		[["--model", "score/flash/x"], {}, /a flash model plays the session's own episode/],
 		[["--model", `score/${BASE}`], { "score-models": `${OTHER},replay/x` }, /a replay model plays/],
 		[["--model", `score/${BASE}`], { "score-by": "model:finetuned/local" }, /a finetuned model plays/],
@@ -916,14 +933,28 @@ test("a model that plays the session's own episode, or a score/ model, is neithe
 			["--model", `score/${BASE}`],
 			{ "score-models": `score/${BASE},${BASE}` },
 			/score\/selfhost\/muse-glimmer-30b is a sample-and-score planner/,
+			refusal,
 		],
-		[["--model", `score/${BASE}`], { "score-by": `model:score/${BASE}` }, /is a sample-and-score planner/],
+		[["--model", `score/${BASE}`], { "score-by": `model:score/${BASE}` }, /is a sample-and-score planner/, refusal],
 	];
-	for (const [args, flags, why] of cases) {
-		const f = fakePi(flags);
+	for (const [args, flags, why, checkDetail] of cases) {
+		// The stub's registry resolves a score/ model to this planner's own, as pi's does. With no candidate timeout, a
+		// turn that asked it again leaves no timer to keep the file running.
+		const f = fakePi({ ...flags, "score-timeout": "0" });
 		const sc = score(f.pi, ["node", "pi", ...args])!;
 		await f.emit("session_start");
-		const m = await f.turn();
+		if (checkDetail !== undefined) {
+			// The dashboard's model check is no turn: only the base would answer it, and the score/ model is a candidate
+			// or the scorer. It is refused all the same, before the base is asked, as a check that passed would hide a
+			// configuration no turn can run with.
+			const checked = await check(f);
+			assert.deepEqual([checked.ok, checked.detail], [false, checkDetail], why.source);
+		}
+		// The session's own turn; one that asked this planner again would run on until this signal ends it.
+		const ac = new AbortController();
+		const stop = setTimeout(() => ac.abort(), 2_000);
+		const m = await within(5_000, f.turn(ac.signal), why.source);
+		clearTimeout(stop);
 		assert.equal(m.stopReason, "error", why.source);
 		assert.match(m.errorMessage ?? "", why);
 		assert.match(m.errorMessage ?? "", /neither a candidate nor the scorer/);
@@ -935,6 +966,57 @@ test("a model that plays the session's own episode, or a score/ model, is neithe
 	score(g.pi, ["node", "pi", "--model", "score/replay/x"]);
 	await g.emit("session_start");
 	assert.match((await g.turn()).errorMessage ?? "", /a replay model plays/);
+});
+
+test("a fallback delegate whose backup is the score planner's own model is refused too, as the scorer or as the base alone: a turn and the model check each end at once with the refusal, before any delegate is asked or any entry written", async () => {
+	// The stub's registry resolves the backup to this planner's own model, as pi's does: a request that failed over to
+	// it would come back here.
+	const self = `score/fallback/${OTHER}`;
+	const argv = ["node", "pi", "--model", self, "--fallback-model", self];
+	// The primary fails, and one failure fails over: a request that reached the fallback planner would go on to its
+	// backup, this planner. Plain candidates and the base as the scorer keep such a turn to one chain, which asks the
+	// scorer only once its candidates have answered: the base sampled would fan out twice at each round, at once,
+	// until the heap ran out.
+	const f = fakePi({
+		"score-models": `${BASE},${BIG}`,
+		"score-timeout": "0",
+		"fallback-after": "1",
+		"fallback-timeout": "0",
+	});
+	// The primary as the model check's answer, and as the scorer (the stub's key for a call that ends with the note).
+	f.scripts[OTHER] = { error: "503 Service Unavailable" };
+	f.scripts.scorer = { error: "503 Service Unavailable" };
+	fallback(f.pi, argv);
+	const sc = score(f.pi, argv)!;
+	await f.emit("session_start");
+	const why = `score: fallback/${OTHER} would ask ${self}, a sample-and-score planner, so it can be neither a candidate nor the scorer nor the base model`;
+	// The session's own turn; one that asked this planner again would run on until this signal ends it.
+	const ac = new AbortController();
+	const stop = setTimeout(() => ac.abort(), 2_000);
+	const m = await within(5_000, f.turn(ac.signal), "the turn");
+	clearTimeout(stop);
+	assert.deepEqual([m.stopReason, m.provider, m.errorMessage], ["error", "score", why]);
+	// The dashboard's model check, which the base, the fallback planner's model, would answer: refused, where it would
+	// go round the primary and the backup until its deadline.
+	const checked = await check(f);
+	assert.deepEqual([checked.ok, checked.detail], [false, why]);
+	assert.deepEqual(f.calls, [], "no delegate was asked");
+	assert.deepEqual(f.entries, [], "no planner_score or planner_fallback entry was written");
+	assert.deepEqual([row(sc).turns, row(sc).candidate_calls], [0, 0]);
+	// With candidates and a scorer of their own a turn asks no such model, but the base still answers the requests
+	// that are no turn (pi's compaction, a side call such as --verify's): the first turn is refused as well, so the run
+	// stops at its start rather than at the first of those.
+	const g = fakePi({ "score-models": `${OTHER},${BASE}`, "score-by": `model:${OTHER}` });
+	fallback(g.pi, argv);
+	const gs = score(g.pi, argv)!;
+	await g.emit("session_start");
+	const first = await within(5_000, g.turn(), "the turn");
+	assert.deepEqual([first.stopReason, first.provider, first.errorMessage], ["error", "score", why]);
+	const late = await check(g);
+	assert.deepEqual([late.ok, late.detail], [false, why]);
+	assert.deepEqual(g.calls, [], "no delegate was asked");
+	assert.deepEqual(g.entries, [], "no planner_score entry was written");
+	assert.deepEqual([row(gs).turns, row(gs).candidate_calls], [0, 0]);
 });
 
 test("--score-timeout: a candidate that runs too long fails alone; the others are scored", async () => {

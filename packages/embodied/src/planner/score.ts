@@ -72,9 +72,14 @@
  * scorer_failures, scorer_retries, cost_usd} for the `robot_result` row: not `score`, which robots keep for their own
  * (RoboDojo's is its evaluator's partial credit).
  *
- * A model that plays the session's own episode (./fan-out.ts PLAYS_TURNS), and a `score/...` model, can be neither a
- * candidate nor the scorer: the turn fails with a configuration error before any delegate is asked, as does a sampling
- * temperature the delegate's request would not carry (./fan-out.ts droppedTemperature, pi-ai's own rule).
+ * A model that plays the session's own episode (./fan-out.ts PLAYS_TURNS), and a `score/...` model, directly or as the
+ * primary or backup of a `fallback/...` delegate, can be neither a candidate nor the scorer: the turn fails with a
+ * configuration error before any delegate is asked, as does a sampling temperature the delegate's request would not
+ * carry (./fan-out.ts droppedTemperature, pi-ai's own rule). pi registers one score model, this one, so a `score/...`
+ * delegate would bring the request back here without end (./fan-out.ts selfAmong). Nor can the base ask one, as it
+ * answers the requests that are no turn: a turn is refused when the base, a candidate or the chat scorer would ask
+ * one, so that such a base stops the first turn rather than the compaction or side call that asks it later, and any
+ * other request is refused alike, as a model check that passed would hide a configuration no turn can run with.
  * `--max-api-concurrency`: the candidates run as the ensemble's do, under the turn's slot plus the free ones; the
  * scorer uses the turn's slot.
  *
@@ -117,6 +122,7 @@ import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agen
 import { parseLenientJson } from "../infra/lenient-json.ts";
 import { NON_MOTION } from "./closed-loop.ts";
 import {
+	answerAside,
 	brief,
 	type Candidate,
 	call,
@@ -132,7 +138,9 @@ import {
 	limitsOf,
 	type Outcome,
 	ok,
+	ownTurn,
 	playerAmong,
+	selfAmong,
 	sumCost,
 	textOf,
 	USAGE,
@@ -218,6 +226,15 @@ export function scoreBy(value: string | undefined, base: string): ScoreBy {
 		throw new Error(`score: --score-by must be model, model:<provider/id> or classifier:<provider/id>, not ${v}`);
 	return { by: m[1] as ScoreBy["by"], ref: m[2] };
 }
+
+/**
+ * The configuration error of a turn, or of any other request, whose candidates, chat scorer or base would ask `asks`,
+ * a `score/` model, as `ref` itself or through it (./fan-out.ts selfAmong). The base is named too: it answers the
+ * requests that are no turn, so a base that would ask one is refused at a turn and at any other request alike, even
+ * when the turns ask other models.
+ */
+const selfRefusal = ({ ref, asks }: { ref: string; asks: string }) =>
+	`score: ${ref === asks ? `${ref} is` : `${ref} would ask ${asks},`} a sample-and-score planner, so it can be neither a candidate nor the scorer nor the base model`;
 
 /** Whether a reply acts on the robot: one of its calls is of a tool that does not only read (closed-loop's NON_MOTION). */
 export const acts = (m: AssistantMessage) => callsOf(m).some((c) => !NON_MOTION.has(c.name));
@@ -442,6 +459,20 @@ export function score(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 			when: when as (typeof WHEN)[number],
 		};
 	};
+	/**
+	 * The chat models a request may reach, in the order a turn asks them: the candidates' (--score-models, else the
+	 * base), a chat scorer's (--score-by, the base by default), and the base, which answers the requests that are no
+	 * turn. It reads no other flag and leaves out a --score-by it cannot read, so a bad --score-n, --score-temperature,
+	 * --score-context, --score-when or --score-by fails only the turns.
+	 */
+	const reached = () => {
+		let by: ScoreBy | undefined;
+		try {
+			by = scoreBy(flag("score-by"), base);
+		} catch {}
+		const models = commaList(flag("score-models"));
+		return [...(models.length ? models : [base]), ...(by?.by === "model" ? [by.ref] : []), base];
+	};
 	const delegate = (ref: string) => {
 		const m = findModel(registry, ref);
 		if (!m) throw new Error(`score: unknown model ${ref}`);
@@ -481,20 +512,13 @@ export function score(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 			out.end();
 		};
 		const { apiKey: _apiKey, headers: _headers, env: _env, ...rest } = options ?? {};
-		// A request that is not the session's own turn (see the header) is the base model's, once, as it came.
-		if (session === undefined || options?.sessionId !== session || options?.cacheRetention === "none") {
-			let model: Model<Api>;
-			try {
-				// MODEL.id is the base model's reference.
-				model = delegate(MODEL.id);
-			} catch (err) {
-				return end(errored(MODEL, err));
-			}
-			const asked = await call(registry, model, context.messages, rest, 0, "score");
-			if (!ok(asked.message)) return end(asked.message);
-			for (const ev of asked.events) out.push(ev);
-			out.end();
-			return;
+		// A request that is not the session's own turn (see the header) is the base model's, once, as it came; MODEL.id
+		// is the base model's reference. A model it may reach that would ask a score/ one is refused first, as a turn
+		// refuses it: as the base it would take this request again.
+		if (!ownTurn(session, options)) {
+			const itself = selfAmong(reached(), argv, "score");
+			if (itself) return end(errored(MODEL, selfRefusal(itself)));
+			return answerAside(registry, MODEL, MODEL.id, context.messages, rest, out, "score");
 		}
 		let cfg: ReturnType<typeof config>;
 		let models: Model<Api>[];
@@ -507,11 +531,11 @@ export function score(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 				throw new Error(
 					`score: a ${player.played} model plays the session's own episode and takes each request of the session for a turn of it, so it can be neither a candidate nor the scorer`,
 				);
-			const itself = refs.find((r) => r.startsWith("score/"));
-			if (itself)
-				throw new Error(
-					`score: ${itself} is a sample-and-score planner, so it can be neither a candidate nor the scorer`,
-				);
+			// The base (MODEL.id) too: it answers the requests that are no turn (pi's compaction, a side call such as
+			// --verify's), so a base that would ask a score/ model stops the first turn rather than the first of those,
+			// later in the run.
+			const itself = selfAmong([...refs, MODEL.id], argv, "score");
+			if (itself) throw new Error(selfRefusal(itself));
 			models = cfg.list.map((c) => delegate(c.model));
 			scorer = scorerOf(cfg.by);
 			for (const [i, c] of cfg.list.entries()) {

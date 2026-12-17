@@ -1453,6 +1453,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				? plannerFields(own, [fb?.result(), en?.result(), ro?.result(), sc?.result()])
 				: { fields: {} };
 		const kind = plannerOf(providers);
+		// The planner module that played one of the run's turns (only the one --model names is mounted).
+		const played = ro?.planned() ? "roles" : sc?.planned() ? "score" : en?.planned() ? "ensemble" : undefined;
 		const r =
 			failed !== undefined
 				? { robot: name, ...task, ...mark, env_error: true, error: failed }
@@ -1504,11 +1506,10 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						// Which budget ended the episode: "turns", "time" (a planner timeout), "cost", "tool_calls", "tokens", or null.
 						planner_budget_exhausted: outOfBudget ?? null,
 						// Who planned: model, human (a person answered as the model), ensemble, fallback, roles, score, finetuned, flash, replay.
-						// A roles or score turn's message is that of the model that answered it (the acting role, the chosen
-						// candidate): the run is marked roles or score when one of its turns ran.
-						planner:
-							actedBy ??
-							(kind === "model" && ro?.planned() ? "roles" : kind === "model" && sc?.planned() ? "score" : kind),
+						// A roles, score or ensemble turn's message is that of the model that answered it (the acting role,
+						// the chosen candidate, the synthesis model): the run is marked roles, score or ensemble when one of
+						// its turns ran.
+						planner: actedBy ?? (kind === "model" && played ? played : kind),
 						// Every experiment flag's effective value and default (./infra/params.ts): the eval scripts compare them.
 						...params(pi),
 						...deploymentRecord(pi),

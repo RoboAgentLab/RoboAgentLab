@@ -6,12 +6,15 @@
  * - `crossCandidates`: every model at every temperature, the candidate list both providers build from their flags.
  * - `call`: one buffered delegate call; with a timeout it is aborted and reported as an error after that long, keeping
  *   what usage the delegate reported before.
+ * - `ownTurn` and `answerAside`: only a turn of the session's own loop is fanned out; any other request goes once to
+ *   one delegate, as it came, and is recorded nowhere.
  * - `fanOut`: the candidates on at most as many lanes as `--max-api-concurrency` (./api-gate.ts) allows. The gate holds
  *   one slot for the turn; the first lane uses it, and each further lane takes a slot of its own through `acquire`, so
  *   with n = 1 the candidates run one after another.
  * - `sumCost`: the turn's cost over every call, so `--max-cost` and pi's session cost see each call exactly once.
- * - `playsTurns` / PLAYS_TURNS and `droppedTemperature`: the delegates a fan-out cannot ask (a model that plays the
- *   session's own episode; a temperature the delegate's request would not carry, by pi-ai's own rule).
+ * - `playsTurns` / PLAYS_TURNS, `selfAmong` and `droppedTemperature`: the delegates a fan-out cannot ask (a model that
+ *   plays the session's own episode; the planner's own model, directly or through a `fallback/...` delegate, which
+ *   would take the request again; a temperature the delegate's request would not carry, by pi-ai's own rule).
  * - `fit` and `limitsOf`: the session's model object sized to its delegates' smallest contextWindow and maxTokens, a
  *   `fallback/<primary>` delegate's by the rule ./fallback.ts sizes its own session with.
  *
@@ -24,6 +27,7 @@ import {
 	type Api,
 	type AssistantMessage,
 	type AssistantMessageEvent,
+	type AssistantMessageEventStream,
 	clampThinkingLevel,
 	type Message,
 	type Model,
@@ -47,12 +51,20 @@ import { fallbackArgs, fallbackLimits, type Limits } from "./fallback.ts";
 export const PLAYS_TURNS: readonly string[] = ["flash", "finetuned", "humanclaw-psv", "motormind", "replay"];
 
 /**
+ * The models a delegate `provider/id` asks: itself, or for a `fallback/<primary>` delegate (./fallback.ts) its primary
+ * and its backup (`backup`, the --fallback-model).
+ */
+const askedBy = (ref: string, backup: string) =>
+	ref.startsWith("fallback/") ? [ref.slice("fallback/".length), backup] : [ref];
+
+/**
  * The provider of PLAYS_TURNS a delegate `provider/id` would ask, else undefined: its own, or for a
  * `fallback/<primary>` delegate (./fallback.ts) its primary's or its backup's (`backup`, the --fallback-model).
  */
 export function playsTurns(ref: string, backup = ""): string | undefined {
-	const asked = ref.startsWith("fallback/") ? [ref.slice("fallback/".length), backup] : [ref];
-	return asked.map((r) => r.slice(0, Math.max(0, r.indexOf("/")))).find((p) => PLAYS_TURNS.includes(p));
+	return askedBy(ref, backup)
+		.map((r) => r.slice(0, Math.max(0, r.indexOf("/"))))
+		.find((p) => PLAYS_TURNS.includes(p));
 }
 
 /**
@@ -68,6 +80,26 @@ export function playerAmong(
 	for (const ref of refs) {
 		const played = playsTurns(ref, backup);
 		if (played) return { ref, played };
+	}
+	return undefined;
+}
+
+/**
+ * The first of `refs` that would ask a model of `provider`, the planner's own (`ensemble`, `score`), with the model it
+ * would ask, else undefined: such a model as a delegate, or as the primary or backup of a `fallback/...` delegate, the
+ * backup read from `argv` as `playerAmong` reads it. pi registers one model of the planner's provider, the planner
+ * itself, so such a delegate is the planner (or no model): asked, it would take the request again, and a request that
+ * fails over to it from a failing primary would go round the primary, the backup and the planner without end.
+ */
+export function selfAmong(
+	refs: readonly string[],
+	argv: readonly string[],
+	provider: string,
+): { ref: string; asks: string } | undefined {
+	const backup = fallbackArgs(argv).fallback ?? "";
+	for (const ref of refs) {
+		const asks = askedBy(ref, backup).find((r) => r.startsWith(`${provider}/`));
+		if (asks) return { ref, asks };
 	}
 	return undefined;
 }
@@ -316,6 +348,43 @@ export async function call(
 		message = failed;
 	}
 	return { message, events, ms: Date.now() - started };
+}
+
+/**
+ * Whether a request is a turn of the session's own loop (`session`: the session's id, undefined before one started):
+ * pi sends the session's id with each, and marks its one-off summaries as not to be cached, the bug report's included,
+ * which carries the session's id. Any other request is no turn: the dashboard's model check and /robot-check (no
+ * session id), pi's compaction and summaries, another session's request, a side call that defaults to the session's
+ * model (--verify's, --critic's).
+ */
+export function ownTurn(session: string | undefined, options: SimpleStreamOptions | undefined): boolean {
+	return session !== undefined && options?.sessionId === session && options?.cacheRetention !== "none";
+}
+
+/**
+ * Answer a request that is no turn (`ownTurn`) on `out`: `ref` is asked once with `options`, and its reply, or its
+ * error, is relayed as it came. `options` are the caller's as they came (temperature, maxTokens, signal), less the
+ * provider's own apiKey, headers and env, which no delegate is given. No candidate is asked, no entry is written and
+ * no total counts it: a fan-out would multiply a one-token check by its candidates, and a summary is no step of the
+ * episode to choose. An unknown `ref` ends the request with an error in the name of `wrapper`, the provider's model;
+ * `who` names the provider in its errors.
+ */
+export async function answerAside(
+	registry: ModelRegistry | undefined,
+	wrapper: Model<Api>,
+	ref: string,
+	messages: Message[],
+	options: SimpleStreamOptions,
+	out: AssistantMessageEventStream,
+	who = "fan-out",
+): Promise<void> {
+	const model = findModel(registry, ref);
+	const { message, events } = model
+		? await call(registry, model, messages, options, 0, who)
+		: { message: errored(wrapper, new Error(`${who}: unknown model ${ref}`)), events: [] };
+	if (ok(message)) for (const ev of events) out.push(ev);
+	else out.push({ type: "error", reason: message.stopReason === "aborted" ? "aborted" : "error", error: message });
+	out.end();
 }
 
 /**

@@ -328,7 +328,14 @@ turn writes a `planner_score` entry with every candidate, the scorer's probabili
 reply when the scorer was asked again; the turn's message carries every call's cost, and the result's `score_planner`
 counts the turns, the scored ones, the failures and the scorer's second asks. A robot's own `score`, such as RoboDojo's
 partial credit, stays as the robot gave it. Option catalogues (SayCan, KnowNo), simulating a candidate before choosing
-it, and search over whole episodes are not part of this.
+it, and search over whole episodes are not part of this. The ensemble (`loop/search:ensemble`,
+`--model ensemble/<provider/id>`) fans out only the session's own turns by the same rule, and sends any other request
+to its synthesis model, whose message ends each of its turns. Neither planner may ask a model of its own provider
+(`ensemble/...`, `score/...`), directly or as the primary or backup of a `fallback/...` delegate, since that would
+bring the request back to it without end. A configuration is refused, at the start of a turn and of any other request
+alike and before any model is asked, when one is among the ensemble's candidates and synthesis model (its base model is
+only the default of either) or among sample-and-score's candidates, chat scorer and base model, which answers the
+requests that are no turn.
 
 `mem/episodes` and `mem/retrieval` (`src/infra/episodes.ts`) keep finished episodes and retrieve them by task, as the
 works that show a planner its own earlier solutions do (retrieved in-context examples):
@@ -563,8 +570,12 @@ them, and its summary counts them with the new. The planner export (`export-plan
 run that lists an O3 module, and any nav_sim run recorded with `nav_scene_graph`, unless `--include-privileged` is
 given, as it leaves out `--privileged` runs.
 
-The result's `planner` is read from the turns' messages, except on a `loop/roles` or `loop/search:sample_and_score`
-run: each of its turns is in the name of the model that answered it, so the run is marked `roles` or `score` from the
-module that played them, and `context_version.planner_models` names the models that answered. A planner module's block
-never replaces a field of the robot's own result: such a field stays as the robot gave it, and the planner's value of
-it is kept under `planner_result_clash`.
+The result's `planner` is read from the turns' messages, except on a run where a `loop/roles`,
+`loop/search:sample_and_score` or `loop/search:ensemble` turn ran: each such turn is in the name of the model that
+answered it (the acting role, the chosen candidate, the synthesis model), so the run is marked `roles`, `score` or
+`ensemble` from the module that played it, and `context_version.planner_models` names the models that answered. A turn
+a person answered makes the run `human` all the same. Ensemble runs recorded before this change were marked from their
+last turn's message, `model` for most, and list no `loop/search:ensemble`: an eval dir that holds both is refused, and
+the gate compares reports of both only for a revision that may change the planner kind and the modules (`--allow`). A
+planner module's block never replaces a field of the robot's own result: such a field stays as the robot gave it, and
+the planner's value of it is kept under `planner_result_clash`.
