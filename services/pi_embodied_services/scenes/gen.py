@@ -1,0 +1,90 @@
+"""The scene job (``infra/gen_scene``): a spec file validated, compiled to MJCF and audited in MuJoCo.
+
+    python -m pi_embodied_services.scenes.gen --spec spec.json --out <dir> [--settle 2.0] [--penetration 0.001]
+
+``<dir>`` (which must not hold a ``scene.json`` yet) gets ``spec.json`` (the spec's bytes as they
+were given), the compiled model, and ``scene.json``, the account: the format, the scene's name,
+the spec's and the model's file names with the SHA-256 of their bytes, MuJoCo's version, the
+audit's report (``scenes/audit.py``) and ``passed``, the audit's verdict. The model is
+``scene.xml`` when the audit passed and ``rejected.xml`` when it did not, so nothing named
+``scene.xml`` is a scene that failed. The last line printed is the path of ``scene.json``.
+
+``--settle`` is 0.002 to 60 seconds (at least one step of the simulation) and ``--penetration`` 0 to 1 m.
+
+Exit 0 when the account was written, whatever the verdict; 4 when the spec was refused by
+validation (nothing is written; the reason is the last line of stderr); 1 on anything else (an
+option out of its bounds, no MuJoCo, a directory that cannot be written).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+from pi_embodied_services.scenes import audit as auditing
+from pi_embodied_services.scenes.compile import to_mjcf
+from pi_embodied_services.scenes.spec import FORMAT, SPEC_BYTES, SpecError, load
+
+#: The exit status of a spec refused by validation (2 is argparse's own, 3 the RL jobs' isolation refusal).
+EXIT_REFUSED = 4
+
+
+def run(args) -> dict:
+    # The options first: a settling time the audit would refuse is refused before the spec is read.
+    auditing.check_options(args.settle, args.penetration)
+    out = Path(args.out)
+    if (out / "scene.json").exists():
+        raise ValueError(
+            f"{out / 'scene.json'} already exists: a scene job never overwrites another's"
+        )
+    source = Path(args.spec)
+    if source.stat().st_size > SPEC_BYTES:
+        raise SpecError(
+            f"the spec is {source.stat().st_size} bytes; at most {SPEC_BYTES} are taken"
+        )
+    raw = source.read_bytes()
+    scene = load(raw)
+    xml = to_mjcf(scene).encode("utf-8")
+    report = auditing.audit(xml.decode("utf-8"), args.settle, args.penetration)
+    out.mkdir(parents=True, exist_ok=True)
+    model = "scene.xml" if report["passed"] else "rejected.xml"
+    (out / "spec.json").write_bytes(raw)
+    (out / model).write_bytes(xml)
+    body = {
+        "format": FORMAT,
+        "name": scene.name,
+        "bodies": len(scene.bodies),
+        "spec": {"file": "spec.json", "sha256": hashlib.sha256(raw).hexdigest()},
+        "xml": {"file": model, "sha256": hashlib.sha256(xml).hexdigest()},
+        "mujoco": report["mujoco"],
+        "audit": report,
+        "passed": report["passed"],
+    }
+    (out / "scene.json").write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+    return body
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--spec", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--settle", type=float, default=auditing.SETTLE_S)
+    ap.add_argument("--penetration", type=float, default=auditing.PENETRATION)
+    args = ap.parse_args(argv)
+    try:
+        run(args)
+    except SpecError as e:
+        print(f"scenes.gen: {e}", file=sys.stderr)
+        return EXIT_REFUSED
+    except (ValueError, OSError, ImportError) as e:
+        print(f"scenes.gen: {e}", file=sys.stderr)
+        return 1
+    print(Path(args.out) / "scene.json")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

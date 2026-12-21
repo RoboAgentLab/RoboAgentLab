@@ -544,6 +544,48 @@ test("mem/preferences is partial with its provider, and TidyBot's declaration cl
 			assert.doesNotMatch(said, /\(mem\/preferences\),? is not on the platform/, p.id);
 });
 
+test("infra/gen_scene is partial with its provider; Text2MuJoCo claims no run, and no sentence still calls a present module planned", () => {
+	const state = new Map(registry.map((m) => [m.id, m.state]));
+	// The title names what makes a scene, and what does not yet.
+	const title = registry.find((m) => m.id === "infra/gen_scene")?.title ?? "";
+	assert.equal(state.get("infra/gen_scene"), "partial");
+	assert.match(title, /a JSON spec of primitive bodies, validated, compiled to MJCF and audited in MuJoCo/);
+	assert.match(title, /a model's proposals not yet run, articulated bodies, meshes .* not yet/);
+	const p = papers.find((x) => x.id === "text2mujoco") as PaperDeclaration;
+	assert.ok(p, "text2mujoco is declared");
+	assert.deepEqual([p.paper.repo, p.paper.license, p.paper.arxiv], ["ShawnJoeng/Text2Mujoco", "MIT", null]);
+	// A catalog entry: no preset runs it, and its showcases are no suite here, so no number and no level is claimed.
+	assert.deepEqual([p.mode, p.settings, p.reproduce], ["catalog", [], []]);
+	assert.ok(p.compose.infra.includes("infra/gen_scene"));
+	assert.deepEqual(missing(p, registry), []);
+	const said = (start: string) => (p.taxonomy.also ?? []).find((s) => s.startsWith(start)) ?? "";
+	assert.match(said("covered here:"), /\(infra\/gen_scene\), written natively with none of the repository's code/);
+	assert.match(said("differs here:"), /a compiler writes every element of the model/);
+	for (const gap of [/joints, actuators and weld constraints/, /meshes/, /interaction points/, /five of its eight audit checks/])
+		assert.match(said("not covered here:"), gap); // biome-ignore format: one list
+	assert.match(said("not covered here:"), /a scene proposed by a model has not been run here/);
+	// A sentence (a note, or the reason a number is blocked) that calls modules planned holds only while the registry
+	// does: a provider that lands takes the sentence with it. StageCraft's said so of infra/gen_scene.
+	const sentences = papers.flatMap((x) => [
+		...(x.taxonomy.also ?? []).map((s) => [x.id, s] as const),
+		...x.reproduce.flatMap((r) => (r.blocked ? [[x.id, r.blocked] as const] : [])),
+	]);
+	let checked = 0;
+	for (const [id, sentence] of sentences)
+		for (const m of sentence.matchAll(/((?:[a-z]+\/[\w-]+)(?:(?:, | and )[a-z]+\/[\w-]+)*) (?:is|are) planned/g))
+			for (const ref of m[1].split(/, | and /)) {
+				assert.equal(state.get(ref), "planned", `${id}: ${sentence}`);
+				checked++;
+			}
+	assert.ok(checked >= 1, "StageCraft's blocked reason names infra/real2sim as planned");
+	const stagecraft = papers.find((x) => x.id === "stagecraft") as PaperDeclaration;
+	assert.match(
+		stagecraft.reproduce[0].blocked ?? "",
+		/infra\/real2sim is planned, and infra\/gen_scene compiles MuJoCo scenes/,
+	);
+	assert.deepEqual(missing(stagecraft, registry), ["evo/environment", "infra/real2sim"]);
+});
+
 test("the papers directory holds declarations only, one per id", () => {
 	assert.deepEqual(
 		problems(() => {}, registry, ["toy.json", "run.py"]),
