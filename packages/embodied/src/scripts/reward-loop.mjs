@@ -3,7 +3,8 @@
  * reward-loop.mjs <dir> --env <id> --task <text> (--model <provider/id> | --proposals <dir>)
  *                 [--rounds 3] [--samples 4] [--fitness success_rate|mean_task_return] [--steps <n>] [--seed <n>]
  *                 [--keep 1] [--eval-episodes <n>] [--timeout <s>] [--import <module>]... [--kwargs <json object>]
- *                 [--set <name>=<value>]... [--python <exe>] [--pi <exe>] [--thinking <level>] [--store <dir>] [--text]
+ *                 [--checker <check.py> [--horizon <n>]] [--set <name>=<value>]... [--python <exe>] [--pi <exe>]
+ *                 [--thinking <level>] [--store <dir>] [--text]
  *
  * `infra/reward_loop` (src/infra/reward-loop.ts): every round, the proposer writes --samples reward programs for the
  * gymnasium environment --env and the task in words --task; each is trained by the isolated job
@@ -23,6 +24,17 @@
  * loop.json). With --keep 1 nothing of this is written. The
  * archive is the loop's own selection and no gate decision: the lineage of the `reward` records is the same with any k.
  *
+ * --checker <check.py> has every trained policy's evaluation episodes judged by that `check(observations, actions,
+ * infos)` as well, in the job's own sandboxed child, over episodes of --horizon steps (left out: the environment's
+ * time limit, else 500). A generated task's checker and horizon (gen-task.mjs: `<k>/admission/checker.py`, the task
+ * record's `horizon`) make each training a job on that task, which rl-report.mjs --parent <task record> reports to
+ * the gate (`evo/environment`). loop.json then names the checker by path and SHA-256 with the horizon given, and each
+ * trained candidate its `checker_rate`; the candidates are ranked by --fitness as without it. Without --checker
+ * nothing of this is written. The checker is the operator's: the job checks it once before the environment is
+ * described (`rl.isolated --check`: its size, its imports, its signature), and a job that still fails on it in a
+ * round (it crashed or ran out of time while judging) stops the loop with the checker's error. That candidate is not
+ * recorded, since its program was not at fault, and the error is in no later prompt.
+ *
  * The isolated job refuses a host where the program cannot get a uid of its own (a root Linux server) unless
  * PI_EMBODIED_CODE_ALLOW_UNISOLATED=1 says the host is isolated another way: the same switch as code mode's. The loop
  * then stops at its first candidate.
@@ -31,7 +43,7 @@
  * and gymnasium). loop.json is printed at the end (--text: the summary); with a record store (--store, else
  * $PI_EMBODIED_DIRS_RECORDS) every trained candidate is a `reward` record whose parent is the best reward of the
  * rounds before it, and its `checkpoint` record. Exit 1 on a usage error, a proposer or environment that does not
- * answer, or no trained candidate at all.
+ * answer, a --checker at fault, or no trained candidate at all.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -42,6 +54,7 @@ import { archiveOf, archiveRecord, keepCount, topK } from "../infra/archive.ts";
 import { parseKwargs } from "../infra/env-kwargs.ts";
 import {
 	bestOf,
+	CHECKER_FAULT,
 	describeTask,
 	extractProgram,
 	feedback,
@@ -88,6 +101,8 @@ try {
 			timeout: { type: "string" },
 			import: { type: "string", multiple: true },
 			kwargs: { type: "string" },
+			checker: { type: "string" },
+			horizon: { type: "string" },
 			set: { type: "string", multiple: true },
 			python: { type: "string" },
 			pi: { type: "string" },
@@ -112,6 +127,16 @@ try {
 	const fitness = values.fitness ?? "success_rate";
 	if (!FITNESS.includes(fitness)) throw new Error(`--fitness is ${FITNESS.join(" or ")}, not ${fitness}`);
 	const given = parseKwargs(values.kwargs);
+	const horizon = count("horizon", values.horizon, 1);
+	if (horizon !== undefined && values.checker === undefined) throw new Error("--horizon is the checker's: it needs --checker");
+	let checker = null;
+	if (values.checker !== undefined) {
+		const file = resolve(values.checker);
+		if (!existsSync(file)) throw new Error(`--checker ${values.checker}: no such file`);
+		const source = readFileSync(file, "utf8");
+		if (!/^def\s+check\s*\(/m.test(source)) throw new Error(`--checker ${file} defines no check(...)`);
+		checker = { file, sha256: sha256(source), horizon: horizon ?? null };
+	}
 	const sets = (values.set ?? []).map((s) => {
 		const m = /^([a-z_]+)=(.*)$/s.exec(s);
 		if (!m) throw new Error(`--set ${s}: expected <name>=<value>`);
@@ -125,6 +150,21 @@ try {
 	// --kwargs goes to every job as it was written: each reads the same text, and decides which kwargs are files.
 	const kwargs = values.kwargs === undefined ? [] : ["--kwargs", values.kwargs];
 	const store = values.store?.trim() || process.env.PI_EMBODIED_DIRS_RECORDS?.trim();
+
+	if (checker) {
+		// The job's own checks of the checker, once and before anything is written: a checker every job would refuse
+		// is the operator's to fix, not a reason to refuse every candidate.
+		const checked = spawnSync(python, ["-m", "pi_embodied_services.rl.isolated", "--check", "--checker", checker.file], {
+			env: pyEnv,
+			encoding: "utf8",
+		});
+		if (checked.error) throw new Error(`${python}: ${checked.error.message}`);
+		// Only the job's own verdict on the checker (CHECKER_FAULT) is the checker's fault: an interpreter that
+		// cannot run the job at all is the host's, and is said as that.
+		if (checked.status === CHECKER_FAULT) throw new Error(`--checker ${checker.file}: ${jobReason(checked.stderr)}`);
+		if (checked.status !== 0)
+			throw new Error(`the check of --checker could not run (rl.isolated --check exited ${checked.status}): ${jobReason(checked.stderr)}`);
+	}
 
 	const described = spawnSync(python, ["-m", "pi_embodied_services.rl.describe", "--env", values.env, ...imports, ...kwargs], {
 		env: pyEnv,
@@ -144,6 +184,8 @@ try {
 		rounds,
 		samples,
 		fitness,
+		// An account of a loop given no checker is as it was before --checker.
+		...(checker ? { checker } : {}),
 		// An account of a loop that kept one program is as it was before --keep: it names no archive.
 		...(keep > 1 ? { keep } : {}),
 		candidates: [],
@@ -209,9 +251,16 @@ try {
 			const train = join(here, "train");
 			const job = ["-m", "pi_embodied_services.rl.isolated", "--env", values.env, "--reward", join(here, "reward.py"), "--out", train, ...imports, ...kwargs]; // biome-ignore format: one list
 			for (const k2 of ["steps", "seed", "eval-episodes", "timeout"]) if (values[k2] !== undefined) job.push(`--${k2}`, values[k2]);
+			if (checker) job.push("--checker", checker.file, ...(horizon === undefined ? [] : ["--horizon", String(horizon)]));
 			for (const s of sets) job.push(...s);
 			const ran = spawnSync(python, job, { env: pyEnv, encoding: "utf8", maxBuffer: 16 << 20 });
 			if (ran.error) throw new Error(`${python}: ${ran.error.message}`);
+			// The checker's fault, not the program's: no candidate is recorded as refused or failed for it, and the
+			// loop cannot go on, since every later job would be judged by the same checker.
+			if (checker && ran.status === CHECKER_FAULT)
+				throw new Error(
+					`--checker ${checker.file}: ${jobReason(ran.stderr)} (round ${r} candidate ${k}; its program is not at fault and is not recorded)`,
+				);
 			if (ran.status !== 0) {
 				c.error = jobReason(ran.stderr);
 				c.status = refusedProgram(c.error) ? "refused" : "failed";
@@ -219,6 +268,12 @@ try {
 				if (ran.status === 3) throw new Error(c.error);
 			} else {
 				const { training } = readTraining(train);
+				if (checker) {
+					// The account says a checker judged the policy only when the job's own account says this one did.
+					if (training.checker?.sha256 !== checker.sha256)
+						throw new Error(`${join(train, "train.json")} holds no judgement by the checker ${checker.file}`);
+					c.checker_rate = training.checker.checker_rate;
+				}
 				c.status = "trained";
 				c.evaluation = training.evaluation;
 				c.score = score(training.evaluation, fitness);
@@ -237,7 +292,8 @@ try {
 			loop.best = bestOf(loop.candidates);
 			save();
 			const measure = fitness === "success_rate" && c.evaluation?.success_rate !== null ? "success rate" : "mean task return";
-			console.error(`round ${r} candidate ${k}: ${c.status}${c.score === null ? `: ${c.error}` : `, ${measure} ${c.score}`}`);
+			const judged = c.checker_rate === undefined ? "" : `, the checker passes ${(100 * c.checker_rate).toFixed(0)}%`;
+			console.error(`round ${r} candidate ${k}: ${c.status}${c.score === null ? `: ${c.error}` : `, ${measure} ${c.score}${judged}`}`);
 		}
 		// The round's archive: the elites the next round's prompt starts from. A round that proposed nothing has none.
 		if (keep > 1 && loop.candidates.some((c) => c.round === r)) {

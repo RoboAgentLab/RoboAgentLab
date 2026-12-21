@@ -1035,6 +1035,75 @@ as the composition's `assets`, by kwarg name and digest and never by path. Two t
 differs are refused by the gate, and the same bytes kept at another path, or on another host, compare equal. A
 training from before the jobs took kwargs was given none, and its report composes with a later one given none.
 
+`evo/environment` keeps a generated environment, a `task` record of `infra/gen_task` or a `scene` record of
+`infra/gen_scene`, when a policy trained on it passes. It adds no script: the training's report names the
+environment as its parent, and the gate reads it. For a task, the reward loop has each trained policy judged by the
+task's checker over the task's horizon (`--checker`, `--horizon`):
+
+```bash
+S=packages/embodied/src/scripts
+node $S/gen-task.mjs <gen> --env CartPole-v1 --proposals <replies> --store <dir>        # prints the task record's id
+node $S/reward-loop.mjs <loop> --env CartPole-v1 --task "<the task's instruction>" --proposals <rewards> \
+  --checker <gen>/0/admission/checker.py --horizon <the task's horizon> --eval-episodes 20 --store <dir>
+node $S/rl-report.mjs <loop>/round-0/0/train --parent <task> --store <dir>               # prints the report's id
+node $S/gate.mjs propose --kind environment --candidate <task> --gate train_success --episodes 20 --threshold 0.8 \
+  --store <dir>
+node $S/gate.mjs decide <revision> --evidence <report> --store <dir>
+```
+
+For a scene, the training is the command `gen-scene.mjs` prints, on `PiScene-v0` with its goal among the kwargs,
+and the judge is the environment's own success flag:
+
+```bash
+node $S/gen-scene.mjs <gen> --proposals <specs> --python <python with mujoco> --store <dir>   # prints the scene's id
+node $S/rl-train.mjs <job> --env PiScene-v0 --import pi_embodied_services.scenes.env \
+  --kwargs '{"scene": "<gen>/0/scene/scene.xml", "target": [0.5, 0]}' --eval-episodes 20 --python <the same python>
+node $S/rl-report.mjs <job> --parent <scene> --store <dir>
+node $S/gate.mjs propose --kind environment --candidate <scene> --gate train_success --episodes 20 --threshold 0.8 \
+  --store <dir>
+node $S/gate.mjs decide <revision> --evidence <report> --store <dir>
+```
+
+`rl-report.mjs` checks the tie against the job's own account (`train.json`) and refuses a report that names an
+environment its job did not run on. For a task: the job's `env` is the task's; its `checker.sha256` and
+`checker.horizon` are the task's `checker_sha256` and `horizon`; and its `kwargs` and `assets` (by kwarg name and
+digest, never by path) are the task's. For a scene: the job's `env` is `PiScene-v0`, its `imports` are exactly
+`pi_embodied_services.scenes.env`, its `assets.scene.sha256` is the scene's `xml_sha256`, and it had no checker.
+The id is a name any imported module can register an environment under, so a job with another import, or one more,
+is refused: its success flag need not be the platform's. The goal a scene was trained for (`task`, `target`, `body`,
+`radius`, `start`) is the environment's and not the scene's: it is not compared, and it stays in the report's
+composition. `reward-loop.mjs --checker` writes the checker into `loop.json` (path, SHA-256, horizon) and each
+trained candidate's `checker_rate`; the candidates are still ranked by `--fitness`, and which training is reported
+is the operator's choice. The checker is the operator's and not the model's: the loop has the job check it once
+before the first round (`rl.isolated --check`), and a job that fails on it later (exit 4: it crashed or ran out of
+time while judging) stops the loop with the checker's error. That candidate is not recorded as refused or failed,
+and the error is in no prompt.
+
+An environment has no parent to beat, so the gate is `train_success` without a suite and without `--parent`: the
+revision is accepted when the report's success rate reaches `--threshold` over at least `--episodes` scored
+episodes, and rejected below it; a report of fewer episodes, or one whose parents do not name the candidate, decides
+nothing. The gate also reads the judge the report names (`composition.params.judge`). For a task or scene candidate
+under a threshold gate (`train_success`, `held_out`), the report must name the candidate's own judge: the task's
+checker by SHA-256 (`checker:<sha256>`), `env` for a scene. A report that names another judge decides nothing, and
+neither does one that names none: that is a report `eval-report.mjs --parent` wrote, which takes the record on
+trust, so nothing checked that its episodes ran in the candidate. The reports that qualify are the ones
+`rl-report.mjs --parent <task or scene>` writes after checking the tie above. One flow is unchanged:
+`parent_vs_candidate`, which sets a candidate against its parent on the same episodes of a suite (a robot profile
+edited under an `environment` revision); it asks for no judge, and its reason has no judge clause unless the
+candidate's report names one. Decisions for every other candidate kind read as they did. The stored revision is the
+record of what was kept: `kind`, the `candidate`, the `gate`, the report under `evidence`, and a `reason` that ends
+with the judge, as in `without a suite (train_success): candidate 90.0%, at least the threshold 80.0%; judged by the
+task's own checker (checker:<sha256>): it shows the task can be solved, not that it is a good one`. `gate.mjs list
+--kind environment --decision accepted` lists the environments kept. No record names `evo/environment` as a module:
+the report's composition lists the modules that ran (`act/reward`, `exec/rl_train`), as it does for `evo/reward`.
+
+The limits follow from the judge. The evidence is of solvability, not of quality: a task that is too easy, or
+whose checker passes what it should not, is kept, and so is a scene whose goal any policy reaches. A task's
+admission (the checker fails a random policy) is the only guard against the first, and nothing guards a scene. The
+gate reads a success rate only; a continuous measure (a return, a distance) needs a later change of the gate. The
+module is `partial`: datasets, assets, checkers and experts as candidates of their own, and environments of other
+simulators, are not covered, and nothing proposes a revision by itself.
+
 ### Memory and program libraries
 
 `mem/lessons` (the memory library) and `mem/skills` (the plans Flash replays from `dirs.flash_plans`) are versioned

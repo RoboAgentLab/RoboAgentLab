@@ -623,8 +623,8 @@
 		},
 		{
 			"id": "evo/environment",
-			"state": "planned",
-			"title": "retains an environment or dataset"
+			"state": "partial",
+			"title": "retains an environment or dataset (a generated task or scene is kept by the gate when a policy trained on it reaches a success rate under the task's own checker or the scene environment's success flag: evidence that it can be solved, not of its quality; datasets, assets and continuous metrics not yet)"
 		},
 		{
 			"id": "evo/reward",

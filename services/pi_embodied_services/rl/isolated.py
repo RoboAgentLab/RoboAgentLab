@@ -4,6 +4,7 @@
         [--steps 50000] [--seed 0] [--eval-episodes 20] [--import <module>] [--timeout 1800]
         [--<hyperparameter> <value>] [--init <policy.npz>] [--checker check.py [--horizon <n>]]
         [--kwargs <json object>]
+    python -m pi_embodied_services.rl.isolated --check --checker check.py
 
 ``rl.train`` runs a reward program in its own process, with that process's rights: it is for a
 program the operator handed over. A program a model wrote runs here instead, in two processes:
@@ -31,7 +32,11 @@ program the operator handed over. A program a model wrote runs here instead, in 
 previous stage, ``infra/curriculum``), read and checked here like any policy read back. ``--checker``
 is a stage's or a task's ``check(observations, actions, infos)`` (``rl.gen_task``): it judges the
 evaluation's episodes of the trained policy, replayed here, in a sandboxed child of its own, and
-``train.json`` gets its verdicts and rate under ``checker``.
+``train.json`` gets its verdicts and rate under ``checker``. The checker is not the reward
+program's author's: a fault of it (its size, its imports, its signature, a crash or a timeout while
+it judges) ends the job with exit 4, so a caller can tell it from a refusal of the program. ``--check``
+makes the checks of the checker a job makes before anything runs, and nothing else: a caller that
+hands every job the same checker asks once, before its first job.
 
 ``--kwargs`` are the environment's keyword arguments (``rl/env_kwargs.py``). A file among them is
 digested here once, and every environment of the job is held to that digest: this process's, and
@@ -44,7 +49,8 @@ must be a function of its seed.
 
 ``<dir>`` gets what ``rl.train`` writes (``train.json``, ``policy.npz``, ``reward.py``, read by the
 same reader) with ``isolation`` added. The last line printed is the path of ``train.json``. Exit 3 when the
-host cannot isolate the program (nothing of the program ran), 1 on any other refusal or failure.
+host cannot isolate the program (nothing of the program ran), 4 when the checker is at fault (nothing
+is written), 1 on any other refusal or failure.
 """
 
 from __future__ import annotations
@@ -85,6 +91,23 @@ DEFAULT_TIMEOUT_S = 1800.0
 #: What is read back of the child's policy and curve.
 POLICY_BYTES = FSIZE_BYTES
 CURVE_BYTES = 4 << 20
+#: The exit status of a job whose ``--checker`` was at fault, and of ``--check`` when it refuses one.
+EXIT_CHECKER = 4
+
+
+class CheckerFault(Exception):
+    """The ``--checker`` cannot judge: it is refused as a program, or its child gave no verdicts."""
+
+
+def read_checker(path: str | Path) -> str:
+    """A checker file's text, checked as every job checks it before anything runs (its size, UTF-8, that
+    it parses, its imports, one ``check`` with the checker's signature); CheckerFault otherwise."""
+    try:
+        checker = sandbox.program(path, "checker")
+        check_function(checker, "check", gen_task.CHECK, "checker")
+    except (ValueError, OSError) as e:
+        raise CheckerFault(str(e)) from None
+    return checker
 
 
 # ---------------------------------------------------------------------------
@@ -217,10 +240,7 @@ def run(args) -> dict:
         raise ValueError(f"--timeout must be > 0, not {args.timeout}")
     source = sandbox.program(args.reward, "reward program")
     check_reward(source)
-    checker = None
-    if args.checker is not None:
-        checker = sandbox.program(args.checker, "checker")
-        check_function(checker, "check", gen_task.CHECK, "checker")
+    checker = None if args.checker is None else read_checker(args.checker)
     if args.horizon is not None and args.horizon < 1:
         raise ValueError(f"--horizon must be >= 1, not {args.horizon}")
     config = ppo.Config(**{f.name: getattr(args, f.name) for f in fields(ppo.Config)})
@@ -284,7 +304,10 @@ def run(args) -> dict:
     finally:
         env.close()
     if checker is not None:
-        verdicts = gen_task.judge(checker, episodes, where, args.timeout)
+        try:
+            verdicts = gen_task.judge(checker, episodes, where, args.timeout)
+        except SandboxError as e:
+            raise CheckerFault(str(e)) from None
         judged = {
             "sha256": hashlib.sha256(checker.encode("utf-8")).hexdigest(),
             "horizon": horizon,
@@ -329,9 +352,14 @@ def run(args) -> dict:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--env", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--reward", required=True)
+    ap.add_argument("--env")
+    ap.add_argument("--out")
+    ap.add_argument("--reward")
+    ap.add_argument(
+        "--check",
+        action="store_true",
+        help="check --checker as a job would before anything runs, and do nothing else",
+    )
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--eval-episodes", type=int, default=20)
     ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S)
@@ -354,8 +382,23 @@ def main(argv=None) -> int:
     for f in fields(ppo.Config):
         ap.add_argument(f"--{f.name}", type=type(f.default), default=f.default)
     args = ap.parse_args(argv)
+    if args.check:
+        if args.checker is None:
+            ap.error("--check needs --checker")
+        try:
+            read_checker(args.checker)
+        except CheckerFault as e:
+            print(f"rl.isolated: {e}", file=sys.stderr)
+            return EXIT_CHECKER
+        return 0
+    missing = [f"--{n}" for n in ("env", "out", "reward") if getattr(args, n) is None]
+    if missing:
+        ap.error(f"the following arguments are required: {', '.join(missing)}")
     try:
         run(args)
+    except CheckerFault as e:
+        print(f"rl.isolated: {e}", file=sys.stderr)
+        return EXIT_CHECKER
     except IsolationError as e:
         print(f"rl.isolated: {e}", file=sys.stderr)
         return sandbox.EXIT_NOT_ISOLATED

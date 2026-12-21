@@ -18,6 +18,17 @@
  * `held_out` may name no suite: then its reports are of episodes run without one (a robot with no suite file, or the
  * candidate's own training episodes).
  *
+ * `evo/environment`: an `environment` revision whose candidate is a generated `task` or `scene` has no parent to
+ * beat. Its gate is `train_success` without a suite: the report of a policy trained on the candidate (rl-report.mjs
+ * --parent <task or scene>, which checks that the job ran on it) reaches `threshold` over at least `episodes`
+ * episodes. The judge is the candidate's own (the task's checker, the scene environment's success flag): under a
+ * threshold gate (`train_success`, `held_out`) a report that names another judge, or none, decides nothing, and the
+ * reason of the decision names the judge. A report that names no judge is one eval-report.mjs wrote, which takes the
+ * record it evaluated on trust: nothing checked that its episodes ran in the candidate. This is evidence that the
+ * environment can be solved, not that it is a good one: a task that is too easy, or whose checker is wrong, passes.
+ * One flow is left as it was: `parent_vs_candidate`, which compares the candidate with its parent on the same episodes
+ * of a suite (a robot profile edited under an environment revision) and claims nothing about a policy trained on it.
+ *
  * A report evaluated the record its `parents` name (eval-report.mjs --parent); for a memory or skill revision it must
  * also have run with that record's library (./libraries.ts: its composition names the record's digest, which the run
  * recorded at its start). A report with an invalid episode,
@@ -298,6 +309,39 @@ function ranWith(store: string, r: Revision, x: Report, role: string) {
 		);
 }
 
+/**
+ * Who judged the report of an `environment` revision's generated candidate, as a clause of the decision's reason. A
+ * training's report names its judge among its params (./rl-report.ts): for a `task` it must be the task's own checker,
+ * for a `scene` the environment's own success flag, and a report judged otherwise decides nothing. Null for any other
+ * candidate (only an `environment` revision takes a task or a scene: CANDIDATE_KINDS).
+ *
+ * A report that names no judge is of episodes an agent ran, stored by eval-report.mjs, whose --parent is taken on
+ * trust: nothing checked that they ran in the candidate. Under a threshold gate it decides nothing, or any stored
+ * report would keep the environment. `compared` is the one exception, a `parent_vs_candidate` gate: there the
+ * candidate is set against its parent on a suite's episodes (an edited robot profile), which is no claim about a
+ * policy trained on it, and such a report is read as it always was.
+ */
+function ownJudge(store: string, r: Revision, x: Report, compared: boolean): string | null {
+	const kind = kindOfId(r.candidate);
+	if (kind !== "task" && kind !== "scene") return null;
+	const judge = x.report.composition.params?.judge;
+	if (typeof judge !== "string") {
+		if (compared) return null;
+		throw new Error(
+			`${x.id} (the candidate) names no judge: nothing checked that its episodes ran in the ${kind}. A ${kind} is decided on the report of a policy trained on it, which rl-report.mjs --parent ${r.candidate} writes once the job's account is that ${kind}'s`,
+		);
+	}
+	const [want, what] =
+		kind === "task"
+			? [
+					`checker:${readArtifact<{ checker_sha256: string }>(store, r.candidate).body.checker_sha256}`,
+					"the task's own checker",
+				]
+			: ["env", "the environment's own success flag"];
+	if (judge !== want) throw new Error(`${x.id} (the candidate) was judged by ${judge}, not by ${what} (${want})`);
+	return `judged by ${what} (${want}): it shows the ${kind} can be solved, not that it is a good one`;
+}
+
 /** Parent and candidate reports of one suite: the same episodes, and the same composition but for what may differ. */
 function comparable(r: Revision, p: Report, c: Report) {
 	const ids = (x: Report) => canonical(x.report.episodes.map((e) => e.id).sort());
@@ -340,6 +384,7 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 			};
 			const cand = pick(r.candidate, g.suite, "candidate");
 			used.push(cand.id);
+			const judged = ownJudge(store, r, cand, g.type === "parent_vs_candidate");
 			const cr = reportRate(cand.report) as number;
 			const on = g.suite ?? "without a suite";
 			if (g.type === "parent_vs_candidate") {
@@ -357,6 +402,7 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 					`${on} (${g.type}): candidate ${pct(cr)}, ${accepted ? "at least" : "below"} the threshold ${pct(t)}`,
 				);
 			}
+			if (judged) reasons.push(judged);
 			if (g.regressions_suite) {
 				const par = pick(r.parent as string, g.regressions_suite, "parent");
 				const cnd = pick(r.candidate, g.regressions_suite, "candidate");

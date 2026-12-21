@@ -360,7 +360,7 @@ def test_a_stage_starts_from_the_previous_policy_and_is_judged_by_its_checker(
     # A checker that does not answer True or False fails the job with its reason.
     checker.write_text("def check(observations, actions, infos):\n    return 1\n")
     out, status = job(tmp_path / "c", ONE, "--checker", str(checker))
-    assert status == 1 and not (out / "train.json").exists()
+    assert status == isolated.EXIT_CHECKER == 4 and not (out / "train.json").exists()
     assert "the checker exited 1" in capsys.readouterr().err
     # A policy of another width is refused before anything runs.
     out, status = job(tmp_path / "d", ONE, "--init", str(policy), "--hidden", "16")
@@ -505,3 +505,70 @@ def test_the_first_observation_is_checked_only_where_it_says_something(
         )
         assert status == 0, capsys.readouterr().err
         assert (out / "train.json").exists()
+
+
+GOOD_CHECK = "def check(observations, actions, infos):\n    return True\n"
+BAD_CHECKS = [
+    ("import os\n" + GOOD_CHECK, "the checker imports 'os'"),
+    (
+        "def check(observations, actions):\n    return True\n",
+        "`check` must take exactly",
+    ),
+    ("def check(:\n", "the checker does not parse"),
+    (
+        "def verdict(observations, actions, infos):\n    return True\n",
+        "defines `check` 0 times",
+    ),
+    (GOOD_CHECK + "#" * isolated.PROGRAM_BYTES, "at most 65536 are taken"),
+]
+
+
+def test_a_fault_of_the_checker_is_told_apart_from_a_refusal_of_the_program(
+    tmp_path, waived, capsys
+):
+    """A reward loop hands every model-written program the operator's checker: the job's exit status
+    says whose fault a refusal is, whatever the two messages share."""
+    checker = tmp_path / "check.py"
+    for i, (source, why) in enumerate(BAD_CHECKS):
+        (tmp_path / str(i)).mkdir()
+        checker.write_text(source)
+        out, status = job(tmp_path / str(i), ONE, "--checker", str(checker))
+        assert status == isolated.EXIT_CHECKER and not out.exists(), why
+        assert why in capsys.readouterr().err
+    # The same faults in the reward program are the program's: exit 1, with a good checker or none.
+    checker.write_text(GOOD_CHECK)
+    for name, extra in [("p", []), ("q", ["--checker", str(checker)])]:
+        (tmp_path / name).mkdir()
+        out, status = job(tmp_path / name, "import os\n" + ONE, *extra)
+        assert (
+            status == 1 and "the reward program imports 'os'" in capsys.readouterr().err
+        )
+    # A checker that is missing is the caller's fault too.
+    (tmp_path / "m").mkdir()
+    out, status = job(tmp_path / "m", ONE, "--checker", str(tmp_path / "none.py"))
+    assert status == isolated.EXIT_CHECKER and "none.py" in capsys.readouterr().err
+
+
+def test_check_makes_a_jobs_checks_of_the_checker_and_runs_nothing(tmp_path, capsys):
+    """No waiver and no environment: --check reads the file and decides, on any host."""
+    checker = tmp_path / "check.py"
+    checker.write_text(GOOD_CHECK)
+    assert isolated.main(["--check", "--checker", str(checker)]) == 0
+    assert capsys.readouterr() == ("", "")
+    for source, why in BAD_CHECKS:
+        checker.write_text(source)
+        assert isolated.main(["--check", "--checker", str(checker)]) == 4
+        err = capsys.readouterr().err
+        assert err.startswith("rl.isolated: ") and why in err
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["check.py"]
+    with pytest.raises(SystemExit) as e:
+        isolated.main(["--check"])
+    assert e.value.code == 2 and "--check needs --checker" in capsys.readouterr().err
+    # Without --check a job still needs its three arguments, and says so as before.
+    with pytest.raises(SystemExit) as e:
+        isolated.main(["--checker", str(checker), "--env", "CartPole-v1"])
+    assert e.value.code == 2
+    assert (
+        "the following arguments are required: --out, --reward"
+        in capsys.readouterr().err
+    )
