@@ -16,6 +16,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { type Artifact, makeArtifact } from "./records.ts";
 
 /** The parameters a reward program's `reward` takes (the services' `rl/reward.py` SIGNATURE). */
@@ -59,7 +60,17 @@ export type Training = {
 	policy: { file: string; sha256: string };
 };
 
-const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+export const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+
+/** The interpreter a services job runs under: the one given, else $PI_EMBODIED_RL_PYTHON, else python3. */
+export const jobPython = (given?: string): string =>
+	given?.trim() || process.env.PI_EMBODIED_RL_PYTHON?.trim() || "python3";
+
+/** The environment of such a job: this one, with the repository's services first on the import path. */
+export function jobEnv(): NodeJS.ProcessEnv {
+	const services = fileURLToPath(new URL("../../../../services/", import.meta.url));
+	return { ...process.env, PYTHONPATH: [services, process.env.PYTHONPATH].filter(Boolean).join(":") };
+}
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
