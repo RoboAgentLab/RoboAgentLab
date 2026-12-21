@@ -1,0 +1,51 @@
+{
+	"id": "jev-drone",
+	"paper": {
+		"name": "Jev Drone",
+		"arxiv": null,
+		"repo": "RomanSlack/jev-drone",
+		"sha": "974b4737",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O2/A1",
+		"also": [
+			"no paper: an engineering demonstration; its README reports one 65 s run of the course with the model engaged (77.5 m, the whole course), a baseline without the model that stops at 17.7 m, and no advantage on a matched 3-seed comparison in an earlier arena; the course is no suite here, so no number is declared for reproduction",
+			"the model chooses one of six maneuvers from a symbolic scene; a 50 Hz guidance layer with a safety reflex and a 500 Hz geometric controller fly a Skydio X2 in MuJoCo (exec/drone)",
+			"here: a gym bridge adapter holds one guidance command per step for a fixed window of simulated time, over the repository's own guidance and controller imported from a clone at the pinned commit; it is tested over stand-in layers, and its binding to the clone's classes has not run against the clone",
+			"not here: a run of the course, the repository's own planner (asynchronous on a wall clock, advisory, its hosted model), its range-sector scene summary as the planner's input, its tunnel experiment"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/gym-bridge"
+		],
+		"obs": [
+			"obs/rgbd",
+			"obs/segmenter",
+			"obs/proprio"
+		],
+		"act": [
+			"act/skills"
+		],
+		"exec": [
+			"exec/primitive",
+			"exec/drone"
+		],
+		"loop": [
+			"loop/turns",
+			"loop/search:sample_and_score"
+		],
+		"mem": [
+			"mem/progress"
+		],
+		"infra": [
+			"infra/eval"
+		],
+		"evo": []
+	},
+	"settings": [],
+	"reproduce": []
+}

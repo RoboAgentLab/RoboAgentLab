@@ -7,6 +7,7 @@ import { delimiter, join, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { buildReport } from "../src/infra/eval-report.ts";
+import { checkDeclared, ENV_DECLARED, loadRegistry } from "../src/infra/modules/index.ts";
 import gymBridge, {
 	BACKENDS,
 	cellTag,
@@ -39,6 +40,9 @@ const META = {
 	imports: [],
 	gym: "gymnasium 1.2.0",
 };
+
+/** A module the registry still marks planned, of a class an environment may declare (declared, it must be refused). */
+const PLANNED = loadRegistry().find((m) => m.state === "planned" && /^(env|obs|exec)\//.test(m.id))?.id as string;
 
 /** A limits file in a temporary directory, and its SHA-256 (what the env server reports of the file it read). */
 function limitsFile(t: { after: (fn: () => void) => void }, text = "action_low: -1\naction_high: 1\n") {
@@ -422,6 +426,96 @@ test("an Isaac Lab task: the run records env/isaac-lab under the bridge", async 
 	);
 });
 
+test("the modules an environment declares reach the run's modules, with its timing", async (t) => {
+	const timing = { window_s: 0.4, guidance_hz: 50, clock: "simulated", between_calls: "paused" };
+	const task = "pi_embodied_services.robots.gym_bridge.adapters.jev_drone:make";
+	const env = await fakeBridge({
+		meta: { task, embodiment: "drone", modules: ["exec/drone", "obs/lidar:depth_scan"], timing },
+		solveAt: 1,
+	});
+	t.after(env.close);
+	const s = stubPi({ "env-url": env.url, task, "gym-embodiment": "drone" });
+	gymBridge(s.pi);
+	await s.emit("session_start");
+	assert.equal(process.exitCode, undefined);
+	await s.emit("agent_start");
+	await s.run("step", { action: [0] });
+	await s.run("finish", { status: "success", summary: "flown" });
+	await s.emit("agent_end", { messages: [] });
+	const result = s.entries.find((e) => e.type === "robot_result")?.data;
+	assert.deepEqual(
+		result.modules.filter((m: string) => /^(env|exec|obs\/lidar)/.test(m)),
+		["env/gym-bridge", "exec/drone", "obs/lidar:depth_scan"],
+	);
+	assert.deepEqual(result.timing, timing);
+	// The registry has the module the drone adapter declares, as a provider must find it.
+	assert.equal(loadRegistry().find((m) => m.id === "exec/drone")?.state, "partial");
+	assert.deepEqual(checkDeclared(["exec/drone", "env/isaac-lab"], loadRegistry()), []);
+
+	// An environment that declares none adds none, and its result has no timing; a server from before the
+	// declarations still names its Isaac Lab backend (the test above).
+	const plain = await fakeBridge({ meta: { modules: [], timing: null }, solveAt: 1 });
+	t.after(plain.close);
+	const p = stubPi({ "env-url": plain.url });
+	gymBridge(p.pi);
+	await p.emit("session_start");
+	assert.equal(process.exitCode, undefined);
+	await p.emit("agent_start");
+	await p.run("step", { action: [1] });
+	await p.run("finish", { status: "success", summary: "balanced" });
+	await p.emit("agent_end", { messages: [] });
+	const bare = p.entries.find((e) => e.type === "robot_result")?.data;
+	assert.deepEqual(
+		bare.modules.filter((m: string) => m.startsWith("env/") || m.startsWith("exec/")),
+		["env/gym-bridge"],
+	);
+	assert.ok(!("timing" in bare));
+	// The backend's own declaration wins over the old rule: an Isaac Lab server that declares it is recorded once.
+	const isaac = await fakeBridge({ meta: { backend: "isaaclab", modules: ["env/isaac-lab"] }, solveAt: 1 });
+	t.after(isaac.close);
+	const i = stubPi({ "env-url": isaac.url, "gym-backend": "isaaclab" });
+	gymBridge(i.pi);
+	await i.emit("session_start");
+	assert.equal(process.exitCode, undefined);
+	await i.emit("agent_start");
+	await i.run("step", { action: [1] });
+	await i.run("finish", { status: "success", summary: "reached" });
+	await i.emit("agent_end", { messages: [] });
+	const lab = i.entries.find((e) => e.type === "robot_result")?.data;
+	assert.deepEqual(
+		lab.modules.filter((m: string) => m.startsWith("env/")),
+		["env/gym-bridge", "env/isaac-lab"],
+	);
+});
+
+test("a declared module the registry lacks, marks planned or cannot take from an environment is refused", () => {
+	const registry = loadRegistry();
+	const planned = PLANNED;
+	assert.ok(planned, "the registry still has a planned module an environment could declare");
+	assert.deepEqual(checkDeclared([planned, "exec/warp", `${planned}:x`], registry), [
+		`the environment declares ${planned}, which the registry marks planned`,
+		"the environment declares exec/warp, which is not in the module registry",
+		`the environment declares ${planned}:x, which the registry marks planned`,
+	]);
+	// The state is the registry's, whichever module it is.
+	const drone = registry.map((m) => (m.id === "exec/drone" ? { ...m, state: "planned" as const } : m));
+	assert.deepEqual(checkDeclared(["exec/drone"], drone), [
+		"the environment declares exec/drone, which the registry marks planned",
+	]);
+	assert.deepEqual(checkDeclared(["exec/drone"], registry), []);
+	assert.deepEqual(checkDeclared("exec/drone", registry), ["the environment's modules are not a list of module ids"]);
+	assert.deepEqual(checkDeclared(["Exec/Drone", 3, "exec/drone:"], registry), [
+		'the environment declares "Exec/Drone", which is not a module id',
+		"the environment declares 3, which is not a module id",
+		'the environment declares "exec/drone:", which is not a module id',
+	]);
+	// What pi runs is pi's to record: an environment cannot add a loop or an action surface to the record.
+	assert.deepEqual(ENV_DECLARED, ["env", "obs", "exec"]);
+	assert.deepEqual(checkDeclared(["loop/verifier", "obs/proprio"], registry), [
+		"the environment declares loop/verifier: an environment declares env, obs, exec modules only, the others are recorded from what pi ran",
+	]);
+});
+
 test("after the episode ended, step and chunk_step refuse without calling the server", async (t) => {
 	const env = await fakeBridge({ endAt: 1 });
 	t.after(env.close);
@@ -468,6 +562,27 @@ test("a server that runs something else than the flags ask for, and bad flags, r
 		// A server from before the backends serves gym environments only.
 		[{}, { "gym-backend": "isaaclab" }, /runs --gym-backend gym, not what the flags ask for/],
 		[{}, { "gym-backend": "mujoco" }, /unknown --gym-backend mujoco; one of gym, isaaclab/],
+		// What the environment declares of itself is checked before anything is reset: a module the registry lacks,
+		// one it marks planned, one that is not the environment's to declare.
+		[
+			{ modules: ["exec/drone", "exec/warp"] },
+			{},
+			/cannot start this run: the environment declares exec\/warp, which is not in the module registry/,
+		],
+		[
+			{ modules: [PLANNED] },
+			{},
+			/cannot start this run: the environment declares \S+, which the registry marks planned/,
+		],
+		[{ modules: ["act/code"] }, {}, /declares act\/code: an environment declares env, obs, exec modules only/],
+		[{ modules: "exec/drone" }, {}, /the environment's modules are not a list of module ids/],
+		[{ modules: ["exec/safety"] }, {}, /declares exec\/safety, which a run records only when --gym-limits held/],
+		// The same with an implementation named after the id: the registry has the module, so only this check stops it.
+		[
+			{ modules: ["exec/drone", "exec/safety:limits_file"] },
+			{},
+			/cannot start this run: the environment declares exec\/safety, which a run records only when --gym-limits held/,
+		],
 		[{}, { seed: "x" }, /--seed must be a number/],
 	];
 	for (const [meta, flags, why] of cases) {

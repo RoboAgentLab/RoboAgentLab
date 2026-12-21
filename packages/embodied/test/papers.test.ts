@@ -498,6 +498,19 @@ test("what a declaration says of act/controller is what the registry says of it"
 	assert.match(title, /a tool for the planner's own session, .* not yet/);
 });
 
+test("exec/drone is partial with its provider, and Jev Drone's declaration claims no run", () => {
+	const drone = registry.find((m) => m.id === "exec/drone");
+	assert.equal(drone?.state, "partial");
+	// The title names what flies and what has not yet: the binding to the clone, and the course.
+	assert.match(drone?.title ?? "", /behind a gym bridge adapter: one guidance command held for a commit window/);
+	assert.match(drone?.title ?? "", /binding to the clone's own classes not yet confirmed .* its course not yet run/);
+	const jev = papers.find((p) => p.id === "jev-drone");
+	assert.ok(jev?.compose.exec.includes("exec/drone"));
+	assert.deepEqual([jev?.mode, jev?.settings, jev?.reproduce], ["catalog", [], []]);
+	assert.equal(jev?.paper.sha, "974b4737");
+	assert.ok((jev?.taxonomy.also ?? []).some((s) => /^not here: a run of the course/.test(s)));
+});
+
 test("the papers directory holds declarations only, one per id", () => {
 	assert.deepEqual(
 		problems(() => {}, registry, ["toy.json", "run.py"]),
