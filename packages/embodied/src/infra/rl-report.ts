@@ -44,22 +44,41 @@ export function rlReport(t: Training): EvalReport {
 	const { verdicts, judge } = verdictsOf(t);
 	const lengths: unknown = t.evaluation.lengths;
 	const steps = Array.isArray(lengths) && lengths.length === verdicts.length ? (lengths as number[]) : null;
+	return jobReport(
+		{
+			robot: `gym:${t.env}`,
+			planner: "rl_train",
+			params: {
+				trainer: t.trainer,
+				config: t.config,
+				seed: t.seed,
+				imports: t.imports,
+				gymnasium: t.gymnasium,
+				eval_episodes: t.evaluation.episodes,
+				judge,
+				init: t.init?.sha256 ?? null,
+			},
+			modules: ["act/reward", "exec/rl_train"],
+		},
+		verdicts,
+		steps,
+	);
+}
+
+/**
+ * The report of a job that ran its own episodes with no language model (a training's evaluation, `exec/mpc`'s
+ * planned episodes): one scored episode per verdict, `eval-<i>` in the job's order, under a composition that names
+ * the environment, the job and its settings, and the modules.
+ */
+export function jobReport(
+	of: Pick<Composition, "robot" | "planner" | "params" | "modules">,
+	verdicts: boolean[],
+	steps: number[] | null,
+): EvalReport {
 	const composition: Composition = {
-		robot: `gym:${t.env}`,
+		...of,
 		model: null,
 		thinking: null,
-		planner: "rl_train",
-		params: {
-			trainer: t.trainer,
-			config: t.config,
-			seed: t.seed,
-			imports: t.imports,
-			gymnasium: t.gymnasium,
-			eval_episodes: t.evaluation.episodes,
-			judge,
-			init: t.init?.sha256 ?? null,
-		},
-		modules: ["act/reward", "exec/rl_train"],
 		aux_models: null,
 		code_api: null,
 		prompts: null,

@@ -16,10 +16,9 @@
  * job fails or the directory's files are not the ones its train.json names.
  */
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { writeArtifact } from "../infra/records.ts";
-import { checkpointRecord, readTraining, rewardRecord, trainingText } from "../infra/rl-train.ts";
+import { checkpointRecord, jobEnv, jobPython, readTraining, rewardRecord, trainingText } from "../infra/rl-train.ts";
 
 const USAGE = "usage: rl-train.mjs <dir> [--env <id> [--reward <file>] [--steps <n>] ...] [--store <dir>] [--text]";
 const JOB_ONLY = ["reward", "steps", "seed", "eval-episodes", "import", "set", "python"];
@@ -54,12 +53,8 @@ try {
 			if (!m) throw new Error(`--set ${s}: expected <name>=<value>`);
 			args.push(`--${m[1]}`, m[2]);
 		}
-		const python = values.python?.trim() || process.env.PI_EMBODIED_RL_PYTHON?.trim() || "python3";
-		const services = fileURLToPath(new URL("../../../../services/", import.meta.url));
-		const ran = spawnSync(python, args, {
-			stdio: ["ignore", "ignore", "inherit"],
-			env: { ...process.env, PYTHONPATH: [services, process.env.PYTHONPATH].filter(Boolean).join(":") },
-		});
+		const python = jobPython(values.python);
+		const ran = spawnSync(python, args, { stdio: ["ignore", "ignore", "inherit"], env: jobEnv() });
 		if (ran.error) throw new Error(`${python}: ${ran.error.message}`);
 		if (ran.status !== 0) throw new Error(`the training job exited ${ran.status ?? ran.signal}`);
 	}

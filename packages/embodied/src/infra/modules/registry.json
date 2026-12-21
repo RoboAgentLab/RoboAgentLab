@@ -368,8 +368,8 @@
 		},
 		{
 			"id": "exec/mpc",
-			"state": "planned",
-			"title": "model-predictive control"
+			"state": "partial",
+			"title": "model-predictive control (MPPI and CEM on in-process copies of a gymnasium environment; learned or generated models, and robots behind an env server, not yet)"
 		},
 		{
 			"id": "exec/rl_train",

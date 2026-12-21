@@ -261,6 +261,54 @@ last stage's checker, which the proposer wrote; `--target-checker <check.py>` gi
 target task instead, and it judges both the curriculum's last policy and the baseline. Every trained stage is a `reward`,
 a `checker` and a `checkpoint` record; the checkpoint's parents are its reward and the checkpoint it started from.
 
+`exec/mpc` (`src/infra/mpc.ts`, the services' `pi_embodied_services/mpc/`) plans with a sampling planner on copies of
+the environment itself, the setting GIF-MCTS calls planning on the true environment: no language model, nothing
+learned, and a CPU is enough:
+
+```bash
+node packages/embodied/src/scripts/mpc.mjs <dir> --env Pendulum-v1 --planner mppi --episodes 2 --store <dir>
+node packages/embodied/src/scripts/mpc.mjs <dir> --env MountainCarContinuous-v0 --planner cem --reward reward.py
+node packages/embodied/src/scripts/mpc.mjs <dir> --store <dir>           # a job that already ran, here or elsewhere
+```
+
+MPPI and CEM (numpy) keep a mean action sequence of `--horizon` steps, sample `--samples` sequences around it between
+the action space's bounds, and move the mean towards the better ones `--iterations` times: MPPI by weights
+(`--temperature`, relative to the spread of the samples' returns), CEM by refitting to its `--elites`. An option of the
+other planner is refused. At every step the real environment's state is copied into a second in-process copy, the
+samples are rolled out there, and the plan's first action is executed. A gymnasium environment has no call that copies
+its state, so `mpc/envs.py` holds an adapter per supported environment that says where the state lives; the time
+limit's step counter travels with it. Pendulum-v1 and MountainCarContinuous-v0 have one, a module given with `--import`
+may add its own, and an environment without one, or whose actions are not a bounded `Box`, is refused. A job is
+deterministic given `--seed`: episode `i` is reset with `seed + i` and plans from a generator of its own.
+
+The planner maximises the environment's own reward, or an operator's reward program (`--reward`, the form and check of
+the training job's). The program is loaded in the planning process, so one a model wrote is refused. A `reward` record
+does not say who wrote its program, so a record is never taken as a program, and a file is recognised by the marks the
+jobs that run a model's program leave: a reward loop's `loop.json` or a curriculum's `curriculum.json` in a directory
+above it, the isolated job's `train.json` beside it, or a checkpoint in the store that the isolated job trained under
+the same text. Running such a program in the sandbox (`rl/sandbox.py`) is a later step. Episodes are scored by the
+environment's own reward either way.
+
+The job writes `mpc.json`, `actions.npz` (the actions it executed, which replay to the recorded returns) and the
+program it planned under: the planner and its settings, per episode the return, the length and the environment's
+success flag (`info`'s, or termination where the adapter says termination is the goal, and `success_from` says which;
+null where the environment names no success, as Pendulum), the same episodes under uniformly random actions, the
+seconds and model steps it took, and the composition that ran. The composition names the environment as the training
+job's does (`robot` is `gym:<env>`; an in-process gymnasium environment is no `env` module), the planner, its settings
+and seed, the judge (`env`, `env:terminated`, or null when no episode was judged), and the modules that ran:
+`exec/mpc:mppi` or `exec/mpc:cem`, with `act/reward` only when a program steered the plan. The program itself is left
+out, so the gate can compare two reward programs planned alike (`--kind reward`). The reader refuses a directory whose
+actions or program are not the ones `mpc.json` names, or whose composition is not the one its other fields give. With
+a store the episodes are a `trajectories` record of `exec/mpc` under the program's `reward` record; the record's body
+is the account, so a job the environment did not judge still says what ran. When every episode was judged there is
+also an `eval_report` whose parents are both, under the account's composition. A `--seed` past 2^53 - 1 is refused,
+since a JSON reader would round it and the record would name a seed that did not run.
+
+Not part of this yet: a call the planner loop could plan through (no env server can copy its state), a model's reward
+run in the sandbox, MuJoCo and robot environments, models that are learned or generated instead of the environment
+itself, and runs at a paper's budget. With its own reward MountainCarContinuous-v0 pays only at the goal, which no
+short random plan reaches, so the planners stay put there; an energy-shaped operator reward reaches it.
+
 `act/symbolic` over `exec/pddl` on a symbolic world (`env/mock`; `src/infra/symbolic.ts`) splits the work as LLM+P
 does: a writer turns an instruction into PDDL, a planner finds the actions, and the world runs them:
 
