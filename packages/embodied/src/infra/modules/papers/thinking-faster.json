@@ -1,0 +1,57 @@
+{
+	"id": "thinking-faster",
+	"paper": {
+		"name": "Thinking Faster",
+		"arxiv": "2612.06920",
+		"repo": "By-Crux/thinking-faster",
+		"sha": "3bc51c4e",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O3/A1",
+		"also": [
+			"O3/A3 code as policy: the model writes control(state) and practises it on full rides; the controller then rides alone at 20 Hz",
+			"evolver: the controller program inside one session, no gate",
+			"PPO is a comparator, not an agent"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/gym-bridge"
+		],
+		"obs": [
+			"obs/sim_state",
+			"obs/rgb"
+		],
+		"act": [
+			"act/controller",
+			"act/mcp",
+			"act/waypoint"
+		],
+		"exec": [
+			"exec/rl_train",
+			"exec/policy"
+		],
+		"loop": [
+			"loop/host",
+			"loop/turns"
+		],
+		"mem": [
+			"mem/history"
+		],
+		"infra": [
+			"infra/eval",
+			"infra/train"
+		],
+		"evo": [
+			{
+				"module": "evo/skill",
+				"gate": "none"
+			}
+		]
+	},
+	"settings": [],
+	"reproduce": []
+}

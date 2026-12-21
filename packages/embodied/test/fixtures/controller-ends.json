@@ -1,0 +1,145 @@
+{
+	"about": "How a ride ended, with its reason, under the mode of the job's limits (null: no limits file), and what is wrong with it (null: nothing). The rule must decide each the same way in TypeScript (endError in src/infra/controller.ts; ../controller-run.test.ts) and Python (end_error in services/pi_embodied_services/utils/controller_exec.py; services/tests/test_controller_exec.py): the job writes no account its own reader refuses.",
+	"cases": [
+		{
+			"ended": "terminated",
+			"reason": null,
+			"limits_mode": null,
+			"wrong": null,
+			"why": "the environment's end has no reason"
+		},
+		{
+			"ended": "truncated",
+			"reason": null,
+			"limits_mode": "clamp",
+			"wrong": null,
+			"why": "the same under limits that clamp"
+		},
+		{
+			"ended": "max_steps",
+			"reason": null,
+			"limits_mode": "refuse",
+			"wrong": null,
+			"why": "the step cap is no refusal"
+		},
+		{
+			"ended": "error",
+			"reason": "ZeroDivisionError: division by zero",
+			"limits_mode": null,
+			"wrong": null,
+			"why": "what the program raised"
+		},
+		{
+			"ended": "error",
+			"reason": "KeyboardInterrupt",
+			"limits_mode": "refuse",
+			"wrong": null,
+			"why": "whatever it raised"
+		},
+		{
+			"ended": "action",
+			"reason": "the action has 2 numbers",
+			"limits_mode": "clamp",
+			"wrong": null,
+			"why": "an answer that is no action"
+		},
+		{
+			"ended": "limits",
+			"reason": "action[0] = 2 is outside the limits' [-1, 1]",
+			"limits_mode": "refuse",
+			"wrong": null,
+			"why": "a refusal by limits that refuse"
+		},
+		{
+			"ended": "error",
+			"reason": null,
+			"limits_mode": null,
+			"wrong": "the reason does not go with the end error",
+			"why": "an error without what was raised"
+		},
+		{
+			"ended": "action",
+			"reason": null,
+			"limits_mode": "clamp",
+			"wrong": "the reason does not go with the end action",
+			"why": "a refused answer without why"
+		},
+		{
+			"ended": "limits",
+			"reason": null,
+			"limits_mode": "refuse",
+			"wrong": "the reason does not go with the end limits",
+			"why": "a refusal without its reason"
+		},
+		{
+			"ended": "terminated",
+			"reason": "it fell",
+			"limits_mode": null,
+			"wrong": "the reason does not go with the end terminated",
+			"why": "a reason on the environment's end"
+		},
+		{
+			"ended": "truncated",
+			"reason": "time",
+			"limits_mode": "refuse",
+			"wrong": "the reason does not go with the end truncated",
+			"why": "the same"
+		},
+		{
+			"ended": "max_steps",
+			"reason": "the cap",
+			"limits_mode": "clamp",
+			"wrong": "the reason does not go with the end max_steps",
+			"why": "the same"
+		},
+		{
+			"ended": "limits",
+			"reason": "action[0] = 2 is outside",
+			"limits_mode": null,
+			"wrong": "the end is limits without limits that refuse",
+			"why": "a refusal with no limits file"
+		},
+		{
+			"ended": "limits",
+			"reason": "action[0] = 2 is outside",
+			"limits_mode": "clamp",
+			"wrong": "the end is limits without limits that refuse",
+			"why": "a refusal by limits that clamp"
+		},
+		{
+			"ended": "error",
+			"reason": "",
+			"limits_mode": null,
+			"wrong": "the reason is neither null nor text",
+			"why": "an empty reason"
+		},
+		{
+			"ended": "error",
+			"reason": 3,
+			"limits_mode": null,
+			"wrong": "the reason is neither null nor text",
+			"why": "a reason that is no text"
+		},
+		{
+			"ended": "terminated",
+			"reason": false,
+			"limits_mode": null,
+			"wrong": "the reason is neither null nor text",
+			"why": "false is not null"
+		},
+		{
+			"ended": "bored",
+			"reason": null,
+			"limits_mode": null,
+			"wrong": "the end is not one of terminated, truncated, max_steps, error, action, limits",
+			"why": "an end the job does not have"
+		},
+		{
+			"ended": null,
+			"reason": null,
+			"limits_mode": null,
+			"wrong": "the end is not one of terminated, truncated, max_steps, error, action, limits",
+			"why": "no end"
+		}
+	]
+}

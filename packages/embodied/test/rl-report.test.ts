@@ -70,6 +70,8 @@ test("a training's evaluation is a report of one scored episode per evaluation e
 	assert.equal(r.composition.robot, "gym:Reach-v0");
 	assert.deepEqual(r.composition.modules, ["act/reward", "exec/rl_train"]);
 	assert.equal((r.composition.params as any).judge, "env");
+	// A training holds its actions to no limits file.
+	assert.equal(r.composition.limits, null);
 	assert.ok(!JSON.stringify(r.composition).includes(sha(PROGRAM_A)), "the reward program is not in the composition");
 	// two rewards trained alike have equal compositions
 	assert.deepEqual(rlReport(training(PROGRAM_B, [false, false, false, true])).composition, r.composition);

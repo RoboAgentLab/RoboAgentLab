@@ -68,12 +68,14 @@ export function rlReport(t: Training): EvalReport {
 /**
  * The report of a job that ran its own episodes with no language model (a training's evaluation, `exec/mpc`'s
  * planned episodes): one scored episode per verdict, `eval-<i>` in the job's order, under a composition that names
- * the environment, the job and its settings, and the modules.
+ * the environment, the job and its settings, and the modules. `limits` is the digest of the limits file the job
+ * held its actions to (`act/controller` with --limits), null for a job that takes none.
  */
 export function jobReport(
 	of: Pick<Composition, "robot" | "planner" | "params" | "modules">,
 	verdicts: boolean[],
 	steps: number[] | null,
+	limits: string | null = null,
 ): EvalReport {
 	const composition: Composition = {
 		...of,
@@ -85,7 +87,7 @@ export function jobReport(
 		memory: null,
 		skills: null,
 		profile: null,
-		limits: null,
+		limits,
 		demos: null,
 		code: [],
 	};

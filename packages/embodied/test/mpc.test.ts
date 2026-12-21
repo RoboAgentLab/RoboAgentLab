@@ -319,6 +319,8 @@ test("judged episodes are a report the gate compares two reward programs by; unj
 		[r.composition.robot, r.composition.planner, r.composition.model, r.composition.modules],
 		["gym:MountainCarContinuous-v0", "mpc", null, ["act/reward", "exec/mpc:mppi"]],
 	);
+	// The planning job takes no limits file.
+	assert.equal(r.composition.limits, null);
 	assert.deepEqual(r.composition.params, {
 		planner: "mppi",
 		settings: p.settings,
