@@ -66,7 +66,9 @@ export const CANDIDATE_KINDS: Record<RevisionKind, Kind[]> = {
  * differ there (eval-report.ts COMPARED, and `code`); the others must be the same unless the revision allows them.
  */
 export const ALLOWED_DIFF: Record<RevisionKind, string[]> = {
-	memory: ["memory"],
+	// A user's stored preferences are memory too: what a run reads of them (--preferences) may be what the revision
+	// changes.
+	memory: ["memory", "preferences"],
 	skill: ["skills"],
 	weights: ["model"],
 	// A limits file is the harness's configuration, as its path among the flags is; so are the in-context examples, and

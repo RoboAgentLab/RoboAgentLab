@@ -508,8 +508,8 @@
 		},
 		{
 			"id": "mem/preferences",
-			"state": "planned",
-			"title": "user preferences"
+			"state": "partial",
+			"title": "user preferences (one file per user in a preference store, read into the prompt with --preferences and appended by remember_preference under --preferences-write; summarising examples into the store and access control not yet)"
 		},
 		{
 			"id": "mem/archive",

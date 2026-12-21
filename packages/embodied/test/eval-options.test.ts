@@ -129,6 +129,7 @@ test("boolean values that pi would interpret differently are rejected before run
 		"object-memory",
 		"progress",
 		"ask-image",
+		"preferences-write",
 		"code-helpers",
 	]) {
 		for (const args of [[`--${flag}=false`], [`--${flag}`, "false"]]) {
@@ -161,4 +162,12 @@ test("the run's extras are every flag the robot records as one: --listen with a 
 	assert.equal(extrasOf(["--listen=", "--listen", "/x"]), "listen");
 	// The folder's name is not the next flag's: what follows it is still read.
 	assert.equal(extrasOf(["--listen", "/x", "--ask-image"]), "ask-image,listen");
+	// The tool that writes a user's preference is an extra; reading them (--preferences <user>) mounts no tool and is
+	// a parameter of the run, not an extra.
+	assert.equal(extrasOf(["--preferences", "alice", "--preferences-write"]), "preferences-write");
+	assert.equal(
+		extrasOf(["--preferences-write=true", "--progress", "--preferences=alice"]),
+		"preferences-write,progress",
+	);
+	assert.equal(extrasOf(["--preferences", "alice"]), "");
 });

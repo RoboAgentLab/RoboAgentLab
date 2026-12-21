@@ -96,6 +96,11 @@ export type RunFacts = {
 	 * anything was said, so every episode of one configuration lists the same modules.
 	 */
 	listen?: "correction" | "instruction";
+	/**
+	 * `--preferences` was on (../../capabilities/preferences.ts): the user's stored preferences were a section of the
+	 * prompt, whether or not the file held any, so every episode of one configuration lists the same modules.
+	 */
+	preferences?: boolean;
 	/** The result's `planner`. */
 	planner: string;
 	/**
@@ -132,6 +137,7 @@ export function runModules(f: RunFacts): string[] {
 	if (f.xpolicy) out.add("exec/policy:xpolicylab");
 	if (f.memory) out.add("mem/lessons");
 	if (f.progress) out.add("mem/progress");
+	if (f.preferences) out.add("mem/preferences");
 	if (f.demos) {
 		out.add("loop/demos");
 		// A demos file is no episode store; a code tier's docstring examples are its API, not this module.

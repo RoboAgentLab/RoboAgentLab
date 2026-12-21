@@ -20,6 +20,7 @@ import { type FlywheelSpec, flywheel } from "./capabilities/flywheel.ts";
 import { type MemoryOptions, memory } from "./capabilities/memory/index.ts";
 import { objectMemory } from "./capabilities/objects.ts";
 import { approval, operator } from "./capabilities/operator.ts";
+import { preferences } from "./capabilities/preferences.ts";
 import { progress } from "./capabilities/progress.ts";
 import {
 	needsOffServer,
@@ -1056,6 +1057,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				only.configError() ??
 				dm.configError() ??
 				lis.configError() ??
+				pf.configError(ctx.model?.provider) ??
 				extrasInPureMode(pi, ctx.model?.provider);
 			if (misconfigured) throw new Error(misconfigured);
 			api = undefined;
@@ -1118,6 +1120,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 							...objs.tools(),
 							...prog.tools(),
 							...ask.tools(),
+							...pf.tools(),
 							// Pure units and code mode keep --listen's messages and leave its tool out (./primitives/optional.ts).
 							...(mode === "pure" ? [] : lis.tools()),
 						]),
@@ -1485,6 +1488,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			memory_digest: mem?.digest() ?? null,
 			flash_plans_digest: fl?.plansDigest() ?? null,
 			demos_digest: dm.digest(),
+			// Only with --preferences: a run without it keeps the record it had before the field existed.
+			...(pf.on() ? { preferences_digest: pf.digest() } : {}),
 			code_api_digest: api?.digest ?? null,
 			git_commit: gitCommit(),
 			git_dirty: gitDirty(),
@@ -1540,6 +1545,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...ask.result(),
 						...cr.result(),
 						...lis.result(),
+						...pf.result(),
 						tool_calls: toolCalls,
 						planner_tokens: { ...tokens },
 						max_tool_calls: Number(pi.getFlag("max-tool-calls")) || 0,
@@ -1607,6 +1613,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				critic: cr.on(),
 				skills: only.on(),
 				listen: lis.mode(),
+				preferences: pf.on(),
 				planner: String(done.planner),
 				requires: exposed.flatMap((e) => (available(e, has) ? (e.requires ?? []) : [])),
 				provides: [...exposed.flatMap((e) => (available(e, has) ? (e.provides ?? []) : [])), ...pointed],
@@ -1648,6 +1655,9 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 
 	// --demos, --demos-file: in-context examples appended to the robot's prompt (./capabilities/demos.ts).
 	const dm = demos(pi, { robot: name, task: () => task });
+	// --preferences, --preferences-write: a user's stored preferences as a section after the robot's prompt, and the
+	// tool that adds one (./capabilities/preferences.ts).
+	const pf = preferences(pi);
 	// After the robot's before_agent_start and tool_call gate: exploration rewrites that prompt and guards `finish`.
 	if (spec.explore && mem)
 		explore(pi, {

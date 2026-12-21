@@ -134,6 +134,8 @@ test("an eval dir's report: verdicts, totals, the composition without the cell's
 		demos: null,
 		// A result row names no kwarg's file.
 		assets: {},
+		// No result here ran with --preferences.
+		preferences: null,
 		code: ["abc123", "def456+dirty"],
 	});
 	// A report stored before `assets` existed lacks the field: it ran with no kwarg file, and compares so.
@@ -151,6 +153,16 @@ test("an eval dir's report: verdicts, totals, the composition without the cell's
 		},
 	);
 	assert.deepEqual(compositionDiff(withFile, { ...withFile }), {});
+	// A report stored before `preferences` existed lacks the field too: its runs read no user's preferences, and it
+	// compares as one that says so (null), not with one whose runs read some.
+	const { preferences: __, ...older } = r.composition;
+	const unaware = older as unknown as Composition;
+	assert.deepEqual(compositionDiff(unaware, r.composition), {});
+	assert.deepEqual(compositionDiff(r.composition, unaware), {});
+	const read = { ...r.composition, preferences: "p0" };
+	assert.deepEqual(compositionDiff(unaware, read), { preferences: ['null -> "p0"'] });
+	assert.deepEqual(compositionDiff(read, { ...read, preferences: "p1" }), { preferences: ['"p0" -> "p1"'] });
+	assert.deepEqual(compositionDiff(read, { ...read }), {});
 	// A kwarg may bear a name every object inherits: a side without it has no such file, not Object's own member.
 	for (const name of ["constructor", "toString", "__proto__"]) {
 		const named: Composition = { ...r.composition, assets: JSON.parse(`{"${name}": "${"a".repeat(64)}"}`) };

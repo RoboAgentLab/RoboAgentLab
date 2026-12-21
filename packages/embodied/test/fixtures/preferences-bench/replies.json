@@ -1,0 +1,17 @@
+{
+	"model": "written by hand for the tests; no model answered",
+	"replies": {
+		"bedroom-clothes": {
+			"summary": "# Summary: Small accessories go in the drawer, outerwear in the closet, and dirty clothes in the laundry basket.",
+			"placement": "pick_and_place(\"striped gloves\", \"drawer\")\npick_and_place(\"rain jacket\", \"closet\")\npick_and_place(\"stained shirt\", \"laundry basket\")"
+		},
+		"kitchen-counter": {
+			"summary": "Cold food goes in the fridge, dry food on the pantry shelf, used dishes in the sink.",
+			"placement": "Here are the placements:\npick_and_place('Block of cheese', 'fridge')\npick_and_place(\"box of pasta\", \"sink\")\npick_and_place(\"dirty plate\", \"dishwasher\")\npick_and_place(\"spoon\", \"sink\")"
+		},
+		"playroom": {
+			"summary": "   ",
+			"placement": "pick_and_place(\"rubber ball\", \"toy bin\")"
+		}
+	}
+}

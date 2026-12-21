@@ -22,6 +22,10 @@
  *                         null without one and for the episode store, which is not versioned. A field of its own rather
  *                         than a template: the templates are registered for the whole process, so a file registered
  *                         there would be named by every later session's `templates`, with examples or without
+ *   preferences_digest    the digest of the user's preferences as the session's start read them (--preferences,
+ *                         ../infra/preferences.ts: the canonical JSON of the file's user and entries; a
+ *                         remember_preference call later in the session does not change it). The field is there only
+ *                         with --preferences, so a run without the flag records what it did before the field existed
  *   code_api_digest       the primitive registry's digest (../primitives/registry.ts), or null
  *   git_commit            `git rev-parse HEAD` of the package's checkout, "unknown" outside one
  *   git_dirty             whether that checkout has uncommitted changes to tracked files (null outside one)

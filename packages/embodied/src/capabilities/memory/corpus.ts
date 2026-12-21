@@ -26,6 +26,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { locked as lockedBy } from "../../infra/dir-lock.ts";
 
 export const SCOPES = ["global", "suite"];
 const KINDS = ["failure", "infra", "perception", "primitive", "strategy"];
@@ -272,32 +273,8 @@ function libraryFile(real: string, dir: string, name: string): { path: string; e
 const writeLibraryFile = (f: { path: string; exists: boolean }, data: string | Buffer) =>
 	writeFileSync(f.path, data, f.exists ? undefined : { flag: "wx" });
 
-/** Directory lock: merges from parallel cells serialize; a lock older than 5 min is stale. */
-async function locked<T>(dir: string, fn: () => T): Promise<T> {
-	const lock = join(dir, "merge.lock.d");
-	for (;;) {
-		try {
-			mkdirSync(lock);
-			break;
-		} catch (e) {
-			if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-			try {
-				// The entry itself: a link there (one that leads nowhere too) is no lock and goes.
-				const held = lstatSync(lock);
-				if (!held.isDirectory() || Date.now() - held.mtimeMs > 300_000)
-					rmSync(lock, { recursive: true, force: true });
-			} catch {
-				// another process removed it first
-			}
-			await new Promise((r) => setTimeout(r, 200));
-		}
-	}
-	try {
-		return fn();
-	} finally {
-		rmSync(lock, { recursive: true, force: true });
-	}
-}
+/** Directory lock: merges from parallel cells serialize; a lock older than 5 min is stale (../../infra/dir-lock.ts). */
+const locked = <T>(dir: string, fn: () => T): Promise<T> => lockedBy(join(dir, "merge.lock.d"), fn);
 
 /**
  * Publish one cell: inbox drafts merge into global/ and suite/ (differing prose is archived

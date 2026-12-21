@@ -9701,6 +9701,24 @@
 					"properties": {}
 				}
 			}
+		],
+		"remember_preference": [
+			{
+				"name": "remember_preference",
+				"description": "Store one lasting preference of the user, in your own words as one short sentence (at most 200 characters), e.g. 'books go on the shelf, not on the table'. Call it when the user states how they want things done in general, not for this task's own request. It moves nothing. The preference is shown to later sessions; this session's list does not change.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"text"
+					],
+					"properties": {
+						"text": {
+							"type": "string",
+							"description": "The preference, one sentence"
+						}
+					}
+				}
+			}
 		]
 	}
 }

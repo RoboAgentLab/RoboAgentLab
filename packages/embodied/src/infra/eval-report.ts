@@ -14,7 +14,9 @@
  * `params`), and the robot profile file the env server ran, by digest (`profile`: the ROS 2 bridge's --ros-profile,
  * whose name or path alone is in `params`), and the files a job's environment was made with, by kwarg name and digest
  * (`assets`: the `--kwargs` of the RL and MPC jobs that named a file, ./env-kwargs.ts; an eval dir's result rows name
- * none, so its report's `assets` is empty). Without --ros-limits the limits are the profile's own and the result's
+ * none, so its report's `assets` is empty), and the user's preferences the prompt showed, by digest (`preferences`:
+ * `context_version.preferences_digest` of a run with --preferences, null without the flag; a report written before
+ * the field existed lacks it and compares as null, which is what its runs read: none). Without --ros-limits the limits are the profile's own and the result's
  * `limits.sha256` is its `profile_sha256`: then `limits` is null, as `profile` names that file already, so an edit of
  * the profile differs in `profile` alone, and a switch to or from a --ros-limits file differs in `limits`. An exploring
  * run's library changes as it merges what it learnt, so its report names no memory library. Results written before
@@ -65,6 +67,11 @@ export type Composition = {
 	 * ./env-kwargs.ts); empty without any. The paths are not here: the same bytes at another path compare equal.
 	 */
 	assets: Record<string, string>;
+	/**
+	 * The user's preferences the prompt showed, by digest (`context_version.preferences_digest`, as the start read the
+	 * user's file); null without --preferences.
+	 */
+	preferences: string | null;
 	/** The code versions the episodes ran (`<commit>` or `<commit>+dirty`), sorted; listed, not compared. */
 	code: string[];
 };
@@ -86,6 +93,7 @@ export const COMPARED = [
 	"limits",
 	"demos",
 	"assets",
+	"preferences",
 ] as const;
 
 /**
@@ -202,6 +210,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		demos: str(cv.demos_digest),
 		// No result row names a kwarg's file: the gym bridge's kwargs are flags, in `params`.
 		assets: {},
+		preferences: str(cv.preferences_digest),
 		code: [commit ? `${commit}${cv.git_dirty === true ? "+dirty" : ""}` : "unknown"],
 	};
 }
