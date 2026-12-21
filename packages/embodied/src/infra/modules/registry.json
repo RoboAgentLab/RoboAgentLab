@@ -514,7 +514,7 @@
 		{
 			"id": "mem/archive",
 			"state": "partial",
-			"title": "candidates of a search (the reward loop's top-k elites, an archive record per round; islands, MAP-Elites cells and Pareto fronts not yet)"
+			"title": "candidates of a search (the top-k elites of the reward loop and of the morphology search, an archive record per round; islands, MAP-Elites cells and Pareto fronts not yet)"
 		},
 		{
 			"id": "infra/eval",
@@ -638,8 +638,8 @@
 		},
 		{
 			"id": "evo/morphology",
-			"state": "planned",
-			"title": "retains a morphology"
+			"state": "partial",
+			"title": "retains a morphology (a parametric swimmer body proposed as numbers inside declared bounds, compiled to MJCF, trained by the numpy PPO on PiSwimmer-v0 and kept by the gate when the trained policy moves it forward far enough, alone or against a parent body; a model's proposals not yet run, other body families, real robots, co-design of the controller's structure and a gate on the continuous fitness not yet)"
 		}
 	]
 }

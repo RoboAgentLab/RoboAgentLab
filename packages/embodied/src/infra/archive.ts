@@ -1,7 +1,9 @@
 /**
  * `mem/archive`: the candidates a search keeps from one round to the next, as records (./records.ts). The first
  * provider is the reward loop's top-k (`reward-loop.mjs --keep <k>`): after every round the k best programs so far
- * (the elites) are an `archive` record, and the next round's prompt carries them.
+ * (the elites) are an `archive` record, and the next round's prompt carries them. The morphology search
+ * (`morph.mjs --keep <k>`, ./morphology.ts) is the second: its candidates are bodies, and an elite's `sha256` is its
+ * compiled model's.
  *
  * An elite is a candidate that was scored: one that was refused or whose training failed has no score and is never
  * one. The elites are ranked by the search's own rule, which for the reward loop is `bestOf`'s (./reward-loop.ts): the
@@ -80,9 +82,16 @@ export type Archive = { search: string; round: number; keep: number; ranking: Ra
 
 /**
  * The kind of record an elite of a search names, for the searches this reader knows. The reward loop stores a `reward`
- * record for every candidate it trained and for no other, so an elite of its stored archive always names one.
+ * record for every candidate it trained and for no other, so an elite of its stored archive always names one. The
+ * morphology search (./morphology.ts) does the same with an `asset` record per trained body.
  */
-const ELITE_RECORD: Record<string, Kind> = { "infra/reward_loop": "reward" };
+const ELITE_RECORD: Record<string, Kind> = { "infra/reward_loop": "reward", "evo/morphology": "asset" };
+/**
+ * Where such a record's body holds the digest an elite is named by (`sha256`): a reward's is of its program, a body's
+ * of its compiled model.
+ */
+const ELITE_DIGEST: Record<string, string> = { "evo/morphology": "xml_sha256" };
+const article = (kind: string) => `${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind}`;
 
 /** A whole number of elites a search may keep, 1 to KEEP_MAX; throws with the flag's name otherwise. */
 export function keepCount(given: string | undefined, flag = "--keep"): number {
@@ -200,7 +209,7 @@ export function archiveError(body: unknown): string | undefined {
 			return `${at}: record is neither null nor a record id`;
 		const kind = ELITE_RECORD[body.search];
 		if (e.record !== null && kind && kindOfId(e.record) !== kind)
-			return `${at}: ${e.record} is not a ${kind} record, which an elite of ${body.search} names`;
+			return `${at}: ${e.record} is not ${article(kind)} record, which an elite of ${body.search} names`;
 		if (!("evaluation" in e)) return `${at} has no evaluation field (null when the search kept none)`;
 		if (e.round > body.round)
 			return `${at} is a candidate of round ${e.round}, after the archive's round ${body.round}`;
@@ -313,12 +322,13 @@ export function readArchiveChain(store: string, id: string): Artifact<Archive>[]
 				// The store an archive is in is the search's own: a candidate it trained has its record there.
 				if (ELITE_RECORD[a.body.search])
 					throw new Error(
-						`${at}: round ${e.round} candidate ${e.index} is an elite without a ${ELITE_RECORD[a.body.search]} record: ${a.body.search} stores one for every candidate it trained`,
+						`${at}: round ${e.round} candidate ${e.index} is an elite without ${article(ELITE_RECORD[a.body.search])} record: ${a.body.search} stores one for every candidate it trained`,
 					);
 				continue;
 			}
 			if (!hasArtifact(store, e.record)) throw new Error(`${at}: the elite's record ${e.record} is not in ${store}`);
-			const named = (readArtifact(store, e.record).body as { sha256?: unknown } | null)?.sha256;
+			const field = ELITE_DIGEST[a.body.search] ?? "sha256";
+			const named = (readArtifact(store, e.record).body as Record<string, unknown> | null)?.[field];
 			if (named !== e.sha256)
 				throw new Error(`${at}: ${e.record} is not the record of the elite's program (its SHA-256 differs)`);
 		}

@@ -5,8 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { bodyAssetRecord } from "../src/infra/asset.ts";
 import { buildReport, type Composition, type EvalReport, reportRecord } from "../src/infra/eval-report.ts";
 import {
+	ALLOWED_DIFF,
+	BODY_DIFF,
 	current,
 	decide,
 	judge,
@@ -17,7 +20,7 @@ import {
 	readRevision,
 } from "../src/infra/gate.ts";
 import { loadSuites, type Suite } from "../src/infra/modules/suites.ts";
-import { type Kind, kindOfId, makeArtifact, readArtifact, writeArtifact } from "../src/infra/records.ts";
+import { digestOf, type Kind, kindOfId, makeArtifact, readArtifact, writeArtifact } from "../src/infra/records.ts";
 import { rlReport } from "../src/infra/rl-report.ts";
 import type { Training } from "../src/infra/rl-train.ts";
 import { evalDir, result } from "./helpers/results.ts";
@@ -947,4 +950,263 @@ test("a task or scene is not kept on a report that names no judge: nothing check
 		gate: { type: "train_success", episodes: 1, threshold: 1 },
 	});
 	assert.match(decide(dir, r.id, [trained(dir, [task], W(10), CHECKER)]).reason ?? "", /; judged by the task's own/);
+});
+
+// --- evo/morphology: a body, kept when a policy trained on it passes, alone or against a parent body
+
+const BODY_PARAMS = { version: 1, family: "swimmer", links: [{}, {}, {}], joints: [{}, {}] };
+const BODY_A = "a".repeat(64);
+const BODY_B = "b".repeat(64);
+function morphologies() {
+	const dir = mkdtempSync(join(tmpdir(), "gate-"));
+	const body = (xml: string) => {
+		const a = bodyAssetRecord(
+			{
+				asset: "body",
+				family: "swimmer",
+				format: 1,
+				params: BODY_PARAMS,
+				params_sha256: digestOf(BODY_PARAMS),
+				xml_sha256: xml,
+				compiler: 1,
+				mujoco: "3.3.0",
+			},
+			{ pipeline: "evo/morphology" },
+		);
+		writeArtifact(dir, a);
+		return a.id;
+	};
+	const mesh = makeArtifact("asset", { n: 0 }, { pipeline: "infra/gen_asset" });
+	writeArtifact(dir, mesh);
+	return { dir, a: body(BODY_A), b: body(BODY_B), mesh: mesh.id };
+}
+/** The report of a training on PiSwimmer-v0 with the model `xml`, whose evaluation went as `wins`, evaluating `of`. */
+function swum(dir: string, of: string, xml: string | null, wins: boolean[], over: Record<string, unknown> = {}) {
+	const t = {
+		env: "PiSwimmer-v0",
+		imports: ["pi_embodied_services.rl.swimmer"],
+		kwargs: { min_dx: 0.5 },
+		assets: xml ? { body: { file: "/runs/body.xml", sha256: xml } } : {},
+		gymnasium: "1.2.0",
+		spaces: { obs_dim: 8, kind: "box", act_dim: 2 },
+		reward_sha256: null,
+		trainer: "ppo-numpy",
+		config: { steps: 600 },
+		seed: 0,
+		curve: [],
+		evaluation: {
+			episodes: wins.length,
+			mean_task_return: 1,
+			min_task_return: 0,
+			mean_length: 200,
+			success_rate: null,
+			successes: wins,
+		},
+		policy: { file: "policy.npz", sha256: "c".repeat(64) },
+		...over,
+	} as Training;
+	const a = reportRecord(join(dir, `job-${of}-${xml}-${wins.join("")}-${JSON.stringify(over)}`), rlReport(t), [of]);
+	writeArtifact(dir, a);
+	return a.id;
+}
+const FLAG = (far: string) =>
+	`judged by the environment's own success flag (env): it shows a trained policy moved the body forward by at least ${far}, not that it is a good body`;
+
+test("a morphology revision keeps a body when the policy trained on it reaches the threshold, judged by the environment's flag", () => {
+	const { dir, a, b } = morphologies();
+	const rev = (candidate: string, threshold = 0.8, episodes = 5) =>
+		propose(dir, { kind: "morphology", candidate, gate: { type: "train_success", episodes, threshold } });
+	const kept = decide(dir, rev(a).id, [swum(dir, a, BODY_A, W(8))]);
+	assert.deepEqual(
+		[kept.decision, kept.reason, kept.parent, kept.decided_by],
+		[
+			"accepted",
+			`without a suite (train_success): candidate 80.0%, at least the threshold 80.0%; ${FLAG("0.5 m")}`,
+			null,
+			"gate",
+		],
+	);
+	assert.deepEqual(current(dir, "morphology"), { head: a, path: [kept.id], forks: [] });
+	// Below the threshold: rejected, with the same clause; the distance is the one the job was given, or the default.
+	const low = decide(dir, rev(a, 0.9).id, [swum(dir, a, BODY_A, W(8), { kwargs: { min_dx: 2 } })]);
+	assert.deepEqual(
+		[low.decision, low.reason],
+		["rejected", `without a suite (train_success): candidate 80.0%, below the threshold 90.0%; ${FLAG("2 m")}`],
+	);
+	const plain = decide(dir, rev(a, 0.5).id, [swum(dir, a, BODY_A, W(8), { kwargs: {} })]);
+	assert.match(plain.reason ?? "", /by at least the environment's default distance, not that it is a good body$/);
+	// A report whose assets do not hold the body's model decides nothing: another body's, or none.
+	const r = rev(b, 0.7);
+	const refused = (evidence: string, why: RegExp) => {
+		assert.throws(() => decide(dir, r.id, [evidence]), why);
+		const after = readRevision(dir, r.id);
+		assert.deepEqual([after.decision, after.reason, after.evidence], ["pending", null, []]);
+	};
+	refused(
+		swum(dir, b, BODY_A, W(10)),
+		new RegExp(
+			`^Error: eval_report-[0-9a-f]{16} \\(the candidate\\) did not run on the body ${b}: its assets\\.body is aaaaaaaaaaaa, the body's model is bbbbbbbbbbbb$`,
+		),
+	);
+	refused(
+		swum(dir, b, null, W(10)),
+		/did not run on the body .*: its assets\.body is not there, the body's model is b{12}$/,
+	);
+	// The model under another kwarg is not the body the environment loaded.
+	refused(
+		swum(dir, b, null, W(10), { assets: { scene: { file: "/runs/body.xml", sha256: BODY_B } } }),
+		/its assets\.body is not there/,
+	);
+	// Episodes an agent ran, stored by eval-report.mjs --parent <the body>: nothing checked they ran on it.
+	refused(report(dir, [b], [true, true, true, true, true], { suite: null }), /did not run on the body/);
+	// Judged by a checker, the flag is not what counted the successes.
+	refused(
+		swum(dir, b, BODY_B, W(10), { checker: { sha256: CHECKER, horizon: 50, verdicts: W(10), checker_rate: 1 } }),
+		new RegExp(
+			`\\(the candidate\\) was judged by checker:${CHECKER}, not by the environment's own success flag \\(env\\), which rl-report\\.mjs --parent ${b} writes once the job's account is that body's$`,
+		),
+	);
+	// A report of the other body is no evidence of this one.
+	refused(
+		swum(dir, a, BODY_A, W(10)),
+		new RegExp(`evaluated neither the parent nor the candidate \\(its parents: ${a}\\)`),
+	);
+	assert.equal(decide(dir, r.id, [swum(dir, b, BODY_B, W(7))]).decision, "accepted");
+});
+
+test("a body names its judge: a report with the body's model but no judge decides nothing", () => {
+	const { dir, a } = morphologies();
+	// The composition of a training's report with its judge removed, as no script writes it.
+	const from = readArtifact<EvalReport>(dir, swum(dir, a, BODY_A, W(10)));
+	const body = structuredClone(from.body);
+	delete (body.composition.params as Record<string, unknown>).judge;
+	const bare = reportRecord(join(dir, "bare"), body, [a]);
+	writeArtifact(dir, bare);
+	const r = propose(dir, { kind: "morphology", candidate: a, gate: { type: "train_success", episodes: 5, threshold: 0.5 } }); // biome-ignore format: one line
+	assert.throws(
+		() => decide(dir, r.id, [bare.id]),
+		new RegExp(
+			`^Error: ${bare.id} \\(the candidate\\) names no judge: a body is decided on a report judged by the environment's own success flag \\(env\\), which rl-report\\.mjs --parent ${a} writes once the job's account is that body's$`,
+		),
+	);
+	assert.equal(readRevision(dir, r.id).decision, "pending");
+});
+
+test("a body against its parent: the same job on each one's own model, compositions apart in assets alone", () => {
+	const { dir, a, b } = morphologies();
+	const rev = (threshold: number, more: Partial<Proposal> = {}) =>
+		propose(dir, { kind: "morphology", parent: a, candidate: b, gate: { type: "parent_vs_candidate", episodes: 10, threshold }, ...more }); // biome-ignore format: one line
+	const [pa, cb] = [swum(dir, a, BODY_A, W(5)), swum(dir, b, BODY_B, W(8))];
+	const kept = decide(dir, rev(0.3).id, [pa, cb]);
+	assert.deepEqual(
+		[kept.decision, kept.reason, kept.evidence],
+		[
+			"accepted",
+			`without a suite: candidate 80.0% vs parent 50.0%, at least the margin +30.0%; ${FLAG("0.5 m")}`,
+			[cb, pa],
+		],
+	);
+	assert.deepEqual(current(dir, "morphology", a), { head: b, path: [kept.id], forks: [] });
+	const low = decide(dir, rev(0.4).id, [pa, cb]);
+	assert.deepEqual(
+		[low.decision, low.reason],
+		["rejected", `without a suite: candidate 80.0% vs parent 50.0%, less than the margin +40.0%; ${FLAG("0.5 m")}`],
+	);
+	// Anything else that differs between the two jobs is refused: the seed, the budget, the distance that counts.
+	const r = rev(0);
+	const differs = (over: Record<string, unknown>, what: string) =>
+		assert.throws(
+			() => decide(dir, r.id, [pa, swum(dir, b, BODY_B, W(8), over)]),
+			new RegExp(
+				`ran under different compositions: params \\(${what}\\); a morphology revision may differ in assets$`,
+			),
+		);
+	differs({ seed: 1 }, "seed");
+	differs({ config: { steps: 6000 } }, "config");
+	differs({ kwargs: { min_dx: 0.1 } }, "kwargs");
+	// Each report holds its own body's model: the parent's report run on the candidate's body is no parent's.
+	assert.throws(
+		() => decide(dir, r.id, [swum(dir, a, BODY_B, W(5)), cb]),
+		new RegExp(
+			`\\(the parent\\) did not run on the body ${a}: its assets\\.body is b{12}, the body's model is a{12}$`,
+		),
+	);
+	assert.throws(
+		() => decide(dir, r.id, [pa, swum(dir, b, BODY_A, W(8))]),
+		/\(the candidate\) did not run on the body/,
+	);
+	// Reports an agent's episodes were stored as are no comparison of bodies, on a suite or without one.
+	const onSuite = propose(dir, { kind: "morphology", parent: a, candidate: b, gate: { type: "parent_vs_candidate", suite: "libero", episodes: 2, threshold: 0 } }); // biome-ignore format: one line
+	assert.throws(
+		() => decide(dir, onSuite.id, [report(dir, [a], [true, true]), report(dir, [b], [true, true])]),
+		/\(the candidate\) did not run on the body/,
+	);
+	assert.equal(readRevision(dir, r.id).decision, "pending");
+	assert.equal(decide(dir, r.id, [pa, cb]).decision, "accepted");
+});
+
+test("what a morphology revision may change is its alone, and an asset that is no body reads as before", () => {
+	assert.deepEqual(ALLOWED_DIFF, {
+		memory: ["memory", "preferences"],
+		skill: ["skills"],
+		weights: ["model"],
+		harness: ["code", "params", "modules", "prompts", "code_api", "limits", "demos", "profile"],
+		environment: ["profile"],
+		dataset: [],
+		reward: [],
+		tool: [],
+		morphology: [],
+	});
+	assert.deepEqual(BODY_DIFF, ["assets"]);
+	// Two rewards trained on different files are still not compared.
+	const rewards = store("reward", 2);
+	const rw = propose(rewards.dir, { kind: "reward", parent: rewards.ids[0], candidate: rewards.ids[1], gate: { type: "parent_vs_candidate", episodes: 5, threshold: 0 } }); // biome-ignore format: one line
+	assert.throws(
+		() => decide(rewards.dir, rw.id, [swum(rewards.dir, rewards.ids[0], BODY_A, W(5)), swum(rewards.dir, rewards.ids[1], BODY_B, W(8))]), // biome-ignore format: one line
+		/ran under different compositions: assets \(body\); a reward revision may differ in nothing$/,
+	);
+	// An asset that is no body, under a morphology or an environment revision: no clause, no check of its reports.
+	const { dir, a, mesh } = morphologies();
+	for (const kind of ["morphology", "environment"]) {
+		const r = propose(dir, { kind, candidate: mesh, gate: { type: "train_success", episodes: 5, threshold: 0.5 } });
+		assert.equal(
+			decide(dir, r.id, [trained(dir, [mesh], W(8))]).reason,
+			"without a suite (train_success): candidate 80.0%, at least the threshold 50.0%",
+		);
+	}
+	// Two assets that are no bodies, one against the other: nothing ties either report to its asset, so their reports
+	// may not differ in assets. The refusal is the one the gate gave before there were bodies, word for word.
+	const mesh2 = makeArtifact("asset", { n: 1 }, { pipeline: "infra/gen_asset" });
+	writeArtifact(dir, mesh2);
+	const meshes = propose(dir, { kind: "morphology", parent: mesh, candidate: mesh2.id, gate: { type: "parent_vs_candidate", episodes: 5, threshold: 0 } }); // biome-ignore format: one line
+	const [pm, cm] = [swum(dir, mesh, BODY_A, W(5)), swum(dir, mesh2.id, BODY_B, W(8))];
+	assert.throws(
+		() => decide(dir, meshes.id, [pm, cm]),
+		new RegExp(
+			`^Error: ${pm} and ${cm} ran under different compositions: assets \\(body\\); a morphology revision may differ in nothing$`,
+		),
+	);
+	assert.equal(readRevision(dir, meshes.id).decision, "pending");
+	// One body and one asset that is no body are no pair of bodies either, whichever is the parent.
+	for (const [parent, candidate, px, cx] of [
+		[a, mesh, BODY_A, BODY_B],
+		[mesh, a, BODY_B, BODY_A],
+	]) {
+		const mixed = propose(dir, { kind: "morphology", parent, candidate, gate: { type: "parent_vs_candidate", episodes: 5, threshold: 0 } }); // biome-ignore format: one line
+		assert.throws(
+			() => decide(dir, mixed.id, [swum(dir, parent, px, W(5)), swum(dir, candidate, cx, W(8))]),
+			/ran under different compositions: assets \(body\); a morphology revision may differ in nothing$/,
+		);
+	}
+	// On the same file their reports compare as they always did, and the revision may still allow the field itself.
+	assert.equal(decide(dir, meshes.id, [pm, swum(dir, mesh2.id, BODY_A, W(8))]).reason, "without a suite: candidate 80.0% vs parent 50.0%, at least the margin +0.0%"); // biome-ignore format: one line
+	const allowed = propose(dir, { kind: "morphology", parent: mesh, candidate: mesh2.id, allowed_diff: ["assets"], gate: { type: "parent_vs_candidate", episodes: 5, threshold: 0.1 } }); // biome-ignore format: one line
+	assert.equal(decide(dir, allowed.id, [pm, cm]).decision, "accepted");
+	// A body is held to its own judge under an environment revision too: the record decides, not the revision's kind.
+	const env = propose(dir, { kind: "environment", candidate: a, gate: { type: "train_success", episodes: 5, threshold: 0.5 } }); // biome-ignore format: one line
+	assert.throws(() => decide(dir, env.id, [trained(dir, [a], W(8))]), /did not run on the body/);
+	assert.match(
+		decide(dir, env.id, [swum(dir, a, BODY_A, W(8))]).reason ?? "",
+		/; judged by the environment's own success flag/,
+	);
 });

@@ -11,6 +11,13 @@ no file, as given, and under ``assets`` the ones that did, by the SHA-256 of its
 (null without one), the hyperparameters, the curve, and the evaluation of the final policy under
 the environment's own reward. ``<dir>`` must not already hold a
 ``train.json``. The last line printed is the path of ``train.json``.
+
+A training that is not finite fails: when a point of the curve, an array of the final policy or a
+number of its evaluation is a NaN or an infinity (``ppo.not_finite``; an environment that pays a
+reward past all bounds does this to the networks), the job writes nothing, says what was not finite
+as its last line of stderr and exits 1. So a ``train.json`` is always strict JSON, and exit 0 always
+means a policy whose every number is one. A training whose numbers are all finite is untouched by
+this.
 """
 
 from __future__ import annotations
@@ -19,6 +26,7 @@ import argparse
 import hashlib
 import importlib
 import json
+import math
 import sys
 from dataclasses import fields
 from pathlib import Path
@@ -35,6 +43,24 @@ from pi_embodied_services.rl.reward import (
 )
 
 
+class NotFinite(ValueError):
+    """The training produced a number that is none; the message says where."""
+
+
+def _finite(policy: dict, curve: list, evaluation: dict) -> None:
+    where = ppo.not_finite(policy, curve, evaluation)
+    if where:
+        raise NotFinite(
+            f"the training is not finite ({where} holds a NaN or an infinity): no policy is written"
+        )
+
+
+def _progress(point: dict) -> None:
+    # Checked as it is printed: a training that went wrong stops at that update, not at its budget.
+    _finite({}, [point], {})
+    print(json.dumps(point, allow_nan=False), file=sys.stderr)
+
+
 def run(args) -> dict:
     out = Path(args.out)
     if (out / "train.json").exists():
@@ -42,6 +68,10 @@ def run(args) -> dict:
             f"{out / 'train.json'} already exists: a training job never overwrites another's"
         )
     config = ppo.Config(**{f.name: getattr(args, f.name) for f in fields(ppo.Config)})
+    # The account states the hyperparameters, and an infinite rate or clip is no number JSON has.
+    for name, value in ppo.config_dict(config).items():
+        if isinstance(value, float) and not math.isfinite(value):
+            raise NotFinite(f"--{name} must be a finite number, not {value}")
     if args.eval_episodes < 1:
         raise ValueError(f"--eval-episodes must be >= 1, not {args.eval_episodes}")
     source = Path(args.reward).read_text(encoding="utf-8") if args.reward else None
@@ -58,14 +88,10 @@ def run(args) -> dict:
 
     env = make()
     try:
-        policy, curve = ppo.train(
-            env,
-            config,
-            args.seed,
-            on_update=lambda p: print(json.dumps(p), file=sys.stderr),
-        )
+        policy, curve = ppo.train(env, config, args.seed, on_update=_progress)
     finally:
         env.close()
+    _finite(policy, curve, {})
     env = make()
     try:
         evaluation = ppo.evaluate(
@@ -73,6 +99,7 @@ def run(args) -> dict:
         )
     finally:
         env.close()
+    _finite(policy, curve, evaluation)
     out.mkdir(parents=True, exist_ok=True)
     np.savez(out / "policy.npz", **policy)
     if source is not None:
@@ -99,7 +126,10 @@ def run(args) -> dict:
             "sha256": hashlib.sha256((out / "policy.npz").read_bytes()).hexdigest(),
         },
     }
-    (out / "train.json").write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+    # Strict JSON: with every number finite this writes what it always wrote, and it cannot write a NaN.
+    (out / "train.json").write_text(
+        json.dumps(body, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
     return body
 
 

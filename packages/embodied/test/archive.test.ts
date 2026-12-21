@@ -178,7 +178,14 @@ test("an archive body is refused when its elites are out of order, twice, more t
 	refused((b) => {
 		b.elites[0].record = "checkpoint-0123456789abcdef";
 	}, /^elite 0: checkpoint-0123456789abcdef is not a reward record, which an elite of infra\/reward_loop names$/);
-	assert.equal(archiveError(body((b) => { b.search = "evo/morphology"; b.elites[0].record = "checkpoint-0123456789abcdef"; })), undefined); // biome-ignore format: one line
+	assert.equal(archiveError(body((b) => { b.search = "evo/skill"; b.elites[0].record = "checkpoint-0123456789abcdef"; })), undefined); // biome-ignore format: one line
+	// An elite of the morphology search names the body's asset record.
+	const morph = (record: string) => archiveError(body((b) => { b.search = "evo/morphology"; b.elites[0].record = record; })); // biome-ignore format: one line
+	assert.equal(morph("asset-0123456789abcdef"), undefined);
+	assert.equal(
+		morph("checkpoint-0123456789abcdef"),
+		"elite 0: checkpoint-0123456789abcdef is not an asset record, which an elite of evo/morphology names",
+	);
 	refused((b) => {
 		b.round = -1;
 	}, /^round is not a count$/);
@@ -342,7 +349,7 @@ test("the reader refuses a chain with a broken link, and a record whose body doe
 		/are not of one search \(the search, k or ranking differs\)$/,
 	);
 	refused(
-		(store, { ids }) => put(store, { ...read(store, ids[2]), search: "evo/morphology" }, [ids[1]]).id,
+		(store, { ids }) => put(store, { ...read(store, ids[2]), search: "evo/skill" }, [ids[1]]).id,
 		/are not of one search/,
 	);
 	// The parent ranks by another score: its order says nothing about this archive's.
@@ -492,8 +499,8 @@ test("the chain rule holds for the archives a search writes, and says which way 
 		"round 0 candidate 0, an elite of the archive before, is gone, though the archive holds 2 of the 3 it keeps",
 	);
 	// A search that stores no record of its candidates: the program alone differs.
-	const p: Archive = { ...r0, search: "evo/morphology" };
-	const child: Archive = { ...r1, search: "evo/morphology", elites: [r1.elites[0], { ...r1.elites[1], sha256: "0".repeat(64) }] }; // biome-ignore format: one object
+	const p: Archive = { ...r0, search: "evo/skill" };
+	const child: Archive = { ...r1, search: "evo/skill", elites: [r1.elites[0], { ...r1.elites[1], sha256: "0".repeat(64) }] }; // biome-ignore format: one object
 	assert.equal(archiveError(child), undefined);
 	assert.equal(
 		stepError(p, child, "round 0's"),

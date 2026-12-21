@@ -22,12 +22,19 @@
  *     --episodes 20 --threshold 0.8 --store <dir>
  *   node src/scripts/gate.mjs decide <revision> --evidence <report> --store <dir>
  *
+ * `evo/morphology`: the parent may also be the body the job trained, an `asset` record of a body (morph.mjs; the job
+ * ran on PiSwimmer-v0 with that body's model), under the same check. morph.mjs writes this report itself for every
+ * body it trains; this script writes it for a job that ran elsewhere. The report is the evidence of a `morphology`
+ * revision (`propose --kind morphology --candidate <asset>`, with `train_success`, or `parent_vs_candidate` against
+ * another body).
+ *
  * The store is --store, else $PI_EMBODIED_DIRS_RECORDS; the parent must be in it. The record's id is printed (--text: a
  * line with the rate too). Exit 1 when the job cannot be read, its episodes were not each judged, or the parent is
- * not the job's or not the environment it ran on.
+ * not the job's, not the environment it ran on or not the body it trained.
  */
 import { parseArgs } from "node:util";
 import { reportRecord, reportRate } from "../infra/eval-report.ts";
+import { isBodyAsset } from "../infra/asset.ts";
 import { hasArtifact, readArtifact, writeArtifact } from "../infra/records.ts";
 import { environmentTie, rlReport } from "../infra/rl-report.ts";
 import { readTraining } from "../infra/rl-train.ts";
@@ -53,12 +60,13 @@ try {
 	} else if (rec.kind === "checkpoint") {
 		if (rec.body.policy?.sha256 !== training.policy.sha256)
 			throw new Error(`${parent} is not ${dir}'s checkpoint (its policy's SHA-256 differs)`);
-	} else if (rec.kind === "task" || rec.kind === "scene") {
+	} else if (rec.kind === "task" || rec.kind === "scene" || (rec.kind === "asset" && isBodyAsset(rec.body))) {
+		const what = rec.kind === "asset" ? "body" : rec.kind;
 		const wrong = environmentTie(training, rec);
-		if (wrong) throw new Error(`${parent} is not the ${rec.kind} ${dir} trained on: ${wrong}`);
+		if (wrong) throw new Error(`${parent} is not the ${what} ${dir} trained${rec.kind === "asset" ? "" : " on"}: ${wrong}`);
 	} else
 		throw new Error(
-			`${parent} is a ${rec.kind} record: a training's report evaluates a reward, a checkpoint, or the task or scene it trained on`,
+			`${parent} is ${rec.kind === "asset" ? "an asset record that is no body" : `a ${rec.kind} record`}: a training's report evaluates a reward, a checkpoint, the task or scene it trained on, or the body it trained`,
 		);
 	const report = rlReport(training);
 	const record = reportRecord(dir, report, [parent]);

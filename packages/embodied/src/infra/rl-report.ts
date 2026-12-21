@@ -20,12 +20,17 @@
  * record (./gen-task.ts) or a `scene` record (./gen-scene.ts), so the gate can keep an environment once a policy
  * trained on it passes. The job's own account must then be of that environment (`environmentTie`): a report that
  * names an environment its job did not run on is refused.
+ *
+ * `evo/morphology`: the parent may also be the body the job trained, an `asset` record that is a body (./asset.ts,
+ * ./morphology.ts), held to the same kind of tie.
  */
 
+import { isBodyAsset } from "./asset.ts";
 import { assetDigests, kwargsParam } from "./env-kwargs.ts";
 import type { Composition, Episode, EvalReport } from "./eval-report.ts";
 import { ENV_ID, ENV_MODULE, type SceneBody } from "./gen-scene.ts";
 import type { TaskBody } from "./gen-task.ts";
+import { ENV_ID as BODY_ENV_ID, ENV_MODULE as BODY_ENV_MODULE, BODY_KWARG } from "./morphology.ts";
 import { canonical } from "./records.ts";
 import type { Training } from "./rl-train.ts";
 
@@ -67,6 +72,12 @@ export function verdictsOf(t: Training): Judged {
  * any imported module may register an environment under, and a later registration replaces an earlier one: with
  * another import, or one more, the success flag that judged the episodes need not be the platform's. The other kwargs
  * (the goal: `task`, `target`, `body`, `radius`, `start`) are the environment's, not the scene's, and are not compared.
+ *
+ * An `asset` that is a body (`evo/morphology`): the same tie as a scene's, on the body's environment. The job's `env`
+ * is PiSwimmer-v0 and its `imports` exactly the one module that registers it (`pi_embodied_services.rl.swimmer`); its
+ * `assets.body.sha256` (the file the `body` kwarg named) is the body's `xml_sha256`; and it had no checker. The other
+ * kwarg (`min_dx`, the displacement that counts as success) is the environment's and is not compared: it stays in the
+ * report's composition. An asset that is no body is no environment a job trains on.
  */
 export function environmentTie(t: Training, rec: { id: string; kind: string; body: unknown }): string | undefined {
 	if (rec.kind === "task") {
@@ -93,7 +104,16 @@ export function environmentTie(t: Training, rec: { id: string; kind: string; bod
 		if (t.checker) return `the job was judged by a checker: a scene's judge is ${ENV_ID}'s own success flag`;
 		return undefined;
 	}
-	return `${rec.id} is neither a task nor a scene record`;
+	if (rec.kind === "asset" && isBodyAsset(rec.body)) {
+		if (t.env !== BODY_ENV_ID) return `the job ran on ${t.env}: a body is trained in ${BODY_ENV_ID}`;
+		if (!Array.isArray(t.imports) || t.imports.length !== 1 || t.imports[0] !== BODY_ENV_MODULE)
+			return `the job imported ${Array.isArray(t.imports) && t.imports.length ? t.imports.join(", ") : "nothing"}: ${BODY_ENV_ID} is the platform's only when ${BODY_ENV_MODULE} is its one import (--import)`;
+		if (t.assets?.[BODY_KWARG]?.sha256 !== rec.body.xml_sha256)
+			return "the job's body file is not the body's model (assets.body.sha256 is not its xml_sha256)";
+		if (t.checker) return `the job was judged by a checker: a body's judge is ${BODY_ENV_ID}'s own success flag`;
+		return undefined;
+	}
+	return `${rec.id} is neither a task, a scene nor a body record`;
 }
 
 export function rlReport(t: Training): EvalReport {

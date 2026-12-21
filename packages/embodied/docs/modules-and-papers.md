@@ -206,7 +206,11 @@ training process, for the operator who handed it over. The job is a PPO in numpy
 `policy.npz` and the program it trained under. The environment's own reward stays in `info["task_reward"]`: the curve
 carries both returns, and the final policy is evaluated by the environment's own, so a reward that trains the wrong
 behaviour shows in the record. The reader refuses a directory whose policy or program is not the one `train.json`
-names. Trainers for simulators with many parallel environments come over the same records.
+names. A training that is not finite fails: when a point of the curve, an array of the final policy or a number of
+its evaluation is a NaN or an infinity, the job writes nothing, says which it was as its last line and exits 1, so a
+`train.json` is always strict JSON; a training whose numbers are all finite is as it was. (The isolated job of the
+reward loop and of task generation has its own checks and is not changed by this.) Trainers for simulators with many
+parallel environments come over the same records.
 
 `--kwargs` gives the environment's constructor its keyword arguments, on this job and on the ones below (the reward
 loop, task generation, the curriculum and `exec/mpc`), which pass it to every environment they make:
@@ -414,6 +418,8 @@ sandbox uid.
 The launcher takes proposals from a folder (`--proposals`: every `*.json` in it, in name order) or from a planner
 model (`--model`, asked `--samples` times through pi in print mode without tools for a scene for `--task`, and told
 the scenes already kept). Each proposal is checked here for what needs no interpreter, then handed to the scene job.
+The scene job runs with its proposal's directory as its working directory, so the MUJOCO_LOG.TXT MuJoCo writes when
+an audit goes unstable is beside that proposal and not where the launcher was started.
 `gen.json` lists every proposal as `passed`, `failed` (the audit's reasons) or `refused` (the validation's), and for
 each scene that passed the launcher prints the `rl-train.mjs` command that trains on it, with the launcher's `--python`
 when one was named, so the training runs on the interpreter whose MuJoCo audited the scene. With a store a passing scene
@@ -1104,6 +1110,158 @@ gate reads a success rate only; a continuous measure (a return, a distance) need
 module is `partial`: datasets, assets, checkers and experts as candidates of their own, and environments of other
 simulators, are not covered, and nothing proposes a revision by itself.
 
+`evo/morphology` (`src/infra/morphology.ts`, `src/scripts/morph.mjs`, the services' `rl/bodies.py` and
+`rl/swimmer.py`) searches over robot bodies and keeps one through the gate. It is RoboMorph's loop at a small scale:
+a proposer gives a body, the platform compiles it, a policy is trained on it, the body is scored by what the trained
+policy does with it, and the best few bodies so far are the next round's examples.
+
+```bash
+S=packages/embodied/src/scripts
+node $S/morph.mjs <dir> --proposals <dir of parameter files> --rounds 1 --samples 3 --python <python with mujoco> \
+  --store <dir>
+node $S/morph.mjs <dir> --model <provider/id> --rounds 3 --samples 4 --keep 3 --steps 200000 --store <dir>
+```
+
+A body is a planar chain of capsule links in a viscous medium, as Gymnasium's Swimmer is, and a proposal is its
+numbers and nothing else (`rl/bodies.py` states the format and is the authority on it):
+
+```json
+{
+	"version": 1, "family": "swimmer",
+	"links": [{ "length": 1.0, "radius": 0.1 }, { "length": 1.0, "radius": 0.1 }, { "length": 1.0, "radius": 0.1 }],
+	"joints": [{ "range": 1.75, "gear": 150 }, { "range": 1.75, "gear": 150 }]
+}
+```
+
+There are 3 to 6 links, head first, each with the `length` of its straight part (0.2 to 2 m) and its `radius` (0.02
+to 0.2 m), and one joint between each two neighbours: a hinge that turns `range` radians either way (0.2 to 2.5)
+with a motor of `gear` (10 to 300, the torque at full command). The lengths add up to at most 6 m. The example is
+Swimmer's own body. Validation is strict: an unknown key at any level, a duplicate key, a number that is not finite
+or is outside its bounds, and a count of joints that is not one less than the links' are refused. The search changes
+a body's proportions and strength, and the number of its links; it has no other structure to choose.
+
+The compiler (`to_mjcf`) takes validated parameters only and writes the whole model itself: the medium's density and
+viscosity, the timestep and the integrator (Swimmer's), the chain along -x from the head, the head's three planar
+joints, a hinge and a motor per joint. It uses none of Gymnasium's asset files, writes no include, mesh or plugin,
+and gives the same bytes for the same parameters. Contacts are off, since a chain's links overlap at their joints and
+there is nothing else to touch. The reader of a compiled body (`read_body`) reads the parameters back out of a file,
+compiles them again and takes the file only when those bytes are the file's, so a file is accepted exactly when the
+compiler wrote it. The body job (`python -m pi_embodied_services.rl.bodies --params <file> --out <dir>`) validates,
+compiles, loads the model in MuJoCo and audits it, and writes `body.xml` and `body.json`: the parameters in normal
+form, the SHA-256 of the parameter file's and the model's bytes, the compiler's version, MuJoCo's, what MuJoCo loaded
+(links, motors, mass) and the audit. Refused parameters exit 4 and write nothing. The module lives beside the RL jobs
+and not in `scenes/`, whose compiler's contract is a model with no joint or actuator.
+
+Numbers inside the bounds can describe a body the simulator cannot integrate. Thin links weigh little, and a strong
+motor on them gives accelerations the timestep does not resolve: six links of 0.2 m by 0.02 m with gear 300 reach
+velocities past 10,000 within a few steps of full commands, MuJoCo then warns and resets the state, and until it
+does every step would pay that speed as progress. A state is called unstable when a coordinate is not finite or
+moves faster than 1,000 (m/s for the head's slides, rad/s for the hinges; bodies that swim stayed below 150 in 300
+sampled ones, and the ones that diverged passed 10,000 within a step or two), or when MuJoCo counted a bad-state
+warning. The body job's audit simulates 8 s from a jittered pose under each of four strokes (no command, then full
+commands held, alternated and drawn at random) and refuses the parameters at the first unstable state, with the
+stroke and the time as the reason; a body that passed has the strokes, the bound and the fastest any coordinate
+moved in its account. The scene audit is not the one run: it settles free bodies on a ground, and a body has
+neither. The audit is a screen and no proof. Of 300 sampled bodies it refused 13 and passed one that a random policy
+later drove unstable, which is why the environment holds every simulation step to the same test.
+
+`PiSwimmer-v0` (`rl/swimmer.py`, registered when the module is imported) is Swimmer's task on such a body:
+
+```bash
+node $S/rl-train.mjs <dir> --env PiSwimmer-v0 --import pi_embodied_services.rl.swimmer \
+  --kwargs '{"body": "<run>/round-0/0/body/body.xml", "min_dx": 0.5}'
+```
+
+An action is one command in [-1, 1] per joint motor. The observation is the head's heading and the joint angles,
+then every velocity, so it is `2 n + 2` numbers for `n` links. The reward is forward progress minus control cost:
+the speed along +x over the step, less 0.0001 times the squared commands. Two things differ from Swimmer, both so
+that the number measured is the swimming. Progress is of the body's centre of mass, not of the head's joint, so a
+body does not score by reaching its head forward. And a reset jitters the pose and starts the body at rest: in a
+medium with this little drag, a body that is given a speed coasts for the whole episode whatever its policy does (a
+policy of no commands then drifts by tenths of a metre either way; here it stays where it is). An episode is always
+200 steps (8 s), unless the simulation goes unstable (the test above, after every simulation step): that step ends
+the episode as a failure, with reward 0, an observation of zeros, no displacement, no success whatever `min_dx` is,
+and `info["unstable"]`. No step returns a number that is not finite. `info` carries `x_displacement`, how far forward the centre of mass has come since the reset, and
+`is_success`: whether that is at least `min_dx` metres (0.5 by default). A training job's evaluation of such an
+environment gains `x_displacements` per episode, `mean_x_displacement` and `unstable_episodes`, how many episodes
+ended unstable; the evaluation of any other environment is what it was. An unstable episode reports 0 m, which is no
+measurement: `morph.mjs` marks a body whose evaluation holds one as failed, with no score and no record. The `body` kwarg is a file, so the job records it under `assets` by its SHA-256.
+
+The launcher runs `--rounds` rounds of `--samples` proposals. They come from a folder (`--proposals`: its `*.json`
+in name order, `--samples` to a round, and the search ends when they run out) or from a planner model (`--model`,
+asked through pi in print mode without tools; its reply's last fenced JSON block is the proposal). Each proposal is
+checked here for what needs no interpreter, handed to the body job, and its body is trained by the plain training
+job (`rl.train`, with `--steps`, `--seed`, `--eval-episodes` and `--set` as `rl-train.mjs` takes them). The training
+is not sandboxed, because nothing a proposer wrote is run or loaded: its text is read as JSON and held to the
+bounds, the compiler writes the model, and the job's kwargs are written by the launcher from the model's path and
+`--min-dx`. A body's score is its evaluation's `mean_x_displacement`. The `--keep` best bodies so far (3 by default,
+RoboMorph's own k) are the elites of `mem/archive`: the higher score first, the earlier on a tie, a body proposed
+twice once. The next round's prompt carries each elite's parameters and score, and the reasons of the last
+proposals that were refused or failed. `morph.json` lists every proposal as `trained`, `refused` (with the
+validation's or the audit's reason) or `failed` (with the training's; a training that exits 0 over an account that
+cannot be read, such as a `train.json` that is no JSON, is failed too, with what the reader said); a refused or
+failed one is never an elite and never a record, and the search goes on with the next proposal. Both jobs run with
+the proposal's directory (`round-<r>/<k>/`) as their working directory, so the MUJOCO_LOG.TXT MuJoCo writes when a
+simulation goes unstable is beside the body it is of and nothing is written where the search was started.
+
+With a store, each trained body is an `asset` record (`src/infra/asset.ts` defines the body of every asset record,
+so a later `infra/gen_asset` writes the same kind): `asset` is `body`, with the `family`, the parameters, their
+digest, the model's `xml_sha256`, and the compiler's and MuJoCo's versions, produced by `evo/morphology` with the
+proposer among its params. The record is of the body, so the same parameters written with other spacing are the
+same record. Its policy is a `checkpoint` and its evaluation an `eval_report`, both children of the asset. The
+report is written only after the tie is checked against the job's own account, as for a scene: the job's `env` is
+`PiSwimmer-v0`, its `imports` are exactly `pi_embodied_services.rl.swimmer`, its `assets.body.sha256` is the
+record's `xml_sha256`, and it had no checker. `rl-report.mjs --parent <asset>` writes the same report for a job
+that ran elsewhere. Every round ends in an `archive` record whose parent is the round before's, and
+`archive.mjs --store <dir> --loop <dir>/morph.json` checks the chain against the account; an elite names its body's
+asset record.
+
+The gate keeps a body in one of two ways, and the launcher prints the first for the best body:
+
+```bash
+node $S/gate.mjs propose --kind morphology --candidate <asset> --gate train_success --episodes 20 --threshold 0.8 \
+  --store <dir>
+node $S/gate.mjs decide <revision> --evidence <the asset's report> --store <dir>
+
+node $S/gate.mjs propose --kind morphology --parent <asset A> --candidate <asset B> --gate parent_vs_candidate \
+  --episodes 20 --threshold 0.2 --store <dir>
+node $S/gate.mjs decide <revision> --evidence <report of A> --evidence <report of B> --store <dir>
+```
+
+Without a parent the body is accepted when the share of evaluation episodes that reached `min_dx` is at least
+`--threshold`. Against a parent body it is accepted when its rate exceeds the parent's by the margin; the two
+reports must be of the same job (trainer, config, seed, evaluation size, `min_dx`), and their compositions may
+differ in `assets` alone. That difference is allowed only between two bodies whose reports each hold their own
+body's model, not by the revision's kind: two `asset` records that are no bodies have nothing that ties a report to
+its asset, and their reports must agree in `assets` as any other candidate's (`may differ in nothing`). In both,
+each report must hold its own body's model (`assets.body` is that record's `xml_sha256`) and name the environment's success flag as its judge;
+one that does not, such as a report `eval-report.mjs --parent` stored on trust, decides nothing. The reason ends
+with the judge and the distance, as in `without a suite (train_success): candidate 100.0%, at least the threshold
+80.0%; judged by the environment's own success flag (env): it shows a trained policy moved the body forward by at
+least 0.5 m, not that it is a good body`. An `asset` record that is no body is read as before, and so is every
+other kind's decision. `gate.mjs current --kind morphology` gives the body kept last.
+
+The limits. The fitness is continuous and the gate reads a rate, so the fitness is thresholded: `min_dx` turns each
+episode's displacement into a success, the search ranks by the displacement itself, and a gate on a continuous
+measure is a later change. The evidence is of the kind a scene's is: a policy got this body that far, which a low
+`min_dx` makes easy to show, and it says nothing of whether another body would do better. A body's score is one
+training from one seed at whatever budget the operator set, so two bodies that are close are not told apart, and a
+parent and a candidate are compared on one training each. The module is `partial`: other families of bodies
+(legs, wheels, branches, the grammar RoboMorph's model writes), terrains, real robots, and co-design of the
+controller's structure are not covered.
+
+What was run here: one round of three hand-written parameter files on a laptop CPU with MuJoCo 3.3.0, at 4,096
+training steps and 10 evaluation episodes each, to see the pieces work together and not to measure bodies. Swimmer's
+own body moved 0.19 m (0 of 10 episodes reached 0.5 m), a longer, thinner four-link body 2.13 m (10 of 10), and the
+third file was refused for a link out of its bounds. The gate accepted the four-link body on its own report and
+against the first, and rejected the first on its own. No model proposed a body: the `--model` path is tested with a
+stand-in for pi, and more than one round was run only with stand-in jobs. A later round of four files at the same
+budget added the thin body above (six links of 0.2 m by 0.02 m, gear 300): the audit refused it 0.03 s into full
+commands, the other bodies read as before (Swimmer's own 0.19 m, a four-link body 1.50 m and 10 of 10, one file
+out of bounds), and the directory the search was started from stayed empty. Trained directly with the audit left
+out, the thin body's job ended with a `train.json` of finite numbers: about a thousand episodes in 4,096 steps,
+nearly all of them ended by the instability test within a few steps.
+
 ### Memory and program libraries
 
 `mem/lessons` (the memory library) and `mem/skills` (the plans Flash replays from `dirs.flash_plans`) are versioned
@@ -1384,6 +1542,12 @@ A loop's account (`loop.json`) lists no modules, so `mem/archive` is recorded wh
 are there only when the loop kept more than one program (`--keep` above 1); a loop that kept one records what it did
 before the flag. A candidate's `eval_report` (`rl-report.mjs`) lists `act/reward` and `exec/rl_train` with any k: its
 composition is the training's, which never reads the archive, so reports of loops run with different k still compare.
+
+A morphology search's account (`morph.json`) lists no modules either. It names the search (`evo/morphology`), the
+environment, the proposer, `min_dx`, and every proposal with its status, and `keep` and `archive` are always there,
+with any k. A body's `eval_report` lists the modules the training's report always lists (`act/reward`,
+`exec/rl_train`) and names the body by digest under `assets`; `evo/morphology` is named where it acted: as the
+pipeline of the `asset` record, and as the search of the `archive` records.
 
 An O1 module may give a typed result, a shape its readers can rely on. The first is `Scan`, nav_sim's planar range
 scan under `--nav-scan` (`view_scan`, `obs/lidar:depth_scan`), read from the depth frame over the camera's horizontal

@@ -359,10 +359,18 @@ def evaluate(env, policy: dict, episodes: int, seed: int) -> dict:
     or None when the environment reports neither. ``task_returns``, ``lengths`` and ``successes``
     are the same per episode, in seed order (``successes`` holds None for an episode that reported
     neither), so a report (``infra/eval``'s record, for ``evo/reward``) can score each episode.
+
+    An environment whose last ``info`` of every episode carries ``x_displacement``, a finite number
+    (``PiSwimmer-v0``: how far the body came), also gets ``x_displacements`` per episode and
+    ``mean_x_displacement``, the number a body is ranked by (``evo/morphology``). The evaluation of
+    any other environment has neither key and is what it was. With them comes ``unstable_episodes``,
+    how many episodes ended on an ``info`` marked ``unstable``: such an episode reports that it moved
+    nowhere, which is not a measurement, so a reader must not rank a body by a mean that holds one.
     """
     if episodes < 1:
         raise ValueError(f"episodes must be >= 1, not {episodes!r}")
-    totals, lengths, flags, wins, reports = [], [], [], 0, 0
+    totals, lengths, flags, wins, reports, unstable = [], [], [], 0, 0, 0
+    moved = []
     for e in range(episodes):
         obs, info = env.reset(seed=seed + e)
         total, length, over = 0.0, 0, False
@@ -380,6 +388,23 @@ def evaluate(env, policy: dict, episodes: int, seed: int) -> dict:
         if flag is not None:
             reports += 1
             wins += bool(flag)
+        unstable += bool(info.get("unstable"))
+        dx = info.get("x_displacement")
+        if (
+            isinstance(dx, (int, float))
+            and not isinstance(dx, bool)
+            and np.isfinite(dx)
+        ):
+            moved.append(float(dx))
+    displacement = (
+        {
+            "x_displacements": moved,
+            "mean_x_displacement": float(np.mean(moved)),
+            "unstable_episodes": unstable,
+        }
+        if len(moved) == episodes
+        else {}
+    )
     return {
         "episodes": episodes,
         "mean_task_return": float(np.mean(totals)),
@@ -389,7 +414,29 @@ def evaluate(env, policy: dict, episodes: int, seed: int) -> dict:
         "task_returns": [float(t) for t in totals],
         "lengths": lengths,
         "successes": flags,
+        **displacement,
     }
+
+
+def not_finite(policy: dict, curve: list, evaluation: dict) -> str | None:
+    """What of a training is not a finite number, or None: the first of the policy's arrays, the
+    curve's points and the evaluation's numbers that holds a NaN or an infinity (the action bounds a
+    policy carries are not looked at). A reward that is
+    not finite, or one large enough to overflow the updates, leaves the networks NaN while the job
+    runs on to its end; such a policy is no policy, and its account would not be JSON."""
+    for name, array in policy.items():
+        # The action bounds are the environment's, and a Box may have none: they are no result.
+        if name not in ("low", "high") and not np.all(np.isfinite(array)):
+            return f"the policy's {name}"
+    for i, point in enumerate(curve):
+        for key, value in point.items():
+            if isinstance(value, float) and not np.isfinite(value):
+                return f"the curve's {key} after {point.get('steps', i)} steps"
+    for key, value in evaluation.items():
+        values = value if isinstance(value, list) else [value]
+        if any(isinstance(v, float) and not np.isfinite(v) for v in values):
+            return f"the evaluation's {key}"
+    return None
 
 
 def config_dict(config: Config) -> dict:

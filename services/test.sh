@@ -8,9 +8,10 @@
 #
 # MuJoCo is not among the first run's dependencies: the services pin mujoco==3.3.0, which has no wheel for every
 # interpreter a runner may bring (none for Python 3.14), and the suite runs on whatever that is. The tests that load a
-# model (tests/test_scenes.py's audit, PiScene-v0 and job half, two of tests/test_touch.py) skip there. The second run
-# is those two files again on an interpreter the pin has wheels for (uv fetches Python 3.12 when the runner has none),
-# so the audit and the environment are exercised wherever this script runs. They step physics and render nothing, and
+# model (tests/test_scenes.py's audit, PiScene-v0 and job half, two of tests/test_touch.py, tests/test_bodies.py's
+# body job, PiSwimmer-v0 and training half) skip there. The second run is those three files again on an interpreter
+# the pin has wheels for (uv fetches Python 3.12 when the runner has none), so the audit, the body job and the
+# environments are exercised wherever this script runs. They step physics and render nothing, and
 # MUJOCO_GL=disable says so to MuJoCo: tests/test_touch.py imports the robots' env servers, which default MUJOCO_GL to
 # egl, and with that `import mujoco` needs an EGL display a headless runner may not have (and no macOS has). With
 # arguments of the caller's the second run is left out: the caller named what to run.
@@ -21,7 +22,7 @@ uv run -q --no-project --with numpy --with pytest --with pytest-timeout --with p
 if [ "$#" -eq 0 ]; then
 	MUJOCO_GL=disable uv run -q --no-project --python 3.12 --with mujoco==3.3.0 --with numpy --with pytest \
 		--with pytest-timeout --with pyyaml --with scipy --with omegaconf --with msgpack --with pillow --with pyarrow \
-		--with gymnasium python -m pytest -q tests/test_scenes.py tests/test_touch.py
+		--with gymnasium python -m pytest -q tests/test_scenes.py tests/test_touch.py tests/test_bodies.py
 fi
 uvx ruff check .
 uvx ruff format --check .

@@ -8,11 +8,12 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -351,7 +352,8 @@ test("the training command names the environment, its import and the scene as a 
 /**
  * A stand-in python for the scene job, steered by the spec's `description`: `refuse` exits 4 as the job's validation
  * does, `overlap` fails the audit (rejected.xml), `unstepped` fails it having stepped nothing, `no mujoco` fails the job,
- * `liar` accounts for another spec; anything else passes. And a stand-in pi that prints `replies/<n>.md` and records how it was asked.
+ * `liar` accounts for another spec, `diverge` also leaves MUJOCO_LOG.TXT in its working directory as MuJoCo does when a
+ * simulation goes unstable (holding that directory and its PYTHONPATH); anything else passes. And a stand-in pi that prints `replies/<n>.md` and records how it was asked.
  */
 function standIns(work: string) {
 	const python = join(work, "python");
@@ -363,6 +365,7 @@ const a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(join(work, "calls"))}, JSON.stringify(a) + "\\n");
 const arg = (n) => a[a.indexOf(n) + 1];
 const raw = fs.readFileSync(arg("--spec")), spec = JSON.parse(raw), says = spec.description || "";
+if (says.includes("diverge")) fs.writeFileSync("MUJOCO_LOG.TXT", JSON.stringify({ cwd: process.cwd(), path: process.env.PYTHONPATH }));
 if (says.includes("refuse")) { console.error("Traceback (most recent call last):\\nscenes.gen: bodies[0].geoms[0] reaches outside the world along z"); process.exit(4); }
 if (says.includes("no mujoco")) { console.error("scenes.gen: No module named 'mujoco'"); process.exit(1); }
 const unstepped = says.includes("unstepped"), passed = !says.includes("overlap") && !unstepped;
@@ -746,6 +749,49 @@ test("gen-scene.mjs: usage errors name what is wrong; a job that cannot run stop
 		assert.equal(nothing.status, 1);
 		assert.deepEqual(JSON.parse(nothing.stdout).samples.map((s: Sample) => s.status), ["failed", "refused"]); // biome-ignore format: one line
 		assert.ok(!existsSync(join(work, "store")), "nothing is stored");
+		assert.deepEqual(readdirSync(join(work, "home")), []);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("gen-scene.mjs: the scene job runs in its proposal's directory, so MuJoCo's log is not left where the launcher was started", () => {
+	const work = realpathSync(mkdtempSync(join(tmpdir(), "gen-scene-")));
+	try {
+		const { python } = standIns(work);
+		const [props, from] = [join(work, "props"), join(work, "launch")];
+		mkdirSync(props);
+		mkdirSync(from);
+		writeFileSync(join(props, "0.json"), text("table", { description: "diverge" }));
+		writeFileSync(join(props, "1.json"), text("stack", { description: "diverge overlap" }));
+		// Everything the line names is relative to the directory it was started from: the interpreter, the run's
+		// directory, the proposals and an import path of the operator's.
+		const r = spawnSync(
+			process.execPath,
+			["--experimental-strip-types", "--no-warnings", SCRIPT, "../gen", "--proposals", relative(from, props), "--python", relative(from, python)],
+			{ cwd: from, encoding: "utf8", env: { ...process.env, HOME: join(work, "home"), PI_EMBODIED_DIRS_RECORDS: "", PI_EMBODIED_RL_PYTHON: "", PI_EMBODIED_PI: "", PYTHONPATH: "lib:/abs/lib" } },
+		); // biome-ignore format: one call
+		assert.equal(r.status, 0, r.stderr);
+		assert.deepEqual(JSON.parse(r.stdout).samples.map((s: Sample) => s.status), ["passed", "failed"]); // biome-ignore format: one line
+		assert.deepEqual(readdirSync(from), [], "nothing is written where the launcher was started");
+		for (const k of ["0", "1"]) {
+			const here = join(work, "gen", k);
+			assert.deepEqual(readdirSync(here).sort(), ["MUJOCO_LOG.TXT", "proposal.json", "scene"]);
+			const log = JSON.parse(readFileSync(join(here, "MUJOCO_LOG.TXT"), "utf8"));
+			assert.equal(log.cwd, here);
+			// The services first, then the operator's entries, the relative one read against where the line was typed.
+			const path = log.path.split(":");
+			assert.deepEqual(path.slice(1), [join(from, "lib"), "/abs/lib"]);
+			assert.ok(existsSync(join(path[0], "pi_embodied_services", "scenes", "gen.py")), path[0]);
+		}
+		// The job was handed absolute paths, so they are the same files from its own directory.
+		assert.deepEqual(
+			calls(work).map((c) => [c[3], c[5]]),
+			[
+				[join(work, "gen/0/proposal.json"), join(work, "gen/0/scene")],
+				[join(work, "gen/1/proposal.json"), join(work, "gen/1/scene")],
+			],
+		);
 		assert.deepEqual(readdirSync(join(work, "home")), []);
 	} finally {
 		rmSync(work, { recursive: true, force: true });

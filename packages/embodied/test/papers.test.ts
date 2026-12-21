@@ -963,3 +963,47 @@ test("every module a run can record is in the registry, and the cell is the high
 	assert.deepEqual(cellOf(runModules(facts({ motormind: true, keepImages: 0 })), registry), { o: null, a: null });
 	assert.deepEqual(cellOf(["obs/telepathy", "act/units"], registry), { o: null, a: "A1" });
 });
+
+test("evo/morphology is partial with its provider; RoboMorph claims no run, and no sentence still calls the module absent", () => {
+	const state = new Map(registry.map((m) => [m.id, m.state]));
+	// The title names what retains a body, and what does not yet.
+	const title = registry.find((m) => m.id === "evo/morphology")?.title ?? "";
+	assert.equal(state.get("evo/morphology"), "partial");
+	assert.match(title, /a parametric swimmer body proposed as numbers inside declared bounds, compiled to MJCF/);
+	assert.match(
+		title,
+		/kept by the gate when the trained policy moves it forward far enough, alone or against a parent body/,
+	);
+	assert.match(title, /a model's proposals not yet run, other body families, real robots, .* not yet/);
+	// The archive's title names its second search.
+	assert.match(
+		registry.find((m) => m.id === "mem/archive")?.title ?? "",
+		/of the reward loop and of the morphology search/,
+	);
+	const p = papers.find((x) => x.id === "robomorph") as PaperDeclaration;
+	assert.ok(p, "robomorph is declared");
+	assert.deepEqual(
+		[p.paper.repo, p.paper.sha, p.paper.license, p.paper.arxiv],
+		["kevinxqiu/robomorph", "a0056b19", "MIT", "2407.08626"],
+	);
+	assert.deepEqual([p.taxonomy.role, p.taxonomy.cell], ["evolver", "Robot Morphology"]);
+	// A catalog entry: no preset runs the search (a launcher does), and its terrains are no suite here, so no number
+	// and no level is claimed.
+	assert.deepEqual([p.mode, p.settings, p.reproduce], ["catalog", [], []]);
+	assert.deepEqual(p.compose.evo, [{ module: "evo/morphology", gate: "parent_vs_candidate" }]);
+	assert.ok(p.compose.mem.includes("mem/archive") && p.compose.exec.includes("exec/rl_train"));
+	assert.deepEqual(missing(p, registry), []);
+	const said = (start: string) => (p.taxonomy.also ?? []).find((s) => s.startsWith(start)) ?? "";
+	assert.match(said("covered here:"), /\(evo\/morphology\), written natively with none of the repository's code/);
+	assert.match(said("differs here:"), /the numbers of one family, a planar swimmer of 3 to 6 links/);
+	assert.match(said("differs here:"), /never its structure/);
+	for (const gap of [/the grammar and its compiler/, /the four terrains/, /co-design of the controller's structure/])
+		assert.match(said("not covered here:"), gap);
+	assert.match(said("not covered here:"), /a body proposed by a model has not been run here/);
+	// No declaration says the module is not on the platform, or planned.
+	for (const x of papers)
+		for (const s of [...(x.taxonomy.also ?? []), ...x.reproduce.flatMap((r) => (r.blocked ? [r.blocked] : []))]) {
+			assert.doesNotMatch(s, /\(evo\/morphology\),? is not on the platform/, x.id);
+			assert.doesNotMatch(s, /evo\/morphology[^.;]* (is|are) planned/, x.id);
+		}
+});
