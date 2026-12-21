@@ -8,7 +8,8 @@ This is a single episode. You may recover within it (re-position, re-grasp, try 
 - Units are meters in the world frame. `gripper: +1` closes and holds, `-1` opens. Carry with `+1` the whole way; carrying with `-1` drops the object.[tool:move_pose] `move_pose` also defaults to open.[/tool:move_pose]
 - Every motion tool returns the new state with `agentview_high` (global layout) and `wrist_high` (close range) images, both 1024x1024. Do not call `view_env_state` right after a motion tool.
 - Never move more than 0.30 m in xy in one `move_to`; split long moves into waypoints at carry height.
-[tool:move_pose]
+[touch]- With touch on, every state's `touch` sums up what the fingers feel, read from the simulator: each finger pad's (`finger1`, `finger2`) `in_contact` and `normal_N`, the force in newtons pressing it against anything but the robot itself, summed over the pad's contacts, and `wrist_force_N`, the magnitude of the force the wrist's sensor reads. That reading is not tared: it includes the hand's own weight, about 5 N with nothing held or touched, so compare it with its value before contact rather than with zero.[tool:touch_state] `touch_state` adds each pad's friction and number of contacts and the wrist's force and torque by axis.[/tool:touch_state]
+[/touch][tool:move_pose]
 - When `move_to` stalls on a deep or low reach (final_dist stays large), switch to `move_pose`, which co-varies position and wrist tilt.
 [/tool:move_pose]
 

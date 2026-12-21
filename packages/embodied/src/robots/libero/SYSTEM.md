@@ -194,7 +194,16 @@ index), `step` (env steps so far), top-level `task_language`, `terminated`,
 the names of the attached images. Storage paths are internal; do not construct
 or parse them.
 
-Every state record keeps the `agentview_high` and `wrist_high` images
+[touch]With touch on, `state.touch` sums up what the fingers feel, read from the
+simulator: for each finger pad (`finger1`, `finger2`) `in_contact` and
+`normal_N`, the force in newtons pressing it against anything but the robot
+itself, summed over the pad's contacts, and `wrist_force_N`, the magnitude of
+the force the wrist's sensor reads. That reading is not tared: it includes the
+hand's own weight, about 5 N with nothing held or touched, so
+compare it with its value before contact rather than with zero.[tool:touch_state] `touch_state` adds each pad's friction and number of
+contacts and the wrist's force and torque by axis.[/tool:touch_state]
+
+[/touch]Every state record keeps the `agentview_high` and `wrist_high` images
 (1024x1024) and, internally, each camera's depth, world map and calibration
 metadata. The runtime attaches the images to the tool result; you never open
 artifacts directly. (Pi-embodied shows no separate low-resolution policy

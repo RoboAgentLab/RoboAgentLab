@@ -1,0 +1,75 @@
+{
+	"id": "roboskill",
+	"paper": {
+		"name": "RoboSkill (Explore, Execute, Evolve)",
+		"arxiv": "2609.37810",
+		"repo": "SII-dannyXSC/RoboSkill",
+		"sha": "5c351d2d",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "evolver",
+		"cell": "Programs and Skills",
+		"also": [
+			"O1/A3: a coding agent (Codex CLI or Claude Code) writes and runs its own Python against a four-method LIBERO SDK, resetting until the simulator confirms success",
+			"covered here: its tactile condition, robosuite's end-effector force and torque with the gripper state, is the gripper's force_ee and torque_ee sensors, which touch_state's wrist reading gives under --touch (obs/tactile:mujoco_contact), and get_state the gripper's",
+			"not covered here: the object boxes of the reset frame from the simulator's instance segmentation (O3), the multi-session gateway that serves the reset-and-retry cell and its success verdict, and the reviewed skill packages a success is turned into"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/libero"
+		],
+		"obs": [
+			"obs/rgbd",
+			"obs/proprio",
+			"obs/tactile",
+			"obs/sim_state",
+			"obs/success_query"
+		],
+		"act": [
+			"act/code"
+		],
+		"exec": [
+			"exec/osc",
+			"exec/primitive"
+		],
+		"loop": [
+			"loop/host",
+			"loop/turns",
+			"loop/critic"
+		],
+		"mem": [
+			"mem/history",
+			"mem/skills",
+			"mem/lessons",
+			"mem/episodes",
+			"mem/retrieval"
+		],
+		"infra": [
+			"infra/eval"
+		],
+		"evo": [
+			{
+				"module": "evo/skill",
+				"gate": "train_success"
+			}
+		]
+	},
+	"settings": [],
+	"reproduce": [
+		{
+			"suite": "libero",
+			"setting": "LIBERO-10 tasks 0-9, seeds 1-4 (40 cells), GPT-6 Astra with the top three skill packages; the first episode of each cell",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.975,
+				"source": "Table 1 of arXiv 2609.37810"
+			},
+			"level": "not_run",
+			"measured": null
+		}
+	]
+}

@@ -1,0 +1,57 @@
+{
+	"id": "contact-harness",
+	"paper": {
+		"name": "Contact Harness",
+		"arxiv": null,
+		"repo": "NTUMARS/Contact-Harness",
+		"sha": "5827438a",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O1/A2",
+		"also": [
+			"a frozen VLM as a terminal agent chooses one Cartesian motion or gripper command at a time from RGB-D, the end-effector pose, the estimated wrench and tactile feedback where the robot has it",
+			"ships Contact-4, on a MuJoCo and robosuite 1.4 Panda: Wipe and Stack are robosuite tasks, Insert, Write, Pivot and Place its own scenes",
+			"covered here: on robosuite under --touch, the finger pads' contact forces and the wrist's force-torque sensor read from the simulator (obs/tactile:mujoco_contact)",
+			"not covered here: Contact-4's synthesized fingertip tactile feedback, a tared wrench, the force-guarded motion server (its soft and hard force thresholds), its own scenes, and Wipe under --touch (the wiping gripper has no finger pads); the robosuite robot here runs robosuite 1.5, not the 1.4 Contact-4 pins"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/robosuite",
+			"env/franka"
+		],
+		"obs": [
+			"obs/rgbd",
+			"obs/proprio",
+			"obs/tactile"
+		],
+		"act": [
+			"act/tools",
+			"act/waypoint"
+		],
+		"exec": [
+			"exec/osc",
+			"exec/ik",
+			"exec/safety"
+		],
+		"loop": [
+			"loop/host",
+			"loop/turns",
+			"loop/react"
+		],
+		"mem": [
+			"mem/history",
+			"mem/skills"
+		],
+		"infra": [
+			"infra/eval",
+			"infra/collect"
+		],
+		"evo": []
+	},
+	"settings": [],
+	"reproduce": []
+}

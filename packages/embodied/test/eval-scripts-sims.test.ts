@@ -475,6 +475,41 @@ test("robosuite/eval.sh records --max-move (the robot's default without it) and 
 	assert.match(same.stdout, /\/max_move=0.3: success 1\/1/);
 });
 
+for (const [robot, positional, cell] of [
+	["libero", ["libero_10_task", "0", "0"], "libero_10_task_t0_s0"],
+	["robosuite", ["Lift", "0"], "Lift_s0"],
+] as const) {
+	test(`${robot}/eval.sh never keeps a result written before --touch existed as one of a run with it, and refuses boolean spellings pi would misread`, () => {
+		// Written before the flag: its params do not name it (params-match.mjs skips it), its result has no boolean.
+		const older = { params: { seed: "0" }, params_default: { seed: "0" } };
+		const [a, b] = rerun(robot, [...positional], [], ["--touch"], older);
+		assert.equal(a.status, 0, a.stdout + a.stderr);
+		assert.equal(b.status, 1, "--touch after a result that predates it");
+		assert.match(b.stderr, /--touch, .*use another out dir/);
+		// A result that records the flag on is one of a run with it, however the flag is spelled; off, it is not.
+		const [, same] = rerun(robot, [...positional], ["--touch"], ["--touch=true"], { ...older, touch: true });
+		assert.equal(same.status, 0, same.stdout + same.stderr);
+		const [, off] = rerun(robot, [...positional], [], ["--touch"], { ...older, touch: false });
+		assert.equal(off.status, 1, "--touch after a result recorded without it");
+		const [, dropped] = rerun(robot, [...positional], ["--touch"], [], { ...older, touch: true });
+		assert.equal(dropped.status, 1, "no --touch after a result recorded with it");
+		const [, kept] = rerun(robot, [...positional], [], [], older);
+		assert.equal(kept.status, 0, kept.stdout + kept.stderr);
+		// pi would turn these on (or swallow the word): they stop before any cell runs.
+		for (const args of [["--touch=false"], ["--touch=0"], ["--touch", "false"], ["--touch", "Lift"]]) {
+			const r = run(robot, [...positional], cell, args);
+			assert.equal(r.status, 2, args.join(" "));
+			assert.equal(r.argv, undefined, `pi never ran for ${args.join(" ")}`);
+			assert.ok(r.stderr.includes("--touch"), r.stderr);
+		}
+		for (const args of [["--touch"], ["--touch=true"], ["--touch", "true"], ["--touch", "--max-turns", "5"]]) {
+			const r = run(robot, [...positional], cell, args);
+			assert.ok(r.argv?.includes(args[0]), `${args.join(" ")} runs: ${r.stderr}`);
+			assert.equal(r.result?.status, "env_error", args.join(" "));
+		}
+	});
+}
+
 test("behavior/eval.sh records --grasping-mode (sticky without it) and never mixes modes in one out dir", () => {
 	const positional = ["turning_on_radio", "0"];
 	const run1 = (args: string[]) => run("behavior", positional, "turning_on_radio_s0", args);

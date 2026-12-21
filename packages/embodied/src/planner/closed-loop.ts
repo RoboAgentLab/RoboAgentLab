@@ -43,6 +43,8 @@ export const NON_MOTION: ReadonlySet<string> = new Set([
 	"view_map",
 	"view_scene_graph",
 	"view_scan",
+	// The pads' contact forces and the wrist sensor (--touch, ./primitives/touch.ts).
+	"touch_state",
 	"view_camera_meta",
 	"view_perception_setup",
 	"describe_dual_franka_setup",

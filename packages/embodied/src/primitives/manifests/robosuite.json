@@ -847,6 +847,41 @@
 			"use": "perception/enhance_depth"
 		},
 		{
+			"name": "touch_state",
+			"side": "env",
+			"method": "env.touch_state",
+			"tier": "low",
+			"requires": [
+				"tactile"
+			],
+			"provides": [
+				"obs/tactile:mujoco_contact"
+			],
+			"doc": {
+				"tool": "What the two finger pads and the wrist feel now, read from the simulator. Per pad (finger1, finger2): in_contact, normal_N (newtons: the summed normal force of its contacts with anything but the robot), tangential_N (the summed magnitude of their friction) and contacts (how many). The wrist: force_N and torque_Nm, [x, y, z] in the frame of the site `frame` names, as its force-torque sensor reads them, the hand's own weight included (not tared: compare a reading with one taken before contact); null when the robot has no such sensor. Every observation carries each pad's in_contact and normal_N and the wrist force's magnitude as state.touch. It moves nothing.",
+				"code": "What the two finger pads and the wrist feel now, read from the simulator.\n\nReturns:\n    {\"pads\": [{\"pad\": \"finger1\" or \"finger2\", \"geom\", \"in_contact\", \"normal_N\", \"tangential_N\", \"contacts\"}], \"wrist\": {\"force_N\": [x, y, z], \"torque_Nm\": [x, y, z], \"frame\"} or None}: per pad, the summed normal force in newtons of its contacts with anything but the robot, the summed magnitude of their friction and how many there are; the wrist's force-torque sensor in the frame of the site it names, the hand's own weight included (not tared: compare with a reading before contact), None without the sensor. get_state()[\"touch\"] carries each pad's in_contact and normal_N and wrist_force_N, the wrist force's magnitude.\n\nExample:\n    t = touch_state()\n    if all(p[\"in_contact\"] for p in t[\"pads\"]):\n        print(\"both pads touch\", [p[\"normal_N\"] for p in t[\"pads\"]])"
+			},
+			"result": "read"
+		},
+		{
+			"name": "touch_state",
+			"side": "env",
+			"method": "env.touch_state_privileged",
+			"tier": "privileged",
+			"requires": [
+				"tactile"
+			],
+			"provides": [
+				"obs/tactile:mujoco_contact",
+				"obs/sim_state"
+			],
+			"doc": {
+				"tool": "Privileged: what the two finger pads and the wrist feel now, read from the simulator, with the simulator's names of what each pad touches. Per pad (finger1, finger2): in_contact, normal_N (newtons: the summed normal force of its contacts with anything but the robot), tangential_N (the summed magnitude of their friction) and contacts (how many), and touching (the names of the geoms it touches; an object's geoms carry its name as a prefix). The wrist: force_N and torque_Nm, [x, y, z] in the frame of the site `frame` names, as its force-torque sensor reads them, the hand's own weight included (not tared: compare a reading with one taken before contact); null when the robot has no such sensor. Every observation carries each pad's in_contact and normal_N and the wrist force's magnitude as state.touch. It moves nothing.",
+				"code": "What the two finger pads and the wrist feel now, read from the simulator, with the simulator's names of what each pad touches (privileged).\n\nReturns:\n    {\"pads\": [{\"pad\": \"finger1\" or \"finger2\", \"geom\", \"in_contact\", \"normal_N\", \"tangential_N\", \"contacts\", \"touching\"}], \"wrist\": {\"force_N\": [x, y, z], \"torque_Nm\": [x, y, z], \"frame\"} or None}: per pad, the summed normal force in newtons of its contacts with anything but the robot, the summed magnitude of their friction and how many there are, and touching, the names of the geoms it touches (an object's geoms carry its name as a prefix); the wrist's force-torque sensor in the frame of the site it names, the hand's own weight included (not tared: compare with a reading before contact), None without the sensor. get_state()[\"touch\"] carries each pad's in_contact and normal_N and wrist_force_N, the wrist force's magnitude.\n\nExample:\n    t = touch_state()\n    print([p[\"touching\"] for p in t[\"pads\"] if p[\"in_contact\"]])"
+			},
+			"result": "read"
+		},
+		{
 			"use": "modules/finish"
 		},
 		{

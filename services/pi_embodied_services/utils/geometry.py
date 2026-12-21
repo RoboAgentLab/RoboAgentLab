@@ -478,42 +478,70 @@ def surface_point(
 
 # ---- the MuJoCo side (a simulator's worker process) --------------------------------------
 
+#: The Panda gripper's finger pads, as robosuite names them for robot0 (LIBERO's arm too).
+GRIP_PADS = ("gripper0_finger1_pad_collision", "gripper0_finger2_pad_collision")
+#: The name prefixes of robot0's own geoms, its arm's and its gripper's.
+ROBOT_PREFIXES = ("robot0_", "gripper0_")
+
+
+def mujoco_id(model: Any, kind: str, name: str) -> int:
+    """The id of the ``kind`` (``site``, ``geom``, ``sensor``) named ``name`` in robosuite's model
+    wrapper (``<kind>_name2id``). A name the model lacks is looked up by its ends: robosuite 1.5
+    names ``gripper0_grip_site`` ``gripper0_right_grip_site``, and so on. Raises ValueError when
+    no name matches."""
+    try:
+        return int(getattr(model, f"{kind}_name2id")(name))
+    except Exception:  # noqa: BLE001
+        prefix, _, rest = name.partition("_")
+        id2name = getattr(model, f"{kind}_id2name")
+        for i in range(int(getattr(model, f"n{kind}"))):
+            n = id2name(i) or ""
+            if n.startswith(prefix + "_") and n.endswith(rest):
+                return i
+        raise ValueError(f"the model has no {kind} {prefix}_*{rest}") from None
+
+
+def mujoco_geom_name(model: Any, gid: int) -> str:
+    """A geom's name, or ``geom:<id>`` for an unnamed one."""
+    try:
+        n = model.geom_id2name(int(gid))
+    except Exception:  # noqa: BLE001
+        n = None
+    return str(n) if n else f"geom:{gid}"
+
+
+def robot_and_world(
+    names: tuple[str, str] | list[str],
+    robot_prefixes: tuple[str, ...] = ROBOT_PREFIXES,
+) -> tuple[str, str] | None:
+    """A contact's two geom names as (the robot's, the other) when exactly one of them is the
+    robot's: the robot touching the world. None when both are (the robot touching itself) or
+    neither is."""
+    robot = [n.startswith(robot_prefixes) for n in names]
+    if sum(robot) != 1:
+        return None
+    return (names[0], names[1]) if robot[0] else (names[1], names[0])
+
 
 def mujoco_grip_state(
     sim: Any,
     site: str = "gripper0_grip_site",
-    pads: tuple[str, str] = (
-        "gripper0_finger1_pad_collision",
-        "gripper0_finger2_pad_collision",
-    ),
-    robot_prefixes: tuple[str, ...] = ("robot0_", "gripper0_"),
+    pads: tuple[str, str] = GRIP_PADS,
+    robot_prefixes: tuple[str, ...] = ROBOT_PREFIXES,
 ) -> dict[str, Any]:
     """The grip site's world pose, the finger pads' inner contact faces in the site frame, and
     the current contacts between the robot and anything else (at most 6, 4 mm apart), from a
     MuJoCo sim (robosuite's ``MjSim``: ``sim.model`` / ``sim.data``). A name the model lacks is
-    looked up by its ends (robosuite 1.5 names them ``gripper0_right_grip_site`` and so on).
-    Never raises: a failure is ``{"error": ...}`` (a worker's ``env_call`` has no try/except)."""
-
-    def find(kind: str, name: str) -> int:
-        try:
-            return int(getattr(model, f"{kind}_name2id")(name))
-        except Exception:  # noqa: BLE001
-            prefix, _, rest = name.partition("_")
-            id2name = getattr(model, f"{kind}_id2name")
-            for i in range(int(getattr(model, f"n{kind}"))):
-                n = id2name(i) or ""
-                if n.startswith(prefix + "_") and n.endswith(rest):
-                    return i
-            raise ValueError(f"the model has no {kind} {prefix}_*{rest}") from None
-
+    looked up by its ends (``mujoco_id``). Never raises: a failure is ``{"error": ...}`` (a
+    worker's ``env_call`` has no try/except)."""
     try:
         model, data = sim.model, sim.data
-        sid = find("site", site)
+        sid = mujoco_id(model, "site", site)
         xyz = np.asarray(data.site_xpos[sid], dtype=np.float64).reshape(3)
         R = np.asarray(data.site_xmat[sid], dtype=np.float64).reshape(3, 3)
         pad_local = []
         for name in pads:
-            gid = find("geom", name)
+            gid = mujoco_id(model, "geom", name)
             center = np.asarray(data.geom_xpos[gid], dtype=np.float64).reshape(3)
             gR = np.asarray(data.geom_xmat[gid], dtype=np.float64).reshape(3, 3)
             size = np.asarray(model.geom_size[gid], dtype=np.float64)[:3]
@@ -524,29 +552,22 @@ def mujoco_grip_state(
             face = center + direction * float(np.sum(np.abs(gR.T @ direction) * size))
             pad_local.append((R.T @ (face - xyz)).tolist())
 
-        def name_of(gid: int) -> str:
-            try:
-                n = model.geom_id2name(int(gid))
-            except Exception:  # noqa: BLE001
-                n = None
-            return str(n) if n else f"geom:{gid}"
-
         found: list[tuple[float, dict[str, Any]]] = []
         for i in range(int(data.ncon)):
             c = data.contact[i]
             pos = np.asarray(c.pos, dtype=np.float64).reshape(3)
-            names = [name_of(c.geom1), name_of(c.geom2)]
-            robot = [n.startswith(robot_prefixes) for n in names]
+            names = [mujoco_geom_name(model, c.geom1), mujoco_geom_name(model, c.geom2)]
             # The robot touching the world; not the robot touching itself.
-            if sum(robot) != 1 or not np.all(np.isfinite(pos)):
+            pair = robot_and_world(names, robot_prefixes)
+            if pair is None or not np.all(np.isfinite(pos)):
                 continue
             found.append(
                 (
                     float(np.linalg.norm(pos - xyz)),
                     {
                         "xyz_m": [round(float(v), 4) for v in pos],
-                        "robot_geom": names[0] if robot[0] else names[1],
-                        "other_geom": names[1] if robot[0] else names[0],
+                        "robot_geom": pair[0],
+                        "other_geom": pair[1],
                     },
                 )
             )

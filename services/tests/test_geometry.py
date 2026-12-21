@@ -435,8 +435,10 @@ def test_reset_forgets_the_marks():
 
 
 class FakeContact:
-    def __init__(self, pos, g1, g2):
+    def __init__(self, pos, g1, g2, efc_address=0):
         self.pos, self.geom1, self.geom2 = np.asarray(pos), g1, g2
+        # Where the solver's force of this contact starts; -1: it applies none (utils/touch.py).
+        self.efc_address = efc_address
 
 
 class FakeSim:
@@ -463,6 +465,17 @@ class FakeSim:
         @classmethod
         def geom_id2name(cls, i):
             return cls.names[i]
+
+        # A model without the gripper's force and torque sensors (utils/touch.py: wrist None).
+        nsensor = 0
+
+        @staticmethod
+        def sensor_name2id(name):
+            raise ValueError(f'No "sensor" with name {name} exists.')
+
+        @staticmethod
+        def sensor_id2name(i):
+            raise IndexError(i)
 
     class data:
         site_xpos = np.array([[0.0, 0.0, 0.1]])

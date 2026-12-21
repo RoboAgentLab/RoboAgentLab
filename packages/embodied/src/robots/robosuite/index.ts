@@ -48,6 +48,18 @@ import {
 } from "../../primitives/grasp.ts";
 import { ikArgs, type Reach, registerIkFlag } from "../../primitives/ik.ts";
 import { pointActive, pointTool, registerPointFlags } from "../../primitives/pointing.ts";
+import {
+	registerTouchFlag,
+	TOUCH_MODULE,
+	TOUCH_TOOL,
+	type Touch,
+	touchArgs,
+	touchConfigError,
+	touchDiffers,
+	touchNote,
+	touchOn,
+	touchPrompt,
+} from "../../primitives/touch.ts";
 import { attach, defineRobot, type Json, plain, rgbOf, toolResult } from "../../robot.ts";
 import { StringEnum } from "../../string-enum.ts";
 
@@ -121,6 +133,8 @@ type Meta = {
 	z_floor: number;
 	table_z: number;
 	max_move_m: number;
+	/** The env server reads robot0's finger pads and wrist sensor (`--touch`). */
+	touch?: boolean;
 	capabilities?: { perception?: { segment?: boolean; enhance_depth?: boolean } };
 };
 type WorldMap = { envStep: number; size: number; rgb: Buffer; xyz: Float32Array };
@@ -161,6 +175,8 @@ export default function robosuite(pi: ExtensionAPI) {
 	registerDetectionFlags(pi);
 	// --point: Molmo's point over services.molmo (../primitives/pointing.ts).
 	registerPointFlags(pi);
+	// --touch: robot0's finger pads and wrist sensor, from the simulator (../primitives/touch.ts).
+	registerTouchFlag(pi);
 	pi.registerFlag("max-move", {
 		type: "string",
 		default: String(MAX_MOVE_M),
@@ -227,7 +243,12 @@ export default function robosuite(pi: ExtensionAPI) {
 				geometry: pi.getFlag("geometry") === true && !twoArm(),
 				unidepth: Boolean(String(pi.getFlag("depth") ?? "").trim()),
 				fingers: hasGripper(robot.task.task),
+				// touch_state: one gripper's finger pads (the start refuses two arms and Wipe's sponge).
+				tactile: touchOn(pi) && !twoArm() && hasGripper(robot.task.task),
 			})[c] ?? false,
+		// The touch summary rides in every observation under --touch, whether or not touch_state is a tool or a
+		// primitive of the run's code tier (the start refused a server that disagrees with the flag).
+		observes: () => (touchOn(pi) ? [TOUCH_MODULE] : []),
 		services: { models: [SAM3, MOLMO] },
 		task: ["task", "seed"],
 		keepImages: 4,
@@ -270,8 +291,11 @@ export default function robosuite(pi: ExtensionAPI) {
 		},
 		flywheel: { spec: FLYWHEEL, select: () => robot.task.task },
 		start: startEpisode,
+		// The paragraph on `state.touch` follows --touch, not touch_state: every observation carries the summary
+		// whatever tools are active. touch_state's own sentence inside it is a tool block.
 		prompt: () =>
-			SYSTEM.replaceAll("{{task_language}}", language)
+			touchPrompt(SYSTEM, touchOn(pi))
+				.replaceAll("{{task_language}}", language)
 				.replaceAll("{{table_z}}", String(round(meta?.table_z ?? 0.8, 3)))
 				.replaceAll(
 					"{{arms}}",
@@ -286,6 +310,7 @@ export default function robosuite(pi: ExtensionAPI) {
 			success,
 			success_step: successStep,
 			env_steps: envStep,
+			touch: touchOn(pi),
 		}),
 		status: () => ({ language, step: envStep, solved: success }),
 		// The env server's primitive registry (code.api, robots/robosuite/primitives.py), recorded per episode.
@@ -295,6 +320,8 @@ export default function robosuite(pi: ExtensionAPI) {
 		code: {
 			rpc: () => env,
 			instruction: () => language,
+			// Pure code mode drops this robot's prompt: what it says about `state.touch` goes with the flag.
+			notes: () => touchNote(pi),
 			observe: async (r) => {
 				for (const f of (r.frames as NdArray[] | undefined) ?? []) video.frame(f);
 				if (r.obs) absorb(r.obs as Obs);
@@ -440,6 +467,8 @@ export default function robosuite(pi: ExtensionAPI) {
 				state[`${a}_gripper_command`] = obs[`${a}_gripper_command`];
 			}
 		}
+		// --touch: the env server's summary of the pads and the wrist sensor, in every observation it sends.
+		if (obs.touch !== undefined) state.touch = obs.touch;
 		const details = {
 			result,
 			step: envStep,
@@ -648,6 +677,21 @@ export default function robosuite(pi: ExtensionAPI) {
 
 	tool("back_project", "", Type.Object({}), async (params: Json) => call<Json>("env.back_project", params), "read");
 
+	// --touch: what robot0's pads and wrist feel now. It moves nothing, so it answers after success too; --privileged
+	// adds the names of what each pad touches.
+	tool(
+		TOUCH_TOOL,
+		"",
+		Type.Object({}),
+		async (params: Json) => ({
+			touch: await call<Touch>(
+				pi.getFlag("privileged") === true ? "env.touch_state_privileged" : "env.touch_state",
+				params,
+			),
+		}),
+		"read",
+	);
+
 	// CaP-X's high tier (manifest tier high; activated by --api high, PARAMS.md 4): the semantic functions run on the
 	// server; --privileged answers get_object_pose from the simulator.
 	tool(
@@ -796,6 +840,12 @@ export default function robosuite(pi: ExtensionAPI) {
 		if (!TASKS.includes(task as Task)) throw new Error(`unknown --task ${task}: ${TASKS.join(", ")}`);
 		if (TWO_ARM.includes(task as Task) && pi.getFlag("geometry") === true)
 			throw new Error(`--geometry needs a one-arm task; ${task} has two arms`);
+		if (TWO_ARM.includes(task as Task) && touchOn(pi))
+			throw new Error(`--touch needs a one-arm task; ${task} has two arms`);
+		if (!hasGripper(task) && touchOn(pi))
+			throw new Error(`--touch reads the finger pads; ${task}'s wiping gripper has none`);
+		const why = touchConfigError(pi);
+		if (why) throw new Error(why);
 		const mm = flagValue(pi.getFlag("mm")) === "true";
 		if (mm && TWO_ARM.includes(task as Task))
 			throw new Error(`MotorMind mode (--mm) drives one arm; ${task} has two`);
@@ -823,6 +873,7 @@ export default function robosuite(pi: ExtensionAPI) {
 					// The server takes --sam3 for its own segment already.
 					...detectionArgs(pi, { sam3: false }),
 					...(TWO_ARM.includes(task as Task) ? [] : geometryArgs(pi)),
+					...touchArgs(pi),
 					// MotorMind mode: its home and its truth log.
 					...(mm ? ["--mm-home", mmHome()] : []),
 					...(truthLog ? ["--mm-truth", truthLog] : []),
@@ -836,6 +887,9 @@ export default function robosuite(pi: ExtensionAPI) {
 		meta = await env.call<Meta>("env.get_env_meta");
 		if (meta.task !== task || meta.seed !== Number(seed))
 			throw new Error(`env server runs ${meta.task} seed ${meta.seed}, not ${task} seed ${seed}`);
+		// An attached server must read touch exactly when the flag asks for it (one this robot started does).
+		const differs = touchDiffers(pi, meta);
+		if (differs) throw new Error(`the env server runs ${differs}, not what the flags ask for`);
 		grip.clear();
 		const [o] = await env.call<[Obs, unknown]>("env.reset", {}, 600_000);
 		absorb(o);
@@ -856,6 +910,8 @@ export default function robosuite(pi: ExtensionAPI) {
 			// Grasping needs fingers: Wipe's sponge has none.
 			...(hasGripper(task) ? graspActive(pi) : []),
 			...(TWO_ARM.includes(task as Task) ? [] : geometry()),
+			// touch_state's manifest entries require tactile: a run without --touch has none.
+			...(touchOn(pi) ? [TOUCH_TOOL] : []),
 			"finish",
 		];
 	}

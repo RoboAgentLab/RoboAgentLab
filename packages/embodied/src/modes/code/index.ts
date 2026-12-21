@@ -161,6 +161,13 @@ export type CodeSpec = {
 	refuse?: () => string | undefined;
 	/** The task text for the prompt (default: the episode's task flags). */
 	instruction?: () => string;
+	/**
+	 * What the pure prompt must say about the state every result returns, beyond what the primitives' docs say: lines
+	 * of the robot's own prompt that follow a flag rather than a tool (LIBERO's and robosuite's `state.touch` under
+	 * --touch), which pure mode would otherwise drop with the rest of that prompt. Empty: no section. `--code=both`
+	 * keeps the robot's prompt, so the notes are left out there.
+	 */
+	notes?: () => string;
 	/** A real robot: code mode needs --code-real and --operator, and every program is confirmed. */
 	real?: boolean;
 	/** Default of --code-max-move, m (the accumulated translation one program may command). */
@@ -587,6 +594,9 @@ export function code(
 			let p = section(TEMPLATE, "pure", m === "pure");
 			p = section(p, "both", m === "both");
 			p = section(p, "helpers", helpersOn());
+			// Both mode keeps the robot's prompt, which says this itself: there the notes would be a second copy.
+			const notes = m === "pure" ? (spec.notes?.().trim() ?? "") : "";
+			p = section(p, "notes", notes !== "");
 			p = section(p, "privileged", base.privileged());
 			// The perception-isolation rule ("object coordinates are never given") holds only while no primitive hands
 			// the program the simulator's object coordinates: --privileged's ground truth, or a primitive of the tier
@@ -603,6 +613,7 @@ export function code(
 				max_move: String(maxMove()),
 				api: renderPrimitives(primitives) || "(none)",
 				helpers: renderHelpers(helpers),
+				notes,
 			};
 			return p.replace(/\{\{(\w+)\}\}/g, (match, k: string) => vars[k] ?? match).trim();
 		},

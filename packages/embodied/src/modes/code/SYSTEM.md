@@ -31,6 +31,11 @@ PRIMITIVES ({{tier}} tier):
 HELPERS (pure numpy; they compute, they do not move the robot):
 {{helpers}}
 [/helpers]
+[notes]
+
+STATE:
+{{notes}}
+[/notes]
 [privileged]
 
 `ground_truth_poses` is the simulator's privileged ground truth: it gives the object poses; use them, and check them against the images. Runs with it are marked and are not comparable with runs without.
