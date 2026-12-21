@@ -22,6 +22,7 @@ robot=panda
 eval_robot_option() { case $1 in --robot) robot=$2 ;; --robot=*) robot=\${1#*=} ;; esac; }
 eval_parse_options "$@"
 eval_normalize_options
+echo "extras=$extras" >&2
 node -e 'console.log(JSON.stringify(process.argv.slice(1)))' "$model" "$turns" "$units" "$CODE_BUDGET_FLAGS" "$vdm_video" "$robot" "$@"
 `,
 		);
@@ -126,6 +127,8 @@ test("boolean values that pi would interpret differently are rejected before run
 		"vdm-video",
 		"waypoints",
 		"object-memory",
+		"progress",
+		"ask-image",
 		"code-helpers",
 	]) {
 		for (const args of [[`--${flag}=false`], [`--${flag}`, "false"]]) {
@@ -134,4 +137,28 @@ test("boolean values that pi would interpret differently are rejected before run
 			assert.equal(result.stdout, "");
 		}
 	}
+});
+
+/** The `extras` a run with these arguments is keyed by (the list valid() compares with a result's). */
+const extrasOf = (args: string[]) => {
+	const result = parse(args);
+	assert.equal(result.status, 0, `${args.join(" ")}: ${result.stderr}`);
+	return /^extras=(.*)$/m.exec(result.stderr)?.[1];
+};
+
+test("the run's extras are every flag the robot records as one: --listen with a folder, --progress and --ask-image too", () => {
+	assert.equal(extrasOf(["--listen", "/x", "--progress", "--ask-image"]), "ask-image,listen,progress");
+	assert.equal(
+		extrasOf(["--waypoints", "--listen=/x", "--progress=true", "--ask-image=true", "--web-tools"]),
+		"ask-image,listen,progress,waypoints,web-tools",
+	);
+	// '' and a missing value name no folder: the robot runs without listening.
+	for (const off of [["--listen="], ["--listen", ""], ["--listen", " "], ["--listen"], ["--listen", "--progress"], []])
+		assert.equal(extrasOf(off), off.includes("--progress") ? "progress" : "", JSON.stringify(off));
+	assert.equal(extrasOf(["--listen", "@clips.md"]), "", "an @file is no value");
+	// The last one given counts, as pi reads a flag given twice.
+	assert.equal(extrasOf(["--listen", "/x", "--listen="]), "");
+	assert.equal(extrasOf(["--listen=", "--listen", "/x"]), "listen");
+	// The folder's name is not the next flag's: what follows it is still read.
+	assert.equal(extrasOf(["--listen", "/x", "--ask-image"]), "ask-image,listen");
 });

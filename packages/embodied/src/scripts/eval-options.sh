@@ -16,7 +16,7 @@ eval_options_defaults() {
 	code=false code_api="" code_oracle="" code_timeout="" code_max_calls="" code_max_move="" code_helpers=false
 	units_opts="" ft_opts=""
 	unset units_plugins
-	extras="" eval_extras=()
+	extras="" eval_extras=() eval_listen=""
 	tier="" preset=""
 	return 0
 }
@@ -128,16 +128,22 @@ eval_parse_options() {
 			echo "${args[i]}: pi ignores a boolean flag's value and would turn it on; omit --anchor-image to leave it off" >&2
 			exit 2
 			;;
-		# The OpenETA extras (src/primitives/optional.ts, capabilities/objects.ts, capabilities/web.ts) are booleans like --stateless;
-		# robot.ts records the ones that were on as `extras`, and a result with other extras is another configuration.
-		--waypoints | --align-wrist | --grasp-advisor | --object-memory | --web-tools) case ${args[i + 1]:-} in "" | -* | @* | true) eval_extras+=("${args[i]#--}") ;; *)
+		# The extras (src/primitives/optional.ts EXTRAS: OpenETA's, capabilities/objects.ts, capabilities/web.ts, the progress
+		# list and the question tool) are booleans like --stateless; robot.ts records the ones that were on as `extras`,
+		# and a result with other extras is another configuration.
+		--waypoints | --align-wrist | --grasp-advisor | --object-memory | --web-tools | --progress | --ask-image) case ${args[i + 1]:-} in "" | -* | @* | true) eval_extras+=("${args[i]#--}") ;; *)
 			echo "${args[i]} takes no value: pi would turn it on and swallow '${args[i + 1]}'" >&2 && exit 2 ;;
 		esac ;;
-		--waypoints=true | --align-wrist=true | --grasp-advisor=true | --object-memory=true | --web-tools=true) a=${args[i]#--} && eval_extras+=("${a%=true}") ;;
-		--waypoints=* | --align-wrist=* | --grasp-advisor=* | --object-memory=* | --web-tools=*)
+		--waypoints=true | --align-wrist=true | --grasp-advisor=true | --object-memory=true | --web-tools=true | --progress=true | --ask-image=true) a=${args[i]#--} && eval_extras+=("${a%=true}") ;;
+		--waypoints=* | --align-wrist=* | --grasp-advisor=* | --object-memory=* | --web-tools=* | --progress=* | --ask-image=*)
 			echo "${args[i]}: pi ignores a boolean flag's value and would turn it on; omit it to leave it off" >&2
 			exit 2
 			;;
+		# --listen (the operator's speech, src/observation/listen.ts) is the one extra that is a string flag: on when it
+		# names a spool folder, off with '' or no value (the next word an option or an @file, as pi reads its
+		# arguments). The last one given counts.
+		--listen) case ${args[i + 1]:-} in -* | @*) eval_listen="" ;; *) eval_listen=${args[i + 1]:-} ;; esac ;;
+		--listen=*) eval_listen=${args[i]#*=} ;;
 		# The fine-tuned policy's flags (src/modes/finetuned) are its configuration, recorded as result.json's
 		# ft_flags in the order given; --ft-api-key is a credential, not a parameter (services.finetuned says where it is served).
 		--ft-api-key | --ft-api-key=*) ;;
@@ -162,6 +168,8 @@ eval_normalize_options() {
 	[ "$units" != false ] && [ -n "${units_plugins+x}" ] && units="$units+plugins=$units_plugins"
 	[ "$units" != false ] && units="$units${units_opts-}"
 	[ "$vdm_video" = true ] && vdm_video=$vdm_video_frames || vdm_video=""
+	# The robot trims the folder's name (optional.ts extraOn): blanks alone name none.
+	[ -n "${eval_listen//[[:space:]]/}" ] && eval_extras+=(listen)
 	extras=$(printf '%s\n' ${eval_extras[@]+"${eval_extras[@]}"} | sort -u | paste -sd, -)
 	# Only a finetuned/<adapter> model reads the --ft-* flags: "default" with none, else the flags as given.
 	case $model in

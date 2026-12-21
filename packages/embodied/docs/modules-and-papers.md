@@ -348,6 +348,49 @@ mixes profile files: it keeps only results of the file the command names now, an
 MCP Server's declaration names the suite, with its setting as `--preset ros-mcp-server`: the same tools in a tool
 loop, the pose as text.
 
+`obs/audio:asr` (`src/observation/listen.ts`, the services' `components/asr_server.py`) turns the operator's speech
+into text. A recorder drops each utterance into a spool folder as one WAV file, and the robot takes every new clip
+once, through the speech-recognition server at `services.asr` (faster-whisper, `tiny.en` by default):
+
+```bash
+services/setup.sh asr && source services/.venv-asr/pi-embodied.env       # the server's own venv
+pi -p -e packages/embodied/src/robots/libero --listen <spool> --serve-models asr "Solve the task."
+pi -p -e packages/embodied/src/robots/<robot> --listen <spool> --listen-as instruction --listen-wake robot "Wait."
+```
+
+`--serve-models asr` starts the server on the robots that start their own model servers (behavior, genesis, libero,
+maniskill, metaworld, robocasa, robodojo, robolab, robosuite, robotwin; `--serve-models all` includes it only with
+`--listen`). The other robots (gym_bridge, nav_sim, ros2_bridge, humanclaw and the real ones) have no `--serve-models`:
+they attach to a server started by hand, at `services.asr`. `/robot-check` probes `services.asr` when `--listen` is on, and fails as the start would: when it is off, does not answer, or answers as another service.
+
+A clip counts once it is a regular file in the folder whose name ends in `.wav` and does not start with a dot, so a
+recorder writes it elsewhere on the same file system (or under a dot name) and renames it in: a rename is atomic, and no
+half-written clip is read. A clip is identified by its name: each needs one of its own, and a name is heard once in a
+session, after a restart too. Clips already in the folder when the session starts are never heard. A clip that comes
+while the robot is still starting is never heard either: it is not sent to the server and is recorded as skipped
+(`before the robot was up`), so evaluation cells that share one spool do not take a remark about the last cell as the
+next one's first line. After the episode ended nothing is heard and nothing more is recorded. The robot never writes,
+moves or deletes in the folder (nor reads it under `~/.pi`). The server takes 16-bit PCM, mono or stereo, at any rate.
+A clip whose loudest 20 ms frame stays below -50 dBFS is gated: the model does not run and the clip is recorded as
+skipped `silence` with no model; a clip the model ran on and found no words in is skipped `no speech` with the model's
+name. With `--listen-as correction` (the default) each text goes into the session as an operator line, a steering
+message: while the planner runs, a line waits until the turn it arrived in has ended and is in the next turn's request,
+and a line that comes while the turn that calls `finish` runs starts no further turn (it is recorded as skipped
+`after finish` and is not in `heard`). With `--listen-as instruction` the first utterance is the episode's request: the
+prompt only starts the wait (at most `--listen-wait`, 120 s, outside the time budget) and is replaced by what was said,
+and a run without a UI that hears nothing in time ends as an env_error; an episode that breaks during the wait ends at
+once, with the robot's own error (the env server's exit and its log). Later utterances reach the planner only through
+the tool. `--listen-wake <word>` keeps only utterances with that word (any case, a whole word) and takes it out of the
+text. The `listen` tool returns what was heard since its last call and moves nothing. Pure units and code mode leave
+the tool out and keep the lines and the request; in instruction mode nothing more is heard there after the request
+(an utterance still on its way is skipped `after the request`). `--listen` is refused where nothing would read the
+words: MotorMind mode, `--vla-alone` and `--code-oracle` (no planner), and the `flash/`, `replay/`, `finetuned/` and
+`humanclaw-psv/` planners, which build their own requests. The spool's path is a recorded parameter (`--listen`), and
+the speech model is not part of the run's composition: each `robot_heard` entry names the model that ran on its clip.
+An evaluation script counts `listen` among a result's `extras`, like `--progress` and `--ask-image`, so a `--listen`
+run resumes over its own finished cells and refuses those of a run without it. A speech recognizer can mishear, and
+the planner's lines say so. Sounds of the environment (a collision, a motor stalling) are not part of this.
+
 `loop/roles` (`src/planner/roles.ts`) is the shape most multi-agent works take: a fixed sequence of prompts inside one
 decision (decompose, then act; an analyst before an actor; a planner model above a coder model), not concurrent agents:
 
@@ -601,12 +644,16 @@ error, or whose details report an error or
 not the episode reached `finish`, so every episode of one configuration lists the same modules; `mem/lessons` when
 memory's section was in the prompt;
 `mem/progress` with `--progress` (the planner keeps a subtask list with `update_progress`; the result's `progress` has
-the final list); `loop/demos` with `--demos` above 0 or `--demos-file`, with `mem/episodes` when the examples come
-from the episode store and `mem/retrieval` when they are retrieved by task, whatever was found (runs recorded before
-`--demos-file` list only `mem/episodes` and `mem/retrieval` for `--demos`, so they differ in modules from later
-`--demos` runs and are not pooled with them); and what every observation of the run carried (`RobotSpec.observes`:
-nav_sim's `obs/lidar:depth_scan` under `--nav-scan`), whatever tools or code tier the run exposed. `cellOf` gives the
-observation tier and action level the list amounts to. A run that failed to start records none.
+the final list); `obs/audio:asr` with `--listen`, and `loop/human` as well when the operator's words go into the session
+as corrections (`--listen-as correction`), whatever was said (the result's `heard` lists each utterance taken, `{text,
+clip, step, t}`: the text, the clip's file name, the robot's step and the Unix time when it was taken, and
+`listen_errors` counts the clips that could not be transcribed); `loop/demos` with `--demos` above 0 or `--demos-file`,
+with `mem/episodes` when the examples come from the episode store and `mem/retrieval` when they are retrieved by task,
+whatever was found (runs recorded before `--demos-file` list only `mem/episodes` and `mem/retrieval` for `--demos`, so
+they differ in modules from later `--demos` runs and are not pooled with them); and what every observation of the run
+carried (`RobotSpec.observes`: nav_sim's `obs/lidar:depth_scan` under `--nav-scan`), whatever tools or code tier the run
+exposed. `cellOf` gives the observation tier and action level the list amounts to. A run that failed to start records
+none.
 
 An exposed entry is the one behind what ran, not one that shares its name. An activated tool's is the entry it was
 registered from: under `--privileged` the privileged twin of a tool that has one, which also decides whether the tool is

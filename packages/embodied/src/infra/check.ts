@@ -544,6 +544,8 @@ export async function probeEndpoint(
 	endpoint: string,
 	timeoutMs = 3000,
 	calls: readonly string[] = [],
+	/** The `service` name healthz must answer with, when the caller starts only against that server. */
+	expect?: string,
 ): Promise<{ ok: boolean; detail: string }> {
 	const base = endpoint.includes("://") ? endpoint : `http://${endpoint}`;
 	const url = new URL(base);
@@ -562,6 +564,9 @@ export async function probeEndpoint(
 	}
 	const health = await rpcCall(base, "healthz", timeoutMs);
 	if (!health.ok) return health;
+	const answers = (health.result as { service?: unknown } | undefined)?.service;
+	if (expect !== undefined && answers !== expect)
+		return { ok: false, detail: `answers as ${JSON.stringify(answers ?? null)}, not as ${JSON.stringify(expect)}` };
 	const parts = [`healthz ok ${clip(JSON.stringify(health.result ?? ""), 80)}`];
 	for (const method of calls) {
 		// A real request can take longer than healthz (the env server answers between env steps).
@@ -585,6 +590,19 @@ async function endpointRows(spec: RobotCheckSpec, flags: Flags): Promise<Row[]> 
 					? service(configPi(flags), e.service) || undefined
 					: undefined,
 		})),
+		// --listen reads services.asr whatever the robot (../observation/listen.ts refuses to start without it).
+		...(str(flags.listen)?.trim()
+			? [
+					{
+						flag: "services.asr",
+						why: "speech recognition (--listen)",
+						url: service(configPi(flags), "asr") || undefined,
+						toolsOnly: false,
+						// As the start does: no server, or another service's server on that port, stops the run.
+						expect: "asr",
+					},
+				]
+			: []),
 		...(str(flags["env-url"])
 			? [
 					{
@@ -606,8 +624,12 @@ async function endpointRows(spec: RobotCheckSpec, flags: Flags): Promise<Row[]> 
 	return Promise.all(
 		wanted.map(async (e): Promise<Row> => {
 			const check = e.flag.startsWith("services.") ? e.flag : `--${e.flag}`;
-			if (!e.url) return { status: "SKIP", check, detail: `not set (${e.why})` };
-			const r = await probeEndpoint(e.url, 3000, "calls" in e ? (e.calls ?? []) : []);
+			const expect = "expect" in e ? e.expect : undefined;
+			if (!e.url)
+				return expect
+					? { status: "FAIL", check, detail: `is off, and the run does not start without it (${e.why})` }
+					: { status: "SKIP", check, detail: `not set (${e.why})` };
+			const r = await probeEndpoint(e.url, 3000, "calls" in e ? (e.calls ?? []) : [], expect);
 			// The printed endpoint leaves out a `#token=`.
 			const shown = parseEndpoint(e.url).url;
 			if (r.ok) return { status: "PASS", check, detail: `${shown} ${r.detail}` };
@@ -615,7 +637,7 @@ async function endpointRows(spec: RobotCheckSpec, flags: Flags): Promise<Row[]> 
 			return {
 				status: soft ? "WARN" : "FAIL",
 				check,
-				detail: `${shown} unreachable: ${r.detail} (${e.why}${soft ? "; not used by --units=true" : ""})`,
+				detail: `${shown} ${r.detail.startsWith("answers as") ? "" : "unreachable: "}${r.detail} (${e.why}${soft ? "; not used by --units=true" : ""})`,
 			};
 		}),
 	);

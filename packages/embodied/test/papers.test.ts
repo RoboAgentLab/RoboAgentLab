@@ -753,8 +753,10 @@ test("every module a run can record is in the registry, and the cell is the high
 			requires: Object.keys(CAPABILITY_MODULES),
 			tools: ["pi0_pick"],
 			planner: "ensemble",
+			listen: "correction",
 		}),
 	);
+	assert.ok(all.includes("obs/audio:asr") && all.includes("loop/human"), String(all));
 	assert.deepEqual(
 		all.filter((m) => !ids.has(m.split(":")[0])),
 		[],

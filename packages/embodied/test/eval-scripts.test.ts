@@ -716,6 +716,41 @@ for (const [robot, positional, , env] of CELLS)
 		assert.equal(same.status, 0, same.stderr);
 	});
 
+for (const [robot, positional, , env] of CELLS)
+	test(`${robot}/eval.sh resumes a --listen run over its own cells and never mixes it with a run without (result extras listen)`, () => {
+		// What a --listen run's result records: the extra, and the spool folder as a parameter.
+		const recorded = {
+			extras: ["listen"],
+			params: { listen: "/spool", progress: false },
+			params_default: { listen: "", progress: false },
+		};
+		for (const spelling of [["--listen", "/spool"], ["--listen=/spool"]]) {
+			const [a, again] = rerun(robot, positional, env ?? {}, ["--listen", "/spool"], spelling, recorded);
+			assert.equal(a.status, 0, a.stdout + a.stderr);
+			assert.equal(again.status, 0, `${spelling.join(" ")}: the finished cell is this run's: ${again.stderr}`);
+		}
+		for (const other of [[], ["--listen="], ["--listen", "/spool", "--progress"]]) {
+			const [, b] = rerun(robot, positional, env ?? {}, ["--listen", "/spool"], other, recorded);
+			assert.equal(b.status, 1, `${other.join(" ")}: another configuration`);
+		}
+		// The same for the two boolean extras the scripts left out before.
+		const both = { extras: ["ask-image", "progress"] };
+		const [c, same] = rerun(
+			robot,
+			positional,
+			env ?? {},
+			["--progress", "--ask-image"],
+			["--ask-image=true", "--progress"],
+			both,
+		);
+		assert.equal(c.status, 0, c.stdout + c.stderr);
+		assert.equal(same.status, 0, same.stderr);
+		assert.equal(
+			rerun(robot, positional, env ?? {}, ["--progress", "--ask-image"], ["--progress"], both)[1].status,
+			1,
+		);
+	});
+
 test("libero/eval.sh keys MotorMind runs by their variant and prompt hashes and refuses to mix them in one out dir", () => {
 	// Two cells of one out dir whose results ran the mission with other prompts: another configuration.
 	const dir = mkdtempSync(join(tmpdir(), "eval-"));

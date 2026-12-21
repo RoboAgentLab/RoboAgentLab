@@ -158,6 +158,14 @@ uv pip install -e "services[franka,sam3]"
 # Molmo: its own venv (transformers>=4.57 conflicts with openpi's 4.53.2)
 uv pip install -e "services[molmo]"
 
+# Speech recognition for pi's --listen (components/asr_server.py, faster-whisper): its own venv. setup.sh asr
+# builds it (faster-whisper >= 1.2.1: earlier releases fail at import in a fresh venv) and exports
+# PI_EMBODIED_ASR_PYTHON, which --serve-models asr uses unless the deployment names python.asr; the model
+# (tiny.en by default) is fetched from the Hugging Face Hub at the server's first start. Only the robots that
+# start their model servers have --serve-models (behavior, genesis, libero, maniskill, metaworld, robocasa,
+# robodojo, robolab, robosuite, robotwin); the others attach to a server started by hand (services.asr).
+services/setup.sh asr && source services/.venv-asr/pi-embodied.env
+
 # Flywheel LeRobot export: its own venv, Python >= 3.10 (lerobot 0.4 pins numpy 2 /
 # huggingface-hub). `services/setup.sh flywheel` builds it, checks that its lerobot writes
 # LeRobot v3.0 (lerobot 0.3 writes v2.1) and exports PI_EMBODIED_FLYWHEEL_PYTHON, which pi's
@@ -309,6 +317,10 @@ python -m pi_embodied_services.components.gr00t_server --port 18800          # [
 
 # SAM3 (shared)
 SAM3_CHECKPOINT_PATH=/ckpt/sam3/sam3.pt python -m pi_embodied_services.components.sam3_server --port 18300
+
+# Speech recognition (own venv; pi --listen reads services.asr, port 18900 by default)
+$PI_EMBODIED_ASR_PYTHON -m pi_embodied_services.components.asr_server --port 18900 \
+    [--model tiny.en|base.en|small.en] [--device auto|cpu|cuda] [--silence-dbfs -50]
 
 # Molmo (own venv; only needs this package on PYTHONPATH)
 MOLMO_CHECKPOINT_PATH=/ckpt/Molmo2-8B PYTHONPATH=services \

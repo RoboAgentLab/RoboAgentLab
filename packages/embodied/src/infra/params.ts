@@ -119,6 +119,8 @@ export const NUMERIC: Record<string, { min?: number; max?: number; integer?: boo
 	"xpolicy-timeout": { min: 0 },
 	"xpolicy-connect-timeout": { min: 0 },
 	"serve-timeout": { min: 1 },
+	// Seconds; at most a day, which a timer can still wait in one go.
+	"listen-wait": { min: 1, max: 86_400 },
 	"serve-min-free": { min: 0 },
 	"dashboard-port": { min: 0, max: 65535, integer: true },
 	"dashboard-live-fps": { min: 0.2, max: 30 },
@@ -204,6 +206,8 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	"image-trim-every": { introduced: "0", default: "0" },
 	"replay-thinking": { introduced: "false", default: "false" },
 	"cache-breakpoints": { introduced: "false", default: "false" },
+	// A run with --listen never passes a result written before the flag as its own: that one heard nothing.
+	listen: { introduced: "", default: "" },
 };
 
 const tracked = new WeakMap<object, Tracked>();

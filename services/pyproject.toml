@@ -90,6 +90,16 @@ flywheel = [
     # extra, so install it into its own environment and point pi's python.flywheel at it.
     "lerobot>=0.4.4,<0.5",
 ]
+asr = [
+    # Speech recognition for pi's --listen (components/asr_server.py): faster-whisper
+    # (MIT) on CTranslate2, int8 on the CPU or float16 on a CUDA GPU. Its own environment
+    # (services/setup.sh asr), named to pi as python.asr. The model (Systran's
+    # faster-whisper-<size> on the Hugging Face Hub) is fetched at the server's first start;
+    # set HF_ENDPOINT for a mirror. The floor is 1.2.1: 1.1.0, 1.1.1 and 1.2.0 import
+    # requests without declaring it, and huggingface-hub 1.x no longer brings it in, so a
+    # fresh venv of those fails at import (No module named 'requests').
+    "faster-whisper>=1.2.1",
+]
 # Third-party VLA adapters (components/openvla_server.py, openvla_oft_server.py,
 # gr00t_server.py): one venv each. Their repositories pin torch 2.2 / transformers 4.40
 # (OpenVLA family; OFT needs its transformers fork for bidirectional attention) or

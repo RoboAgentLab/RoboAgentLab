@@ -26,7 +26,7 @@ import { ROSBRIDGE_URL } from "../src/robots/ros2_bridge/index.ts";
 import { useDeployment } from "./helpers/deployment.ts";
 
 /** A services-style RPC server answering healthz with `ok`. */
-async function rpcServer(ok: boolean) {
+async function rpcServer(ok: boolean, service?: string) {
 	const server = createHttpServer((req, res) => {
 		let body = "";
 		req.on("data", (c) => {
@@ -44,7 +44,13 @@ async function rpcServer(ok: boolean) {
 			}
 			const { method } = JSON.parse(body) as { method: string };
 			res.writeHead(ok ? 200 : 500, { "Content-Type": "application/json" });
-			res.end(JSON.stringify(ok ? { ok: true, result: { method } } : { ok: false, error: "model not loaded" }));
+			res.end(
+				JSON.stringify(
+					ok
+						? { ok: true, result: { method, ...(service ? { service } : {}) } }
+						: { ok: false, error: "model not loaded" },
+				),
+			);
 		});
 	});
 	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -466,5 +472,41 @@ test("/robot-check sends a URL#token=HEX endpoint's token, as attach() does, and
 	} finally {
 		server.closeAllConnections();
 		server.close();
+	}
+});
+
+test("the preflight probes services.asr when --listen is on, whatever the robot, and not without it", async () => {
+	const up = await rpcServer(true, "asr");
+	const other = await rpcServer(true, "molmo");
+	const spec: RobotCheckSpec = { python: { venv: "x", env: [] }, imports: [], gpu: false };
+	const asr = async (flags: Record<string, string | true>) =>
+		(await runChecks("x", flags, { spec, dashboard: "skip", timeoutMs: 1 })).find((r) => r.check === "services.asr");
+	try {
+		useDeployment({ services: { asr: up.url } });
+		const ok = await asr({ listen: "/spool" });
+		assert.equal(ok?.status, "PASS", ok?.detail);
+		assert.match(ok?.detail ?? "", /healthz ok/);
+		// Off (no flag, an empty folder name, a bare switch): the server is not this run's and gets no row.
+		for (const off of [{}, { listen: "" }, { listen: " " }, { listen: true }] as Record<string, string | true>[])
+			assert.equal(await asr(off), undefined, JSON.stringify(off));
+		// A server that does not answer fails the check, also in pure units mode: --listen does not start without it.
+		useDeployment({ services: { asr: `http://127.0.0.1:${await closedPort()}` } });
+		const down = await asr({ listen: "/spool", units: "true" });
+		assert.equal(down?.status, "FAIL", down?.detail);
+		assert.match(down?.detail ?? "", /unreachable: .*\(speech recognition \(--listen\)\)/);
+		// The start refuses a deployment without the server, and another service's server on that address: so does the check.
+		useDeployment({ services: { asr: "off" } });
+		const off = await asr({ listen: "/spool" });
+		assert.equal(off?.status, "FAIL", off?.detail);
+		assert.match(off?.detail ?? "", /is off, and the run does not start without it/);
+		useDeployment({ services: { asr: other.url } });
+		const wrong = await asr({ listen: "/spool" });
+		assert.equal(wrong?.status, "FAIL", wrong?.detail);
+		assert.match(wrong?.detail ?? "", /answers as "molmo", not as "asr"/);
+		assert.doesNotMatch(wrong?.detail ?? "", /unreachable/);
+	} finally {
+		other.close();
+		up.close();
+		useDeployment({});
 	}
 });

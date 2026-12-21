@@ -31,7 +31,7 @@ import {
 import { webTools } from "./capabilities/web.ts";
 import { robotCheck } from "./infra/check.ts";
 import { auxModels, configProblem, deploymentRecord, registerConfig, servicesDir } from "./infra/config.ts";
-import { type ModelServicesSpec, modelServices } from "./infra/model-services.ts";
+import { ASR, type ModelServicesSpec, modelServices } from "./infra/model-services.ts";
 import { runModules } from "./infra/modules/run.ts";
 import { params, paramsError, trackFlags } from "./infra/params.ts";
 import { forgetUnresponsive, NdArray, type RpcClient, RpcUnavailable } from "./infra/rpc.ts";
@@ -45,6 +45,7 @@ import { type UnitsSpec, units } from "./modes/units/index.ts";
 import { HELD_EVENT } from "./modes/units/types.ts";
 import { VLM_COST_EVENT } from "./modes/units/vlm.ts";
 import { askImage } from "./observation/ask-image.ts";
+import { listen } from "./observation/listen.ts";
 import { type VdmSpec, vdm } from "./observation/vdm.ts";
 import { episodeVideo } from "./observation/video.ts";
 import { type ViserSpec, viserView } from "./observation/viser.ts";
@@ -85,7 +86,7 @@ import {
 	type Vars,
 } from "./primitives/manifest.ts";
 import { onlyTools } from "./primitives/only-tools.ts";
-import { EXTRAS, extrasInPureMode } from "./primitives/optional.ts";
+import { EXTRAS, extraOn, extrasInPureMode } from "./primitives/optional.ts";
 import { CODE_API_ENTRY, CODE_API_EVENT, type CodeApi, fetchCodeApi } from "./primitives/registry.ts";
 import { type XPolicySpec, xpolicy } from "./primitives/xpolicy.ts";
 
@@ -654,7 +655,25 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		scene: () => task,
 		step: () => (ready ? spec.status?.().step : undefined),
 	});
-	const models = spec.services ? modelServices(pi, spec.services) : undefined;
+	// --listen: the operator's speech from a recorder's spool folder, as text (./observation/listen.ts). Mounted
+	// before the robot's own session handlers: its input handler waits for the spoken request before the robot's
+	// prompt handling, and its watch stops at shutdown before the result is written.
+	const lis = listen(pi, {
+		robot: name,
+		step: () => (ready ? spec.status?.().step : undefined),
+		live: () => ready && !ended,
+		over: () => ended || failed !== undefined,
+		// An episode that broke during the wait for the spoken request records what broke it (the env server's exit
+		// and its log), not the wait that ended with it.
+		unavailable: (why, ctx) => {
+			unavailable(broken ?? why, ctx);
+			publish();
+		},
+	});
+	// A robot that starts its model servers can start the speech recognizer too; `all` includes it only with --listen.
+	const models = spec.services
+		? modelServices(pi, { ...spec.services, models: [...spec.services.models, { ...ASR, inAll: lis.on }] })
+		: undefined;
 	/** A successful scene reset also restarts the units state (accumulated yaw, gripper, plan). */
 	const resetsUnits =
 		<A extends unknown[], R>(reset: (...args: A) => Promise<R>) =>
@@ -1006,6 +1025,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	const publish = () => pi.events.emit(STATUS_EVENT, status());
 
 	async function stop() {
+		lis.stop();
 		const s = server;
 		server = undefined;
 		if (s) await shutdown(s.proc, s.rpc);
@@ -1035,10 +1055,13 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				cr.configError() ??
 				only.configError() ??
 				dm.configError() ??
-				extrasInPureMode(pi);
+				lis.configError() ??
+				extrasInPureMode(pi, ctx.model?.provider);
 			if (misconfigured) throw new Error(misconfigured);
 			api = undefined;
 			await models?.start();
+			// --listen's speech recognizer must answer before the robot boots (it may have just been started above).
+			await lis.start();
 			// A perception tool whose server does not answer stays inactive (capabilities/skills.ts).
 			const probed = await probePerception(pi, servable(await spec.start(ctx)));
 			const tools = only.filter(name, probed.keep);
@@ -1095,25 +1118,37 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 							...objs.tools(),
 							...prog.tools(),
 							...ask.tools(),
+							// Pure units and code mode keep --listen's messages and leave its tool out (./primitives/optional.ts).
+							...(mode === "pure" ? [] : lis.tools()),
 						]),
 					];
 			pi.setActiveTools(activated);
+			// One more look at the spool before the robot is up: what was said while it started is never heard.
+			await lis.poll();
 			ready = true;
 		} catch (err) {
-			// Without a robot there is nothing to act on: no tools, and a non-interactive run exits. The env
-			// server's own error (a traceback behind an RPC error) is in its log: the message names it.
-			failed = withServerLog(message(err), server?.log);
-			pi.setActiveTools([]);
-			if (ctx.hasUI) ctx.ui.notify(`${name} unavailable: ${failed}`, "error");
-			else {
-				console.error(`[${name}] unavailable: ${failed}`);
-				process.exitCode = 1;
-				ctx.shutdown();
-			}
+			// The env server's own error (a traceback behind an RPC error) is in its log: the message names it.
+			unavailable(withServerLog(message(err), server?.log), ctx);
 		}
 		pi.events.emit(PRIMITIVES_EVENT, primitives);
 		publish();
 	});
+
+	/**
+	 * The episode cannot run (the start failed, or --listen-as instruction heard no request in time): without a robot
+	 * there is nothing to act on, so no tools, the result is an env_error, and a non-interactive run exits.
+	 */
+	function unavailable(why: string, ctx: ExtensionContext) {
+		ready = false;
+		failed = why;
+		pi.setActiveTools([]);
+		if (ctx.hasUI) ctx.ui.notify(`${name} unavailable: ${why}`, "error");
+		else {
+			console.error(`[${name}] unavailable: ${why}`);
+			process.exitCode = 1;
+			ctx.shutdown();
+		}
+	}
 
 	const primitives: PrimitivesHandle = {
 		robot: name,
@@ -1160,6 +1195,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	function fail(why: string) {
 		broken ??= why;
 		ended = true;
+		// A prompt waiting for the spoken request (--listen-as instruction) has nothing left to wait for.
+		lis.ended();
 		publish();
 	}
 
@@ -1426,7 +1463,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		reported = true;
 		// Ground truth was on offer (--privileged): not comparable with a run without it.
 		// The OpenETA extras that were on (flags of ./primitives, ./objects.ts, ./web.ts): not comparable with a run without them.
-		const extras = EXTRAS.filter((f) => pi.getFlag(f) === true);
+		const extras = EXTRAS.filter((f) => extraOn(pi, f));
 		const mark = {
 			...(privileged() ? { privileged: true } : {}),
 			...(anchored() ? { anchor_image: true } : {}),
@@ -1502,6 +1539,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...vf.result(),
 						...ask.result(),
 						...cr.result(),
+						...lis.result(),
 						tool_calls: toolCalls,
 						planner_tokens: { ...tokens },
 						max_tool_calls: Number(pi.getFlag("max-tool-calls")) || 0,
@@ -1568,6 +1606,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				demos: dm.use(),
 				critic: cr.on(),
 				skills: only.on(),
+				listen: lis.mode(),
 				planner: String(done.planner),
 				requires: exposed.flatMap((e) => (available(e, has) ? (e.requires ?? []) : [])),
 				provides: [...exposed.flatMap((e) => (available(e, has) ? (e.provides ?? []) : [])), ...pointed],

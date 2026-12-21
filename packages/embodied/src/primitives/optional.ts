@@ -9,7 +9,8 @@ import type { ToolDef } from "./steps.ts";
 
 /**
  * The extras' flags, as the result records them: OpenETA's (./waypoints.ts, ./wrist.ts, ./advisor.ts, ../objects.ts,
- * ../web.ts), the progress list (../capabilities/progress.ts) and the question tool (../observation/ask-image.ts).
+ * ../web.ts), the progress list (../capabilities/progress.ts), the question tool (../observation/ask-image.ts) and
+ * the operator's speech (../observation/listen.ts).
  */
 export const EXTRAS = [
 	"waypoints",
@@ -19,25 +20,65 @@ export const EXTRAS = [
 	"web-tools",
 	"progress",
 	"ask-image",
+	"listen",
 ] as const;
 
+/** Whether an extra is on: its switch, or for --listen (a string flag) a spool folder named. */
+export const extraOn = (pi: ExtensionAPI, flag: (typeof EXTRAS)[number]) =>
+	flag === "listen" ? String(pi.getFlag(flag) ?? "").trim() !== "" : pi.getFlag(flag) === true;
+
 const pureFlag = (v: unknown) => v === true || v === "true" || v === "pure";
+
+/**
+ * The planners of this package that build each request themselves, from their own tool results or a recording, and
+ * leave every other message of the session out (checked in each provider's `next`): an operator line, a custom
+ * message of type `operator_speech`, would never reach them. A recording cannot answer a line it never saw.
+ */
+const PLANNERS_WITHOUT_OPERATOR_LINES: Readonly<Record<string, string>> = {
+	flash: "Flash replays recorded plans",
+	replay: "a recorded session is replayed",
+	finetuned: "the fine-tuned policy builds each request from its last observation",
+	"humanclaw-psv": "the HumanCLAW planner builds each request from its last ego image",
+};
+
+/**
+ * Why --listen cannot run here although it is on: nothing would read the operator's words. --vla-alone and
+ * --code-oracle run the episode without a planner (in instruction mode the wait for a spoken request would even
+ * hold their start), and the planners above answer no operator line. `provider` is the session's model's.
+ */
+function listenUnread(pi: ExtensionAPI, provider?: string): string | undefined {
+	if (!extraOn(pi, "listen")) return undefined;
+	if (String(pi.getFlag("vla-alone") ?? "").trim())
+		return "--listen cannot run with --vla-alone (the VLA runs alone: no planner reads what the operator says); drop one";
+	if (String(pi.getFlag("code-oracle") ?? "").trim())
+		return "--listen cannot run with --code-oracle (the reference program runs without a planner: nothing reads what the operator says); drop one";
+	const why = provider === undefined ? undefined : PLANNERS_WITHOUT_OPERATOR_LINES[provider];
+	if (why)
+		return `--listen cannot run with a ${provider}/ model (${why}: its requests carry no operator line); drop --listen`;
+	return undefined;
+}
 
 /**
  * Pure units, code or MotorMind mode (--units=true / --code=true / --mm=true) leaves the model only
  * `act` / `run_code` / `mm_observe` and `mm_act`: an extra turned on there would not be mounted, so
  * the robot refuses to start (fails closed) with the reason instead of recording a flag that had no
- * effect.
+ * effect. --listen is the exception in pure units and code mode: its tool is left out there, and the
+ * operator's words still reach the planner as messages (the operator lines, the spoken request). The
+ * MotorMind mission answers no operator line, so it refuses --listen too, and so does every run
+ * without a planner that reads the session (`listenUnread`; `provider`: the session's model's).
  */
-export function extrasInPureMode(pi: ExtensionAPI): string | undefined {
-	const on = EXTRAS.filter((f) => pi.getFlag(f) === true);
-	if (!on.length) return undefined;
-	const extras = on.map((f) => `--${f}`).join(", ");
-	if (pi.getFlag("mm") === "true" || pi.getFlag("mm") === true)
-		return `${extras} cannot run in MotorMind mode (only mm_observe, mm_act and finish are mounted); drop them`;
-	const mode = pureFlag(pi.getFlag("units")) ? "--units" : pureFlag(pi.getFlag("code")) ? "--code" : undefined;
-	if (!mode) return undefined;
-	return `${extras} cannot run in pure ${mode} mode (only act / run_code are mounted); use ${mode}=both or drop them`;
+export function extrasInPureMode(pi: ExtensionAPI, provider?: string): string | undefined {
+	const mm = pi.getFlag("mm") === "true" || pi.getFlag("mm") === true;
+	const on = EXTRAS.filter((f) => extraOn(pi, f) && (mm || f !== "listen"));
+	if (on.length) {
+		const extras = on.map((f) => `--${f}`).join(", ");
+		if (mm)
+			return `${extras} cannot run in MotorMind mode (only mm_observe, mm_act and finish are mounted); drop them`;
+		const mode = pureFlag(pi.getFlag("units")) ? "--units" : pureFlag(pi.getFlag("code")) ? "--code" : undefined;
+		if (mode)
+			return `${extras} cannot run in pure ${mode} mode (only act / run_code are mounted); use ${mode}=both or drop them`;
+	}
+	return listenUnread(pi, provider);
 }
 
 export function optionalTools<D extends { name: string } = ToolDef>(
