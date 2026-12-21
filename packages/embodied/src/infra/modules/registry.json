@@ -142,8 +142,8 @@
 		},
 		{
 			"id": "obs/tactile",
-			"state": "planned",
-			"title": "tactile state",
+			"state": "partial",
+			"title": "pad contact forces and the wrist wrench from the MuJoCo sim on LIBERO and robosuite; no tactile images",
 			"tier": "O1"
 		},
 		{

@@ -1,12 +1,24 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { loadRegistry } from "../src/infra/modules/index.ts";
+import { cellOf } from "../src/infra/modules/run.ts";
 import { encodePng } from "../src/infra/png.ts";
+import { TOUCH_MODULE, TOUCH_TOOL, touchPrompt } from "../src/primitives/touch.ts";
 import { RESULT_ENTRY, toolSections } from "../src/robot.ts";
 import { generateFlashPlan } from "../src/robots/libero/flash-generate.ts";
 import libero, { GUIDES, packDepth, renderRpent, unpackDepth, vlaAloneSteps } from "../src/robots/libero/index.ts";
@@ -87,9 +99,11 @@ async function listen(server: Server) {
  * A fake LIBERO env server: the eef moves by action * 0.05 per step, and every camera sees a flat
  * surface whose depth grows 0.1 m per env step, so a past state's world map differs from the current one.
  * It also stands in for the Pi0.5 server: `vla.predict` answers a chunk of `chunk` zero actions, and
- * `env.chunk_step` reports LIBERO's success at env step `successAt` (never without it).
+ * `env.chunk_step` reports LIBERO's success at env step `successAt` (never without it). With `touch` it reads touch as
+ * a server started with --touch does: its meta says so, `env.get_state` carries the summary, `env.touch_state` and its
+ * privileged twin answer, and its code API has the `tactile` capability.
  */
-async function fakeEnv(o: { chunk?: number; successAt?: number } = {}) {
+async function fakeEnv(o: { chunk?: number; successAt?: number; touch?: boolean } = {}) {
 	const s = { steps: 0, eef: [0, 0, 1] };
 	const calls: string[] = [];
 	const kwargsOf: Record<string, Record<string, unknown>> = {};
@@ -108,7 +122,20 @@ async function fakeEnv(o: { chunk?: number; successAt?: number } = {}) {
 			calls.push(method);
 			kwargsOf[method] = kwargs;
 			let result: unknown = { status: "ok" };
-			if (method === "code.api") result = codeApiReply("libero", kwargs.tier);
+			// The capabilities a session here has: SAM 3 (its fake answers), and touch when the server reads it.
+			if (method === "code.api")
+				result = codeApiReply(
+					"libero",
+					kwargs.tier,
+					(c) => c === "sam3" || c === "detections" || (o.touch === true && c === "tactile"),
+				);
+			else if (method === "env.get_env_meta") result = o.touch ? { touch: true } : {};
+			else if (method === "env.get_state" && o.touch) result = { eef_pos: s.eef, touch: TOUCH_SUMMARY };
+			else if (method === "env.touch_state" && o.touch) result = TOUCH;
+			else if (method === "env.touch_state_privileged" && o.touch)
+				result = { ...TOUCH, pads: TOUCH.pads.map((p) => ({ ...p, touching: ["akita_black_bowl_1_g0"] })) };
+			else if (method === "code.run")
+				result = { status: "ran", stdout: "", stderr: "", result: null, calls: [], n_calls: 1, steps: 1 };
 			else if (method === "env.reset") {
 				s.steps = 0;
 				s.eef = [0, 0, 1];
@@ -210,6 +237,36 @@ async function fakeEnv(o: { chunk?: number; successAt?: number } = {}) {
 	});
 	return { url: await listen(server), calls, kwargsOf, state: s, close: stop(server) };
 }
+
+/** The summary a LIBERO env server under --touch puts in its get_state, and what its touch_state answers. */
+const TOUCH_SUMMARY = {
+	pads: [
+		{ pad: "finger1", in_contact: true, normal_N: 12.5 },
+		{ pad: "finger2", in_contact: false, normal_N: 0 },
+	],
+	wrist_force_N: 6.9,
+};
+const TOUCH = {
+	pads: [
+		{
+			pad: "finger1",
+			geom: "gripper0_finger1_pad_collision",
+			in_contact: true,
+			normal_N: 12.5,
+			tangential_N: 0.7,
+			contacts: 2,
+		},
+		{
+			pad: "finger2",
+			geom: "gripper0_finger2_pad_collision",
+			in_contact: false,
+			normal_N: 0,
+			tangential_N: 0,
+			contacts: 0,
+		},
+	],
+	wrist: { force_N: [0.4, -0.1, 6.9], torque_Nm: [0, 0.03, 0], frame: "gripper0_ft_frame" },
+};
 
 /** A fake SAM3 server whose mask is the 100x100 square at rows/cols 400-500. */
 async function fakeSam3() {
@@ -691,4 +748,202 @@ test("Pi0.5 is optional: without it the pi0 tools stay inactive and the result n
 	const r = await session(t, { vla: "http://127.0.0.1:9", "require-skills": "pi0" });
 	process.exitCode = undefined;
 	assert.deepEqual(r.active(), [], "a run that needs Pi0.5 does not start without it");
+});
+
+/** Run `fn` with console.error collected: the lines a refused start prints. */
+async function quiet<T>(fn: () => Promise<T>): Promise<[T, string[]]> {
+	const lines: string[] = [];
+	const log = console.error;
+	console.error = (line: string) => lines.push(String(line));
+	try {
+		return [await fn(), lines];
+	} finally {
+		console.error = log;
+		process.exitCode = undefined;
+	}
+}
+const tactile = (modules: string[]) => modules.filter((m) => m.startsWith("obs/tactile"));
+const ABOUT_TOUCH = /state\.touch|`touch`|touch_state|wrist_force_N|\[\/?touch\]/;
+
+test("--touch: touch_state reads the pads and the wrist, every state carries the summary, and both prompts explain it; a run without the flag has neither", async (t) => {
+	for (const variant of ["rpent", "compact"]) {
+		const s = await session(t, { touch: true, "libero-prompt": variant }, { touch: true });
+		assert.ok(s.active().includes(TOUCH_TOOL), s.active().join(","));
+		const { systemPrompt } = await s.emit("before_agent_start", { systemPrompt: "base" });
+		assert.match(systemPrompt, /With touch on, (every state's `touch`|`state\.touch`) sums up what the fingers feel/);
+		assert.match(systemPrompt, /compare it with its value before\s+contact rather than with zero/);
+		assert.match(systemPrompt, /`touch_state` adds each pad's friction and number of\s+contacts/);
+		assert.doesNotMatch(systemPrompt, /\[\/?touch\]|\[\/?tool:/);
+		await s.emit("agent_start");
+		const seen = text(await s.run("view_env_state", {}));
+		assert.deepEqual(seen.state.touch, TOUCH_SUMMARY);
+		const moved = text(await s.run("move_to", { xyz: [0, 0, 1.05], gripper: -1 }));
+		assert.deepEqual(moved.state.touch, TOUCH_SUMMARY, "a motion's observation carries it too");
+		assert.deepEqual(text(await s.run(TOUCH_TOOL, {})).touch, TOUCH);
+		assert.ok(s.env.calls.includes("env.touch_state") && !s.env.calls.includes("env.touch_state_privileged"));
+		assert.equal(text(await s.run("view_env_state", {})).step, moved.step, "touch_state stepped nothing");
+		await s.emit("session_shutdown");
+		const result = s.entries.find((e) => e.type === RESULT_ENTRY)?.data;
+		assert.equal(result.touch, true);
+		assert.equal(result.params.touch, true, "a tracked param");
+		assert.deepEqual(tactile(result.modules), [TOUCH_MODULE], result.modules.join(","));
+		assert.ok(!result.modules.includes("obs/sim_state"), "no object is named without --privileged");
+
+		const off = await session(t, { "libero-prompt": variant });
+		assert.ok(!off.active().includes(TOUCH_TOOL));
+		const plain = (await off.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+		assert.doesNotMatch(plain, ABOUT_TOUCH);
+		await off.emit("agent_start");
+		assert.equal("touch" in text(await off.run("view_env_state", {})).state, false);
+		assert.ok(!off.env.calls.includes("env.get_state"), "no touch is read without the flag");
+		await off.emit("session_shutdown");
+		const offResult = off.entries.find((e) => e.type === RESULT_ENTRY)?.data;
+		assert.equal(offResult.touch, false);
+		assert.deepEqual(tactile(offResult.modules), []);
+		// Touch is the robot's own sensing: it leaves the run's observation tier where it was.
+		assert.equal(cellOf(result.modules, loadRegistry()).o, cellOf(offResult.modules, loadRegistry()).o);
+	}
+	assert.equal(cellOf([TOUCH_MODULE], loadRegistry()).o, "O1");
+	// The explore prompt takes the same paragraph from the evaluate prompt's shared sections, or leaves it out.
+	assert.doesNotMatch(renderRpent(src("explore.md"), "local"), ABOUT_TOUCH);
+	assert.doesNotMatch(renderRpent(src("explore.md"), "local", src("SYSTEM.md"), true), /\[\/?touch\]/);
+	assert.equal(touchPrompt("a[touch] b[/touch] c[touch]d[/touch]", true), "a b cd");
+	assert.equal(touchPrompt("a[touch] b[/touch] c[touch]d[/touch]", false), "a c");
+
+	// --privileged: the twin names what each pad touches, and the run records the simulator's knowledge.
+	const priv = await session(t, { touch: true, privileged: true }, { touch: true });
+	await priv.emit("agent_start");
+	assert.deepEqual(
+		text(await priv.run(TOUCH_TOOL, {})).touch.pads.map((p: { touching: string[] }) => p.touching),
+		[["akita_black_bowl_1_g0"], ["akita_black_bowl_1_g0"]],
+	);
+	assert.ok(priv.env.calls.includes("env.touch_state_privileged") && !priv.env.calls.includes("env.touch_state"));
+	await priv.emit("session_shutdown");
+	const privResult = priv.entries.find((e) => e.type === RESULT_ENTRY)?.data;
+	assert.deepEqual(tactile(privResult.modules), [TOUCH_MODULE]);
+	assert.ok(privResult.modules.includes("obs/sim_state"), privResult.modules.join(","));
+});
+
+test("--touch and the LIBERO env server must agree; the server is started with --touch; the modes that show no state refuse it", async (t) => {
+	for (const [touch, flags, why] of [
+		[false, { touch: true }, /the env server runs without touch \(--touch asks for it\), not what the flags ask for/],
+		[true, {}, /the env server runs with touch, not what the flags ask for/],
+	] as const) {
+		const [s, lines] = await quiet(() => session(t, flags, { touch }));
+		assert.deepEqual(s.active(), []);
+		assert.ok(
+			[...lines, ...s.notices].some((l) => why.test(l)),
+			[...lines, ...s.notices].join(" | "),
+		);
+		assert.ok(!s.env.calls.includes("env.reset"), "nothing was reset");
+	}
+	for (const [flags, why] of [
+		[{ mm: "true" }, /--touch cannot run in MotorMind mode/],
+		[{ units: "true" }, /--touch cannot run in pure --units mode/],
+		[{ "vla-alone": "pi0" }, /--touch feeds the planner's observations, and a VLA-alone run/],
+	] as const) {
+		const [s, lines] = await quiet(() => session(t, { touch: true, ...flags }, { touch: true }));
+		assert.deepEqual(s.active(), [], JSON.stringify(flags));
+		assert.ok(
+			[...lines, ...s.notices].some((l) => why.test(l)),
+			[...lines, ...s.notices].join(" | "),
+		);
+		assert.ok(!s.env.calls.includes("env.reset"), JSON.stringify(flags));
+	}
+	const [both] = await quiet(() => session(t, { touch: true, units: "both" }, { touch: true }));
+	assert.ok(both.active().includes(TOUCH_TOOL) && both.active().includes("act"), both.active().join(","));
+
+	// A server this robot starts gets --touch exactly with the flag.
+	const dir = mkdtempSync(join(tmpdir(), "touch-py-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const py = join(dir, "python");
+	writeFileSync(py, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${dir}/argv"\nexit 3\n`);
+	chmodSync(py, 0o755);
+	const saved = process.env.PI_EMBODIED_PYTHON;
+	t.after(() => {
+		if (saved === undefined) delete process.env.PI_EMBODIED_PYTHON;
+		else process.env.PI_EMBODIED_PYTHON = saved;
+	});
+	process.env.PI_EMBODIED_PYTHON = py;
+	for (const [flags, has] of [
+		[{ touch: true }, true],
+		[{}, false],
+	] as const) {
+		await quiet(() => session(t, { "env-url": undefined, ...flags }));
+		const argv = readFileSync(join(dir, "argv"), "utf8").trimEnd().split("\n");
+		assert.equal(argv.includes("--touch"), has, argv.join(" "));
+		rmSync(join(dir, "argv"));
+	}
+});
+
+test("--touch: a LIBERO run whose tools or code tier leave out touch_state still records the touch its observations carry", async (t) => {
+	const ended = async (s: Awaited<ReturnType<typeof session>>, step: () => Promise<any>) => {
+		await s.emit("agent_start");
+		// The observation is the last text block (run_code puts the program's own report before it).
+		const shown = (await step()).content.filter((c: { type: string }) => c.type === "text");
+		const seen = JSON.parse(shown.at(-1).text);
+		await s.emit("session_shutdown");
+		const result = s.entries.find((e) => e.type === RESULT_ENTRY)?.data;
+		return [seen.state?.touch !== undefined, tactile(result.modules)];
+	};
+	for (const touch of [true, false]) {
+		const flags = touch ? { touch: true } : {};
+		const want = [touch, touch ? [TOUCH_MODULE] : []];
+		// The raw tier has no touch_state, but the observation shown after a program's run carries the summary.
+		const raw = await session(t, { ...flags, code: "true", "code-api": "raw" }, { touch });
+		assert.deepEqual(raw.active().includes("run_code") && !raw.active().includes(TOUCH_TOOL), true);
+		const rawPrompt = (await raw.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+		assert.doesNotMatch(rawPrompt, /touch_state/);
+		assert.deepEqual(await ended(raw, () => raw.run("run_code", { code: "step([0] * 7)" })), want, "raw");
+
+		// The low tier lists touch_state as a primitive only with the flag.
+		const low = await session(t, { ...flags, code: "true", "code-api": "low" }, { touch });
+		const lowPrompt = (await low.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+		assert.equal(/touch_state\(/.test(lowPrompt), touch);
+		assert.deepEqual(await ended(low, () => low.run("run_code", { code: "get_state()" })), want, "low");
+
+		// A fixed tool list without touch_state: the tool is gone, the summary and its explanation are not.
+		const only = await session(t, { ...flags, "only-tools": "move_to" }, { touch });
+		assert.ok(only.active().includes("move_to") && !only.active().includes(TOUCH_TOOL), only.active().join(","));
+		const onlyPrompt = (await only.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+		assert.doesNotMatch(onlyPrompt, /touch_state|\[\/?touch\]|\[\/?tool:/);
+		assert.equal(/`state\.touch` sums up what the fingers feel/.test(onlyPrompt), touch);
+		assert.deepEqual(await ended(only, () => only.run("move_to", { xyz: [0, 0, 1.05], gripper: -1 })), want, "only");
+	}
+});
+
+test("--touch: LIBERO's pure code prompt explains state.touch at every tier, the raw one included; without the flag it says nothing of touch", async (t) => {
+	const prompt = async (flags: Record<string, unknown>, touch: boolean) => {
+		const s = await session(t, { ...flags, ...(touch ? { touch: true } : {}) }, { touch });
+		return (await s.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	};
+	for (const tier of ["raw", "low"]) {
+		// Pure code mode drops the robot's own prompt, and at the raw tier no primitive's doc mentions touch.
+		const on = await prompt({ code: "true", "code-api": tier }, true);
+		assert.doesNotMatch(
+			on,
+			/`state\.touch` sums up|every state's `touch` sums up/,
+			"the robot's own prompt is not shown",
+		);
+		assert.match(on, /\nSTATE:\n- With touch on, the `state` every result returns has `touch`/, tier);
+		assert.match(
+			on,
+			/`normal_N`, the force in newtons pressing it against anything but the robot itself, summed over/,
+		);
+		assert.match(on, /not tared: it includes the gripper's own weight, about 5 N with nothing held or touched/);
+		assert.match(on, /compare it with its value before contact rather than with zero/);
+		assert.doesNotMatch(on, /\[\/?notes\]|\{\{notes\}\}/);
+		const off = await prompt({ code: "true", "code-api": tier }, false);
+		assert.doesNotMatch(off, /touch|STATE:|\[\/?notes\]|\{\{notes\}\}/, tier);
+	}
+	// --code=both keeps the robot's prompt, whose own paragraph says the same: no second copy.
+	for (const variant of ["rpent", "compact"]) {
+		const both = await prompt({ code: "both", "code-api": "raw", "libero-prompt": variant }, true);
+		assert.match(both, /(`state\.touch`|every state's `touch`) sums up what the fingers feel/, variant);
+		assert.match(
+			both,
+			/summed over the pad's contacts[\s\S]*not tared: it includes the\s+hand's own weight, about 5 N/,
+		);
+		assert.doesNotMatch(both, /\nSTATE:\n- With touch|the `state` every result returns has `touch`/, variant);
+	}
 });

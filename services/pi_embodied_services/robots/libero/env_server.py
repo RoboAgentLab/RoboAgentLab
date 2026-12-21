@@ -66,6 +66,7 @@ from pi_embodied_services.utils.perception import (
     install_perception,
 )
 from pi_embodied_services.utils.serialization import to_numpy_tree
+from pi_embodied_services.utils.touch import mujoco_touch_state, touch_summary
 from pi_embodied_services.utils.wrist_alignment import (
     WristAligner,
     add_align_wrist_argument,
@@ -337,10 +338,27 @@ def _exposing_poses(env_fn):
             except Exception as e:  # noqa: BLE001
                 return {"error": f"{type(e).__name__}: {e}"}
 
+        # The names touch_state looks up, kept for the sim's model (utils/touch.py).
+        touch_ids: dict = {}
+
+        def touch_state(objects=False):
+            # The finger pads' contact forces and the wrist sensor (utils/touch.py, --touch); the
+            # names of what a pad touches only for the privileged variant.
+            try:
+                rob = env
+                while hasattr(rob, "env"):
+                    rob = rob.env
+                return mujoco_touch_state(
+                    rob.sim, objects=bool(objects), cache=touch_ids
+                )
+            except Exception as e:  # noqa: BLE001
+                return {"error": f"{type(e).__name__}: {e}"}
+
         env.ground_truth_poses = poses
         env.robot_base_pose = robot_base_pose
         env.collision_world = collision_world
         env.grip_geometry = grip_geometry
+        env.touch_state = touch_state
         return env
 
     return fn
@@ -862,10 +880,13 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
         mm_home: str = "refuse",
         mm_truth: str | None = None,
         privileged: bool = False,
+        touch: bool = False,
     ):
         self._env = env
         self._env_idx = 0
         self._closed = False
+        # --touch: env.touch_state and the summary in get_state (utils/touch.py); the meta says so.
+        self._touch = bool(touch)
         # --ik: env.preview_reach (utils/reach.py); the robot base pose it converts world
         # targets with is read from the worker once per reset.
         self._reach = ik_reach
@@ -877,7 +898,7 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
         # Identifies what task/seed this server was launched with — the
         # client compares against its own expected values at construction
         # and refuses to talk to a stale or mis-configured server.
-        self._meta = dict(meta)
+        self._meta = {**meta, "touch": self._touch}
         # Code mode: the episode state its primitives read (LIBERO's latched success and
         # truncation, the last commanded gripper, the latest obs) and the SAM3 server `segment`
         # asks; a run's step count, first success and frames are collected between begin/finish.
@@ -998,6 +1019,10 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
                 "env.home_pose": self.home_pose,
                 "env.open_gripper": self.open_gripper,
                 "env.close_gripper": self.close_gripper,
+                # --touch: the pads' contacts and the wrist sensor; the privileged variant names
+                # what each pad touches.
+                "env.touch_state": self.touch_state,
+                "env.touch_state_privileged": self.touch_state_privileged,
                 # MotorMind mode (packages/embodied modes/motormind): the observation and one
                 # segment of an action, in the robot base frame (rpc contract: DESIGN 3-5).
                 "env.mm_observe": self.mm_observe,
@@ -1062,6 +1087,7 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
             "scripted": self._scripted_on,
             "align_wrist": self._aligner is not None,
             "unidepth": "env.enhance_depth" in self._rpc,
+            "tactile": self._touch,
             "privileged": True,
         }.get(capability, False)
 
@@ -1509,9 +1535,10 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
             about world +z), ``gripper_width`` (sum of the two finger joints: about 0.08 open,
             below 0.01 closed on nothing), ``gripper_cmd`` (-1 open / +1 close / 0 hold, the last command),
             ``terminated`` (LIBERO judged the task done; it stays true) and ``truncated`` (the
-            episode's step limit ended it).
+            episode's step limit ended it); with ``--touch`` also ``touch``, the summary of
+            `touch_state` (each pad's ``in_contact`` and ``normal_N``, ``wrist_force_N``).
         """
-        return {
+        state = {
             "eef_pos": [round(float(v), 4) for v in self._eef()],
             "eef_quat_xyzw": [round(float(v), 5) for v in self._quat_xyzw()],
             "yaw": round(self._yaw(), 4),
@@ -1520,6 +1547,31 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
             "terminated": self._terminated,
             "truncated": self._truncated,
         }
+        if self._touch:
+            state["touch"] = touch_summary(self.touch_state())
+        return state
+
+    def touch_state(self) -> dict:
+        """What the finger pads and the wrist feel now, from the simulator (``--touch``).
+
+        Returns:
+            dict with ``pads``, one per finger pad (``finger1``, ``finger2``): ``in_contact``,
+            ``normal_N`` (the summed normal force of its contacts with anything but the robot),
+            ``tangential_N`` (the summed magnitude of their friction) and ``contacts``; and
+            ``wrist``: ``force_N`` and ``torque_Nm`` of the wrist's force-torque sensor in its
+            site frame (``frame``), the hand's own weight included.
+        """
+        return self._touch_read(objects=False)
+
+    def touch_state_privileged(self) -> dict:
+        """`touch_state` with each pad's ``touching``: the simulator's names of the geoms it
+        touches."""
+        return self._touch_read(objects=True)
+
+    def _touch_read(self, objects: bool) -> dict:
+        if not self._touch:
+            raise ValueError("this run reads no touch: start it with --touch")
+        return self._worker_call("touch_state", objects=objects)
 
     def _camera(self, camera: str) -> str:
         if camera not in CODE_CAMERAS:
@@ -3596,6 +3648,12 @@ def main():
         help="serve MotorMind's interface-check RPCs (env.mm_debug_*: ground truth, "
         "segmentation, forced failures)",
     )
+    p.add_argument(
+        "--touch",
+        action="store_true",
+        help="read the finger pads' contact forces and the wrist's force-torque sensor "
+        "(env.touch_state, and a summary in every get_state)",
+    )
     args = p.parse_args()
 
     # --cuda-device (else the deployment's, else the first CUDA_VISIBLE_DEVICES entry) pins CUDA
@@ -3638,6 +3696,7 @@ def main():
         mm_home=args.mm_home,
         mm_truth=args.mm_truth,
         privileged=args.privileged,
+        touch=args.touch,
     )
     # --sam3 / --unidepth: env.detect, env.select_detection, env.reject_detection, env.enhance_depth,
     # on the views the grasp planner and code mode read (its own env.segment stays).

@@ -740,7 +740,9 @@ entry `provides` (every robot's back-projection tools provide `obs/back_project`
 `get_success_criteria_text` `obs/env_source`, the shared SAM 3 `detect` `obs/detector:sam3`, the shared Molmo `point`
 and `molmo_point` `obs/pointing:molmo`, the scripted `push` and `pull` of `--scripted` (LIBERO, ManiSkill)
 `exec/primitive`, nav_sim's `view_scene_graph` `obs/gt_scene_graph` and `mem/map` and its `view_scan`
-`obs/lidar:depth_scan`; `papers-check.mjs` refuses one the registry lacks or marks planned);
+`obs/lidar:depth_scan`, LIBERO's and robosuite's `touch_state` `obs/tactile:mujoco_contact` (its privileged twin, which
+names what each finger pad touches, also `obs/sim_state`); `papers-check.mjs` refuses one the registry lacks or marks
+planned);
 `exec/planner:<backend>` when the env server planned the robot's moves through the ik service (`--ik` on LIBERO or
 Franka; the backend is the one the service names, `pyroki` or `curobo`, also recorded as the result's `ik_backend` on
 every robot run with `--ik`); `act/subgoal` and
@@ -760,7 +762,8 @@ clip, step, t}`: the text, the clip's file name, the robot's step and the Unix t
 with `mem/episodes` when the examples come from the episode store and `mem/retrieval` when they are retrieved by task,
 whatever was found (runs recorded before `--demos-file` list only `mem/episodes` and `mem/retrieval` for `--demos`, so
 they differ in modules from later `--demos` runs and are not pooled with them); and what every observation of the run
-carried (`RobotSpec.observes`: nav_sim's `obs/lidar:depth_scan` under `--nav-scan`), whatever tools or code tier the run
+carried (`RobotSpec.observes`: nav_sim's `obs/lidar:depth_scan` under `--nav-scan`, LIBERO's and robosuite's `obs/tactile:mujoco_contact` under
+`--touch`), whatever tools or code tier the run
 exposed. `cellOf` gives the observation tier and action level the list amounts to. A run that failed to start records
 none.
 
@@ -803,7 +806,7 @@ preset leaves ground truth to the run and starts with such a primitive; its `mod
 
 An O1 module may give a typed result, a shape its readers can rely on. The first is `Scan`, nav_sim's planar range
 scan under `--nav-scan` (`view_scan`, `obs/lidar:depth_scan`), read from the depth frame over the camera's horizontal
-field of view only, never 360 degrees; Touch and Heard will follow it.
+field of view only, never 360 degrees; `Touch` follows it, and Heard will.
 
 ```json
 {"angles_deg": [-37.09, ...], "ranges_m": [2.51, null, ...], "fov_deg": 75.2, "max_range_m": 5, "band_m": [0.15, 1.5],
@@ -829,6 +832,42 @@ which says nothing of what the camera cannot see. Every observation carries the 
 `state.scan`, so `--nav-scan` records the module whatever tools or code tier the run exposes, the raw tier's included.
 It stays O1: the robot's own sensor, no object named, so S3 starts with it and a code prompt keeps the
 perception-isolation rule.
+
+`Touch` is what the Panda's fingers and wrist feel under `--touch` on LIBERO and robosuite (`touch_state`,
+`obs/tactile:mujoco_contact`), read from the MuJoCo sim by the env server (`services/pi_embodied_services/utils/touch.py`).
+No tactile image is simulated.
+
+```json
+{"pads": [{"pad": "finger1", "geom": "gripper0_finger1_pad_collision", "in_contact": true, "normal_N": 18.42,
+  "tangential_N": 0.73, "contacts": 2}, {"pad": "finger2", ...}],
+ "wrist": {"force_N": [0.41, -0.12, 6.87], "torque_Nm": [0.012, 0.031, -0.002], "frame": "gripper0_ft_frame"}}
+```
+
+A pad is one of the gripper's two pad geoms, found by name as the geometric toolset finds the grip site (robosuite 1.5's
+`gripper0_right_` names by their ends). Its contacts are MuJoCo's contacts between it and a geom that is not the
+robot's, so the other finger and the hand are left out, and of those only the ones the solver applies a force through:
+`normal_N` sums the normal component of each one's force in its contact frame (`mj_contactForce`), `tangential_N` the
+magnitude of its two friction components, summed the same way, a sum of magnitudes rather than the net friction. The
+wrist is the gripper's `force_ee` and `torque_ee` sensors on its `ft_frame` site, as MuJoCo reports them: the force and
+torque between the gripper and the arm in that site's frame, the gripper's own weight and inertia included and nothing
+tared (robosuite's own `ee_force` and `ee_torque` of the robot read the same two sensors); `wrist` is null in a model
+without them. Every observation the robot shows carries the summary as `state.touch`, each pad's `in_contact` and
+`normal_N` and `wrist_force_N`, the wrist force's magnitude (a program of the low tier reads it in
+`get_state()["touch"]`), so `--touch` records the module whatever tools or code tier the run exposes, the raw tier's
+included. It is O1, the robot's own sensing. The names of what a pad touches are the simulator's knowledge of the
+scene: only the privileged twin under `--privileged` gives them (each pad's `touching`), and it provides
+`obs/sim_state` (O3) too. The env server's meta says `touch`, and the robot refuses a server that disagrees with the
+flag, either way. robosuite reads robot0 on its one-arm tasks with fingers: a two-arm task and Wipe, whose wiping
+gripper has no pads, refuse the flag, and so do MotorMind mode, pure units mode and a VLA-alone run, whose observations
+would not carry the summary. The prompt explains `state.touch` in every mode that shows the observation: the robots'
+own prompts in a section kept under the flag, and pure code mode (`--code=true`, at every `--code-api` tier, the raw
+one included), which drops those prompts, in a `STATE` section of its own (`CodeSpec.notes`).
+
+Two defaults stand until the owner overturns them. Pure units mode refuses `--touch`: `act` shows the model the
+position and the gripper width only, so a run there would record touch its agent never saw (`--units=both` keeps the
+tools' observations and runs). The wrist reading is not tared: it is the sensor's own, the gripper's weight included
+(about 5 N with nothing held or touched; 5.1 N at rest on robosuite 1.5.1's Panda), and the docs and the prompts
+say to compare it with its value before contact rather than with zero.
 
 Runs with the flag recorded while `view_scene_graph` provided `obs/scene_graph` (`params["nav-scene-graph"]` true,
 the result's `nav_scene_graph`) list other modules: tool and `--code=both` runs list `obs/scene_graph` (O2); pure code

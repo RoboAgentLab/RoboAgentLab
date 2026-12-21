@@ -63,6 +63,19 @@ import {
 import { pointActive, pointTool, registerPointFlags } from "../../primitives/pointing.ts";
 import { scriptedArgs, scriptedOn, scriptedTools } from "../../primitives/scripted.ts";
 import {
+	registerTouchFlag,
+	TOUCH_MODULE,
+	TOUCH_TOOL,
+	type Touch,
+	type TouchSummary,
+	touchArgs,
+	touchConfigError,
+	touchDiffers,
+	touchNote,
+	touchOn,
+	touchPrompt,
+} from "../../primitives/touch.ts";
+import {
 	adaptersFor,
 	baseSuite,
 	mountAdapters,
@@ -101,10 +114,13 @@ export const GUIDES = fileURLToPath(new URL("./guides", import.meta.url));
 /**
  * Render an RPent-port template for a memory profile: explore.md's `[include:x]` lines take SYSTEM.md's
  * `[part:x]` sections (as RPent's explore.py imports evaluate.py's), `[memory:hf|local]` blocks follow the
- * profile, and `#.` workflow steps are numbered in order. `[tool:x]` blocks are the robot base's.
+ * profile, `[touch]` blocks are kept only under --touch (`touch`), and `#.` workflow steps are numbered in
+ * order. `[tool:x]` blocks are the robot base's.
  */
-export function renderRpent(text: string, profile: string, parts = RPENT.system): string {
+export function renderRpent(text: string, profile: string, parts = RPENT.system, touch = false): string {
 	if (profile === "off") text = RPENT_OFF.reduce((t, [from, to]) => t.replace(from, to), text);
+	text = touchPrompt(text, touch);
+	parts = touchPrompt(parts, touch);
 	const shared = new Map(
 		[...parts.matchAll(/^\[part:([\w-]+)\]\n([\s\S]*?)\n\[\/part:\1\]$/gm)].map((m) => [m[1], m[2]]),
 	);
@@ -539,6 +555,8 @@ export default function libero(pi: ExtensionAPI) {
 	registerPointFlags(pi);
 	// --detections / --depth unidepth: detect, select_detection, reject_detection, enhance_depth (../primitives/detections.ts).
 	registerDetectionFlags(pi);
+	// --touch: the finger pads' contact forces and the wrist sensor, from the simulator (../primitives/touch.ts).
+	registerTouchFlag(pi);
 
 	let env: RpcClient;
 	let vla: RpcClient;
@@ -627,7 +645,12 @@ export default function libero(pi: ExtensionAPI) {
 				unidepth: Boolean(String(pi.getFlag("depth") ?? "").trim()),
 				// pi0_pick / pi0_doubled: the Pi0.5 server answered at session start.
 				pi0: skills.pi0?.on === true,
+				// touch_state: the env server reads the pads and the wrist sensor (--touch).
+				tactile: touchOn(pi),
 			})[c] ?? false,
+		// The touch summary rides in every observation under --touch, whether or not touch_state is a tool or a
+		// primitive of the run's code tier (the start refused a server that disagrees with the flag).
+		observes: () => (touchOn(pi) ? [TOUCH_MODULE] : []),
 		services: { models: [pi05("libero"), SAM3, MOLMO] },
 		task: ["suite", "task", "seed"],
 		// The env server's primitive registry (code.api), recorded per episode.
@@ -688,15 +711,23 @@ export default function libero(pi: ExtensionAPI) {
 				return observe(result);
 			},
 			// RPent's explore prompt is the whole system prompt (the robot's own is empty then); the compact one is appended.
-			prompt: () => (variant() === "compact" ? COMPACT.explore : cellVars(renderRpent(RPENT.explore, "local"))),
+			prompt: () =>
+				variant() === "compact"
+					? COMPACT.explore
+					: cellVars(renderRpent(RPENT.explore, "local", RPENT.system, touchOn(pi))),
 			distil: () => (variant() === "compact" ? COMPACT.distil : RPENT.distil),
 			rewrite: REWRITE,
 		},
 		start: startEpisode,
+		// The paragraph on `state.touch` follows --touch, not touch_state: every observation carries the summary
+		// whatever tools are active. touch_state's own sentence inside it is a tool block.
 		prompt: () => {
 			const profile = mem.profile;
-			if (variant() === "rpent") return exploring() ? "" : mem.render(cellVars(renderRpent(RPENT.system, profile)));
-			const system = COMPACT.system.replaceAll("{{task_language}}", language);
+			if (variant() === "rpent")
+				return exploring()
+					? ""
+					: mem.render(cellVars(renderRpent(RPENT.system, profile, RPENT.system, touchOn(pi))));
+			const system = touchPrompt(COMPACT.system, touchOn(pi)).replaceAll("{{task_language}}", language);
 			// Exploration appends its own memory instructions.
 			if (exploring()) return system;
 			if (profile === "off") return COMPACT_OFF.reduce((t, [from, to]) => t.replace(from, to), system);
@@ -716,6 +747,7 @@ export default function libero(pi: ExtensionAPI) {
 			...va.result(),
 			libero_prompt: variant(),
 			...(settleTicks() > 0 ? { settle_ticks: settled } : {}),
+			touch: touchOn(pi),
 		}),
 		status: () => ({ language, step: envStep, solved: terminated }),
 		// Code mode (../code): the env server runs the program against its manifest's primitives
@@ -724,6 +756,8 @@ export default function libero(pi: ExtensionAPI) {
 		code: {
 			rpc: () => env,
 			instruction: () => language,
+			// Pure code mode drops this robot's prompt: what it says about `state.touch` goes with the flag.
+			notes: () => touchNote(pi),
 			refuse: () => {
 				op.check();
 				return terminated || truncated
@@ -1140,6 +1174,8 @@ export default function libero(pi: ExtensionAPI) {
 		if (shots?.envStep !== envStep)
 			shots = { envStep, cams: { agentview: await shoot("agentview", 1024), wrist: await shoot("wrist", 1024) } };
 		const cams = shots.cams;
+		// --touch: the env server's summary of the pads and the wrist sensor now (its get_state carries it).
+		const touch = touchOn(pi) ? (await call<{ touch: TouchSummary }>(env, "env.get_state")).touch : undefined;
 		const state = {
 			robot0_eef_pos: raw.robot0_eef_pos.toArray().map((v) => round(v)),
 			robot0_eef_quat: raw.robot0_eef_quat.toArray().map((v) => round(v)),
@@ -1148,6 +1184,7 @@ export default function libero(pi: ExtensionAPI) {
 				.filter((k) => k.endsWith("_pos") && !k.includes("robot0") && !k.includes("to_robot"))
 				.map((k) => k.slice(0, -4))
 				.sort(),
+			...(touch ? { touch } : {}),
 		};
 		lastState = state;
 		const fresh = records.at(-1)?.envStep !== envStep;
@@ -1580,6 +1617,17 @@ export default function libero(pi: ExtensionAPI) {
 	// CaP-X's high tier (manifest tier high, active with --api high): the semantic functions run on the
 	// server; --privileged answers get_object_pose and sample_grasp_pose from the simulator.
 	const privileged = () => pi.getFlag("privileged") === true;
+	// --touch: what the pads and the wrist feel now. It moves nothing, so it answers after the episode's end too;
+	// --privileged adds the names of what each pad touches.
+	tool(
+		TOUCH_TOOL,
+		"",
+		Type.Object({}),
+		async (params: Json) => ({
+			touch: await call<Touch>(env, privileged() ? "env.touch_state_privileged" : "env.touch_state", params),
+		}),
+		false,
+	);
 	tool(
 		"get_object_pose",
 		"",
@@ -2069,7 +2117,7 @@ export default function libero(pi: ExtensionAPI) {
 		adapters.clear();
 		for (const [toolName, m] of mountAdapters(pi, vlaAdapterNames(), "libero")) adapters.set(toolName, m.client);
 		for (const k of Object.keys(vlaUsed)) delete vlaUsed[k];
-		const why = va.configError(skills);
+		const why = va.configError(skills) ?? touchConfigError(pi);
 		if (why) throw new Error(why);
 		sam3 = new RpcClient(service(pi, "sam3"));
 		const endpoint = pi.getFlag("env-url") as string | undefined;
@@ -2094,6 +2142,7 @@ export default function libero(pi: ExtensionAPI) {
 					...detectionArgs(pi, { sam3: false }),
 					...geometryArgs(pi),
 					...scriptedArgs(pi),
+					...touchArgs(pi),
 					// MotorMind's scene; in MotorMind mode its home, its truth log, and its debug RPCs only for a
 					// privileged run (the interface checks).
 					...(side === "true" ? ["--side-camera"] : []),
@@ -2113,6 +2162,9 @@ export default function libero(pi: ExtensionAPI) {
 				log: (port) => join(tmpdir(), `pi-embodied-env-${suite}-t${task}-s${seed}-${port}.log`),
 			});
 		}
+		// An attached server must run what the flags ask for (one this robot started does).
+		const differs = touchDiffers(pi, await call<{ touch?: boolean }>(env, "env.get_env_meta"));
+		if (differs) throw new Error(`the env server runs ${differs}, not what the flags ask for`);
 		await resetEpisode();
 		language = await call<string>(env, "env.get_task_language");
 		fly.reset(flyObs(obs), flyMeta());
@@ -2129,6 +2181,8 @@ export default function libero(pi: ExtensionAPI) {
 			...pointActive(pi, "molmo_point"),
 			...geometry(),
 			...scripted(),
+			// touch_state's manifest entries require tactile: a run without --touch has none.
+			...(touchOn(pi) ? [TOUCH_TOOL] : []),
 			...adapters.keys(),
 			...extra,
 		];

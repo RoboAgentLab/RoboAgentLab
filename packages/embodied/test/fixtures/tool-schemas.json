@@ -3264,6 +3264,14 @@
 				}
 			},
 			{
+				"name": "touch_state",
+				"description": "What the two finger pads and the wrist feel now, read from the simulator. Per pad (finger1, finger2): in_contact, normal_N (newtons: the summed normal force of its contacts with anything but the robot), tangential_N (the summed magnitude of their friction) and contacts (how many). The wrist: force_N and torque_Nm, [x, y, z] in the frame of the site `frame` names, as its force-torque sensor reads them, the hand's own weight included (not tared: compare a reading with one taken before contact); null when the robot has no such sensor. Every observation carries each pad's in_contact and normal_N and the wrist force's magnitude as state.touch. It moves nothing.",
+				"parameters": {
+					"type": "object",
+					"properties": {}
+				}
+			},
+			{
 				"name": "get_object_pose",
 				"description": "Pose of an object named in words, from SAM3 masks and depth (agentview and wrist): [position (3,), quaternion_wxyz (4,)], or [null, null]. The quaternion may be unreliable: for placing use the grasp quaternion or [0, 1, 0, 0] (gripper down).",
 				"parameters": {
@@ -7695,6 +7703,14 @@
 							"description": "Region mode: keep pixels with world z <= z_max"
 						}
 					}
+				}
+			},
+			{
+				"name": "touch_state",
+				"description": "What the two finger pads and the wrist feel now, read from the simulator. Per pad (finger1, finger2): in_contact, normal_N (newtons: the summed normal force of its contacts with anything but the robot), tangential_N (the summed magnitude of their friction) and contacts (how many). The wrist: force_N and torque_Nm, [x, y, z] in the frame of the site `frame` names, as its force-torque sensor reads them, the hand's own weight included (not tared: compare a reading with one taken before contact); null when the robot has no such sensor. Every observation carries each pad's in_contact and normal_N and the wrist force's magnitude as state.touch. It moves nothing.",
+				"parameters": {
+					"type": "object",
+					"properties": {}
 				}
 			},
 			{

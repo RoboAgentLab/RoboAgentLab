@@ -87,6 +87,7 @@ from pi_embodied_services.utils.perception import (
     install_perception,
 )
 from pi_embodied_services.utils.rpc.main_thread_serve import MainThreadServeMixin
+from pi_embodied_services.utils.touch import mujoco_touch_state, touch_summary
 
 # MuJoCo env vars must be set before anything imports mujoco.
 os.environ.setdefault("MUJOCO_GL", "egl")
@@ -287,6 +288,7 @@ class RobosuiteEnvFacade(
         ik_reach: reach.ReachPreview | None = None,
         grasp: dict | None = None,
         geometry: bool = False,
+        touch: bool = False,
         mm_home: str = "refuse",
         mm_truth: str | None = None,
     ):
@@ -297,6 +299,13 @@ class RobosuiteEnvFacade(
             raise ValueError(f"unknown task {task!r}: {list(tasks.TASKS)}")
         self._task_name = task
         self._task = t = tasks.TASKS[task]
+        # --touch reads one gripper's two finger pads: refused before the scene is built.
+        if touch and len(t.arms) != 1:
+            raise ValueError(f"--touch needs a one-arm task; {task} has {len(t.arms)}")
+        if touch and not t.gripper:
+            raise ValueError(
+                f"--touch reads the finger pads; {task}'s wiping gripper has none"
+            )
         self._seed = int(seed)
         self._size = int(camera_size)
         self._max_steps = int(max_episode_steps)
@@ -350,6 +359,10 @@ class RobosuiteEnvFacade(
                 f"--geometry needs a one-arm task; {task} has {len(t.arms)}"
             )
         self._geometry = self._geometry_kit() if geometry else None
+        # --touch: robot0's finger pads and wrist sensor (utils/touch.py); the names it looks up
+        # are kept for the sim's model.
+        self._touch = bool(touch)
+        self._touch_ids: dict = {}
         # The video frames of the motion call in progress.
         self._motion_frames: list[np.ndarray] = []
         # Its recorded control steps (``record=True``), else None.
@@ -371,6 +384,7 @@ class RobosuiteEnvFacade(
             "max_episode_steps": self._max_steps,
             "max_move_m": self._max_move,
             "language": t.language,
+            "touch": self._touch,
             "capabilities": {
                 "segment": bool(sam3),
                 "reach": ik_reach is not None,
@@ -403,6 +417,8 @@ class RobosuiteEnvFacade(
                 "env.get_observation",
                 "env.back_project",
                 "env.segment",
+                "env.touch_state",
+                "env.touch_state_privileged",
             }
         )
         self._rpc.update(
@@ -420,6 +436,10 @@ class RobosuiteEnvFacade(
                 "env.home_pose": self.home_pose,
                 "env.open_gripper": self.open_gripper,
                 "env.close_gripper": self.close_gripper,
+                # --touch: the pads' contacts and the wrist sensor; the privileged variant names
+                # what each pad touches.
+                "env.touch_state": self.touch_state,
+                "env.touch_state_privileged": self.touch_state_privileged,
                 "env.solve_ik": self.solve_ik,
                 "env.move_to_joints": self.move_to_joints,
                 "env.traj_plan": self.traj_plan,
@@ -461,6 +481,7 @@ class RobosuiteEnvFacade(
             "geometry": getattr(self, "_geometry", None) is not None,
             "unidepth": "env.enhance_depth" in self._rpc,
             "fingers": self._task.gripper,
+            "tactile": getattr(self, "_touch", False),
             "privileged": True,
         }.get(capability, False)
 
@@ -759,7 +780,15 @@ class RobosuiteEnvFacade(
             "agentview": self._render(self._cameras["agentview"], self._size),
             "wrist": self._render(self._cameras["wrist"], self._size),
             **self._robot_state(),
+            **self._touch_summary(),
         }
+
+    def _touch_summary(self) -> dict:
+        """With ``--touch``, ``{"touch": ...}``: what an observation carries of `touch_state`
+        (``utils/touch.py``'s summary); nothing without it."""
+        if not getattr(self, "_touch", False):
+            return {}
+        return {"touch": touch_summary(self.touch_state())}
 
     def _place_overhead_camera(self) -> None:
         """CaP-X's overhead view for the two-arm tasks (re-applied after every reset)."""
@@ -1182,9 +1211,35 @@ class RobosuiteEnvFacade(
         """TCP poses, gripper widths, joint positions and the success flags (no stepping)."""
         return {
             **self._robot_state(),
+            **self._touch_summary(),
             "home_eef_pos": dict(self._home),
             "table_z": self._table_z,
         }
+
+    def touch_state(self) -> dict:
+        """What robot0's finger pads and wrist feel now, from the simulator (``--touch``).
+
+        Returns:
+            dict with ``pads``, one per finger pad (``finger1``, ``finger2``): ``in_contact``,
+            ``normal_N`` (the summed normal force of its contacts with anything but the robot),
+            ``tangential_N`` (the summed magnitude of their friction) and ``contacts``; and
+            ``wrist``: ``force_N`` and ``torque_Nm`` of the gripper's force-torque sensor in
+            its site frame (``frame``), the gripper's own weight included.
+        """
+        return self._touch_read(objects=False)
+
+    def touch_state_privileged(self) -> dict:
+        """`touch_state` with each pad's ``touching``: the simulator's names of the geoms it
+        touches."""
+        return self._touch_read(objects=True)
+
+    def _touch_read(self, objects: bool) -> dict:
+        if not getattr(self, "_touch", False):
+            raise ValueError("this run reads no touch: start it with --touch")
+        out = mujoco_touch_state(self._sim, objects=objects, cache=self._touch_ids)
+        if isinstance(out.get("error"), str):
+            raise RuntimeError(f"touch state: {out['error']}")
+        return out
 
     def render_camera(
         self,
@@ -1318,7 +1373,9 @@ class RobosuiteEnvFacade(
             dict with, per arm ``<arm>_eef_pos`` [x, y, z] (m, world), ``<arm>_eef_quat``
             (xyzw), ``<arm>_joint_pos`` (7), ``<arm>_gripper_width`` (m; about 0.08 open, near 0
             closed on nothing) and ``<arm>_gripper_command``; ``success`` (robosuite's check,
-            latched), ``env_steps``, ``table_z`` (the table top, m) and ``home_eef_pos``.
+            latched), ``env_steps``, ``table_z`` (the table top, m) and ``home_eef_pos``; with
+            ``--touch`` also ``touch``, the summary of `touch_state` (each pad's ``in_contact``
+            and ``normal_N``, ``wrist_force_N``).
 
         Example:
             >>> z = get_state()["robot0_eef_pos"][2]
@@ -1842,6 +1899,12 @@ def main():
         help="serve the geometric toolset (one-arm tasks): point-cloud views, marked points, grip-site targets",
     )
     p.add_argument(
+        "--touch",
+        action="store_true",
+        help="read robot0's finger pads' contact forces and its wrist force-torque sensor (one-arm "
+        "tasks with fingers): env.touch_state, and a summary in every observation",
+    )
+    p.add_argument(
         "--cuda-device",
         type=int,
         default=None,
@@ -1886,6 +1949,7 @@ def main():
         ik_reach=reach.reach_from_args(args, IK_ROBOT),
         grasp=urls_from_args(args),
         geometry=args.geometry,
+        touch=args.touch,
         mm_home=args.mm_home,
         mm_truth=args.mm_truth,
     )

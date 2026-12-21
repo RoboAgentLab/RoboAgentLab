@@ -652,6 +652,73 @@ test("a run's modules follow what ran: the surface, the feedback, the capabiliti
 	);
 });
 
+test("the touch declarations claim what --touch gives and no run; touch_state's entries record the module", () => {
+	const tactile = registry.find((m) => m.id === "obs/tactile");
+	assert.deepEqual([tactile?.state, tactile?.tier], ["partial", "O1"]);
+	assert.deepEqual(reverseIndex(papers, registry).get("obs/tactile"), ["contact-harness", "roboskill"]);
+	const paper = (id: string) => papers.find((p) => p.id === id) as PaperDeclaration;
+	const also = (p: PaperDeclaration, start: string) =>
+		(p.taxonomy.also ?? []).filter((line) => line.startsWith(start)).join(" | ");
+	for (const [id, repo, covered, uncovered] of [
+		[
+			"contact-harness",
+			"NTUMARS/Contact-Harness",
+			/on robosuite under --touch, the finger pads' contact forces and the wrist's force-torque sensor/,
+			[
+				/synthesized fingertip tactile feedback/,
+				/a tared wrench/,
+				/force-guarded motion server/,
+				/Wipe under --touch/,
+			],
+		],
+		[
+			"roboskill",
+			"SII-dannyXSC/RoboSkill",
+			/force_ee and torque_ee sensors, which touch_state's wrist reading gives under --touch/,
+			[/instance segmentation/, /multi-session gateway/, /reviewed skill packages/],
+		],
+	] as const) {
+		const p = paper(id);
+		assert.ok(p, `${id} is declared`);
+		assert.equal(p.paper.repo, repo);
+		assert.equal(p.paper.license, "MIT", "a licence-less repository is not declared");
+		// A catalog entry: no preset or flags of this package is claimed to run the paper's setting.
+		assert.deepEqual([p.mode, p.settings], ["catalog", []], id);
+		assert.ok(p.compose.obs.includes("obs/tactile"), `${id} composes obs/tactile`);
+		assert.deepEqual(missing(p, registry), [], `${id}: no declared module is still planned`);
+		// What is covered names the implementation, and what is not is said, item by item.
+		assert.match(also(p, "covered here:"), covered);
+		assert.match(also(p, "covered here:"), /obs\/tactile:mujoco_contact/);
+		for (const gap of uncovered) assert.match(also(p, "not covered here:"), gap, id);
+	}
+	// No number is claimed: Contact Harness lists none, RoboSkill's reported one was not run here.
+	assert.deepEqual(paper("contact-harness").reproduce, []);
+	assert.deepEqual(
+		paper("roboskill").reproduce.map((r) => [r.suite, r.level, r.measured, r.reported?.value]),
+		[["libero", "not_run", null, 0.975]],
+	);
+
+	// The module the declarations compose is the one touch_state's entries provide on both robots: a run that exposes
+	// the entry records it, the privileged twin the simulator's knowledge too, and neither runs without `tactile`.
+	for (const robot of ["libero", "robosuite"]) {
+		const entries = loadManifest(robot).primitives.filter((e) => e.name === "touch_state");
+		assert.deepEqual(
+			entries.map((e) => [e.method, e.tier, e.requires, e.result]),
+			[
+				["env.touch_state", "low", ["tactile"], "read"],
+				["env.touch_state_privileged", "privileged", ["tactile"], "read"],
+			],
+			robot,
+		);
+		const recorded = (e: ManifestEntry) =>
+			runModules(facts({ robot, tools: ["touch_state"], requires: e.requires, provides: e.provides })).filter(
+				(m) => m.startsWith("obs/tactile") || m === "obs/sim_state",
+			);
+		assert.deepEqual(recorded(entries[0]), ["obs/tactile:mujoco_contact"], robot);
+		assert.deepEqual(recorded(entries[1]), ["obs/sim_state", "obs/tactile:mujoco_contact"], robot);
+	}
+});
+
 test("the modules the robots' manifest entries provide are in the registry, and an entry names them well", () => {
 	const robots = readdirSync(new URL("../src/primitives/manifests/", import.meta.url))
 		.filter((f) => f.endsWith(".json"))

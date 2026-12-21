@@ -19,6 +19,8 @@
 # and --vla-alone (Pi0.5, `pi0`, or a mounted --vla-adapter run instead of the planner, the VLA-alone baseline;
 # recorded as vla_alone_adapter):
 #   eval.sh runs/lp-pi0 libero_spatial 0-9 0-2 --libero-type pro --vla-alone pi0
+# --touch is a recorded param, which params-match.mjs compares. It skips a flag an older result does not record, so
+# valid() also reads the result's touch: a result written before the flag existed ran without it.
 set -uo pipefail
 out=$1 suite=$2 tasks=$3 seeds=$4
 shift 4
@@ -34,6 +36,15 @@ eval_options_defaults
 unit_tol=0.004
 libero_prompt=rpent
 vla_alone=""
+# --touch (the finger pads' contact forces and the wrist sensor, src/primitives/touch.ts) is a boolean: pi sets it to
+# true whatever value it is given and takes a following word as that value, so only the forms that say what pi runs
+# are accepted, as eval-options.sh does for the shared ones.
+touch=false
+touch_bool() { # <flag> <next argument>: returns when pi turns the flag on and swallows nothing it should not
+	case $2 in "" | -* | @* | true) return 0 ;; esac
+	echo "$1 takes no value: pi would turn it on and swallow '$2'" >&2
+	exit 2
+}
 eval_robot_option() {
 	case $1 in
 	--vla-alone) vla_alone=${2:-} ;;
@@ -42,11 +53,17 @@ eval_robot_option() {
 	--libero-prompt=*) libero_prompt=${1#*=} ;;
 	--unit-tol) unit_tol=${2:-} ;;
 	--unit-tol=*) unit_tol=${1#*=} ;;
+	--touch) touch_bool "$1" "$2" && touch=true ;;
+	--touch=true) touch=true ;;
+	--touch=*)
+		echo "$1: pi ignores a boolean flag's value and would turn it on; omit --touch to leave it off" >&2
+		exit 2
+		;;
 	esac
 }
 eval_parse_options "$@"
-# Read by record / valid / the summary (the VLA-alone VLA is part of the configuration).
-export VLA_ALONE=$vla_alone
+# Read by record / valid / the summary (the VLA-alone VLA is part of the configuration), and by valid().
+export VLA_ALONE=$vla_alone TOUCH=$touch
 
 # Without --vdm or --vdm-video no VDM call runs, so its model is not part of the configuration;
 # --vdm-video is recorded as its frame count.
@@ -128,7 +145,9 @@ const same = r.model === (model || null) && r.thinking === (thinking || null) &&
 	// Results written before --libero-prompt existed ran the compact prompt.
 	&& (r.libero_prompt ?? "compact") === liberoPrompt
 	// Results written before --vla-alone existed here ran the planner.
-	&& (r.vla_alone_adapter ?? null) === (process.env.VLA_ALONE || null);
+	&& (r.vla_alone_adapter ?? null) === (process.env.VLA_ALONE || null)
+	// Results written before --touch existed ran without it.
+	&& (r.touch ?? false) === (process.env.TOUCH === "true");
 // MotorMind mode: the variant list and prompt hashes of a result must match the other results of this out dir (the
 // flags themselves are compared by params-match.mjs below).
 const dir = path.replace(/\/[^/]+\/result\.json$/, "");
@@ -149,7 +168,7 @@ for task in $(expand "$tasks"); do
 		valid "$dir"
 		case $? in
 		0) continue ;;
-		2) echo "$dir holds a result of another model, thinking level, --max-turns, --time-limit, units mode, --unit-tol, code mode, vdm, fallback, --libero-prompt, --ft-* flags, --vla-alone, MotorMind variant or prompts, --privileged, --anchor-image, --approval, --max-tool-calls or --max-tokens; use another out dir" >&2 && exit 1 ;;
+		2) echo "$dir holds a result of another model, thinking level, --max-turns, --time-limit, units mode, --unit-tol, code mode, vdm, fallback, --libero-prompt, --ft-* flags, --vla-alone, --touch, MotorMind variant or prompts, --privileged, --anchor-image, --approval, --max-tool-calls or --max-tokens; use another out dir" >&2 && exit 1 ;;
 		esac
 		rm -rf "$dir" && mkdir -p "$dir"
 		echo "== $suite task $task seed $seed"

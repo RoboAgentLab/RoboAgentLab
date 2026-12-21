@@ -16,6 +16,8 @@
 # The fallback planner (--fallback-model, --fallback-after, --fallback-retry-primary; src/planner/fallback.ts) is part of the
 # configuration too, and the summary totals the turns each planner model planned (planner_models).
 # --max-move (the per-call travel cap, m; the robot's default 0.3, src/robots/robosuite/index.ts MAX_MOVE_M) is recorded too.
+# --touch is a recorded param, which params-match.mjs compares. It skips a flag an older result does not record, so
+# valid() also reads the result's touch: a result written before the flag existed ran without it.
 # So is code mode (--code, --code-api: high, low or low-noexamples = CaP-X's S2-S4, and --code-oracle, a reference
 # program run instead of the model: ./oracle), e.g.
 #   eval.sh runs/rs-oracle Lift 0-9 --code=true --privileged --code-oracle lift_privileged
@@ -33,14 +35,31 @@ expand() { for part in ${1//,/ }; do seq "${part%-*}" "${part#*-}"; done; }
 source "$here/../../scripts/eval-options.sh"
 eval_options_defaults
 max_move=0.3
+# --touch (the finger pads' contact forces and the wrist sensor, src/primitives/touch.ts) is a boolean: pi sets it to
+# true whatever value it is given and takes a following word as that value, so only the forms that say what pi runs
+# are accepted, as eval-options.sh does for the shared ones.
+touch=false
+touch_bool() { # <flag> <next argument>: returns when pi turns the flag on and swallows nothing it should not
+	case $2 in "" | -* | @* | true) return 0 ;; esac
+	echo "$1 takes no value: pi would turn it on and swallow '$2'" >&2
+	exit 2
+}
 eval_robot_option() {
 	case $1 in
 	--max-move) max_move=${2:-} ;;
 	--max-move=*) max_move=${1#*=} ;;
+	--touch) touch_bool "$1" "$2" && touch=true ;;
+	--touch=true) touch=true ;;
+	--touch=*)
+		echo "$1: pi ignores a boolean flag's value and would turn it on; omit --touch to leave it off" >&2
+		exit 2
+		;;
 	esac
 }
 eval_parse_options "$@"
 eval_normalize_options
+# Read by valid().
+export TOUCH=$touch
 
 # --time-limit (default $TIME_LIMIT, 1800 s; 0 = none) ends the planner gracefully, as a failure;
 # `timeout` is only the backstop for a hung process, and a killed episode is invalid.
@@ -107,7 +126,9 @@ const same = r.model === (model || null) && r.thinking === (thinking || null) &&
 	&& (r.code ?? "false") === codeMode && (codeMode === "false" ? (r.code_api ?? null) === null : codeApi ? r.code_api === codeApi : r.code_api_auto === true || (r.code_api_auto === undefined && r.code_api === "high"))
 	&& (r.code_oracle ?? null) === (codeMode === "false" ? null : codeOracle || null)
 	// A code-mode result without its budget key predates the key: whether its helpers were on is unknown, so it is another configuration.
-	&& (codeMode === "false" || r.code_budget_flags === process.env.CODE_BUDGET_FLAGS);
+	&& (codeMode === "false" || r.code_budget_flags === process.env.CODE_BUDGET_FLAGS)
+	// Results written before --touch existed ran without it.
+	&& (r.touch ?? false) === (process.env.TOUCH === "true");
 process.exit(same && [...(r.extras ?? [])].sort().join(",") === (extras ?? "") ? 0 : 2);
 ' "$1/result.json" "${config[@]}" 2>/dev/null || return $?
 	# Every experiment flag the robot recorded (params) against this run's (../../scripts/params-match.mjs).
@@ -122,7 +143,7 @@ for task in ${tasks//,/ }; do
 		valid "$dir"
 		case $? in
 		0) continue ;;
-		2) echo "$dir holds a result of another model, thinking level, --max-turns, --time-limit, units mode, code mode, vdm, fallback, --max-move, --privileged, --anchor-image, --approval, --max-tool-calls or --max-tokens; use another out dir" >&2 && exit 1 ;;
+		2) echo "$dir holds a result of another model, thinking level, --max-turns, --time-limit, units mode, code mode, vdm, fallback, --max-move, --touch, --privileged, --anchor-image, --approval, --max-tool-calls or --max-tokens; use another out dir" >&2 && exit 1 ;;
 		esac
 		rm -rf "$dir" && mkdir -p "$dir"
 		echo "== $task seed $seed"

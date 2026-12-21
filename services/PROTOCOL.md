@@ -212,6 +212,32 @@ A program's travel cap counts the whole path.
 | `env.push` | `point` (xyz m: where the hand first touches the object), `direction` ([dx, dy] horizontal, or [dx, dy, dz]), `distance` (m, at most 0.30), kw `standoff=0.05` (at most 0.15), `hover=0.10` (at most 0.20) | the gripper closed (the fingers push; a stick pushes with its tip): `above` (`hover` over `pre`), `pre` (`standoff` behind `point`), `end` (`distance` past `point`), `lift` (`hover` over `end`); `{"status": "done" \| "solved" \| "stalled" \| "stopped", "legs": [{"to", "gripper", "final_dist_m", "error"?} or {"gripper", "error"?}], "waypoints": {leg: xyz}}` with the fields of the server's `env.move_delta` (libero-env: `name` the method's, `steps_used`, `eef_pos`, `terminated`, `truncated`; maniskill-env: `{result, frames, obs, info}`, the report in `result`) |
 | `env.pull` | `env.push`'s, kw `standoff=0.06`, `approach` `above` \| `front`, `hinge` ([x, y]: a door's vertical axis), `grip=true` | the gripper opened: `above`, `pre` (`standoff` above the handle, or in front of it along the pull), `handle`, close (`grip`; `grip=false` hooks it, the only pull of a robot without a gripper), `end` along `direction` (a drawer) or `swing1`..`end` (a door: chords of at most 10 degrees about `hinge`, starting along `direction`), open, then `lift` (from `above`) or `back` and `lift` (from `front`); refused: a hinge within 0.05 m of the handle, a direction within 30 degrees of the line from the hinge to the handle, a swing over 120 degrees |
 
+`--touch` (libero-env, robosuite-env on its one-arm tasks with fingers; `utils/touch.py`, the registry's
+`obs/tactile:mujoco_contact`) reads what the Panda's two finger pads and its wrist feel from the MuJoCo sim (LIBERO's
+env worker, robosuite's main thread), adds the methods below (both `touch_state` in `code.api`: the first at the low
+tier, the privileged one in the tiers that add the privileged entries, in place of the first), and `env.get_env_meta`
+reports `"touch": true`. Without the flag both methods refuse. A pad is one of the gripper's pad geoms (`gripper0_finger1_pad_collision`,
+`gripper0_finger2_pad_collision`, robosuite 1.5's `gripper0_right_` names found by their ends); its contacts are
+MuJoCo's contacts between it and a geom whose name does not start with `robot0_` or `gripper0_`, of those the solver
+applies a force through (`efc_address >= 0`). `normal_N` sums the normal component of each one's force in its contact
+frame (`mujoco.mj_contactForce`), `tangential_N` the magnitude of its two friction components, summed the same way.
+The wrist is the gripper's `force_ee` and `torque_ee` sensors (on its `ft_frame` site; the robot's own `ee_force`
+and `ee_torque` in robosuite read them too) as MuJoCo reports them: the interaction between the gripper and the arm in that
+site's frame, the gripper's own weight and inertia included, nothing tared (about 5 N at rest: compare a reading
+with one taken before contact); null in a model without them. robosuite-env
+refuses `--touch` on a two-arm task and on Wipe, whose wiping gripper has no pads.
+
+| method | args | result |
+|---|---|---|
+| `env.touch_state` | - | `{"pads": [{"pad": "finger1" \| "finger2", "geom", "in_contact", "normal_N", "tangential_N", "contacts"}], "wrist": {"force_N" [x, y, z], "torque_Nm" [x, y, z], "frame"} or null}` (N and N m, rounded to 1 mN) |
+| `env.touch_state_privileged` | - | `env.touch_state`'s, each pad with `"touching"`: the sorted names of the geoms it touches (the simulator's knowledge of the scene) |
+
+Every observation then carries `touch`, the summary: `{"pads": [{"pad", "in_contact", "normal_N"}], "wrist_force_N"}`
+(the wrist force's magnitude, null without the sensors). libero-env adds it to `env.get_state` (so to
+`env.get_observation`), which pi reads into each observation's `state.touch`, not to `env.raw_obs` or `env.step`;
+robosuite-env to every obs (`env.reset`, `env.step`, the motions' `obs`, `code.run`'s) and to `env.state` /
+`env.get_state`, not to a recorded step (`record`).
+
 ### libero-env (`robots/libero/env_server.py`)
 
 | method | args | result |

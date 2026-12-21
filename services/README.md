@@ -297,6 +297,8 @@ not installed, put `services/` on `PYTHONPATH`.
 # LIBERO env (one per episode; pi spawns it)
 python -m pi_embodied_services.robots.libero.env_server --suite libero_spatial --task 9 --seed 0 \
     [--max-episode-steps 10000] [--cuda-device N]
+# with the finger pads' contact forces and the wrist's force-torque sensor read from the sim (pi's --touch)
+python -m pi_embodied_services.robots.libero.env_server --suite libero_spatial --task 9 --seed 0 --touch
 
 # Pi0.5 VLA (shared)
 PI05_CHECKPOINT_PATH=/ckpt/rlinf-pi05-libero-130-fullshot-sft \
