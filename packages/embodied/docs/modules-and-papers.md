@@ -330,8 +330,102 @@ of the random policy's. The expert cannot tell the checker what it did, and neit
 later proposal is told the tasks already admitted. An admitted task is a `task` record whose parents are its `checker`
 and `expert` records. It names the environment's `--kwargs` as a composition does, `kwargs` and `assets` (the files
 by digest) each only when there are some, so a task admitted with none is the record, with the id, that the same
-task was before the job took any; scenes and assets (`infra/gen_scene`, `infra/gen_asset`) need a simulator's scene format and are
-not part of this.
+task was before the job took any. A task is generated for an environment that exists: its scene is another module's
+(`infra/gen_scene`, next), and assets (`infra/gen_asset`) are not on the platform.
+
+`infra/gen_scene` (`src/infra/gen-scene.ts`, the services' `scenes/`) makes MuJoCo scenes from a spec, in
+Text2MuJoCo's order of work: the spec is validated first, the model is written from the spec, and checks in the
+simulator decide whether the scene is kept.
+
+```bash
+node packages/embodied/src/scripts/gen-scene.mjs <dir> --proposals <dir of spec files> --store <dir>
+node packages/embodied/src/scripts/gen-scene.mjs <dir> --model <provider/id> --task "a table with two cups" --samples 2
+```
+
+A spec is one JSON object (`scenes/spec.py` states the format and is the authority on it):
+
+```json
+{
+	"version": 1, "name": "two_blocks", "world": { "size": [2, 2, 1] }, "ground": { "friction": 1.0 },
+	"bodies": [
+		{ "name": "block", "pos": [0.3, 0, 0.05], "geoms": [{ "type": "box", "size": [0.1, 0.1, 0.1], "mass": 0.2 }] },
+		{ "name": "wall", "pos": [0, 0.8, 0.1], "fixed": true, "geoms": [{ "type": "box", "size": [1, 0.05, 0.2] }] }
+	],
+	"assets": []
+}
+```
+
+The world is a box of the given size, centred on the origin in x and y and standing on the ground plane z = 0. A body
+is free unless `fixed`, has a pose (`pos`, and `quat` as w, x, y, z) and one to eight primitive geoms: a `box` with
+its three edge lengths as `size`, a `sphere` with a `radius`, a `cylinder` or a `capsule` with a `radius` and a
+`length`. Lengths are metres and whole dimensions, not MuJoCo's half sizes. A geom has a pose in its body's frame, a
+`mass` or a `density`, a `friction` and an `rgba`. Validation is strict: an unknown key is refused at every level, and
+so are a name that is not lower-case letters, digits and underscores, a duplicate name or key, a number that is not
+finite or is outside its bounds, more than 64 bodies, and a geom that reaches outside the world (rotations counted).
+`version` is 1. `assets` is reserved for meshes, textures and articulated assets and must be empty, so a later
+format can add them without changing what a version 1 spec means.
+
+The compiler (`scenes/compile.py`) takes a validated spec only and writes every element and attribute of the model
+itself, from the spec's numbers and names. No text of the spec is passed through, and the model has no include, mesh,
+texture, plugin, actuator or sensor: a ground plane, one body per spec body with its geoms, the gravity and a fixed
+timestep. The same spec gives the same bytes. The spec is therefore the only thing of a proposer's that reaches
+MuJoCo, and validation is what stands between the two; the writer also escapes every attribute, and the reader of a
+compiled scene (`read_scene`, which the audit and the environment load a file through) takes only the elements the
+compiler writes, so a scene file edited by hand brings in no file or plugin either.
+
+The audit (`scenes/audit.py`) loads the model in MuJoCo and steps it for `--settle` seconds (2) with nothing acting
+on it. It fails a scene that does not load, that has a contact at the start deeper than `--penetration` (0.001 m),
+whose state stops being finite, or one of whose bodies leaves the world's box. Leaving is judged as validation judges
+the start: by each geom's extent along each axis, rotations counted, wherever the body's frame is. A geom may reach
+5 mm past the sides or the top (`world_slack` in the report). Below the ground it may reach 0.5 m (`ground_slack`),
+because the ground is a plane no body passes and a body that lands is in MuJoCo's soft contact for a moment, by
+centimetres after a fall of a metre; where the settling ends the bound below is the 5 mm again, so a body that stays in the ground fails. `--settle` is 0.002 to 60 seconds: one timestep at least, so every audit steps
+the scene, and the launcher and the job refuse a shorter one by the same bound before anything runs. A report with no
+steps never says passed. The audit also reports every body's resting pose and how far it moved, the energy at the end
+and whether the scene is at rest; a scene that is still moving is reported and not failed. Two fixed bodies never
+collide in MuJoCo, so their overlap is not a contact and is not reported. The scene job (`python -m pi_embodied_services.scenes.gen --spec <file> --out <dir>`) runs the three steps
+and writes `scene.json`: the SHA-256 of the spec's bytes and of the model's, MuJoCo's version and the audit's report.
+The model is `scene.xml` when the audit passed and `rejected.xml` when it did not. The job's interpreter (`--python`,
+else `$PI_EMBODIED_RL_PYTHON`) needs numpy and mujoco, and the environment below gymnasium as well; the services pin
+`mujoco==3.3.0`. `services/test.sh` runs the tests that load a model in a second run on Python 3.12, which that
+version has wheels for, so CI exercises the audit and the environment.
+
+`PiScene-v0` (`scenes/env.py`, registered when the module is imported) is a gymnasium environment on a compiled
+scene, so the RL jobs train on one through `--kwargs`:
+
+```bash
+node packages/embodied/src/scripts/rl-train.mjs <dir> --env PiScene-v0 --import pi_embodied_services.scenes.env \
+  --kwargs '{"scene": "<run>/0/scene/scene.xml", "task": "push", "body": "block", "target": [0.7, 0]}'
+```
+
+The scene brings the bodies. The agent and the goal are the environment's, and the spec has no say in either: a puck
+on two slide joints bounded by the world, driven by two motors, with `task` `reach` (bring the agent to `target`,
+the default) or `push` (bring the free body `body` to `target`), a `radius` that counts as there, and an optional
+`start`. A target nobody names is drawn in the world at each reset. The observation is the task's own objects (the
+agent, the pushed body, the target relative to what must reach it) and not the scene's other bodies. The reward is
+ten times what the step closed of a potential, plus 1 on the step that succeeds. For `reach` the potential is the
+agent's distance to the target; for `push` it is the body's distance to the target plus half the agent's distance to
+the body, so coming up to the body is paid for before it moves. `info` carries `is_success` and `distance`, and a
+reset is a function of its seed. The `scene`
+kwarg is a file, so a job records it under `assets` by its SHA-256 (`rl/env_kwargs.py`), and a sandboxed job
+(`reward-loop.mjs`, `gen-task.mjs`) makes the environment, MuJoCo imported with it, before its child drops to the
+sandbox uid.
+
+The launcher takes proposals from a folder (`--proposals`: every `*.json` in it, in name order) or from a planner
+model (`--model`, asked `--samples` times through pi in print mode without tools for a scene for `--task`, and told
+the scenes already kept). Each proposal is checked here for what needs no interpreter, then handed to the scene job.
+`gen.json` lists every proposal as `passed`, `failed` (the audit's reasons) or `refused` (the validation's), and for
+each scene that passed the launcher prints the `rl-train.mjs` command that trains on it, with the launcher's `--python`
+when one was named, so the training runs on the interpreter whose MuJoCo audited the scene. With a store a passing scene
+becomes a `scene` record: the spec, the two digests, MuJoCo's version and the audit in a few numbers, produced by
+`infra/gen_scene` with the proposer among its params. A refused or failed proposal is never a record. A checkpoint
+trained on the scene names it by digest: its `assets.scene.sha256` is the record's `xml_sha256`; the record does not
+hold the model, which the compiler writes again from the record's spec.
+
+The module is `partial`. Articulated bodies, meshes and textures are not covered (`infra/gen_asset`, planned, and
+the reserved `assets` list), nor is a scene reconstructed from views (`infra/real2sim`, planned) or a scene for
+another simulator. The launcher's `--model` path is tested with a stand-in for pi: no layout written by a model was
+generated or audited here.
 
 `infra/curriculum` (`src/infra/curriculum.ts`) teaches a target task in stages, as CurricuLLM and Eurekaverse do. A
 proposer splits the task into stages of rising difficulty, the last being the task itself, and writes each stage's

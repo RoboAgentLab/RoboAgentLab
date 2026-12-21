@@ -568,8 +568,8 @@
 		},
 		{
 			"id": "infra/gen_scene",
-			"state": "planned",
-			"title": "scene generation"
+			"state": "partial",
+			"title": "scene generation (a JSON spec of primitive bodies, validated, compiled to MJCF and audited in MuJoCo by the scene job, and loaded by the PiScene-v0 gymnasium environment; a model's proposals not yet run, articulated bodies, meshes and other simulators' formats not yet)"
 		},
 		{
 			"id": "infra/gen_asset",
