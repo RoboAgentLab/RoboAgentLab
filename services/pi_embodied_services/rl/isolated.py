@@ -3,6 +3,7 @@
     python -m pi_embodied_services.rl.isolated --env CartPole-v1 --reward reward.py --out <dir>
         [--steps 50000] [--seed 0] [--eval-episodes 20] [--import <module>] [--timeout 1800]
         [--<hyperparameter> <value>] [--init <policy.npz>] [--checker check.py [--horizon <n>]]
+        [--kwargs <json object>]
 
 ``rl.train`` runs a reward program in its own process, with that process's rights: it is for a
 program the operator handed over. A program a model wrote runs here instead, in two processes:
@@ -32,6 +33,15 @@ is a stage's or a task's ``check(observations, actions, infos)`` (``rl.gen_task`
 evaluation's episodes of the trained policy, replayed here, in a sandboxed child of its own, and
 ``train.json`` gets its verdicts and rate under ``checker``.
 
+``--kwargs`` are the environment's keyword arguments (``rl/env_kwargs.py``). A file among them is
+digested here once, and every environment of the job is held to that digest: this process's, and
+the child's, which is made, and its file checked, before the child enters the sandbox, since the
+sandbox uid may not be able to read the file.
+The child makes its environment in this process's working directory, so
+a relative path that is no file kwarg (a directory) names the same thing there, and the job fails
+when the child's first observation from ``--seed`` is not this process's: the environment's reset
+must be a function of its seed.
+
 ``<dir>`` gets what ``rl.train`` writes (``train.json``, ``policy.npz``, ``reward.py``, read by the
 same reader) with ``isolation`` added. The last line printed is the path of ``train.json``. Exit 3 when the
 host cannot isolate the program (nothing of the program ran), 1 on any other refusal or failure.
@@ -53,6 +63,7 @@ from pathlib import Path
 import numpy as np
 
 from pi_embodied_services.rl import gen_task, ppo, sandbox
+from pi_embodied_services.rl.env_kwargs import EnvKwargs, child_setup, make_as_parent
 from pi_embodied_services.rl.reward import (
     RewardError,
     check_function,
@@ -76,12 +87,6 @@ POLICY_BYTES = FSIZE_BYTES
 CURVE_BYTES = 4 << 20
 
 
-def _make(env_id: str):
-    import gymnasium
-
-    return gymnasium.make(env_id)
-
-
 # ---------------------------------------------------------------------------
 # The child
 
@@ -95,7 +100,10 @@ def _child() -> None:
         importlib.import_module(name)
     from pi_embodied_services.rl.reward import RewardEnv, load_reward
 
-    env = _make(setup["env"])
+    # Made before the sandbox too: a file among the kwargs is read, and checked against the digest
+    # the parent recorded, while this process can still read it. Made as the parent made its own,
+    # so the policy trains on the environment that is evaluated and recorded.
+    env = make_as_parent(setup)
     config = ppo.Config(**setup["config"])
     init = None
     if setup.get("init"):
@@ -218,13 +226,15 @@ def run(args) -> dict:
     config = ppo.Config(**{f.name: getattr(args, f.name) for f in fields(ppo.Config)})
     config.check(0 if args.init is not None else 1)
     where = sandbox.isolation()
+    kwargs = EnvKwargs.read(args.kwargs)
     for module in args.imports:
         importlib.import_module(module)
     import gymnasium
 
-    probe = _make(args.env)
+    probe = kwargs.make(args.env)
     try:
         sp = ppo.spaces_of(probe)
+        made = child_setup(kwargs, args.env, probe, args.seed)
     finally:
         probe.close()
     files: dict = {"reward.py": source}
@@ -237,7 +247,7 @@ def run(args) -> dict:
         np.savez(buf, **init)
         files["init.npz"] = buf.getvalue()
     setup = {
-        "env": args.env,
+        **made,
         "imports": list(args.imports),
         "config": ppo.config_dict(config),
         "seed": args.seed,
@@ -253,7 +263,7 @@ def run(args) -> dict:
     ) as (work, seconds):
         policy = read_policy(work / "policy.npz", sp, config.hidden)
         curve = read_curve(work / "curve.json")
-    env = _make(args.env)
+    env = kwargs.make(args.env)
     try:
         evaluation = ppo.evaluate(
             env, policy, args.eval_episodes, args.seed + 1_000_000
@@ -288,6 +298,7 @@ def run(args) -> dict:
         (out / "checker.py").write_text(checker, encoding="utf-8")
     body = {
         "env": args.env,
+        **kwargs.record(),
         "imports": list(args.imports),
         "gymnasium": gymnasium.__version__,
         "spaces": {k: v for k, v in sp.items() if k in ("obs_dim", "kind", "act_dim")},
@@ -325,6 +336,9 @@ def main(argv=None) -> int:
     ap.add_argument("--eval-episodes", type=int, default=20)
     ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S)
     ap.add_argument("--import", dest="imports", action="append", default=[])
+    ap.add_argument(
+        "--kwargs", help="a JSON object of the environment's keyword arguments"
+    )
     ap.add_argument(
         "--init", help="a policy.npz to start from (a curriculum's previous stage)"
     )

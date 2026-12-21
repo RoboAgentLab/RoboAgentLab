@@ -458,6 +458,10 @@ test("the job's arguments are checked before an interpreter starts", (t) => {
 		assert.deepEqual(jobArgs("out", { env: "X", noise: v }).slice(-2), ["--noise", v], v);
 	assert.deepEqual(jobArgs("out", { env: "X", seed: "9007199254740991" }).slice(-2), ["--seed", "9007199254740991"]);
 	assert.deepEqual(jobArgs("out", { env: "X", planner: "cem", elites: "2" }).slice(-2), ["--elites", "2"]);
+	// The kwargs go last, as they were written: the job reads the same text and decides which are files.
+	const text = '{ "g": 5e-1, "scene": "./scenes/a.xml" }';
+	assert.deepEqual(jobArgs("out", { env: "X", import: ["m"], kwargs: text }).slice(-4), ["--import", "m", "--kwargs", text]); // biome-ignore format: one line
+	assert.ok(!jobArgs("out", { env: "X" }).includes("--kwargs"));
 	for (const [over, why] of [
 		[{ env: " " }, "--env names no environment"],
 		[{ planner: "ilqr" }, '--planner must be one of mppi, cem, not "ilqr"'],
@@ -505,6 +509,12 @@ test("the job's arguments are checked before an interpreter starts", (t) => {
 		],
 		[{ planner: "cem", elites: "x" }, '--elites must be a whole number from 2 to --samples (64), not "x"'],
 		[{ reward: join(d, "nowhere.py") }, `--reward ${join(d, "nowhere.py")}: no such file`],
+		[{ kwargs: "[1]" }, "--kwargs must be a JSON object of keyword arguments, not [1]"],
+		[{ kwargs: '{"a b": 1}' }, '--kwargs: "a b" is not a keyword argument\'s name (a Python identifier)'],
+		[
+			{ kwargs: '{"n": 9007199254740992}' },
+			"--kwargs: 9007199254740992 is a whole number past 9007199254740991: a record keeps no larger one exactly",
+		],
 	] as [Record<string, string>, string][])
 		assert.throws(() => jobArgs("out", { env: "X", ...over }), { message: why }, JSON.stringify(over));
 });
@@ -615,8 +625,10 @@ test("mpc.mjs checks, runs the job, prints the trajectories record and stores it
 		value,
 	] of [["planner", "cem"], ["horizon", "5"], ["samples", "8"], ["iterations", "1"], ["noise", "1"],
 		["temperature", "1"], ["elites", "2"], ["episodes", "1"], ["max-steps", "9"], ["seed", "1"], ["reward", program],
-		["import", "m"], ["python", python]]) // biome-ignore format: one list
+		["import", "m"], ["kwargs", "{}"], ["python", python]]) // biome-ignore format: one list
 		refused([dir, `--${flag}`, value], new RegExp(`^mpc: --${flag} is the planning job's: it needs --env\\n$`));
+	refused([...job, "--kwargs", "[1]"], /^mpc: --kwargs must be a JSON object of keyword arguments, not \[1\]\n$/);
+	refused([...job, "--kwargs", '{"n": 9007199254740993}'], /^mpc: --kwargs: 9007199254740993 is a whole number past/);
 	refused([...job, "--planner", "ilqr"], /^mpc: --planner must be one of mppi, cem, not "ilqr"\n$/);
 	refused([...job, "--samples", "many"], /^mpc: --samples must be a whole number >= 2, not "many"\n$/);
 	refused(
@@ -652,4 +664,80 @@ test("mpc.mjs checks, runs the job, prints the trajectories record and stores it
 	refused([join(work, "c")], /mpc\.json: no such file/);
 	refused([jobDir(work, "d", planning(), PROGRAM, null)], /actions\.npz: no such file/);
 	assert.ok(!existsSync(join(home, ".pi")), "nothing was written under the home's .pi");
+});
+
+test("an account names the environment's kwargs and files, and its composition the kwargs and the digests", (t) => {
+	const A = "a".repeat(64);
+	const assets = { scene: { file: "/here/scene.xml", sha256: A } };
+	// The same literal as services/tests/test_mpc.py's, with its kwargs: one composition for one account.
+	const p = fields({
+		env: "MpcLine-v0",
+		planner: "cem",
+		seed: 7,
+		imports: ["my_envs"],
+		gymnasium: "9.9.9",
+		reward_sha256: null,
+		kwargs: { g: 2.0 },
+		assets,
+	});
+	const c = mpcComposition(p);
+	assert.deepEqual([(c.params as any).kwargs, c.assets], [{ g: 2.0 }, { scene: A }]);
+	assert.ok(!JSON.stringify(c).includes("/here/"), "no path is in the composition");
+	// A job given none names neither, as a job from before the job took kwargs: one composition, so an earlier
+	// account still reads and its report composes with a later one.
+	const before = mpcComposition(fields({}));
+	assert.deepEqual(mpcComposition(fields({ kwargs: {}, assets: {} })), before);
+	assert.ok(!("kwargs" in (before.params as object)) && !("assets" in before));
+	assert.deepEqual(Object.keys(mpcComposition(fields({ kwargs: { g: 1 }, assets: {} }))), ["robot", "planner", "params", "modules"]); // biome-ignore format: one line
+	assert.ok(!("kwargs" in (mpcComposition(fields({ kwargs: {}, assets })).params as object)));
+
+	assert.equal(planningError(planning()), undefined);
+	assert.equal(planningError(planning({ kwargs: {}, assets: {} })), undefined);
+	assert.equal(planningError(planning({ kwargs: { g: 0 }, assets })), undefined);
+	for (const [over, why] of [
+		[{ kwargs: {} }, "kwargs and assets are not both there"],
+		[{ kwargs: { id: 1 }, assets: {} }, "kwargs: id is gymnasium.make's own argument, the environment's id (--env)"],
+		[{ kwargs: {}, assets: { scene: { file: "/f", sha256: "abc" } } }, "assets.scene.sha256 is not a SHA-256"],
+		// The account's composition must name the kwargs and files its fields give, and no others.
+		[{ kwargs: { g: 0 }, assets, composition: mpcComposition(fields({})) }, "composition is not the one the other fields give"],
+		[{ kwargs: { g: 0 }, assets, composition: mpcComposition(fields({ kwargs: { g: 0 }, assets: {} })) }, "composition is not the one the other fields give"],
+		[{ kwargs: { g: 0 }, assets, composition: mpcComposition(fields({ kwargs: { g: 1 }, assets })) }, "composition is not the one the other fields give"],
+		[{ composition: mpcComposition(fields({ kwargs: { g: 0 }, assets })) }, "composition is not the one the other fields give"],
+	] as [Record<string, unknown>, string][]) // biome-ignore format: a table
+		assert.equal(planningError(planning(over)), why, JSON.stringify(over).slice(0, 80));
+
+	// The report's composition names the files, or an empty table: two plans on different files do not compose.
+	const report = (over: Record<string, unknown>) => mpcReport(planning(over)).composition;
+	assert.deepEqual(report({}).assets, {});
+	assert.deepEqual(report({ kwargs: {}, assets: {} }), report({}));
+	assert.deepEqual(report({ kwargs: { g: 0 }, assets }).assets, { scene: A });
+	const d = tmp(t);
+	const store = join(d, "store");
+	const a = writeArtifact(store, rewardRecord(PROGRAM, "MountainCarContinuous-v0")).record;
+	const b = writeArtifact(store, rewardRecord(OTHER, "MountainCarContinuous-v0", [a.id])).record;
+	const stored = (name: string, parent: string, wins: boolean[], over: Record<string, unknown>) => {
+		const p = planning({ evaluation: { ...planning().evaluation, success_rate: 0.5, successes: wins }, ...over });
+		return writeArtifact(store, reportRecord(join(d, name), mpcReport(p), [parent])).record.id;
+	};
+	let asked = 0;
+	const decided = (evidence: string[]) => {
+		const rev = propose(store, {
+			kind: "reward",
+			parent: a.id,
+			candidate: b.id,
+			gate: { type: "parent_vs_candidate", episodes: 2, threshold: 0.5 - 0.01 * asked++ },
+		});
+		return decide(store, rev.id, evidence);
+	};
+	const at = (file: string, sha256: string) => ({ kwargs: { g: 0 }, assets: { scene: { file, sha256 } } });
+	const parent = stored("pa", a.id, [false, false], at("/here/scene.xml", A));
+	assert.equal(decided([parent, stored("same", b.id, [true, true], at("/copy/s.xml", A))]).decision, "accepted");
+	assert.throws(
+		() => decided([parent, stored("other", b.id, [true, true], at("/here/scene.xml", "b".repeat(64)))]),
+		/ran under different compositions: assets \(scene\); a reward revision may differ in nothing/,
+	);
+	assert.throws(
+		() => decided([parent, stored("none", b.id, [true, true], {})]),
+		/ran under different compositions: params \(kwargs\); assets \(scene\);/,
+	);
 });

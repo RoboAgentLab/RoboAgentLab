@@ -12,13 +12,18 @@
  * library, `memory`, and a Flash replay's program library, `skills`), the limits file the env server held the actions
  * to, by digest (`limits`: the gym bridge's --gym-limits or the ROS 2 bridge's --ros-limits, whose path alone is in
  * `params`), and the robot profile file the env server ran, by digest (`profile`: the ROS 2 bridge's --ros-profile,
- * whose name or path alone is in `params`). Without --ros-limits the limits are the profile's own and the result's
+ * whose name or path alone is in `params`), and the files a job's environment was made with, by kwarg name and digest
+ * (`assets`: the `--kwargs` of the RL and MPC jobs that named a file, ./env-kwargs.ts; an eval dir's result rows name
+ * none, so its report's `assets` is empty). Without --ros-limits the limits are the profile's own and the result's
  * `limits.sha256` is its `profile_sha256`: then `limits` is null, as `profile` names that file already, so an edit of
  * the profile differs in `profile` alone, and a switch to or from a --ros-limits file differs in `limits`. An exploring
  * run's library changes as it merges what it learnt, so its report names no memory library. Results written before
  * `demos` existed, and the reports built from them, do not compose with later ones: every later result records the
  * `demos-file` flag in `params`, and theirs lack it. A field a stored report lacks compares as null, so a training
  * job's report (./rl-report.ts), whose `params` hold no flags, composes with one written before `demos` existed.
+ * A report written before `assets` existed lacks the field and compares as one with no assets (`ABSENT`), which is
+ * what its job ran with: no job took a kwarg then. So it composes with a later report without assets, and not with
+ * one that names any.
  * The code version (`context_version.git_commit`) is listed, not compared: a resumed eval may span commits. A cell the
  * run left no row in (only the eval script's status) is an invalid episode outside the composition.
  */
@@ -55,6 +60,11 @@ export type Composition = {
 	limits: string | null;
 	/** The demos file the prompt's examples came from, by digest (`context_version.demos_digest`); null without one. */
 	demos: string | null;
+	/**
+	 * The files the environment was made with, by kwarg name: each one's SHA-256 (a job's `--kwargs` that named a file,
+	 * ./env-kwargs.ts); empty without any. The paths are not here: the same bytes at another path compare equal.
+	 */
+	assets: Record<string, string>;
 	/** The code versions the episodes ran (`<commit>` or `<commit>+dirty`), sorted; listed, not compared. */
 	code: string[];
 };
@@ -75,7 +85,14 @@ export const COMPARED = [
 	"profile",
 	"limits",
 	"demos",
+	"assets",
 ] as const;
+
+/**
+ * What a compared field counts as in a stored report that lacks it, where that is not null: a report written before
+ * `assets` existed ran with no kwarg file.
+ */
+const ABSENT: Record<string, unknown> = { assets: {} };
 
 export type Episode = {
 	/** The cell's directory under the eval dir. */
@@ -183,14 +200,18 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		// refused on `limits`.
 		limits: limits === profile ? null : limits,
 		demos: str(cv.demos_digest),
+		// No result row names a kwarg's file: the gym bridge's kwargs are flags, in `params`.
+		assets: {},
 		code: [commit ? `${commit}${cv.git_dirty === true ? "+dirty" : ""}` : "unknown"],
 	};
 }
 
 /** The keys whose values differ between two objects (one level), sorted. */
+/** A table's own entry: a kwarg may be named `constructor` or `toString`, which every object inherits. */
+const own = (o: Record<string, unknown> | null, k: string) => (o && Object.hasOwn(o, k) ? (o[k] ?? null) : null);
 const differing = (a: Record<string, unknown> | null, b: Record<string, unknown> | null) =>
 	[...new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])]
-		.filter((k) => canonical(a?.[k] ?? null) !== canonical(b?.[k] ?? null))
+		.filter((k) => canonical(own(a, k)) !== canonical(own(b, k)))
 		.sort();
 
 /**
@@ -200,8 +221,8 @@ const differing = (a: Record<string, unknown> | null, b: Record<string, unknown>
 export function compositionDiff(a: Composition, b: Composition, fields: readonly string[] = [...COMPARED, "code"]) {
 	const out: Record<string, string[]> = {};
 	for (const f of fields) {
-		const x = (a as Record<string, unknown>)[f] ?? null;
-		const y = (b as Record<string, unknown>)[f] ?? null;
+		const x = (a as Record<string, unknown>)[f] ?? ABSENT[f] ?? null;
+		const y = (b as Record<string, unknown>)[f] ?? ABSENT[f] ?? null;
 		if (canonical(x) === canonical(y)) continue;
 		if (f === "modules" || f === "code") {
 			const xs = new Set((x as string[] | null) ?? []);

@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { type Assets, accountKwargsError, assetDigests, type Kwargs, kwargsParam } from "./env-kwargs.ts";
 import { type Artifact, makeArtifact } from "./records.ts";
 import { describeTask, type EnvDescription, PROGRAM_BYTES } from "./reward-loop.ts";
 
@@ -27,6 +28,10 @@ export type Side = {
 /** An admission's `task.json`, as the job writes it. */
 export type Admission = {
 	env: string;
+	/** The keyword arguments the environment was made with (--kwargs) that named no file; jobs before them lack it. */
+	kwargs?: Kwargs;
+	/** The --kwargs that named a file, by kwarg name: the path the environment was given, and the bytes' SHA-256. */
+	assets?: Assets;
 	imports: string[];
 	gymnasium: string;
 	horizon: number;
@@ -130,7 +135,7 @@ export function admissionError(t: unknown): string | undefined {
 	if (!isSide(a.random) || a.random.verdicts.length !== a.episodes) return "random is not one verdict per episode";
 	if (typeof a.admitted !== "boolean" || !Array.isArray(a.reasons)) return "admitted or reasons is missing";
 	if (a.admitted !== (a.reasons.length === 0)) return "admitted disagrees with its reasons";
-	return undefined;
+	return accountKwargsError(a as unknown as Record<string, unknown>);
 }
 
 /**
@@ -173,6 +178,14 @@ type ProgramBody = {
 };
 export type TaskBody = {
 	env: string;
+	/**
+	 * The environment the task was admitted on, beyond its id: the keyword arguments it was made with, and the files
+	 * among them by digest (no path: the same bytes elsewhere are the same task). Each is there only when there are
+	 * some, as in a composition (./env-kwargs.ts kwargsParam): a task admitted with no kwargs has the body, and so the
+	 * id, of the same task admitted before the job took any.
+	 */
+	kwargs?: Kwargs;
+	assets?: Record<string, string>;
 	instruction: string;
 	horizon: number;
 	checker_sha256: string;
@@ -210,6 +223,8 @@ export function taskRecords(
 		"task",
 		{
 			env: a.env,
+			...kwargsParam(a),
+			...(Object.keys(a.assets ?? {}).length ? { assets: assetDigests(a) } : {}),
 			instruction,
 			horizon: a.horizon,
 			checker_sha256: a.checker_sha256,

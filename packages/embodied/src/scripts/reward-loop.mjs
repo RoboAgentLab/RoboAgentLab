@@ -2,8 +2,8 @@
 /**
  * reward-loop.mjs <dir> --env <id> --task <text> (--model <provider/id> | --proposals <dir>)
  *                 [--rounds 3] [--samples 4] [--fitness success_rate|mean_task_return] [--steps <n>] [--seed <n>]
- *                 [--eval-episodes <n>] [--timeout <s>] [--import <module>]... [--set <name>=<value>]...
- *                 [--python <exe>] [--pi <exe>] [--thinking <level>] [--store <dir>] [--text]
+ *                 [--eval-episodes <n>] [--timeout <s>] [--import <module>]... [--kwargs <json object>]
+ *                 [--set <name>=<value>]... [--python <exe>] [--pi <exe>] [--thinking <level>] [--store <dir>] [--text]
  *
  * `infra/reward_loop` (src/infra/reward-loop.ts): every round, the proposer writes --samples reward programs for the
  * gymnasium environment --env and the task in words --task; each is trained by the isolated job
@@ -11,7 +11,9 @@
  * reward), and the next round's prompt carries the best program so far with its training curve. The proposer is a
  * planner model (--model, asked through pi in print mode without tools, extensions, skills or context files: --pi,
  * else $PI_EMBODIED_PI, else pi), or a folder of programs (--proposals: `r<round>-<k>.py`, a missing one ends the
- * loop's proposals; for a replay, or a run without a model).
+ * loop's proposals; for a replay, or a run without a model). --kwargs is a JSON object of the keyword arguments the
+ * environment is made with (src/infra/env-kwargs.ts), checked here first and given to the description and to every
+ * training; each train.json records them, a file among them by its SHA-256 (`assets`), and loop.json as given.
  *
  * The isolated job refuses a host where the program cannot get a uid of its own (a root Linux server) unless
  * PI_EMBODIED_CODE_ALLOW_UNISOLATED=1 says the host is isolated another way: the same switch as code mode's. The loop
@@ -28,6 +30,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { parseKwargs } from "../infra/env-kwargs.ts";
 import {
 	bestOf,
 	describeTask,
@@ -72,6 +75,7 @@ try {
 			"eval-episodes": { type: "string" },
 			timeout: { type: "string" },
 			import: { type: "string", multiple: true },
+			kwargs: { type: "string" },
 			set: { type: "string", multiple: true },
 			python: { type: "string" },
 			pi: { type: "string" },
@@ -94,6 +98,7 @@ try {
 	if (values.timeout !== undefined && !(Number(values.timeout) > 0)) throw new Error(`--timeout must be > 0, not ${values.timeout}`);
 	const fitness = values.fitness ?? "success_rate";
 	if (!FITNESS.includes(fitness)) throw new Error(`--fitness is ${FITNESS.join(" or ")}, not ${fitness}`);
+	const given = parseKwargs(values.kwargs);
 	const sets = (values.set ?? []).map((s) => {
 		const m = /^([a-z_]+)=(.*)$/s.exec(s);
 		if (!m) throw new Error(`--set ${s}: expected <name>=<value>`);
@@ -104,9 +109,11 @@ try {
 	const services = fileURLToPath(new URL("../../../../services/", import.meta.url));
 	const pyEnv = { ...process.env, PYTHONPATH: [services, process.env.PYTHONPATH].filter(Boolean).join(":") };
 	const imports = (values.import ?? []).flatMap((m) => ["--import", m]);
+	// --kwargs goes to every job as it was written: each reads the same text, and decides which kwargs are files.
+	const kwargs = values.kwargs === undefined ? [] : ["--kwargs", values.kwargs];
 	const store = values.store?.trim() || process.env.PI_EMBODIED_DIRS_RECORDS?.trim();
 
-	const described = spawnSync(python, ["-m", "pi_embodied_services.rl.describe", "--env", values.env, ...imports], {
+	const described = spawnSync(python, ["-m", "pi_embodied_services.rl.describe", "--env", values.env, ...imports, ...kwargs], {
 		env: pyEnv,
 		encoding: "utf8",
 	});
@@ -118,6 +125,7 @@ try {
 	/** @type {import("../infra/reward-loop.ts").Loop} */
 	const loop = {
 		env: values.env,
+		kwargs: given,
 		task: values.task.trim(),
 		proposer: values.model ? { kind: "model", model: values.model } : { kind: "files", dir: resolve(values.proposals) },
 		rounds,
@@ -172,7 +180,7 @@ try {
 			c.sha256 = sha256(source);
 			writeFileSync(join(here, "reward.py"), source);
 			const train = join(here, "train");
-			const job = ["-m", "pi_embodied_services.rl.isolated", "--env", values.env, "--reward", join(here, "reward.py"), "--out", train, ...imports]; // biome-ignore format: one list
+			const job = ["-m", "pi_embodied_services.rl.isolated", "--env", values.env, "--reward", join(here, "reward.py"), "--out", train, ...imports, ...kwargs]; // biome-ignore format: one list
 			for (const k2 of ["steps", "seed", "eval-episodes", "timeout"]) if (values[k2] !== undefined) job.push(`--${k2}`, values[k2]);
 			for (const s of sets) job.push(...s);
 			const ran = spawnSync(python, job, { env: pyEnv, encoding: "utf8", maxBuffer: 16 << 20 });

@@ -2,7 +2,8 @@
 /**
  * curriculum.mjs <dir> --env <id> --task <text> (--model <provider/id> | --proposal <file.md>)
  *                [--stage-steps 20000] [--attempts 2] [--advance 0.8] [--target-checker <check.py>] [--no-baseline] [--seed <n>]
- *                [--eval-episodes 10] [--horizon <n>] [--timeout <s>] [--import <module>]... [--set <name>=<value>]...
+ *                [--eval-episodes 10] [--horizon <n>] [--timeout <s>] [--import <module>]... [--kwargs <json object>]
+ *                [--set <name>=<value>]...
  *                [--python <exe>] [--pi <exe>] [--thinking <level>] [--store <dir>] [--text]
  *
  * `infra/curriculum` (src/infra/curriculum.ts): the proposer splits the task in words --task on the gymnasium
@@ -20,6 +21,10 @@
  * a proposer whose stages drift from the task is judged on the task and not on its own terms: the curriculum's last
  * policy is judged by it as it is (no steps), and the baseline trains on the last stage's reward and is judged by it.
  *
+ * --kwargs is a JSON object of the keyword arguments the environment is made with (src/infra/env-kwargs.ts), checked
+ * here first and given to the description and to every training, the baseline's included; each train.json records
+ * them, a file among them by its SHA-256 (`assets`), and curriculum.json as given.
+ *
  * Both programs of every stage run in code mode's sandbox; a host that cannot give them a uid of their own (not a
  * root Linux server) refuses them unless PI_EMBODIED_CODE_ALLOW_UNISOLATED=1 says it is isolated another way, and the
  * curriculum stops at its first training.
@@ -35,6 +40,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { parseKwargs } from "../infra/env-kwargs.ts";
 import {
 	checkerRecord,
 	curriculumPrompt,
@@ -75,6 +81,7 @@ try {
 			horizon: { type: "string" },
 			timeout: { type: "string" },
 			import: { type: "string", multiple: true },
+			kwargs: { type: "string" },
 			set: { type: "string", multiple: true },
 			python: { type: "string" },
 			pi: { type: "string" },
@@ -99,6 +106,7 @@ try {
 	if (!(values.advance === undefined || (/^[\d.]+$/.test(values.advance) && advance >= 0 && advance <= 1)))
 		throw new Error(`--advance must be a rate in [0, 1], not ${values.advance}`);
 	if (values.timeout !== undefined && !(Number(values.timeout) > 0)) throw new Error(`--timeout must be > 0, not ${values.timeout}`);
+	const given = parseKwargs(values.kwargs);
 	const sets = (values.set ?? []).map((s) => {
 		const m = /^([a-z_]+)=(.*)$/s.exec(s);
 		if (!m) throw new Error(`--set ${s}: expected <name>=<value>`);
@@ -110,6 +118,8 @@ try {
 	const services = fileURLToPath(new URL("../../../../services/", import.meta.url));
 	const pyEnv = { ...process.env, PYTHONPATH: [services, process.env.PYTHONPATH].filter(Boolean).join(":") };
 	const imports = (values.import ?? []).flatMap((m) => ["--import", m]);
+	// --kwargs goes to every job as it was written: each reads the same text, and decides which kwargs are files.
+	const kwargs = values.kwargs === undefined ? [] : ["--kwargs", values.kwargs];
 	const store = values.store?.trim() || process.env.PI_EMBODIED_DIRS_RECORDS?.trim();
 	const task = values.task.trim();
 	let targetChecker = null;
@@ -125,7 +135,7 @@ try {
 	let reply;
 	if (values.proposal) reply = readFileSync(resolve(values.proposal), "utf8");
 	else {
-		const described = spawnSync(python, ["-m", "pi_embodied_services.rl.describe", "--env", values.env, ...imports], {
+		const described = spawnSync(python, ["-m", "pi_embodied_services.rl.describe", "--env", values.env, ...imports, ...kwargs], {
 			env: pyEnv,
 			encoding: "utf8",
 		});
@@ -150,6 +160,7 @@ try {
 	/** @type {import("../infra/curriculum.ts").Curriculum} */
 	const c = {
 		env: values.env,
+		kwargs: given,
 		task,
 		proposer: values.model ? { kind: "model", model: values.model } : { kind: "file", file: resolve(values.proposal) },
 		stages: stages.map((s) => ({ instruction: s.instruction, reward_sha256: sha256(s.reward), checker_sha256: sha256(s.checker) })),
@@ -174,7 +185,7 @@ try {
 		const out = join(here, "train");
 		const job = ["-m", "pi_embodied_services.rl.isolated", "--env", values.env, "--reward", join(here, "reward.py"),
 			"--checker", join(here, "check.py"), "--out", out, "--steps", String(steps), "--seed", String(seed),
-			"--eval-episodes", String(evalEpisodes), ...imports]; // biome-ignore format: one list
+			"--eval-episodes", String(evalEpisodes), ...imports, ...kwargs]; // biome-ignore format: one list
 		if (init) job.push("--init", init);
 		for (const k of ["horizon", "timeout"]) if (values[k] !== undefined) job.push(`--${k}`, values[k]);
 		for (const s of sets) job.push(...s);

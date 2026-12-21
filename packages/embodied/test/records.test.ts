@@ -132,8 +132,32 @@ test("an eval dir's report: verdicts, totals, the composition without the cell's
 		profile: null,
 		limits: null,
 		demos: null,
+		// A result row names no kwarg's file.
+		assets: {},
 		code: ["abc123", "def456+dirty"],
 	});
+	// A report stored before `assets` existed lacks the field: it ran with no kwarg file, and compares so.
+	const { assets: _, ...rest } = r.composition;
+	const before = rest as unknown as Composition;
+	assert.deepEqual(compositionDiff(before, r.composition), {});
+	assert.deepEqual(compositionDiff(r.composition, before), {});
+	const withFile = { ...r.composition, assets: { scene: "a".repeat(64) } };
+	assert.deepEqual(compositionDiff(before, withFile), { assets: ["scene"] });
+	assert.deepEqual(compositionDiff(withFile, r.composition), { assets: ["scene"] });
+	assert.deepEqual(
+		compositionDiff(withFile, { ...withFile, assets: { scene: "b".repeat(64), robot: "c".repeat(64) } }),
+		{
+			assets: ["robot", "scene"],
+		},
+	);
+	assert.deepEqual(compositionDiff(withFile, { ...withFile }), {});
+	// A kwarg may bear a name every object inherits: a side without it has no such file, not Object's own member.
+	for (const name of ["constructor", "toString", "__proto__"]) {
+		const named: Composition = { ...r.composition, assets: JSON.parse(`{"${name}": "${"a".repeat(64)}"}`) };
+		assert.deepEqual(compositionDiff(named, r.composition), { assets: [name] });
+		assert.deepEqual(compositionDiff(before, named), { assets: [name] });
+		assert.deepEqual(compositionDiff(named, { ...named }), {});
+	}
 	assert.deepEqual(
 		r.episodes.map((e) => [e.id, e.split, e.status, e.success]),
 		[

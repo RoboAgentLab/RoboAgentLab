@@ -2,7 +2,7 @@
 
     python -m pi_embodied_services.rl.gen_task --env CartPole-v1 --checker check.py --expert expert.py --out <dir>
         [--episodes 10] [--horizon <n>] [--seed 0] [--min-expert 0.8] [--max-random 0.2]
-        [--timeout 600] [--import <module>]
+        [--timeout 600] [--import <module>] [--kwargs <json object>]
 
 A generated task is a sentence, a checker and an expert, all three usually a model's:
 
@@ -23,8 +23,16 @@ policy; the checker's child then sees those trajectories and returns one verdict
 expert cannot tell the checker what it did, and neither program writes the account. The expert's
 actions are replayed open-loop, so a non-deterministic environment shows as a lower expert rate.
 
+``--kwargs`` are the environment's keyword arguments (``rl/env_kwargs.py``). A file among them is
+digested once, and both environments are held to that digest: this process's, and the expert
+child's, which is made, and its file checked, before the child enters the sandbox. The child makes
+it in this process's working directory, so a relative path that is no file kwarg (a directory)
+names the same thing there, and the admission fails when the child's first observation from
+``--seed`` is not this process's.
+
 ``<dir>`` gets ``task.json`` (the admission: rates, verdicts, task returns, reasons; the programs'
-SHA-256), ``checker.py``, ``expert.py`` and ``expert_actions.npz`` (the replayed actions, per episode).
+SHA-256; the environment's ``kwargs`` and ``assets``), ``checker.py``, ``expert.py`` and
+``expert_actions.npz`` (the replayed actions, per episode).
 ``<dir>`` must not already hold a ``task.json``. The last line printed is its path. Exit 0 also for a
 task that was not admitted (``admitted`` says so); 3 when the host cannot isolate the programs; 1 on
 any other refusal or failure.
@@ -44,6 +52,7 @@ from pathlib import Path
 import numpy as np
 
 from pi_embodied_services.rl import sandbox
+from pi_embodied_services.rl.env_kwargs import EnvKwargs, child_setup, make_as_parent
 from pi_embodied_services.rl.reward import RewardError, check_function
 from pi_embodied_services.rl.sandbox import IsolationError, SandboxError
 
@@ -54,12 +63,6 @@ ACTIONS_BYTES = 32 << 20
 VERDICTS_BYTES = 1 << 20
 #: The longest info array kept per key (longer ones are dropped from the checker's infos).
 INFO_ARRAY = 64
-
-
-def _make(env_id: str):
-    import gymnasium
-
-    return gymnasium.make(env_id)
 
 
 def _load(source: str, name: str, signature: tuple[str, ...], what: str):
@@ -136,7 +139,10 @@ def _expert_child() -> None:
     setup = sandbox.setup_of()
     for name in setup["imports"]:
         importlib.import_module(name)
-    env = _make(setup["env"])
+    # Made before the sandbox: a file among the kwargs is read, and checked against the digest the
+    # parent recorded, while this process can still read it. Made as the parent made its own, so
+    # the actions replayed there were chosen on the same environment.
+    env = make_as_parent(setup)
     sp = _spaces(env)
     sandbox.enter(setup)
     act = _load(Path("expert.py").read_text(encoding="utf-8"), "act", ACT, "expert")
@@ -343,19 +349,20 @@ def run(args) -> dict:
     check_function(checker, "check", CHECK, "checker")
     check_function(expert, "act", ACT, "expert")
     where = sandbox.isolation()
+    kwargs = EnvKwargs.read(args.kwargs)
     for module in args.imports:
         importlib.import_module(module)
     import gymnasium
 
-    env = _make(args.env)
+    env = kwargs.make(args.env)
     try:
         sp = _spaces(env)
         limit = getattr(env.spec, "max_episode_steps", None)
         horizon = args.horizon if args.horizon is not None else (limit or 500)
         if horizon < 1:
             raise ValueError(f"--horizon must be >= 1, not {horizon}")
-        setup = {"env": args.env, "imports": list(args.imports), "episodes": args.episodes, "seed": args.seed,
-                 "horizon": horizon}  # fmt: skip
+        setup = {**child_setup(kwargs, args.env, env, args.seed), "imports": list(args.imports),
+                 "episodes": args.episodes, "seed": args.seed, "horizon": horizon}  # fmt: skip
         with sandbox.run_child(
             "pi_embodied_services.rl.gen_task:_expert_child", setup, {"expert.py": expert}, where, args.timeout,
             "the expert",
@@ -389,6 +396,7 @@ def run(args) -> dict:
     sha = lambda s: hashlib.sha256(s.encode("utf-8")).hexdigest()  # noqa: E731
     body = {
         "env": args.env,
+        **kwargs.record(),
         "imports": list(args.imports),
         "gymnasium": gymnasium.__version__,
         "horizon": horizon,
@@ -426,6 +434,9 @@ def main(argv=None) -> int:
     ap.add_argument("--max-random", type=float, default=0.2)
     ap.add_argument("--timeout", type=float, default=600.0)
     ap.add_argument("--import", dest="imports", action="append", default=[])
+    ap.add_argument(
+        "--kwargs", help="a JSON object of the environment's keyword arguments"
+    )
     args = ap.parse_args(argv)
     try:
         run(args)

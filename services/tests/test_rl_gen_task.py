@@ -206,3 +206,79 @@ def test_the_checker_sees_the_numbers_of_each_steps_info_only():
         "ok": True,
         "v": [1.0, 2.0],
     }
+
+
+FORWARD = "def act(obs, step):\n    return [1.0]\n"
+FAR = "def check(observations, actions, infos):\n    return bool(observations[-1, 0] > 5.0)\n"
+
+
+def test_the_admission_runs_on_the_environment_the_kwargs_make_and_records_them_with_the_files_digests(
+    tmp_path, waived, capsys, monkeypatch
+):
+    import hashlib
+
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parent))
+    monkeypatch.chdir(tmp_path)
+    scene = tmp_path / "scene.txt"
+    scene.write_text("1.0\n")
+    for d in "abc":
+        (tmp_path / d).mkdir()
+    env = ["--import", "kwargs_env", "--kwargs"]
+    # Eight steps forward at the file's gain end at 8; a random policy's steps cancel out.
+    out, status, t = admit(tmp_path / "a", FAR, FORWARD, *env, '{"scene": "./scene.txt"}',
+                           "--horizon", "8", env="KwFile-v0")  # fmt: skip
+    assert status == 0, capsys.readouterr().err
+    assert t["admitted"] is True and t["expert"]["mean_task_return"] == 36.0
+    assert t["kwargs"] == {}
+    assert t["assets"] == {
+        "scene": {
+            "file": str(scene.resolve()),
+            "sha256": hashlib.sha256(b"1.0\n").hexdigest(),
+        }
+    }
+    # Half the gain, in the expert's child and in the replay alike: the expert no longer gets there.
+    out, status, t = admit(tmp_path / "b", FAR, FORWARD, *env, '{"scene": "./scene.txt", "scale": 0.5}',
+                           "--horizon", "8", env="KwFile-v0")  # fmt: skip
+    assert status == 0, capsys.readouterr().err
+    assert t["admitted"] is False and t["expert"]["mean_task_return"] == 18.0
+    assert t["kwargs"] == {"scale": 0.5} and list(t["assets"]) == ["scene"]
+    # The expert's child holds its environment to the digest this process recorded.
+    out, status, t = admit(tmp_path / "c", FAR, FORWARD, *env, '{"scene": "./scene.txt", "rewrite": "child"}',
+                           "--horizon", "8", env="KwFile-v0")  # fmt: skip
+    err = capsys.readouterr().err
+    assert status == 1 and t is None
+    assert "the expert exited 1" in err and "changed while the job ran" in err
+    out, status, t = admit(tmp_path / "c", FAR, FORWARD, "--kwargs", "{scene}")
+    assert status == 1 and t is None
+    assert capsys.readouterr().err.startswith("rl.gen_task: --kwargs is not JSON: ")
+
+
+BY_GAIN = "def act(obs, step):\n    return [obs[1] - 1.5]\n"
+
+
+def test_the_expert_acts_on_the_environment_this_process_made_from_a_relative_directory(
+    tmp_path, waived, capsys, monkeypatch
+):
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parent))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "scene").mkdir()
+    (tmp_path / "scene" / "gain.txt").write_text("2.0\n")
+    for d in "ab":
+        (tmp_path / d).mkdir()
+    env = ["--import", "kwargs_env", "--kwargs"]
+    # The expert steps by the gain it observes less 1.5: forward at this process's gain of 2,
+    # backward at the 1 an empty directory gives. Its actions say which environment its child made.
+    out, status, t = admit(tmp_path / "a", ANYTHING, BY_GAIN, *env, '{"root": "./scene"}',
+                           "--horizon", "8", env="KwRoot-v0")  # fmt: skip
+    assert status == 0, capsys.readouterr().err
+    assert (t["kwargs"], t["assets"]) == ({"root": "./scene"}, {})
+    with np.load(out / "expert_actions.npz") as npz:
+        assert npz["e0"].tolist() == [[0.5]] * 8
+    assert t["expert"]["mean_task_return"] == 36.0
+    # An environment that reads the directory only at its reset is another one in the child.
+    out, status, t = admit(tmp_path / "b", ANYTHING, BY_GAIN, *env, '{"root": "./scene", "lazy": true}',
+                           "--horizon", "8", env="KwRoot-v0")  # fmt: skip
+    err = capsys.readouterr().err
+    assert status == 1 and t is None
+    assert "the expert exited 1" in err
+    assert "the sandboxed child's KwRoot-v0 is not the job's: reset from seed 0" in err

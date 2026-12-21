@@ -372,10 +372,7 @@ test("reward-loop.mjs: a host that cannot isolate the program stops the loop; us
 		const base = ["--env", "CartPole-v1", "--task", "t", "--python", python];
 		const stopped = run([join(work, "a"), ...base, "--proposals", props]);
 		assert.equal(stopped.status, 1);
-		assert.equal(
-			stopped.stderr.split("\n").at(-2),
-			"reward-loop: a program from a model is refused: no sandbox uid",
-		);
+		assert.equal(stopped.stderr.split("\n").at(-2), "reward-loop: a program from a model is refused: no sandbox uid");
 		assert.ok(
 			!readFileSync(join(work, "calls"), "utf8").includes(join("round-0", "1")),
 			"nothing after the refusal ran",
@@ -409,6 +406,65 @@ test("reward-loop.mjs: a host that cannot isolate the program stops the loop; us
 			PI_EMBODIED_PI: join(work, "nowhere"),
 		});
 		assert.deepEqual(readdirSync(join(work, "b")).sort(), ["round-0"]);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("reward-loop.mjs: --kwargs is checked first, then given to the description and to every training as it was written", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python } = standIns(work);
+		const props = join(work, "props");
+		mkdirSync(props);
+		writeFileSync(join(props, "r0-0.py"), prog("# score=10"));
+		writeFileSync(join(props, "r0-1.py"), prog("# score=30"));
+		const text = '{ "g": 5e-1, "scene": "./scenes/a.xml" }';
+		const dir = join(work, "loop");
+		const base = ["--env", "CartPole-v1", "--task", "t", "--proposals", props, "--python", python];
+		const r = run([
+			dir,
+			...base,
+			"--rounds",
+			"1",
+			"--samples",
+			"2",
+			"--import",
+			"m",
+			"--steps",
+			"100",
+			"--kwargs",
+			text,
+		]);
+		assert.equal(r.status, 0, r.stderr);
+		const loop: Loop = JSON.parse(r.stdout);
+		// The account keeps them as given; which were files is each training's to say (its train.json).
+		assert.deepEqual(loop.kwargs, { g: 0.5, scene: "./scenes/a.xml" });
+		const calls = readFileSync(join(work, "calls"), "utf8")
+			.trim()
+			.split("\n")
+			.map((l) => JSON.parse(l) as string[]);
+		assert.deepEqual(calls[0], ["-m", "pi_embodied_services.rl.describe", "--env", "CartPole-v1", "--import", "m", "--kwargs", text]); // biome-ignore format: one list
+		assert.equal(calls.length, 3);
+		for (const c of calls.slice(1))
+			assert.deepEqual(c.slice(8), ["--import", "m", "--kwargs", text, "--steps", "100"], c.join(" "));
+		// Without the flag no job is given one, and the account says there were none.
+		const plain = run([join(work, "plain"), ...base, "--rounds", "1", "--samples", "1"]);
+		assert.equal(plain.status, 0, plain.stderr);
+		assert.deepEqual(JSON.parse(plain.stdout).kwargs, {});
+		assert.ok(!readFileSync(join(work, "calls"), "utf8").split("\n").slice(3).join("\n").includes("--kwargs"));
+		// Malformed: refused before the environment is described or anything is written.
+		rmSync(join(work, "calls"));
+		for (const [bad, why] of [
+			["{g: 1}", /^reward-loop: --kwargs is not JSON: /],
+			['["g"]', /^reward-loop: --kwargs must be a JSON object of keyword arguments, not \["g"\]\n$/],
+			['{"n": 9007199254740993}', /^reward-loop: --kwargs: 9007199254740993 is a whole number past/],
+		] as [string, RegExp][]) {
+			const refused = run([join(work, "bad"), ...base, "--kwargs", bad]);
+			assert.deepEqual([refused.status, refused.stdout], [1, ""], bad);
+			assert.match(refused.stderr, why);
+		}
+		assert.ok(!existsSync(join(work, "calls")) && !existsSync(join(work, "bad")));
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}

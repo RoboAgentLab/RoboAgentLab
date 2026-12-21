@@ -8,15 +8,19 @@
  * whoever ran the job and wherever, and refuses one whose files are not the ones `train.json` names: the policy's and
  * the reward program's SHA-256 are checked against the bytes beside it.
  *
- * The checkpoint's body is the job's own account: the environment, the hyperparameters and seed, the curve, and the
- * evaluation of the final policy under the environment's own reward, which is the number a reward is judged by. The
- * policy file stays where the job wrote it; the record carries its name and digest.
+ * The checkpoint's body is the job's own account: the environment and the keyword arguments it was made with
+ * (./env-kwargs.ts: `kwargs`, and `assets` for the ones that named a file, by the SHA-256 of its bytes), the
+ * hyperparameters and seed, the curve, and the evaluation of the final policy under the environment's own reward,
+ * which is the number a reward is judged by. The policy file stays where the job wrote it; the record carries its
+ * name and digest. A kwarg's file stays where it was too: the account names its path and digest, and this reader
+ * does not look for it, since a job may have run on another host.
  */
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type Assets, accountKwargsError, type Kwargs } from "./env-kwargs.ts";
 import { type Artifact, makeArtifact } from "./records.ts";
 
 /** The parameters a reward program's `reward` takes (the services' `rl/reward.py` SIGNATURE). */
@@ -44,6 +48,10 @@ export type CurvePoint = {
 };
 export type Training = {
 	env: string;
+	/** The keyword arguments the environment was made with (--kwargs) that named no file; jobs before them lack it. */
+	kwargs?: Kwargs;
+	/** The --kwargs that named a file, by kwarg name: the path the environment was given, and the bytes' SHA-256. */
+	assets?: Assets;
 	imports: string[];
 	gymnasium: string;
 	spaces: { obs_dim: number; kind: string; act_dim: number };
@@ -102,7 +110,7 @@ export function trainingError(t: unknown): string | undefined {
 		return "evaluation.success_rate is neither null nor a rate";
 	if (!Array.isArray(t.curve) || !t.curve.every((p) => isObject(p) && Number.isInteger(p.steps)))
 		return "curve is not a list of points";
-	return undefined;
+	return accountKwargsError(t);
 }
 
 /**

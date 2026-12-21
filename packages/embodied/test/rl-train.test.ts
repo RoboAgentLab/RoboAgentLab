@@ -264,7 +264,7 @@ test("rl-train.mjs runs the job with its options, then prints the checkpoint and
 	refused([], /^rl-train: usage: rl-train\.mjs <dir>/);
 	refused([dir, dir], /usage: rl-train\.mjs/);
 	for (const [flag, value] of [["reward", program], ["steps", "5"], ["seed", "1"], ["eval-episodes", "1"],
-		["import", "m"], ["set", "lr=1"], ["python", python]]) // biome-ignore format: one list
+		["import", "m"], ["kwargs", "{}"], ["set", "lr=1"], ["python", python]]) // biome-ignore format: one list
 		refused([dir, `--${flag}`, value], new RegExp(`^rl-train: --${flag} is the training job's: it needs --env\\n$`));
 	for (const bad of ["lr", "=1", "Lr=1", "l r=1"])
 		refused([join(work, "c"), "--env", "X", "--python", python, "--set", bad], /--set .*: expected <name>=<value>/);
@@ -276,4 +276,78 @@ test("rl-train.mjs runs the job with its options, then prints the checkpoint and
 	mkdirSync(join(work, "d"));
 	writeFileSync(join(work, "d", "train.json"), JSON.stringify(training()));
 	refused([join(work, "d")], /policy\.npz: no such file/);
+});
+
+test("a train.json may name the environment's kwargs and the files among them, both or neither", () => {
+	const assets = { scene: { file: "/data/scene.xml", sha256: sha("scene") } };
+	assert.equal(trainingError(training({ kwargs: {}, assets: {} })), undefined);
+	assert.equal(trainingError(training({ kwargs: { g: 0, mode: "rgb" }, assets })), undefined);
+	for (const [over, why] of [
+		[{ kwargs: {} }, "kwargs and assets are not both there"],
+		[{ assets }, "kwargs and assets are not both there"],
+		[{ kwargs: [], assets: {} }, "kwargs: not an object of keyword arguments"],
+		[
+			{ kwargs: { id: "X" }, assets: {} },
+			"kwargs: id is gymnasium.make's own argument, the environment's id (--env)",
+		],
+		[{ kwargs: { scene: "./scene.xml" }, assets }, "assets: scene is among kwargs too"],
+		[
+			{ kwargs: {}, assets: { scene: { file: "/data/scene.xml", sha256: "abc" } } },
+			"assets.scene.sha256 is not a SHA-256",
+		],
+	] as [Record<string, unknown>, string][])
+		assert.equal(trainingError(training(over)), why, JSON.stringify(over));
+	// The reader does not look for the kwarg's file: the job may have run on another host.
+	const t = training({ kwargs: { g: 0 }, assets });
+	const dir = jobDir(t);
+	assert.deepEqual(readTraining(dir).training, t);
+	assert.deepEqual(checkpointRecord(dir, t).body, t);
+	assert.throws(
+		() => readTraining(jobDir(training({ kwargs: {} }))),
+		/train\.json: kwargs and assets are not both there/,
+	);
+});
+
+test("rl-train.mjs checks --kwargs before the interpreter starts and passes the text on as it was written", () => {
+	const work = mkdtempSync(join(tmpdir(), "rl-kwargs-"));
+	// Nothing of the script may land in the operator's own ~/.pi: it runs under a home of its own.
+	const home = join(work, "home");
+	mkdirSync(home);
+	const python = join(work, "python");
+	const made = jobDir(training({ kwargs: { g: 0.5 }, assets: {} }));
+	writeFileSync(
+		python,
+		`#!/bin/sh\nprintf '%s\\n' "$@" > "${work}/args"\nfor a; do last=$prev; prev=$a; [ "$last" = --out ] && out=$a; done\nmkdir -p "$out" && cp "${made}"/* "$out"/\n`,
+	);
+	chmodSync(python, 0o755);
+	const run = (args: string[]) =>
+		spawnSync(process.execPath, [join(SCRIPTS, "rl-train.mjs"), ...args], {
+			encoding: "utf8",
+			env: { ...process.env, HOME: home, PI_EMBODIED_DIRS_RECORDS: "", PI_EMBODIED_RL_PYTHON: "", PYTHONPATH: "" },
+		});
+	// The spacing and the number's spelling are the operator's: the job reads the same text.
+	const text = '{ "g": 5e-1,  "scene": "./scenes/a.xml" }';
+	const ran = run([join(work, "a"), "--env", "Pendulum-v1", "--kwargs", text, "--import", "m", "--set", "lr=0.1",
+		"--python", python]); // biome-ignore format: one call
+	assert.equal(ran.status, 0, ran.stderr);
+	assert.deepEqual(readFileSync(join(work, "args"), "utf8").trim().split("\n"), [
+		"-m", "pi_embodied_services.rl.train", "--env", "Pendulum-v1", "--out", join(work, "a"), "--import", "m",
+		"--kwargs", text, "--lr", "0.1",
+	]); // biome-ignore format: one list
+	assert.deepEqual(JSON.parse(ran.stdout).body.kwargs, { g: 0.5 });
+	rmSync(join(work, "args"));
+	for (const [bad, why] of [
+		["{g: 1}", /^rl-train: --kwargs is not JSON: /],
+		["[1]", /^rl-train: --kwargs must be a JSON object of keyword arguments, not \[1\]\n$/],
+		['{"a b": 1}', /^rl-train: --kwargs: "a b" is not a keyword argument's name/],
+		['{"n": 9007199254740993}', /^rl-train: --kwargs: 9007199254740993 is a whole number past 9007199254740991/],
+	] as [string, RegExp][]) {
+		const r = run([join(work, "b"), "--env", "Pendulum-v1", "--kwargs", bad, "--python", python]);
+		assert.deepEqual([r.status, r.stdout], [1, ""], bad);
+		assert.match(r.stderr, why);
+	}
+	assert.throws(() => readFileSync(join(work, "args")), "no refusal reached the interpreter");
+	assert.throws(() => readFileSync(join(work, "b")));
+	assert.throws(() => readFileSync(join(home, ".pi")), /ENOENT/);
+	rmSync(work, { recursive: true, force: true });
 });

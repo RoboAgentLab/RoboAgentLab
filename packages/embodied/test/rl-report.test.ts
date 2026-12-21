@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { reportRecord } from "../src/infra/eval-report.ts";
 import { decide, propose } from "../src/infra/gate.ts";
 import { readArtifact, writeArtifact } from "../src/infra/records.ts";
 import { rlReport, verdictsOf } from "../src/infra/rl-report.ts";
@@ -154,4 +155,88 @@ test("rl-report.mjs refuses a parent that is not the job's reward or checkpoint"
 	assert.match(run(job, "--store", store).stderr, /usage/);
 	const none = jobDir(d, "n", training(PROGRAM_A, [true, null, true, true]), PROGRAM_A);
 	assert.match(run(none, "--parent", a.id, "--store", store).stderr, /--checker/);
+});
+
+test("the composition compares the environment's kwargs, and its files by digest and not by path", () => {
+	const A = "a".repeat(64);
+	const B = "b".repeat(64);
+	const at = (file: string, sha256: string) => ({ scene: { file, sha256 } });
+	const of = (over: Record<string, unknown>) =>
+		rlReport(training(PROGRAM_A, [true, true, false, false], over)).composition;
+	const before = of({});
+	// A job from before the jobs took kwargs, and one that was given none: the same composition.
+	assert.deepEqual([before.assets, "kwargs" in (before.params as object)], [{}, false]);
+	assert.deepEqual(of({ kwargs: {}, assets: {} }), before);
+	const one = of({ kwargs: { g: 0, mode: "rgb" }, assets: at("/here/scene.xml", A) });
+	assert.deepEqual([one.assets, (one.params as any).kwargs], [{ scene: A }, { g: 0, mode: "rgb" }]);
+	assert.ok(!JSON.stringify(one).includes("/here/"), "no path is in the composition");
+	// The same bytes at another path, on another host: the same composition.
+	assert.deepEqual(of({ kwargs: { mode: "rgb", g: 0 }, assets: at("/elsewhere/s.xml", A) }), one);
+	assert.notDeepEqual(of({ kwargs: { g: 0, mode: "rgb" }, assets: at("/here/scene.xml", B) }), one);
+	assert.notDeepEqual(of({ kwargs: { g: 1, mode: "rgb" }, assets: at("/here/scene.xml", A) }), one);
+});
+
+test("two trainings whose kwarg files differ do not compose; the same digests do, and so does a report from before", (t) => {
+	const d = tmp(t);
+	const store = join(d, "store");
+	const A = "a".repeat(64);
+	const B = "b".repeat(64);
+	const a = writeArtifact(store, rewardRecord(PROGRAM_A, "Reach-v0")).record;
+	const b = writeArtifact(store, rewardRecord(PROGRAM_B, "Reach-v0", [a.id])).record;
+	const run = (...args: string[]) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
+	const report = (name: string, program: string, parent: string, wins: boolean[], over: Record<string, unknown>) => {
+		const r = run(jobDir(d, name, training(program, wins, over), program), "--parent", parent, "--store", store);
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim();
+	};
+	const at = (file: string, sha256: string) => ({ kwargs: { g: 0 }, assets: { scene: { file, sha256 } } });
+	const low = [true, false, false, false];
+	const high = [true, true, true, false];
+	const parent = report("pa", PROGRAM_A, a.id, low, at("/here/scene.xml", A));
+	// A revision is decided once: each comparison proposes its own, told apart by its margin.
+	let asked = 0;
+	const decided = (evidence: string[]) => {
+		const rev = propose(store, {
+			kind: "reward",
+			parent: a.id,
+			candidate: b.id,
+			gate: { type: "parent_vs_candidate", episodes: 4, threshold: 0.25 - 0.01 * asked++ },
+		});
+		return decide(store, rev.id, evidence);
+	};
+	// The same file by digest, kept at another path: compared, and accepted on the margin.
+	assert.equal(
+		decided([parent, report("same", PROGRAM_B, b.id, high, at("/other/copy.xml", A))]).decision,
+		"accepted",
+	);
+	// Another file under the same kwarg, at the same path: not the same environment.
+	assert.throws(
+		() => decided([parent, report("other", PROGRAM_B, b.id, high, at("/here/scene.xml", B))]),
+		/ran under different compositions: assets \(scene\); a reward revision may differ in nothing/,
+	);
+	// No file against a file, and another plain kwarg: each named where it differs.
+	assert.throws(
+		() => decided([parent, report("none", PROGRAM_B, b.id, high, { kwargs: { g: 0 }, assets: {} })]),
+		/different compositions: assets \(scene\);/,
+	);
+	assert.throws(
+		() => decided([parent, report("g", PROGRAM_B, b.id, high, { ...at("/here/scene.xml", A), kwargs: { g: 9.81 } })]),
+		/different compositions: params \(kwargs\);/,
+	);
+
+	// A report stored before `assets` existed lacks the field, and its params name no kwargs: it ran with none, and
+	// composes with a later report of a job given none, though not with one given a file.
+	const old = rlReport(training(PROGRAM_A, low));
+	const { assets: _, ...composition } = old.composition;
+	const stored = { ...old, composition } as unknown as typeof old;
+	const earlier = writeArtifact(store, reportRecord(join(d, "pa"), stored, [a.id])).record.id;
+	assert.ok(!("assets" in (readArtifact(store, earlier).body as typeof old).composition));
+	assert.equal(
+		decided([earlier, report("later", PROGRAM_B, b.id, high, { kwargs: {}, assets: {} })]).decision,
+		"accepted",
+	);
+	assert.throws(
+		() => decided([earlier, report("file", PROGRAM_B, b.id, high, at("/here/scene.xml", A))]),
+		/different compositions: params \(kwargs\); assets \(scene\);/,
+	);
 });

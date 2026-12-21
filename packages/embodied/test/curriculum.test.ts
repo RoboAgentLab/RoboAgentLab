@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -360,6 +360,69 @@ test("curriculum.mjs: an operator's target checker judges the final policy as it
 		const x = run([join(work, "d"), ...base, "--target-checker", target]);
 		assert.equal(x.status, 1);
 		assert.equal(x.stderr, `curriculum: --target-checker ${target} defines no check(...)\n`);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("curriculum.mjs: --kwargs is checked first, then given to the description and to every training, the final judgement's and the baseline's included", () => {
+	const work = mkdtempSync(join(tmpdir(), "curriculum-"));
+	try {
+		const { python, pi } = standIns(work);
+		// The first stage is never passed: the curriculum stalls, its last policy is judged on the last stage, and the
+		// baseline trains the last stage from scratch. Four trainings in all.
+		writeFileSync(
+			join(work, "reply.md"),
+			reply([
+				["Stand up.", "0.1"],
+				["Hold it.", "0.9"],
+			]),
+		);
+		const text = '{ "g": 5e-1, "scene": "./scenes/a.xml" }';
+		const base = ["--env", "CartPole-v1", "--task", "Balance.", "--python", python, "--stage-steps", "100"];
+		const r = run(
+			[join(work, "c"), ...base, "--model", "m", "--import", "mod", "--set", "hidden=8", "--kwargs", text],
+			{
+				PI_EMBODIED_PI: pi,
+			},
+		);
+		assert.equal(r.status, 0, r.stderr);
+		const c = JSON.parse(r.stdout);
+		assert.deepEqual(c.kwargs, { g: 0.5, scene: "./scenes/a.xml" });
+		assert.deepEqual([c.outcome, c.final?.train, c.baseline?.train], ["stalled", "final/train", "baseline/train"]);
+		const all = readFileSync(join(work, "calls"), "utf8")
+			.trim()
+			.split("\n")
+			.map((l) => JSON.parse(l) as string[]);
+		assert.deepEqual(all[0], ["-m", "pi_embodied_services.rl.describe", "--env", "CartPole-v1", "--import", "mod", "--kwargs", text]); // biome-ignore format: one list
+		const jobs = calls(work);
+		assert.deepEqual(
+			jobs.map((j) => opt(j, "--out")?.split("/").slice(-3).join("/")),
+			["stage-0/attempt-0/train", "stage-0/attempt-1/train", "c/final/train", "c/baseline/train"],
+		);
+		for (const j of jobs) assert.equal(opt(j, "--kwargs"), text, j.join(" "));
+		for (const j of jobs) assert.deepEqual(j.slice(j.indexOf("--import"), j.indexOf("--import") + 4), ["--import", "mod", "--kwargs", text]); // biome-ignore format: one line
+		const file = join(work, "r.md");
+		writeFileSync(file, readFileSync(join(work, "reply.md"), "utf8"));
+		const plain = run([join(work, "plain"), ...base, "--proposal", file, "--no-baseline"]);
+		assert.equal(plain.status, 0, plain.stderr);
+		assert.deepEqual(JSON.parse(plain.stdout).kwargs, {});
+		assert.ok(
+			calls(work)
+				.slice(4)
+				.every((j) => !j.includes("--kwargs")),
+		);
+		rmSync(join(work, "calls"));
+		for (const [bad, why] of [
+			["{g: 1}", /^curriculum: --kwargs is not JSON: /],
+			["true", /^curriculum: --kwargs must be a JSON object of keyword arguments, not true\n$/],
+			['{"a b": 1}', /^curriculum: --kwargs: "a b" is not a keyword argument's name/],
+		] as [string, RegExp][]) {
+			const refused = run([join(work, "bad"), ...base, "--proposal", file, "--kwargs", bad]);
+			assert.deepEqual([refused.status, refused.stdout], [1, ""], bad);
+			assert.match(refused.stderr, why);
+		}
+		assert.ok(!existsSync(join(work, "calls")) && !existsSync(join(work, "bad")));
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}
