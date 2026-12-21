@@ -562,7 +562,11 @@ def search(
     how: str = "gbfs",
     max_nodes: int = 200_000,
     seconds: float = 60.0,
+    forbidden: frozenset = frozenset(),
 ) -> Result:
+    """``forbidden`` holds ``(state, action)`` pairs the plan may not use: an action a caller found it
+    cannot carry out from that state (``symbolic.tamp``). The pair is left out of the state graph, so
+    the answer is a plan of the remaining graph, or ``unsolvable`` when it has none."""
     start = time.monotonic()
     s0 = problem.init
     if goal_met(s0, problem.goal):
@@ -601,7 +605,7 @@ def search(
         s = pop()
         expanded += 1
         for g in actions:
-            if not applicable(s, g):
+            if not applicable(s, g) or (s, g) in forbidden:
                 continue
             t = apply(s, g)
             if t in parent:

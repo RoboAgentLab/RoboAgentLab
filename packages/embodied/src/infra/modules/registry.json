@@ -383,8 +383,8 @@
 		},
 		{
 			"id": "exec/tamp",
-			"state": "planned",
-			"title": "task and motion planning"
+			"state": "partial",
+			"title": "task and motion planning (bilevel search over the built-in PDDL planner with operator-written refiners, on a 2D world; PDDLStream and a robot's motions not yet)"
 		},
 		{
 			"id": "exec/whole_body",

@@ -7,7 +7,8 @@
 A world is a directory with ``domain.pddl`` (the actions), ``world.pddl`` (a problem whose objects and
 initial state are the world's true state, and whose goal is the operator's: it judges the outcome and
 is never shown to the planner) and, optionally, ``task.md`` (the instruction in words). A bare name is
-one of the worlds shipped here (``worlds/``): ``blocks`` and ``kitchen``.
+one of the worlds shipped here (``worlds/``): ``blocks``, ``kitchen`` and ``obstruction`` (whose geometry
+only ``tamp.py`` reads: here its plans are symbolic).
 
 ``--describe`` prints what a planner is shown, as JSON: the domain text, the objects with their types,
 the true facts and the instruction.
