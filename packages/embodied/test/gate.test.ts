@@ -18,6 +18,8 @@ import {
 } from "../src/infra/gate.ts";
 import { loadSuites, type Suite } from "../src/infra/modules/suites.ts";
 import { type Kind, kindOfId, makeArtifact, readArtifact, writeArtifact } from "../src/infra/records.ts";
+import { rlReport } from "../src/infra/rl-report.ts";
+import type { Training } from "../src/infra/rl-train.ts";
 import { evalDir, result } from "./helpers/results.ts";
 
 const SUITES = loadSuites();
@@ -765,4 +767,184 @@ test("gate.mjs proposes, decides with exit 0 accepted and 2 rejected, and refuse
 	});
 	assert.match(none.stderr, /no record store/);
 	assert.equal(existsSync(join(dir, "revisions")), true);
+});
+
+// --- evo/environment: a generated task or scene, kept when a policy trained on it passes
+
+const CHECKER = "c".repeat(64);
+/** The report of a training job whose evaluation went as `wins`, stored as evaluating `of`. */
+function trained(dir: string, of: string[], wins: boolean[], checker: string | null = null) {
+	const t = {
+		env: "PiScene-v0",
+		imports: [],
+		gymnasium: "1.2.0",
+		spaces: { obs_dim: 6, kind: "box", act_dim: 2 },
+		reward_sha256: null,
+		trainer: "ppo-numpy",
+		config: { steps: 600 },
+		seed: 0,
+		curve: [],
+		evaluation: {
+			episodes: wins.length,
+			mean_task_return: 1,
+			min_task_return: 0,
+			mean_length: 10,
+			success_rate: null,
+			successes: wins,
+		},
+		checker: checker && { sha256: checker, horizon: 50, verdicts: wins, checker_rate: 0 },
+		policy: { file: "policy.npz", sha256: "b".repeat(64) },
+	} as Training;
+	const a = reportRecord(join(dir, `job-${of.join("-")}-${wins.join("")}-${checker}`), rlReport(t), of);
+	writeArtifact(dir, a);
+	return a.id;
+}
+function environments() {
+	const dir = mkdtempSync(join(tmpdir(), "gate-"));
+	const put = (kind: Kind, body: Record<string, unknown>) => {
+		const a = makeArtifact(kind, body, { pipeline: `infra/gen_${kind}` });
+		writeArtifact(dir, a);
+		return a.id;
+	};
+	return {
+		dir,
+		task: put("task", { env: "PiScene-v0", instruction: "Reach.", horizon: 50, checker_sha256: CHECKER }),
+		scene: put("scene", { name: "table", xml_sha256: "d".repeat(64) }),
+		other: put("scene", { name: "shelf", xml_sha256: "e".repeat(64) }),
+	};
+}
+const W = (n: number, of = 10) => Array.from({ length: of }, (_, i) => i < n);
+
+test("an environment revision keeps a task or scene when the policy trained on it reaches the threshold, judged by its own checker", () => {
+	const { dir, task, scene, other } = environments();
+	// A revision is decided once: each case proposes its own, told apart by its threshold or episode count.
+	const rev = (candidate: string, threshold = 0.8, episodes = 5) =>
+		propose(dir, { kind: "environment", candidate, gate: { type: "train_success", episodes, threshold } });
+	const own = `judged by the task's own checker (checker:${CHECKER}): it shows the task can be solved, not that it is a good one`;
+	// At the threshold: kept, and the reason names the judge.
+	const kept = decide(dir, rev(task).id, [trained(dir, [task], W(8), CHECKER)]);
+	assert.deepEqual(
+		[kept.decision, kept.reason, kept.parent, kept.decided_by],
+		[
+			"accepted",
+			`without a suite (train_success): candidate 80.0%, at least the threshold 80.0%; ${own}`,
+			null,
+			"gate",
+		],
+	);
+	assert.deepEqual(current(dir, "environment"), { head: task, path: [kept.id], forks: [] });
+	// Below it: rejected, with the same clause.
+	const low = decide(dir, rev(task, 0.9).id, [trained(dir, [task], W(8), CHECKER)]);
+	assert.deepEqual(
+		[low.decision, low.reason],
+		["rejected", `without a suite (train_success): candidate 80.0%, below the threshold 90.0%; ${own}`],
+	);
+	// Too few episodes decide nothing.
+	const more = rev(task, 0.8, 11);
+	assert.throws(
+		() => decide(dir, more.id, [trained(dir, [task], W(10), CHECKER)]),
+		/scored 10 episodes; the gate needs 11/,
+	);
+	assert.equal(readRevision(dir, more.id).decision, "pending");
+	// A report of a policy trained on another environment is no evidence of this one.
+	const sc = rev(scene, 0.7);
+	assert.throws(
+		() => decide(dir, sc.id, [trained(dir, [other], W(10))]),
+		new RegExp(`evaluated neither the parent nor the candidate \\(its parents: ${other}\\)`),
+	);
+	// A report judged by something else than the candidate's own judge decides nothing.
+	assert.throws(
+		() => decide(dir, sc.id, [trained(dir, [scene], W(10), CHECKER)]),
+		new RegExp(
+			`\\(the candidate\\) was judged by checker:${CHECKER}, not by the environment's own success flag \\(env\\)$`,
+		),
+	);
+	const t2 = rev(task, 0.7);
+	assert.throws(
+		() => decide(dir, t2.id, [trained(dir, [task], W(10))]),
+		new RegExp(`was judged by env, not by the task's own checker \\(checker:${CHECKER}\\)$`),
+	);
+	assert.throws(
+		() => decide(dir, t2.id, [trained(dir, [task], W(9), "0".repeat(64))]),
+		/was judged by checker:0{64}, not by the task's own checker/,
+	);
+	assert.equal(readRevision(dir, t2.id).decision, "pending");
+	const s = decide(dir, sc.id, [trained(dir, [scene], W(7))]);
+	assert.equal(
+		s.reason,
+		"without a suite (train_success): candidate 70.0%, at least the threshold 70.0%; judged by the environment's own success flag (env): it shows the scene can be solved, not that it is a good one",
+	);
+	assert.equal(s.decision, "accepted");
+});
+
+test("the judge's clause is an environment revision's alone: other decisions read as they did", () => {
+	// A reward revision on a training's report (which names a judge): no clause.
+	const { dir, ids } = store("reward", 2);
+	const r = propose(dir, {
+		kind: "reward",
+		candidate: ids[1],
+		gate: { type: "train_success", episodes: 5, threshold: 0.5 },
+	});
+	assert.equal(
+		decide(dir, r.id, [trained(dir, [ids[1]], W(8))]).reason,
+		"without a suite (train_success): candidate 80.0%, at least the threshold 50.0%",
+	);
+	// A task set against its parent on a suite's episodes (the flow a robot profile's edit takes): no judge is named,
+	// none is asked for, and the reason is the comparison's alone.
+	const tasks = store("task", 2);
+	const cmp = propose(tasks.dir, {
+		kind: "environment",
+		parent: tasks.ids[0],
+		candidate: tasks.ids[1],
+		gate: { type: "parent_vs_candidate", suite: "libero", episodes: 2, threshold: 0 },
+	});
+	const compared = decide(tasks.dir, cmp.id, [
+		report(tasks.dir, [tasks.ids[0]], [false, true]),
+		report(tasks.dir, [tasks.ids[1]], [true, true]),
+	]);
+	assert.deepEqual(
+		[compared.decision, compared.reason],
+		["accepted", "libero: candidate 100.0% vs parent 50.0%, at least the margin +0.0%"],
+	);
+	// An environment revision of a record that is no generated task or scene: no clause either.
+	const assets = store("asset", 1);
+	const a = propose(assets.dir, {
+		kind: "environment",
+		candidate: assets.ids[0],
+		gate: { type: "train_success", episodes: 5, threshold: 0.5 },
+	});
+	assert.equal(
+		decide(assets.dir, a.id, [trained(assets.dir, [assets.ids[0]], W(8))]).reason,
+		"without a suite (train_success): candidate 80.0%, at least the threshold 50.0%",
+	);
+});
+
+test("a task or scene is not kept on a report that names no judge: nothing checked that its episodes ran in it", () => {
+	const { dir, task, scene } = environments();
+	const refused = (candidate: string, gate: Proposal["gate"], evidence: string, kind: string) => {
+		const r = propose(dir, { kind: "environment", candidate, gate });
+		assert.throws(
+			() => decide(dir, r.id, [evidence]),
+			new RegExp(
+				`^Error: ${evidence} \\(the candidate\\) names no judge: nothing checked that its episodes ran in the ${kind}\\. A ${kind} is decided on the report of a policy trained on it, which rl-report\\.mjs --parent ${candidate} writes once the job's account is that ${kind}'s$`,
+			),
+		);
+		const after = readRevision(dir, r.id);
+		assert.deepEqual([after.decision, after.reason, after.evidence], ["pending", null, []]);
+	};
+	// Episodes an agent ran, stored by eval-report.mjs --parent <the candidate>: with no suite, on a suite, held out.
+	const loose = report(dir, [task], [true, true], { suite: null });
+	refused(task, { type: "train_success", episodes: 1, threshold: 1 }, loose, "task");
+	const onSuite = report(dir, [task], [true, true]);
+	refused(task, { type: "train_success", suite: "libero", episodes: 1, threshold: 1 }, onSuite, "task");
+	refused(task, { type: "held_out", suite: "libero", episodes: 1, threshold: 1 }, onSuite, "task");
+	refused(scene, { type: "train_success", episodes: 2, threshold: 0.5 }, report(dir, [scene], [true, true], { suite: null }), "scene"); // biome-ignore format: one line
+	assert.deepEqual(current(dir, "environment"), { head: null, path: [], forks: [] });
+	// The same revision is decided once the training's own report is the evidence.
+	const r = propose(dir, {
+		kind: "environment",
+		candidate: task,
+		gate: { type: "train_success", episodes: 1, threshold: 1 },
+	});
+	assert.match(decide(dir, r.id, [trained(dir, [task], W(10), CHECKER)]).reason ?? "", /; judged by the task's own/);
 });

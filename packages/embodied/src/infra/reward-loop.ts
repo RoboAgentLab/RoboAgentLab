@@ -47,6 +47,8 @@ export type Candidate = {
 	error: string | null;
 	score: number | null;
 	evaluation: Evaluation | null;
+	/** With the loop's `checker`: the share of the evaluation's episodes it passed (the job's own `checker_rate`). */
+	checker_rate?: number;
 	/** The job's directory, relative to the loop's. */
 	train: string | null;
 	/** Ids in the record store, when there was one. */
@@ -61,6 +63,11 @@ export type Loop = {
 	proposer: { kind: "model"; model: string } | { kind: "files"; dir: string };
 	rounds: number;
 	samples: number;
+	/**
+	 * The checker every training's evaluation was judged by as well (--checker), and the episode length it was given
+	 * (--horizon; null: the job's default); an account without it had none.
+	 */
+	checker?: { file: string; sha256: string; horizon: number | null };
 	/** The score a candidate is ranked by. */
 	fitness: "success_rate" | "mean_task_return";
 	/** How many of the best programs the loop keeps (--keep), when more than one; an account without it kept one. */
@@ -225,7 +232,18 @@ export function jobReason(stderr: string): string {
 	return text.length > 600 ? `${text.slice(0, 600)}...` : text;
 }
 
-/** Whether a job's refusal is about the program (the model's to fix) rather than the training. */
+/**
+ * The exit status of the isolated job when its --checker was at fault (the services' `rl/isolated.py` EXIT_CHECKER),
+ * and of its `--check` when it refuses one. The checker is the operator's, not the model's: its refusal reads like a
+ * program's ("the checker imports 'os'", "at most 65536 are taken"), so the status and not the sentence says whose
+ * fault it was. A loop stops on it; the candidate is not recorded and the reason never reaches a prompt.
+ */
+export const CHECKER_FAULT = 4;
+
+/**
+ * Whether a job's refusal is about the program (the model's to fix) rather than the training. Asked only of a job
+ * that did not exit CHECKER_FAULT: a checker's refusal matches too.
+ */
 export const refusedProgram = (reason: string) =>
 	/^the reward program |^`reward` must take|imports '|at most \d+ are taken/.test(reason);
 

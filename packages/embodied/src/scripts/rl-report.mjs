@@ -12,14 +12,24 @@
  *     --gate parent_vs_candidate --episodes 20 --threshold 0 --store <dir>
  *   node src/scripts/gate.mjs decide <revision> --evidence <report of A> --evidence <report of B> --store <dir>
  *
+ * `evo/environment`: the parent may instead be the generated environment the job trained on, a `task` record
+ * (gen-task.mjs; the job was judged by the task's checker: reward-loop.mjs --checker --horizon) or a `scene` record
+ * (gen-scene.mjs; the job ran on PiScene-v0 with that scene's model). The job's account must be of that environment
+ * (src/infra/rl-report.ts environmentTie states the fields compared). The report is then the evidence of an
+ * `environment` revision, which has no parent to beat: its gate is the policy's rate on the environment itself.
+ *
+ *   node src/scripts/gate.mjs propose --kind environment --candidate <task or scene> --gate train_success \
+ *     --episodes 20 --threshold 0.8 --store <dir>
+ *   node src/scripts/gate.mjs decide <revision> --evidence <report> --store <dir>
+ *
  * The store is --store, else $PI_EMBODIED_DIRS_RECORDS; the parent must be in it. The record's id is printed (--text: a
  * line with the rate too). Exit 1 when the job cannot be read, its episodes were not each judged, or the parent is
- * not the job's.
+ * not the job's or not the environment it ran on.
  */
 import { parseArgs } from "node:util";
 import { reportRecord, reportRate } from "../infra/eval-report.ts";
 import { hasArtifact, readArtifact, writeArtifact } from "../infra/records.ts";
-import { rlReport } from "../infra/rl-report.ts";
+import { environmentTie, rlReport } from "../infra/rl-report.ts";
 import { readTraining } from "../infra/rl-train.ts";
 
 const USAGE = "usage: rl-report.mjs <job dir> --parent <record> [--store <dir>] [--text]";
@@ -43,7 +53,13 @@ try {
 	} else if (rec.kind === "checkpoint") {
 		if (rec.body.policy?.sha256 !== training.policy.sha256)
 			throw new Error(`${parent} is not ${dir}'s checkpoint (its policy's SHA-256 differs)`);
-	} else throw new Error(`${parent} is a ${rec.kind} record: a training's report evaluates a reward or a checkpoint`);
+	} else if (rec.kind === "task" || rec.kind === "scene") {
+		const wrong = environmentTie(training, rec);
+		if (wrong) throw new Error(`${parent} is not the ${rec.kind} ${dir} trained on: ${wrong}`);
+	} else
+		throw new Error(
+			`${parent} is a ${rec.kind} record: a training's report evaluates a reward, a checkpoint, or the task or scene it trained on`,
+		);
 	const report = rlReport(training);
 	const record = reportRecord(dir, report, [parent]);
 	writeArtifact(store, record);

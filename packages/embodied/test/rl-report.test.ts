@@ -8,8 +8,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { reportRecord } from "../src/infra/eval-report.ts";
 import { decide, propose } from "../src/infra/gate.ts";
-import { readArtifact, writeArtifact } from "../src/infra/records.ts";
-import { rlReport, verdictsOf } from "../src/infra/rl-report.ts";
+import { makeArtifact, readArtifact, writeArtifact } from "../src/infra/records.ts";
+import { environmentTie, rlReport, verdictsOf } from "../src/infra/rl-report.ts";
 import { checkpointRecord, rewardRecord, type Training } from "../src/infra/rl-train.ts";
 
 const SCRIPT = fileURLToPath(new URL("../src/scripts/rl-report.mjs", import.meta.url));
@@ -238,5 +238,173 @@ test("two trainings whose kwarg files differ do not compose; the same digests do
 	assert.throws(
 		() => decided([earlier, report("file", PROGRAM_B, b.id, high, at("/here/scene.xml", A))]),
 		/different compositions: params \(kwargs\); assets \(scene\);/,
+	);
+});
+
+// --- evo/environment: a report that names the task or scene its job trained on
+
+const CHECKER = "c".repeat(64);
+const XML = "d".repeat(64);
+/** A `task` record as gen-task.mjs stores one (its checker and expert records are not needed here). */
+const taskOf = (over: Record<string, unknown> = {}) =>
+	makeArtifact(
+		"task",
+		{
+			env: "Reach-v0",
+			instruction: "Reach the target.",
+			horizon: 50,
+			checker_sha256: CHECKER,
+			expert_sha256: "e".repeat(64),
+			...over,
+		},
+		{ pipeline: "infra/gen_task" },
+	);
+/** A `scene` record as gen-scene.mjs stores one, less what no tie reads. */
+const sceneOf = (xml = XML) =>
+	makeArtifact(
+		"scene",
+		{ format: 1, name: "table", spec: {}, spec_sha256: "f".repeat(64), xml_sha256: xml, mujoco: "3.3.0" },
+		{ pipeline: "infra/gen_scene" },
+	);
+const judged = (over: Record<string, unknown> = {}) => ({
+	checker: { sha256: CHECKER, horizon: 50, verdicts: [true, true, true, false], checker_rate: 0.75, ...over },
+});
+const onScene = (sha256 = XML, name = "scene") => ({
+	env: "PiScene-v0",
+	imports: ["pi_embodied_services.scenes.env"],
+	kwargs: { target: [0.5, 0] },
+	assets: { [name]: { file: "/runs/0/scene/scene.xml", sha256 } },
+});
+
+test("a job is a job on a task when its account names the task's environment, checker, horizon, kwargs and files", () => {
+	const task = taskOf();
+	const tie = (over: Record<string, unknown>, rec = task) =>
+		environmentTie(training(PROGRAM_A, [null, null, null, null], over), rec);
+	assert.equal(tie(judged()), undefined);
+	// A job given no kwargs writes both fields empty: the same environment as a task admitted with none.
+	assert.equal(tie({ ...judged(), kwargs: {}, assets: {} }), undefined);
+	assert.equal(tie({ ...judged(), env: "Push-v0" }), "the job ran on Push-v0, the task is of Reach-v0");
+	assert.match(tie({}) ?? "", /^the job had no checker/);
+	assert.match(tie({ checker: null }) ?? "", /^the job had no checker/);
+	assert.match(tie(judged({ sha256: "0".repeat(64) })) ?? "", /judged by another checker than the task's/);
+	assert.equal(
+		tie(judged({ horizon: 500 })),
+		"the job's checker judged episodes of 500 steps, the task's horizon is 50",
+	);
+	// Shorter episodes than the task's are as little the task's as longer ones.
+	assert.equal(
+		tie(judged({ horizon: 49 })),
+		"the job's checker judged episodes of 49 steps, the task's horizon is 50",
+	);
+	assert.equal(tie(judged({ horizon: 50 })), undefined);
+	assert.match(tie({ ...judged(), kwargs: { g: 1 }, assets: {} }) ?? "", /made with other kwargs than the task's/);
+	const file = { scene: { file: "/here/s.xml", sha256: XML } };
+	assert.match(tie({ ...judged(), kwargs: {}, assets: file }) ?? "", /given other files than the task's/);
+	// A task admitted with kwargs and a file: the same values and the same bytes, wherever the file was.
+	const made = taskOf({ kwargs: { g: 0 }, assets: { scene: XML } });
+	assert.equal(tie({ ...judged(), kwargs: { g: 0 }, assets: file }, made), undefined);
+	assert.match(tie(judged(), made) ?? "", /other kwargs/);
+	assert.match(
+		tie({ ...judged(), kwargs: { g: 0 }, assets: { scene: { file: "/here/s.xml", sha256: CHECKER } } }, made) ?? "",
+		/other files/,
+	);
+	assert.match(tie({ ...judged(), kwargs: { g: 0 }, assets: { model: file.scene } }, made) ?? "", /other files/);
+	// The same names with other values are other kwargs, at any depth; the order the names were written in is not.
+	assert.match(tie({ ...judged(), kwargs: { g: 1 }, assets: file }, made) ?? "", /other kwargs than the task's/);
+	assert.match(tie({ ...judged(), kwargs: { g: "0" }, assets: file }, made) ?? "", /other kwargs than the task's/);
+	const deep = taskOf({ kwargs: { goal: { pos: [0.5, 0], tol: 0.1 }, mode: "reach" } });
+	const withKwargs = (kwargs: Record<string, unknown>) => tie({ ...judged(), kwargs, assets: {} }, deep);
+	assert.equal(withKwargs({ mode: "reach", goal: { tol: 0.1, pos: [0.5, 0] } }), undefined);
+	assert.match(withKwargs({ goal: { pos: [0.5, 0], tol: 0.2 }, mode: "reach" }) ?? "", /other kwargs/);
+	assert.match(withKwargs({ goal: { pos: [0, 0.5], tol: 0.1 }, mode: "reach" }) ?? "", /other kwargs/);
+	assert.match(withKwargs({ goal: { pos: [0.5, 0], tol: 0.1 }, mode: "push" }) ?? "", /other kwargs/);
+	assert.match(withKwargs({ goal: { pos: [0.5, 0] }, mode: "reach" }) ?? "", /other kwargs/);
+});
+
+test("a job is a job on a scene when it ran PiScene-v0 on the scene's model, judged by the environment", () => {
+	const scene = sceneOf();
+	const tie = (over: Record<string, unknown>) =>
+		environmentTie(training(PROGRAM_A, [true, true, true, false], over), scene);
+	assert.equal(tie(onScene()), undefined);
+	// The goal is the environment's, not the scene's: any kwargs beside the file.
+	assert.equal(tie({ ...onScene(), kwargs: { task: "push", body: "block" } }), undefined);
+	assert.equal(tie({ ...onScene(), env: "Reach-v0" }), "the job ran on Reach-v0: a scene is trained on in PiScene-v0");
+	assert.match(tie(onScene("0".repeat(64))) ?? "", /assets\.scene\.sha256 is not its xml_sha256/);
+	// The model under another kwarg is not what the environment loaded.
+	assert.match(tie(onScene(XML, "backdrop")) ?? "", /assets\.scene\.sha256 is not its xml_sha256/);
+	assert.match(tie({ env: "PiScene-v0", imports: onScene().imports }) ?? "", /assets\.scene\.sha256/);
+	assert.match(tie({ ...onScene(), ...judged() }) ?? "", /judged by a checker: a scene's judge is PiScene-v0's own/);
+	// The id says nothing of who registered it: the platform's module is the job's one import, or another module's
+	// environment, and its success flag, may have run under the name.
+	const imported = (imports: unknown) => tie({ ...onScene(), imports });
+	const only = "PiScene-v0 is the platform's only when pi_embodied_services.scenes.env is its one import (--import)";
+	assert.equal(imported(["my_envs.scene"]), `the job imported my_envs.scene: ${only}`);
+	assert.equal(imported([]), `the job imported nothing: ${only}`);
+	assert.equal(imported(undefined), `the job imported nothing: ${only}`);
+	for (const more of [["pi_embodied_services.scenes.env", "my_envs.scene"], ["my_envs.scene", "pi_embodied_services.scenes.env"]]) // biome-ignore format: one line
+		assert.equal(imported(more), `the job imported ${more.join(", ")}: ${only}`);
+	assert.equal(imported(["pi_embodied_services.scenes.env", "pi_embodied_services.scenes.env"]), `the job imported pi_embodied_services.scenes.env, pi_embodied_services.scenes.env: ${only}`); // biome-ignore format: one line
+	assert.equal(
+		environmentTie(training(PROGRAM_A, [true]), { id: "asset-0", kind: "asset", body: {} }),
+		"asset-0 is neither a task nor a scene record",
+	);
+});
+
+test("rl-report.mjs --parent <task or scene>: the report names the environment, and one its job did not run on is refused", (t) => {
+	const d = tmp(t);
+	const store = join(d, "store");
+	const task = writeArtifact(store, taskOf()).record;
+	const other = writeArtifact(store, taskOf({ checker_sha256: "0".repeat(64) })).record;
+	const scene = writeArtifact(store, sceneOf()).record;
+	const moved = writeArtifact(store, sceneOf("0".repeat(64))).record;
+	const asset = writeArtifact(store, makeArtifact("asset", { n: 1 }, { pipeline: "infra/gen_asset" })).record;
+	const run = (...args: string[]) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
+	const refused = (job: string, parent: string, why: RegExp) => {
+		const r = run(job, "--parent", parent, "--store", store);
+		assert.deepEqual([r.status, r.stdout], [1, ""], r.stderr);
+		assert.match(r.stderr, why);
+	};
+
+	const onTask = jobDir(d, "task", training(PROGRAM_A, [null, null, null, null], judged()), PROGRAM_A);
+	const rt = run(onTask, "--parent", task.id, "--store", store, "--text");
+	assert.equal(rt.status, 0, rt.stderr);
+	assert.match(
+		rt.stdout,
+		new RegExp(`^eval_report-[0-9a-f]+: 3/4 \\(0\\.750\\) judged by checker:${CHECKER}, evaluating ${task.id}\n$`),
+	);
+	const report = readArtifact<ReturnType<typeof rlReport>>(store, rt.stdout.split(":")[0]);
+	assert.deepEqual(report.parents, [task.id]);
+	// The modules are the ones that ran: the gate's own module is in no record.
+	assert.deepEqual(report.body.composition.modules, ["act/reward", "exec/rl_train"]);
+	refused(onTask, other.id, /is not the task .* trained on: the job was judged by another checker than the task's/);
+	refused(onTask, scene.id, /is not the scene .* trained on: the job ran on Reach-v0/);
+
+	const onSceneJob = jobDir(d, "scene", training(PROGRAM_A, [true, true, false, true], onScene()), PROGRAM_A);
+	const rs = run(onSceneJob, "--parent", scene.id, "--store", store, "--text");
+	assert.equal(rs.status, 0, rs.stderr);
+	assert.match(rs.stdout, new RegExp(`: 3/4 \\(0\\.750\\) judged by env, evaluating ${scene.id}\n$`));
+	refused(onSceneJob, moved.id, /is not the scene .* trained on: the job's scene file is not the scene's model/);
+	refused(onSceneJob, task.id, /is not the task .* trained on: the job ran on PiScene-v0, the task is of Reach-v0/);
+	const elsewhere = jobDir(d, "env", training(PROGRAM_A, [true, true, false, true], { ...onScene(), env: "Reach-v0" }), PROGRAM_A); // biome-ignore format: one line
+	refused(elsewhere, scene.id, /is not the scene .* trained on: the job ran on Reach-v0/);
+	const foreign = jobDir(d, "foreign", training(PROGRAM_A, [true, true, false, true], { ...onScene(), imports: ["my_envs.scene"] }), PROGRAM_A); // biome-ignore format: one line
+	refused(
+		foreign,
+		scene.id,
+		/is not the scene .* trained on: the job imported my_envs\.scene: PiScene-v0 is the platform's only when/,
+	);
+	// A record that is missing, and one of a kind no training is reported for.
+	refused(onTask, "task-0000000000000000", /task-0000000000000000 is not in the store/);
+	refused(
+		onTask,
+		asset.id,
+		/is a asset record: a training's report evaluates a reward, a checkpoint, or the task or scene/,
+	);
+	// Nothing but the two accepted reports was stored.
+	assert.equal(
+		spawnSync("ls", [join(store, "eval_report")], { encoding: "utf8" })
+			.stdout.trim()
+			.split("\n").length,
+		2,
 	);
 });

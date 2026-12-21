@@ -15,10 +15,18 @@
  * later one made with none.
  *
  *   node src/scripts/rl-report.mjs <job dir> --parent <reward record> --store <dir>
+ *
+ * `evo/environment`: the same report may name the generated environment the job trained on as its parent, a `task`
+ * record (./gen-task.ts) or a `scene` record (./gen-scene.ts), so the gate can keep an environment once a policy
+ * trained on it passes. The job's own account must then be of that environment (`environmentTie`): a report that
+ * names an environment its job did not run on is refused.
  */
 
 import { assetDigests, kwargsParam } from "./env-kwargs.ts";
 import type { Composition, Episode, EvalReport } from "./eval-report.ts";
+import { ENV_ID, ENV_MODULE, type SceneBody } from "./gen-scene.ts";
+import type { TaskBody } from "./gen-task.ts";
+import { canonical } from "./records.ts";
 import type { Training } from "./rl-train.ts";
 
 export type Judged = { verdicts: boolean[]; judge: string };
@@ -42,6 +50,50 @@ export function verdictsOf(t: Training): Judged {
 			`${t.env} reported success on ${flags.filter((f) => typeof f === "boolean").length} of ${t.evaluation.episodes} evaluation episodes: give the training a checker (--checker) to judge every episode`,
 		);
 	return { verdicts: flags as boolean[], judge: "env" };
+}
+
+/**
+ * What is wrong with naming the environment record `rec` as the one the job `t` trained on, or undefined. Only the
+ * job's own account (`train.json`) is compared with the record's body, field by field.
+ *
+ * A `task`: the job's `env` is the task's `env`; its `checker.sha256` is the task's `checker_sha256` and its
+ * `checker.horizon` the task's `horizon` (so the evaluation was judged by the task's own checker over episodes of
+ * the task's length); and its environment was made as the task's was: `kwargs` equal (none and `{}` alike) and
+ * `assets` equal by kwarg name and digest, never by path.
+ *
+ * A `scene`: the job's `env` is PiScene-v0, and its `imports` are exactly the one module that registers that id
+ * (`pi_embodied_services.scenes.env`); its `assets.scene.sha256` (the file the `scene` kwarg named) is the scene's
+ * `xml_sha256`; and it had no checker, so the judge is the environment's own success flag. The id alone is a string
+ * any imported module may register an environment under, and a later registration replaces an earlier one: with
+ * another import, or one more, the success flag that judged the episodes need not be the platform's. The other kwargs
+ * (the goal: `task`, `target`, `body`, `radius`, `start`) are the environment's, not the scene's, and are not compared.
+ */
+export function environmentTie(t: Training, rec: { id: string; kind: string; body: unknown }): string | undefined {
+	if (rec.kind === "task") {
+		const task = rec.body as TaskBody;
+		if (t.env !== task.env) return `the job ran on ${t.env}, the task is of ${task.env}`;
+		if (!t.checker) return "the job had no checker: train it with the task's (--checker, --horizon)";
+		if (t.checker.sha256 !== task.checker_sha256)
+			return "the job was judged by another checker than the task's (its SHA-256 differs)";
+		if (t.checker.horizon !== task.horizon)
+			return `the job's checker judged episodes of ${t.checker.horizon} steps, the task's horizon is ${task.horizon}`;
+		if (canonical(kwargsParam(t)) !== canonical(kwargsParam(task)))
+			return "the job's environment was made with other kwargs than the task's";
+		if (canonical(assetDigests(t)) !== canonical(task.assets ?? {}))
+			return "the job's environment was given other files than the task's (assets differ by name or SHA-256)";
+		return undefined;
+	}
+	if (rec.kind === "scene") {
+		const scene = rec.body as SceneBody;
+		if (t.env !== ENV_ID) return `the job ran on ${t.env}: a scene is trained on in ${ENV_ID}`;
+		if (!Array.isArray(t.imports) || t.imports.length !== 1 || t.imports[0] !== ENV_MODULE)
+			return `the job imported ${Array.isArray(t.imports) && t.imports.length ? t.imports.join(", ") : "nothing"}: ${ENV_ID} is the platform's only when ${ENV_MODULE} is its one import (--import)`;
+		if (t.assets?.scene?.sha256 !== scene.xml_sha256)
+			return "the job's scene file is not the scene's model (assets.scene.sha256 is not its xml_sha256)";
+		if (t.checker) return `the job was judged by a checker: a scene's judge is ${ENV_ID}'s own success flag`;
+		return undefined;
+	}
+	return `${rec.id} is neither a task nor a scene record`;
 }
 
 export function rlReport(t: Training): EvalReport {

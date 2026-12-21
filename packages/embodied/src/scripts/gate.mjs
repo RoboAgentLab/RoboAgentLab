@@ -11,6 +11,10 @@
  *   gate.mjs current --kind <kind> [--root <record>]               the record a run of that kind reads
  *   gate.mjs used <revision> <run>
  *
+ * A generated environment (`evo/environment`: a task or scene record) has no parent to beat: `propose --kind
+ * environment --candidate <task or scene> --gate train_success --episodes <n> --threshold <rate>`, decided on the
+ * report of a policy trained on it (rl-report.mjs --parent <task or scene>).
+ *
  * Each prints the revision (or list) as JSON; a refusal goes to stderr with exit 1.
  */
 import { parseArgs } from "node:util";

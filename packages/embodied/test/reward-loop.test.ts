@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	existsSync,
@@ -191,8 +192,12 @@ test("a job's reason is its own last line; a refusal of the program is the model
 /**
  * A stand-in `python`: `-m ...rl.describe` prints CartPole; `-m ...rl.isolated` scores a program by its
  * `# score=<n>` comment (its success rate is the percentage of a `# success=<n>` comment, none without one), refuses
- * one with `# refuse`, fails on `# fail`, exits 3 on `# unisolated`, and writes what the job writes. The arguments
- * of every call go to <work>/calls.
+ * one with `# refuse`, fails on `# fail`, exits 3 on `# unisolated`, and writes what the job writes. Given --checker it
+ * accounts for that checker's judgement (it passes the first of two episodes; a program marked `# unjudged` gets the
+ * account of a job that had none, `# misjudged` that of another checker). `--check` refuses a checker marked
+ * `# bad` with exit 4, as the job does, and passes any other; a program marked `# crashes` or `# stalls` is one the
+ * checker fails on while judging (exit 4, in a sentence a refused program's also has, or a failed training's). The
+ * arguments of every call go to <work>/calls.
  */
 function standIns(work: string) {
 	const python = join(work, "python");
@@ -208,7 +213,14 @@ if (a[1] === "pi_embodied_services.rl.describe") {
 	console.log(JSON.stringify(${JSON.stringify(CARTPOLE)}));
 	process.exit(0);
 }
+if (a.includes("--check")) {
+	if (fs.readFileSync(arg("--checker"), "utf8").includes("# nohost")) { console.error("ModuleNotFoundError: No module named 'numpy'"); process.exit(1); }
+	if (fs.readFileSync(arg("--checker"), "utf8").includes("# bad")) { console.error("rl.isolated: the checker imports 'os' (line 1): it may import math and numpy only"); process.exit(4); }
+	process.exit(0);
+}
 const src = fs.readFileSync(arg("--reward"), "utf8");
+if (a.includes("--checker") && src.includes("# crashes")) { console.error("rl.isolated: the checker exited 1: ImportError: the checker imports 'os'"); process.exit(4); }
+if (a.includes("--checker") && src.includes("# stalls")) { console.error("rl.isolated: the checker did not finish within 30 s"); process.exit(4); }
 if (src.includes("# unisolated")) { console.error("rl.isolated: a program from a model is refused: no sandbox uid"); process.exit(3); }
 if (src.includes("# refuse")) { console.error("rl.isolated: the reward program imports 'os' (line 1): it may import math and numpy only"); process.exit(1); }
 if (src.includes("# fail")) { console.error("rl.isolated: training exited 1: RewardError: \`reward\` returned str, not a number"); process.exit(1); }
@@ -223,6 +235,8 @@ fs.writeFileSync(path.join(out, "train.json"), JSON.stringify({
 	reward_sha256: sha(src), trainer: "ppo-numpy", config: { steps: 100 }, seed: 0,
 	curve: [{ steps: 100, episodes: 2, mean_return: 1, mean_task_return: s }],
 	evaluation: { episodes: 2, mean_task_return: s, min_task_return: s, mean_length: s, success_rate: ok ? Number(ok[1]) / 100 : null },
+	...(a.includes("--checker") && !src.includes("# unjudged") ? { checker: { sha256: sha(fs.readFileSync(arg("--checker")) + (src.includes("# misjudged") ? "x" : "")),
+		horizon: Number(a.includes("--horizon") ? arg("--horizon") : 500), verdicts: [true, false], checker_rate: 0.5 } } : {}),
 	policy: { file: "policy.npz", sha256: sha("policy " + s) },
 }));
 console.log(path.join(out, "train.json"));
@@ -475,6 +489,175 @@ test("reward-loop.mjs: --kwargs is checked first, then given to the description 
 			assert.match(refused.stderr, why);
 		}
 		assert.ok(!existsSync(join(work, "calls")) && !existsSync(join(work, "bad")));
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("reward-loop.mjs --checker: every training is judged by it over --horizon steps, and the account names it; without it nothing changes", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python } = standIns(work);
+		const props = join(work, "props");
+		mkdirSync(props);
+		writeFileSync(join(props, "r0-0.py"), prog("# score=10"));
+		writeFileSync(join(props, "r0-1.py"), prog("# score=30"));
+		const check = join(work, "check.py");
+		const source = "def check(observations, actions, infos):\n    return len(actions) >= 5\n";
+		writeFileSync(check, source);
+		const digest = createHash("sha256").update(source).digest("hex");
+		const base = ["--env", "CartPole-v1", "--task", "t", "--proposals", props, "--python", python, "--rounds", "1", "--samples", "2"]; // biome-ignore format: one list
+		const calls = () =>
+			readFileSync(join(work, "calls"), "utf8")
+				.trim()
+				.split("\n")
+				.map((l) => JSON.parse(l) as string[]);
+		const dir = join(work, "loop");
+		const r = run([dir, ...base, "--checker", check, "--horizon", "200", "--steps", "100", "--set", "hidden=8"]);
+		assert.equal(r.status, 0, r.stderr);
+		const loop: Loop = JSON.parse(r.stdout);
+		assert.deepEqual(loop.checker, { file: check, sha256: digest, horizon: 200 });
+		assert.deepEqual(loop.candidates.map((c) => [c.status, c.score, c.checker_rate]), [["trained", 10, 0.5], ["trained", 30, 0.5]]); // biome-ignore format: a table
+		// The ranking is --fitness's, as without a checker.
+		assert.equal(loop.best?.score, 30);
+		assert.match(r.stderr, /round 0 candidate 1: trained, mean task return 30, the checker passes 50%\n/);
+		// The checker is checked once, by the job's own --check, before the environment is described.
+		assert.deepEqual(calls().slice(0, 2).map((c) => c.slice(0, 5)), [
+			["-m", "pi_embodied_services.rl.isolated", "--check", "--checker", check],
+			["-m", "pi_embodied_services.rl.describe", "--env", "CartPole-v1"],
+		]); // biome-ignore format: a table
+		assert.equal(calls().filter((c) => c.includes("--check")).length, 1);
+		for (const c of calls().slice(2))
+			assert.deepEqual(c.slice(6), ["--out", c[7], "--steps", "100", "--checker", check, "--horizon", "200", "--hidden", "8"]); // biome-ignore format: one list
+		const account = JSON.parse(readFileSync(join(dir, "round-0", "0", "train", "train.json"), "utf8"));
+		assert.deepEqual([account.checker.sha256, account.checker.horizon], [digest, 200]);
+		// No horizon given: none is passed on (the job's default), and the account says so.
+		rmSync(join(work, "calls"));
+		const free = run([join(work, "free"), ...base, "--checker", check]);
+		assert.equal(free.status, 0, free.stderr);
+		assert.deepEqual(JSON.parse(free.stdout).checker, { file: check, sha256: digest, horizon: null });
+		assert.deepEqual(calls()[2].slice(8), ["--checker", check]);
+		// Without the flag: no job is given one, and the account has neither field.
+		rmSync(join(work, "calls"));
+		const plain = run([join(work, "plain"), ...base]);
+		assert.equal(plain.status, 0, plain.stderr);
+		const before: Loop = JSON.parse(plain.stdout);
+		assert.ok(!("checker" in before) && before.candidates.every((c) => !("checker_rate" in c)));
+		assert.doesNotMatch(plain.stderr, /the checker/);
+		assert.ok(!/--check/.test(readFileSync(join(work, "calls"), "utf8")));
+		// A job whose account holds no judgement by this checker stops the loop: nothing says it was judged.
+		for (const [mark, name] of [["# unjudged", "u"], ["# misjudged", "m"]]) {
+			writeFileSync(join(props, "r0-0.py"), prog(`# score=10 ${mark}`));
+			const stopped = run([join(work, name), ...base, "--checker", check]);
+			assert.equal(stopped.status, 1, mark);
+			assert.match(stopped.stderr, /^reward-loop: .*train\.json holds no judgement by the checker .*check\.py\n$/m);
+			assert.ok(!existsSync(join(work, name, "loop.json")), "no account lists it as trained");
+		} // biome-ignore format: one loop
+		// Usage: refused before the environment is described or anything is written.
+		rmSync(join(work, "calls"));
+		writeFileSync(join(work, "nocheck.py"), "def checks(o, a, i):\n    return True\n");
+		for (const [more, why] of [
+			[["--horizon", "200"], /^reward-loop: --horizon is the checker's: it needs --checker\n$/],
+			[["--checker", check, "--horizon", "0"], /^reward-loop: --horizon must be a whole number >= 1, not 0\n$/],
+			[["--checker", join(work, "none.py")], /^reward-loop: --checker .*none\.py: no such file\n$/],
+			[
+				["--checker", join(work, "nocheck.py")],
+				/^reward-loop: --checker .*nocheck\.py defines no check\(\.\.\.\)\n$/,
+			],
+		] as [string[], RegExp][]) {
+			const refused = run([join(work, "bad"), ...base, ...more]);
+			assert.deepEqual([refused.status, refused.stdout], [1, ""], more.join(" "));
+			assert.match(refused.stderr, why);
+		}
+		assert.ok(!existsSync(join(work, "calls")) && !existsSync(join(work, "bad")));
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("reward-loop.mjs --checker: a checker the job would refuse stops the loop before it starts", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python } = standIns(work);
+		const props = join(work, "props");
+		mkdirSync(props);
+		writeFileSync(join(props, "r0-0.py"), prog("# score=10"));
+		const check = join(work, "check.py");
+		writeFileSync(check, "import os  # bad\ndef check(observations, actions, infos):\n    return True\n");
+		const dir = join(work, "loop");
+		const r = run([dir, "--env", "CartPole-v1", "--task", "t", "--proposals", props, "--python", python, "--checker", check]); // biome-ignore format: one line
+		assert.deepEqual([r.status, r.stdout], [1, ""]);
+		assert.equal(
+			r.stderr,
+			`reward-loop: --checker ${check}: the checker imports 'os' (line 1): it may import math and numpy only\n`,
+		);
+		// The one call made is the check: the environment was not described, no job ran, nothing was written.
+		assert.deepEqual(
+			readFileSync(join(work, "calls"), "utf8").trim().split("\n").map((l) => JSON.parse(l)),
+			[["-m", "pi_embodied_services.rl.isolated", "--check", "--checker", check]],
+		); // biome-ignore format: one list
+		assert.ok(!existsSync(dir));
+		// A check that could not run at all is the host's fault, not the checker's: it is not blamed on the file.
+		writeFileSync(check, "# nohost\ndef check(observations, actions, infos):\n    return True\n");
+		const host = run([dir, "--env", "CartPole-v1", "--task", "t", "--proposals", props, "--python", python, "--checker", check]); // biome-ignore format: one line
+		assert.equal(host.status, 1);
+		assert.match(
+			host.stderr,
+			/^reward-loop: the check of --checker could not run \(rl\.isolated --check exited 1\): .*numpy/,
+		);
+		assert.doesNotMatch(host.stderr, /--checker .*check\.py:/);
+		assert.ok(!existsSync(dir));
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("reward-loop.mjs --checker: a job that fails on the checker stops the loop; the candidate is not refused and no prompt holds the reason", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python, pi } = standIns(work);
+		const check = join(work, "check.py");
+		writeFileSync(check, "def check(observations, actions, infos):\n    return True\n");
+		const reply = (body: string) => `\`\`\`python\n${prog(body)}\`\`\`\n`;
+		// Two sentences the job ends on: one a refused program's shares ("imports '"), one a failed training's would be.
+		for (const [mark, why] of [
+			["# crashes", "the checker exited 1: ImportError: the checker imports 'os'"],
+			["# stalls", "the checker did not finish within 30 s"],
+		]) {
+			rmSync(join(work, "replies"), { recursive: true });
+			mkdirSync(join(work, "replies"));
+			// Round 0: one trained, then the one the checker fails on; later replies must never be asked for.
+			for (const [n, body] of ["# score=10", `# score=20 ${mark}`, "# score=30", "# score=40"].entries())
+				writeFileSync(join(work, "replies", `${n}.md`), reply(body));
+			const dir = join(work, `loop${mark.slice(2)}`);
+			const r = run([dir, "--env", "CartPole-v1", "--task", "t", "--model", "p/m", "--pi", pi, "--python", python,
+				"--rounds", "2", "--samples", "2", "--checker", check]); // biome-ignore format: one call
+			assert.deepEqual([r.status, r.stdout], [1, ""], r.stderr);
+			assert.equal(
+				r.stderr.split("\n").at(-2),
+				`reward-loop: --checker ${check}: ${why} (round 0 candidate 1; its program is not at fault and is not recorded)`,
+			);
+			// The account holds the candidate that trained and nothing of the other: not refused, not failed.
+			const loop: Loop = JSON.parse(readFileSync(join(dir, "loop.json"), "utf8"));
+			assert.deepEqual(loop.candidates.map((c) => [c.round, c.index, c.status, c.error]), [[0, 0, "trained", null]]); // biome-ignore format: a table
+			// The loop stopped there: two proposals were asked for, no round 1, and no prompt names the checker's error.
+			assert.equal(readdirSync(join(work, "replies")).filter((f) => f.startsWith("asked")).length, 2);
+			assert.ok(!existsSync(join(dir, "round-1")));
+			for (const k of ["0", "1"])
+				assert.doesNotMatch(readFileSync(join(dir, "round-0", k, "prompt.md"), "utf8"), /checker/);
+		}
+		// Without --checker the status is no checker's: the job's failure is the candidate's, as it was.
+		rmSync(join(work, "replies"), { recursive: true });
+		mkdirSync(join(work, "replies"));
+		for (const [n, body] of ["# score=10", "# fail"].entries())
+			writeFileSync(join(work, "replies", `${n}.md`), reply(body));
+		const plain = run([join(work, "plain"), "--env", "CartPole-v1", "--task", "t", "--model", "p/m", "--pi", pi,
+			"--python", python, "--rounds", "1", "--samples", "2"]); // biome-ignore format: one call
+		assert.equal(plain.status, 0, plain.stderr);
+		assert.deepEqual(
+			JSON.parse(plain.stdout).candidates.map((c: Candidate) => c.status),
+			["trained", "failed"],
+		);
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}

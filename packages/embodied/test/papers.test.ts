@@ -583,7 +583,7 @@ test("infra/gen_scene is partial with its provider; Text2MuJoCo claims no run, a
 		stagecraft.reproduce[0].blocked ?? "",
 		/infra\/real2sim is planned, and infra\/gen_scene compiles MuJoCo scenes/,
 	);
-	assert.deepEqual(missing(stagecraft, registry), ["evo/environment", "infra/real2sim"]);
+	assert.deepEqual(missing(stagecraft, registry), ["infra/real2sim"]);
 });
 
 test("the papers directory holds declarations only, one per id", () => {
