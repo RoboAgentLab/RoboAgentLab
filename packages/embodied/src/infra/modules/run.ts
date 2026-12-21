@@ -48,6 +48,12 @@ export type RunFacts = {
 	code?: unknown;
 	/** Units mode ran (the result has `units_plugins`). */
 	units: boolean;
+	/**
+	 * The result's `units_plugins`: the plugins that ran (../../modes/units/index.ts `effective`), not the ones
+	 * --units-plugins named. A plugin the robot could not run is not among them (point without a point spec, a
+	 * wrist-view plugin without a wrist view).
+	 */
+	unitsPlugins?: readonly string[];
 	/** The result's `vdm`, `privileged`, `anchor_image`, `xpolicy`, `motormind`. */
 	vdm: boolean;
 	privileged: boolean;
@@ -108,6 +114,11 @@ export function runModules(f: RunFacts): string[] {
 	const code = f.code === "true" || f.code === "both";
 	if (code) out.add("act/code");
 	if (f.units) out.add("act/units");
+	// The point plugin's marks are contact points the planner, a VLM, proposes on the image: proposed keypoints,
+	// where obs/pointing is a pointing model's answer to a phrase. The side check of each mark is optional
+	// (--units-point-verify rounds, in the result's params; 0 makes no side call), so it is no part of what the
+	// module name says: a run with the plugin records the module at any number of rounds.
+	if (f.unitsPlugins?.includes("point")) out.add("obs/keypoints:vlm");
 	// Tools are the surface unless a mode with its own tools replaced them (--code=true, --units=true, MotorMind).
 	if (!f.motormind && (f.code === "both" || !(code || f.units))) out.add(f.skills ? "act/skills" : "act/tools");
 	if (f.keepImages > 0 || f.anchored) out.add("obs/rgb");

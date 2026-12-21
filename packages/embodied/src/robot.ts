@@ -1540,8 +1540,9 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			// the primitives of the run's tier, whatever their side, except one that needs a perception server the
 			// start's probe found off (skills_off): no program's call of it could be served, and tool mode activates no
 			// such tool. The units' own tools stand for act/units, and the point plugin's point also for what the
-			// robot's point spec says its locate provides; the shared entry named point is Molmo's, which LIBERO mounts
-			// as molmo_point beside the units' point. --code=both exposes a primitive both ways; it counts once.
+			// robot's point spec says its locate provides and, from the plugins the units mode reports as run, for
+			// obs/keypoints; the shared entry named point is Molmo's, which LIBERO mounts as molmo_point beside the
+			// units' point. --code=both exposes a primitive both ways; it counts once.
 			const unitTools = un?.mode() ? un.tools() : [];
 			const exposed = [
 				...new Set([
@@ -1554,6 +1555,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				robot: name,
 				code: done.code,
 				units: done.units_plugins !== undefined,
+				unitsPlugins: Array.isArray(done.units_plugins) ? (done.units_plugins as string[]) : undefined,
 				vdm: done.vdm === true || ask.on(),
 				privileged: privileged(),
 				anchored: anchored(),

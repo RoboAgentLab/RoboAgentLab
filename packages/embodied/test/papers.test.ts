@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
 	checkPapers,
 	checkProvides,
@@ -12,10 +13,12 @@ import {
 	PAPERS_DIR,
 	type PaperDeclaration,
 	reverseIndex,
+	SETTING_FLAGS,
 } from "../src/infra/modules/index.ts";
 import { CAPABILITY_MODULES, cellOf, type RunFacts, runModules } from "../src/infra/modules/run.ts";
 import { PAPERS } from "../src/infra/setup/axes.ts";
 import { choose, PRESET_NAMES } from "../src/infra/tiers.ts";
+import { DEFAULT_PLUGINS, POINT_PROVIDES } from "../src/modes/units/vocabulary.ts";
 import { checkEntry, loadManifest, type ManifestEntry } from "../src/primitives/manifest.ts";
 
 const registry = loadRegistry();
@@ -156,6 +159,241 @@ test("a setting must be a preset, and what it runs must be declared and present"
 		}),
 		["papers/toy.json: mode copied is not one of native, bridge, catalog"],
 	);
+});
+
+test("a setting's flags go on top of its preset, and the modules they add are declared and present", () => {
+	// On LIBERO, the toy's env, point adds the marks and the back-projection that turns each into a world xyz.
+	const point = {
+		preset: "showharness",
+		flags: { "units-plugins": "plan,point" },
+		modules: ["obs/back_project", "obs/keypoints:vlm"],
+	};
+	const given = "--preset showharness --units-plugins=plan,point";
+	const withPoint = (edit: (p: PaperDeclaration) => void = () => {}, reg = registry) =>
+		problems((p) => {
+			p.compose.obs.push("obs/keypoints", "obs/back_project");
+			p.settings.push(structuredClone(point));
+			edit(p);
+		}, reg);
+	assert.deepEqual(withPoint(), []);
+	assert.deepEqual(
+		withPoint((p) => {
+			p.compose.obs = ["obs/rgb", "obs/back_project"];
+		}),
+		[`papers/toy.json: ${given} runs obs/keypoints:vlm, which compose does not list`],
+	);
+	// The registry's state goes with the setting: a module a declared run adds is not planned.
+	const planned = registry.map((m) => (m.id === "obs/keypoints" ? { ...m, state: "planned" as const } : m));
+	assert.deepEqual(withPoint(undefined, planned), [
+		`papers/toy.json: ${given} runs obs/keypoints:vlm, which the registry marks planned`,
+	]);
+	assert.deepEqual(
+		withPoint((p) => {
+			p.settings[1].modules = ["obs/telepathy:vlm"];
+		}),
+		[
+			`papers/toy.json: ${given} runs obs/telepathy:vlm, which is not in the module registry`,
+			`papers/toy.json: ${given} adds obs/back_project, obs/keypoints:vlm to what the preset records, but the setting lists obs/telepathy:vlm`,
+		],
+	);
+	// A flag the preset settles is not one to give on top of it: the message is the robot's own at start.
+	assert.deepEqual(
+		withPoint((p) => {
+			p.settings[1].flags = { units: "both" };
+			p.settings[1].modules = [];
+		}),
+		["papers/toy.json: --preset showharness sets --units=true, but --units=both was given"],
+	);
+	assert.deepEqual(
+		withPoint((p) => {
+			p.settings[1].flags = { code: "true" };
+			p.settings[1].modules = [];
+		}),
+		["papers/toy.json: --preset showharness leaves --code at its default, but --code=true was given"],
+	);
+	// Modules come from flags: a bare preset's are the ones its expansion settles.
+	assert.deepEqual(
+		withPoint((p) => {
+			delete p.settings[1].flags;
+		}),
+		["papers/toy.json: --preset showharness names modules without the flags that add them"],
+	);
+	assert.deepEqual(
+		withPoint((p) => {
+			p.settings[1].flags = {};
+			p.settings[1].modules = [];
+		}),
+		["papers/toy.json: --preset showharness is listed with an empty flags"],
+	);
+});
+
+test("a setting's modules are the ones its flags add, derived by the check, and a flag without a rule is refused", () => {
+	const at = "papers/toy.json: ";
+	const both = ["obs/back_project", "obs/keypoints:vlm"];
+	const setting = (
+		flags: Record<string, string>,
+		modules?: string[],
+		edit: (p: PaperDeclaration) => void = () => {},
+	) =>
+		problems((p) => {
+			p.compose.obs.push("obs/keypoints", "obs/back_project");
+			p.settings.push({ preset: "showharness", flags, ...(modules ? { modules } : {}) });
+			edit(p);
+		});
+	const noRule = (name: string) =>
+		`${at}--preset showharness is listed with --${name}, a flag the check cannot derive modules for; the flags a setting may give are --units-plugins`;
+	const differs = (given: string, adds: string, listed: string) =>
+		`${at}--preset showharness ${given} adds ${adds} to what the preset records, but the setting lists ${listed}`;
+	assert.deepEqual(SETTING_FLAGS, ["units-plugins"]);
+	// A misspelt flag is no flag of the platform, and the check has no way to tell it from one: both are refused.
+	assert.deepEqual(setting({ "unit-plugin": "plan,point" }, both), [noRule("unit-plugin")]);
+	// A real flag the check has no rule for: nothing says it adds the module listed with it.
+	assert.deepEqual(setting({ "max-turns": "5" }, ["obs/keypoints:vlm"]), [noRule("max-turns")]);
+	assert.deepEqual(setting({ "max-turns": "5" }), [noRule("max-turns")]);
+	// Plugins without point add nothing, so a module listed with them is one the run does not record.
+	assert.deepEqual(setting({ "units-plugins": "plan" }, ["obs/keypoints:vlm"]), [
+		differs("--units-plugins=plan", "no module", "obs/keypoints:vlm"),
+	]);
+	assert.deepEqual(setting({ "units-plugins": "plan" }), []);
+	assert.deepEqual(setting({ "units-plugins": "plan" }, []), []);
+	// Point without the modules it adds, or with only one of them: the list is short.
+	assert.deepEqual(setting({ "units-plugins": "plan,point" }), [
+		differs("--units-plugins=plan,point", both.join(", "), "none"),
+	]);
+	assert.deepEqual(setting({ "units-plugins": "plan,point" }, ["obs/keypoints:vlm"]), [
+		differs("--units-plugins=plan,point", both.join(", "), "obs/keypoints:vlm"),
+	]);
+	// The implementation is part of what is compared: the run records obs/keypoints:vlm, not a bare obs/keypoints.
+	assert.deepEqual(setting({ "units-plugins": "point" }, ["obs/back_project", "obs/keypoints"]), [
+		differs("--units-plugins=point", both.join(", "), "obs/back_project, obs/keypoints"),
+	]);
+	// A module more than the flags add is refused like one less.
+	assert.deepEqual(setting({ "units-plugins": "point" }, [...both, "obs/rgb"]), [
+		differs("--units-plugins=point", both.join(", "), `${both.join(", ")}, obs/rgb`),
+	]);
+	assert.deepEqual(setting({ "units-plugins": " plan , point " }, both), []);
+	// A name that is no units plugin would be a run the units mode does not have.
+	assert.match(
+		setting({ "units-plugins": "plan,pointt" }, both)[0],
+		/^papers\/toy\.json: --preset showharness is listed with --units-plugins=plan,pointt: pointt is not among the units plugins \(/,
+	);
+	assert.match(setting({ "units-plugins": "" })[0], /an empty list is not among the units plugins/);
+	// Point runs only on a robot with a point spec: a paper that runs on none of them records no keypoints.
+	const elsewhere = (p: PaperDeclaration) => {
+		p.compose.env = ["env/franka"];
+	};
+	assert.deepEqual(setting({ "units-plugins": "plan,point" }, both, elsewhere), [
+		differs("--units-plugins=plan,point", "no module", both.join(", ")),
+	]);
+	assert.deepEqual(setting({ "units-plugins": "plan,point" }, undefined, elsewhere), []);
+	// Only units mode reads the flag: a preset that does not run it has no plugins to name.
+	assert.deepEqual(
+		problems((p) => {
+			p.compose.act = ["act/code"];
+			p.settings = [{ preset: "capx-M2", flags: { "units-plugins": "plan,point" }, modules: [] }];
+		}),
+		[`${at}--preset capx-M2 does not run units mode, which alone reads --units-plugins`],
+	);
+	// A preset that keeps the robot's own tools already records what they provide: nothing derives point's share there.
+	assert.deepEqual(
+		problems((p) => {
+			p.settings = [{ preset: "humanclaw", flags: { "units-plugins": "point" }, modules: both }];
+		}).filter((m) => m.includes("beside the units")),
+		[
+			`${at}--preset humanclaw runs the robot's own tools beside the units, so the check cannot derive what --units-plugins adds; a setting may give it to a preset that runs the units alone`,
+		],
+	);
+	// A plugin that starts only with a flag a setting cannot give names a run the robot refuses.
+	assert.deepEqual(setting({ "units-plugins": "point,action_ablation" }, both), [
+		`${at}--preset showharness is listed with --units-plugins=point,action_ablation: action_ablation needs --units-ablation, which a setting cannot give`,
+	]);
+	// One refused flag is reported once, beside a flag that holds.
+	assert.deepEqual(setting({ "units-plugins": "plan,point", "keep-images": "0" }, both), [
+		`${at}--preset showharness feeds the camera frames back, but --keep-images=0 was given`,
+	]);
+});
+
+test("the robots with a units point spec are the ones the declarations' check derives point from", () => {
+	// flagAdds reads POINT_PROVIDES in place of the robots' specs, so the two must name the same robots: a robot
+	// that gains a point spec without a row here would record modules the check does not know of.
+	const root = fileURLToPath(new URL("../src/robots/", import.meta.url));
+	const withSpec = readdirSync(root).filter((robot) => {
+		const file = `${root}${robot}/index.ts`;
+		// A units point spec opens with its cameras (UnitsSpec.point); the grasp advisor's point block has one camera.
+		return existsSync(file) && /^\t+point: \{\n\t+cameras: /m.test(readFileSync(file, "utf8"));
+	});
+	assert.deepEqual(withSpec, Object.keys(POINT_PROVIDES));
+	for (const robot of withSpec)
+		assert.match(
+			readFileSync(`${root}${robot}/index.ts`, "utf8"),
+			new RegExp(`^\\t+provides: POINT_PROVIDES\\.${robot},$`, "m"),
+		);
+	assert.deepEqual(
+		checkProvides(
+			[
+				{
+					robot: "units point",
+					primitives: Object.entries(POINT_PROVIDES).map(([name, provides]) => ({
+						name,
+						provides: [...provides],
+					})),
+				},
+			],
+			registry,
+		),
+		[],
+	);
+});
+
+test("Show-Harness's point-on run is a setting beside its preset, and names what such a run records", () => {
+	const show = papers.find((p) => p.id === "showharness") as PaperDeclaration;
+	// The preset is the released config, whose point plugin is off; point is on only in the second setting.
+	assert.deepEqual(show.settings, [
+		{ preset: "showharness" },
+		{
+			preset: "showharness",
+			flags: { "units-plugins": [...DEFAULT_PLUGINS, "point"].join(",") },
+			modules: ["obs/back_project", "obs/keypoints:vlm"],
+		},
+	]);
+	assert.ok(!DEFAULT_PLUGINS.includes("point"));
+	assert.equal(registry.find((m) => m.id === "obs/keypoints")?.state, "partial");
+	for (const id of ["obs/keypoints", "obs/back_project", "env/libero"])
+		assert.ok(Object.values(show.compose).flat().includes(id), id);
+	assert.deepEqual(missing(show, registry), []);
+	// What the setting says it adds is what a LIBERO run with those plugins records beyond the preset's own run:
+	// the facts are the ones ../src/robot.ts builds, the point spec's provides counted while point is a units tool.
+	const run = (plugins: readonly string[]) =>
+		runModules(
+			facts({
+				robot: "libero",
+				units: true,
+				unitsPlugins: plugins,
+				provides: plugins.includes("point") ? [...POINT_PROVIDES.libero] : [],
+			}),
+		);
+	const on = run((show.settings[1].flags as Record<string, string>)["units-plugins"].split(","));
+	assert.deepEqual(
+		on.filter((m) => !run(DEFAULT_PLUGINS).includes(m)),
+		show.settings[1].modules,
+	);
+	assert.deepEqual(POINT_PROVIDES.libero, ["obs/back_project"]);
+});
+
+test("the keypoints module is the planner's marks, with or without the side check", () => {
+	// --units-point-verify 0 makes no side call, and the run still records obs/keypoints:vlm: neither the title nor
+	// the documentation may define the module by a check that is optional.
+	const title = registry.find((m) => m.id === "obs/keypoints")?.title ?? "";
+	assert.match(title, /planner's marks/);
+	assert.match(title, /check optional/);
+	assert.doesNotMatch(title, /marks, checked by/);
+	const docs = readFileSync(new URL("../docs/modules-and-papers.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+	assert.doesNotMatch(docs, /and a side vision call checks each mark/);
+	assert.match(docs, /The side check is optional \(`--units-point-verify` rounds, 0 for none\)/);
+	// The rounds are no fact the module list reads.
+	const obs = (unitsPlugins: string[]) =>
+		runModules(facts({ units: true, unitsPlugins })).filter((m) => m.startsWith("obs/keypoints"));
+	assert.deepEqual(obs(["point"]), ["obs/keypoints:vlm"]);
 });
 
 test("a reported number carries its source, and a level claims only what was measured", () => {
@@ -386,6 +624,14 @@ test("a run's modules follow what ran: the surface, the feedback, the capabiliti
 			["obs/lidar:depth_scan", "obs/rgb"],
 		);
 	assert.ok(!runModules(facts({ robot: "nav_sim" })).some((m) => m.startsWith("obs/lidar")));
+	// The units' point plugin is a keypoint proposer when it ran: in the result's units_plugins, which leaves out a
+	// point --units-plugins named on a robot that has no point spec. No pointing model stands behind it.
+	const units = (unitsPlugins?: string[]) =>
+		runModules(facts({ units: true, unitsPlugins })).filter((m) => m.startsWith("obs/"));
+	assert.deepEqual(units(["proprioception", "plan", "point"]), ["obs/keypoints:vlm", "obs/rgb"]);
+	assert.deepEqual(units(["proprioception", "plan"]), ["obs/rgb"]);
+	assert.deepEqual(units([]), ["obs/rgb"]);
+	assert.deepEqual(units(), ["obs/rgb"]);
 	for (const [planner, module] of [
 		["finetuned", "loop/finetuned"],
 		["flash", "loop/replay"],
@@ -498,6 +744,7 @@ test("every module a run can record is in the registry, and the cell is the high
 		facts({
 			code: "both",
 			units: true,
+			unitsPlugins: ["point"],
 			vdm: true,
 			privileged: true,
 			xpolicy: true,
@@ -527,6 +774,12 @@ test("every module a run can record is in the registry, and the cell is the high
 		a: "A3",
 	});
 	assert.deepEqual(cellOf(runModules(facts({ provides: ["obs/back_project"] })), registry), { o: "O2", a: "A2" });
+	// Proposed keypoints are derived by a model: a units run with the point plugin is O2.
+	assert.deepEqual(cellOf(runModules(facts({ units: true, unitsPlugins: ["point"] })), registry), {
+		o: "O2",
+		a: "A1",
+	});
+	assert.deepEqual(cellOf(runModules(facts({ units: true, unitsPlugins: ["plan"] })), registry), { o: "O1", a: "A1" });
 	assert.deepEqual(cellOf(runModules(facts({ motormind: true, keepImages: 0 })), registry), { o: null, a: null });
 	assert.deepEqual(cellOf(["obs/telepathy", "act/units"], registry), { o: null, a: "A1" });
 });

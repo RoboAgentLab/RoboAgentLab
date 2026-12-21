@@ -190,8 +190,8 @@
 		},
 		{
 			"id": "obs/keypoints",
-			"state": "planned",
-			"title": "proposed keypoints",
+			"state": "partial",
+			"title": "proposed contact points (the VLM planner's marks, a side VLM check optional; mask candidates planned)",
 			"tier": "O2"
 		},
 		{
@@ -215,7 +215,7 @@
 		{
 			"id": "obs/pointing",
 			"state": "exists",
-			"title": "a point for a described target",
+			"title": "a pointing model's point for a described target",
 			"tier": "O2"
 		},
 		{

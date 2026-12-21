@@ -8,12 +8,16 @@
  *
  * `checkPapers` is what the tests and `src/scripts/papers-check.mjs` run: every module a declaration names is in the
  * registry, every setting is a preset the platform has, and the modules that setting stands for (`implied`) are in
- * the declaration and exist.
+ * the declaration and exist. A setting that gives flags on top of its preset lists the modules they add, and the
+ * check derives that list itself (`flagAdds`): a flag it has no rule for is refused, and so is a list that differs
+ * from the derived one in either direction.
  */
 
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { type Choice, choose, PRESET_NAMES } from "../tiers.ts";
+import { DEFAULT_PLUGINS, PLUGINS, POINT_PROVIDES } from "../../modes/units/vocabulary.ts";
+import { type Choice, choose, conflicts, PRESET_NAMES } from "../tiers.ts";
+import { type RunFacts, runModules } from "./run.ts";
 
 export const CLASSES = ["env", "obs", "act", "exec", "loop", "mem", "infra", "evo"] as const;
 export type ModuleClass = (typeof CLASSES)[number];
@@ -47,7 +51,13 @@ export type PaperDeclaration = {
 	taxonomy: { role: "actor" | "infrastructure" | "evolver"; cell: string; also?: string[] };
 	mode: (typeof MODES)[number];
 	compose: Record<Exclude<ModuleClass, "evo">, string[]> & { evo: { module: string; gate: (typeof GATES)[number] }[] };
-	settings: { preset: string }[];
+	/**
+	 * A setting is a preset, or a preset with flags given on top of it (`flags`: name to value) and the modules those
+	 * flags add to what the preset runs (`modules`, exactly the ones `flagAdds` derives): Show-Harness's released
+	 * config has the point plugin off, so its point-on run is the preset with `units-plugins` naming point, which on
+	 * LIBERO adds `obs/keypoints:vlm` and the `obs/back_project` that turns each mark into a world xyz.
+	 */
+	settings: { preset: string; flags?: Record<string, string>; modules?: string[] }[];
 	reproduce: Reproduce[];
 };
 
@@ -96,6 +106,98 @@ export function implied(c: Choice): string[] {
 	};
 	for (const n of c.needs) for (const m of needs[n]) out.add(m);
 	return [...out].sort();
+}
+
+/**
+ * The flags a setting may give on top of its preset: the ones this check can derive the added modules of. A
+ * declaration names no robot, so only a flag whose effect on the record is settled by the flag's value and a table
+ * the robots share has a rule. `units-plugins` is the one so far: of its plugins only point changes the record, and
+ * which robots run point, and what their `locate` provides, is `POINT_PROVIDES`.
+ */
+export const SETTING_FLAGS: readonly string[] = ["units-plugins"];
+
+/**
+ * What a setting's `flags` add to the record of a run of the preset `c`, and why they cannot be given: `adds` is the
+ * modules `runModules` lists for the run with the flags and not for the run without them, over the robots among the
+ * declaration's envs (`declared`: the module ids its compose lists) on which the flags change anything.
+ *
+ * A flag the preset settles is reported as the robot's start would report it (`conflicts`); any other flag without a
+ * rule is refused, a misspelt name included, since nothing here could say what it adds.
+ */
+export function flagAdds(
+	c: Choice,
+	flags: Record<string, string>,
+	declared: ReadonlySet<string>,
+): { adds: string[]; problems: string[] } {
+	if ("error" in c) return { adds: [], problems: [c.error] };
+	const problems: string[] = [];
+	for (const [name, value] of Object.entries(flags)) {
+		if (SETTING_FLAGS.includes(name)) continue;
+		const clash = conflicts(c, new Map([[name, value]]));
+		problems.push(
+			...(clash.length
+				? clash
+				: [
+						`${c.flag} is listed with --${name}, a flag the check cannot derive modules for; the flags a setting may give are ${SETTING_FLAGS.map((f) => `--${f}`).join(", ")}`,
+					]),
+		);
+	}
+	const adds = new Set<string>();
+	const plugins = flags["units-plugins"];
+	if (plugins !== undefined) {
+		const names = plugins
+			.split(",")
+			.map((s) => s.trim())
+			.filter(Boolean);
+		const unknown = names.filter((n) => !(PLUGINS as readonly string[]).includes(n));
+		if (c.flags.units !== "true" && c.flags.units !== "both")
+			problems.push(`${c.flag} does not run units mode, which alone reads --units-plugins`);
+		// With the robot's own tools beside the units (`both`) the preset's run already records what those tools
+		// provide (LIBERO's back_project), which a declaration cannot name: no rule derives what point adds there.
+		else if (c.flags.units === "both")
+			problems.push(
+				`${c.flag} runs the robot's own tools beside the units, so the check cannot derive what --units-plugins adds; a setting may give it to a preset that runs the units alone`,
+			);
+		// action_ablation starts only with --units-ablation, a flag a setting cannot give: the run would not start.
+		else if (names.includes("action_ablation"))
+			problems.push(
+				`${c.flag} is listed with --units-plugins=${plugins}: action_ablation needs --units-ablation, which a setting cannot give`,
+			);
+		else if (unknown.length || names.length === 0)
+			problems.push(
+				`${c.flag} is listed with --units-plugins=${plugins}: ${unknown.join(", ") || "an empty list"} is not among the units plugins (${PLUGINS.join(", ")})`,
+			);
+		else {
+			// The preset's run and the setting's, on each robot with a point spec the paper runs on: elsewhere the units
+			// mode drops point from the plugins that run, and no other plugin changes the record.
+			const run = (robot: string, ran: readonly string[]): string[] => {
+				const f: RunFacts = {
+					robot,
+					units: true,
+					unitsPlugins: ran,
+					provides: ran.includes("point") ? [...POINT_PROVIDES[robot]] : [],
+					vdm: c.axes.feedback === "vdm" || c.axes.feedback === "image+vdm",
+					privileged: c.axes.privileged === true,
+					anchored: false,
+					xpolicy: false,
+					motormind: false,
+					verified: false,
+					keepImages: c.axes.feedback === "image" || c.axes.feedback === "image+vdm" ? 1 : 0,
+					memory: false,
+					planner: "model",
+					requires: [],
+					tools: [],
+				};
+				return runModules(f);
+			};
+			for (const robot of Object.keys(POINT_PROVIDES)) {
+				if (!declared.has(`env/${robot.replaceAll("_", "-")}`)) continue;
+				const without = run(robot, DEFAULT_PLUGINS);
+				for (const m of run(robot, names)) if (!without.includes(m)) adds.add(m);
+			}
+		}
+	}
+	return { adds: [...adds].sort(), problems };
 }
 
 /** The setting names a declaration may use: the presets, `capx-<tier>` included. */
@@ -149,6 +251,30 @@ export function checkPapers(papers: PaperDeclaration[], registry: Module[], file
 				if (!declared.has(id)) out.push(`${at}: --preset ${s.preset} runs ${id}, which compose does not list`);
 				else if (state.get(id) === "planned")
 					out.push(`${at}: --preset ${s.preset} runs ${id}, which the registry marks planned`);
+			}
+			// Flags on top of the preset: ones the check has a rule for, and the modules listed with them are the ones
+			// they add (derived here, not taken from the declaration), declared and present like the rest.
+			const flags = Object.entries(s.flags ?? {});
+			const given = `--preset ${s.preset} ${flags.map(([k, v]) => `--${k}=${v}`).join(" ")}`;
+			if (s.flags && flags.length === 0) out.push(`${at}: --preset ${s.preset} is listed with an empty flags`);
+			if (s.modules?.length && flags.length === 0)
+				out.push(`${at}: --preset ${s.preset} names modules without the flags that add them`);
+			for (const ref of s.modules ?? []) {
+				const id = moduleOf(ref);
+				if (!state.has(id)) out.push(`${at}: ${given} runs ${ref}, which is not in the module registry`);
+				else if (!declared.has(id)) out.push(`${at}: ${given} runs ${ref}, which compose does not list`);
+				else if (state.get(id) === "planned")
+					out.push(`${at}: ${given} runs ${ref}, which the registry marks planned`);
+			}
+			if (c && flags.length) {
+				const { adds, problems } = flagAdds(c, s.flags ?? {}, declared);
+				for (const why of problems) out.push(`${at}: ${why}`);
+				const listed = [...new Set(s.modules ?? [])].sort();
+				// Derived from flags that hold only: a refused flag has said why already.
+				if (problems.length === 0 && listed.join(" ") !== adds.join(" "))
+					out.push(
+						`${at}: ${given} adds ${adds.join(", ") || "no module"} to what the preset records, but the setting lists ${listed.join(", ") || "none"}`,
+					);
 			}
 		}
 		for (const [i, r] of p.reproduce.entries()) {

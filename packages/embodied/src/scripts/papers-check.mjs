@@ -46,7 +46,7 @@ if (process.argv.includes("--json")) {
 } else {
 	for (const p of papers) {
 		const m = missing(p, registry);
-		console.log(`${p.id}: ${p.mode}, ${p.settings.map((s) => s.preset).join(" ") || "no setting"}; waits for ${m.join(", ") || "nothing"}`);
+		console.log(`${p.id}: ${p.mode}, ${p.settings.map((s) => [s.preset, ...Object.entries(s.flags ?? {}).map(([k, v]) => `--${k}=${v}`)].join(" ")).join(", ") || "no setting"}; waits for ${m.join(", ") || "nothing"}`);
 	}
 	const unused = registry.filter((m) => m.state !== "planned" && index.get(m.id)?.length === 0).map((m) => m.id);
 	console.log(`${papers.length} declarations, ${registry.length} modules; present modules no declaration uses yet: ${unused.join(", ") || "none"}`);
