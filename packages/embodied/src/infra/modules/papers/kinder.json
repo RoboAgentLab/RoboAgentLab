@@ -1,0 +1,45 @@
+{
+	"id": "kinder",
+	"paper": {
+		"name": "KinDER",
+		"arxiv": "2604.25788",
+		"repo": "Princeton-Robot-Planning-and-Learning/kindergarden",
+		"sha": "3f57bb6e",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "infrastructure",
+		"cell": "O3/A2",
+		"also": [
+			"benchmark: the repository is the environment library; the paper's baselines (bilevel planning, LLM and VLM planning over parameterized skills) are in a companion repository without a licence, and nothing of them is used here",
+			"exec/tamp here is a bilevel search of the kind the paper's planning baseline is, written for a 2D obstruction world of the platform's own; KinDER's environments have not been run here"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/gym-bridge"
+		],
+		"obs": [
+			"obs/sim_state",
+			"obs/rgb"
+		],
+		"act": [
+			"act/skills"
+		],
+		"exec": [
+			"exec/tamp"
+		],
+		"loop": [
+			"loop/turns"
+		],
+		"mem": [],
+		"infra": [
+			"infra/eval",
+			"infra/collect"
+		],
+		"evo": []
+	},
+	"settings": [],
+	"reproduce": []
+}

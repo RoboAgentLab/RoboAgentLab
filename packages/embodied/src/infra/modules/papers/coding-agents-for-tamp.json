@@ -1,0 +1,52 @@
+{
+	"id": "coding-agents-for-tamp",
+	"paper": {
+		"name": "Coding Agents for TAMP",
+		"arxiv": "2609.30233",
+		"repo": "tomsilver/robocode",
+		"sha": "d3d42dd1",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "evolver",
+		"cell": "O3/A3",
+		"also": [
+			"a sandboxed coding agent writes one program per environment, which then runs with no model",
+			"exec/tamp and exec/pddl are the paper's planner baselines (bilevel planning, PDDLStream with Fast Downward); the platform's exec/tamp is a bilevel search of its own on a 2D world and runs neither",
+			"the method itself, a program a model writes that acts at every step (act/controller), is not on the platform"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/gym-bridge"
+		],
+		"obs": [
+			"obs/sim_state",
+			"obs/env_source",
+			"obs/rgb"
+		],
+		"act": [
+			"act/controller"
+		],
+		"exec": [
+			"exec/tamp",
+			"exec/pddl"
+		],
+		"loop": [
+			"loop/host"
+		],
+		"mem": [],
+		"infra": [
+			"infra/eval"
+		],
+		"evo": [
+			{
+				"module": "evo/skill",
+				"gate": "none"
+			}
+		]
+	},
+	"settings": [],
+	"reproduce": []
+}

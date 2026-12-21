@@ -329,6 +329,67 @@ runs through ends the run, and the operator's goal judges the state it left; tha
 `symbolic.json` but never shown to the writer. Behaviour trees, Fast Downward and the symbolic world as a robot for the
 planner loop are not part of this yet.
 
+`exec/tamp:bilevel` (`src/infra/tamp.ts`) plans on a symbolic world that also has a continuous state: the built-in
+planner gives a skeleton, and the world's refiners turn each step into numbers or say that its geometry does not hold.
+It runs on a CPU and asks no model:
+
+```bash
+node packages/embodied/src/scripts/symbolic.mjs <dir> --world obstruction --tamp --seed 0             # the world's own goal
+node packages/embodied/src/scripts/symbolic.mjs <dir> --world <dir> --tamp --trust-refiners <dir> --model <provider/id>
+```
+
+Such a world has two more files: `state.json`, the continuous state its facts are read from, and `refiners.py`, the
+geometry. `obstruction` ships with the services: a table top seen from above, a target region that two blocks jut
+into, and a block `a` to put on the target. Its domain has only `pick` and `place` over the regions `target` and
+`side`; whether a block fits where it is put is not in the PDDL. A refiner is a function per action (`REFINERS` in
+`refiners.py`), called with the state, the step's arguments and the run's random generator, that draws the step's continuous parameters (where the block's corner goes) and answers
+with them and the state they lead to, or with a short reason (`a would overlap o1`, `o1 is out of reach`). The job
+(`python -m pi_embodied_services.symbolic.tamp`) checks that the facts of the returned state (`facts(state)`) are the
+ones the action's effects give, so a refiner cannot drift from the domain.
+
+The search has two levels. The task level asks the planner for a skeleton, breadth-first unless `--search gbfs`, so
+the shortest is tried first. The motion level refines it depth-first: a step gets `--samples` (16) draws, and when
+none works the step before it is drawn again; `--max-samples` (2000) bounds the draws of one skeleton. When a skeleton
+cannot be refined, the step no sample got past is forbidden to the planner from the symbolic state it was tried in (a
+`(state, action)` pair left out of the planner's state graph), and the planner is asked again, up to `--skeletons`
+(16) times and `--timeout` (60) seconds in all. On `obstruction` the first skeleton is `(pick a side) (place a
+target)`; it sticks at the placement, the two skeletons that move one obstacle stick there too, and the fourth, which
+moves both away first, is refined. Forbidding a step is as strong as the sampling was: the step was dropped after a
+bounded number of draws, and for every continuous state with those facts although only some were tried, so
+`infeasible` means that no plan was found within the budgets, not that none exists. A refinement that
+`--max-samples` or the time ended did not give a step up: nothing is forbidden for it, the planner would only give
+the same skeleton again, and the job ends with `limit`. Its skeleton records what stopped it (`stopped`) and names a
+step only when that step ran out of draws and no sample of it worked. A run is the same for the same world, goal,
+seed and budgets, unless the time ran out.
+
+Refiners are Python that the job runs in its own process, so they are operator files. The writer of `act/symbolic`
+writes PDDL only, which is parsed and never run, and nothing in a run marks a file as a model's; the job therefore
+goes by where the file is. It loads `refiners.py` from a world shipped with the services, or from a folder the
+operator names a second time with `--trust-refiners <dir>`; it refuses a link, and a folder that holds a run's files
+(`symbolic.json`, `tamp.json`, `plan.json`, `refined.json`, a model's `reply.md` or `given.pddl`) or lies inside one.
+That is a guard against loading a run's output by mistake, not a sandbox: a refiner that a model wrote needs the
+sandboxed child the generated checkers run in, and is not supported.
+
+Without a writer the world's own goal is planned once. With `--model` or `--proposals` the writer writes the goal as
+above (`--write problem` is refused: the plan starts from the world's state), and when no plan can be refined it is
+told why in the planner's words, the failed step and the refiners' reasons; the operator's verdict is never among
+them. A job that a budget ended (`limit`) is passed on in the job's own words, since the world refused nothing
+there. The run's folder must not hold a run yet, of this kind or of `act/symbolic` alone (`tamp.json`,
+`symbolic.json` or an attempt's folder): both write `<k>/prompt.md`, `reply.md` and `given.pddl`. `tamp.json` holds, per attempt, every skeleton tried with the draws each step took, why draws failed, the step
+it stuck at, what stopped it early and what was forbidden; then the refined plan with each step's parameters, the state it left, `goal_met`
+(the world's goal on that state's facts), `violations` (what the world's own `check` finds wrong with the state),
+`success` (a refined plan ran, the goal is met and nothing is violated), the seed, the budgets, the seconds, the
+SHA-256 of `domain.pddl`, `world.pddl`, `state.json` and `refiners.py`, and under `composition.modules` what ran:
+`env/mock`, and once a job ran `exec/pddl` and `exec/tamp:bilevel`, with `act/symbolic` only when the job planned a
+goal a writer wrote. A run whose job never started (no reply, or none with PDDL in it) lists the world alone, and its
+seed, budgets and digests are null.
+
+Not part of this yet: refiners written by a model, geometric backtracking on a simulated robot (LIBERO would need
+snapshots of the environment to go back to), KinDER's environments, and PDDLStream or Fast Downward as the task
+level. KinDER and Coding Agents for TAMP are declared as `catalog`: both name `exec/tamp` for the bilevel planner
+they use as a baseline, neither has been run here, and their declarations carry no `reproduce` entry because no suite
+of theirs exists on the platform.
+
 `exec/safety` holds what an executor sends to declared limits. The shared filter is the services'
 `pi_embodied_services/components/limits.py`: one spec, a file of its own whose top level is the spec, and one
 decision per kind of command: a vector action against the previous one (`check_action`), a position

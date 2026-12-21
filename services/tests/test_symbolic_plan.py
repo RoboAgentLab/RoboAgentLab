@@ -240,6 +240,6 @@ def test_a_taken_out_dir_and_a_missing_world_are_refused(tmp_path, capsys):
     assert "already exists" in capsys.readouterr().err
     assert plan.main(["--world", "nowhere", "--describe"]) == 1
     assert re.search(
-        r"nowhere is not a world: .*\(shipped: blocks, kitchen\)",
+        r"nowhere is not a world: .*\(shipped: blocks, kitchen, obstruction\)",
         capsys.readouterr().err,
     )
