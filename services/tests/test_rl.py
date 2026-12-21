@@ -1,15 +1,18 @@
-"""Reward programs (rl/reward.py), the numpy PPO (rl/ppo.py) and the training job (rl/train.py)."""
+"""Reward programs (rl/reward.py), the numpy PPO (rl/ppo.py), the environment's keyword arguments
+(rl/env_kwargs.py) and the training job (rl/train.py)."""
 
 import hashlib
 import json
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from pi_embodied_services.rl import ppo
+from pi_embodied_services.rl import env_kwargs, ppo
+from pi_embodied_services.rl.env_kwargs import EnvKwargs
 from pi_embodied_services.rl.reward import (
     RewardEnv,
     RewardError,
@@ -481,7 +484,7 @@ def test_the_job_trains_from_its_seed_and_evaluates_from_seeds_a_million_on(
 
     monkeypatch.setattr(job.ppo, "train", fake_train)
     monkeypatch.setattr(job.ppo, "evaluate", fake_evaluate)
-    args = Namespace(env="CartPole-v1", out=str(tmp_path / "o"), reward=None, seed=7, eval_episodes=3, imports=[],
+    args = Namespace(env="CartPole-v1", out=str(tmp_path / "o"), reward=None, seed=7, eval_episodes=3, imports=[], kwargs=None,
                      **{**ppo.config_dict(ppo.Config()), "steps": 11})  # fmt: skip
     body = job.run(args)
     assert seen == {"train": (7, 11), "evaluate": (3, 1_000_007)}
@@ -685,3 +688,264 @@ def test_the_training_job_writes_the_policy_the_reward_program_and_its_account_a
     refused("gamma must be in [0, 1]", "--gamma", "2")
     refused("--eval-episodes must be >= 1, not 0", "--eval-episodes", "0")
     refused("No module named 'no_such_module_here'", "--import", "no_such_module_here")
+
+
+def test_kwargs_are_one_json_object_of_keyword_names_with_numbers_a_record_keeps():
+    assert env_kwargs.parse(None) == {} and env_kwargs.parse("{}") == {}
+    text = '{"g": 9.81, "mode": "rgb", "n": -9007199254740991, "big": 1e300, "flag": true, "none": null, "nest": {"a b": [1, "x"]}}'
+    assert env_kwargs.parse(text) == {
+        "g": 9.81,
+        "mode": "rgb",
+        "n": -(2**53 - 1),
+        "big": 1e300,
+        "flag": True,
+        "none": None,
+        "nest": {"a b": [1, "x"]},
+    }
+    for bad, why in (
+        ("{g: 1}", "--kwargs is not JSON: "),
+        ("", "--kwargs is not JSON: "),
+        ("[1]", r"--kwargs must be a JSON object of keyword arguments, not \[1\]"),
+        ('"g=1"', "--kwargs must be a JSON object of keyword arguments"),
+        ("3", "--kwargs must be a JSON object of keyword arguments"),
+        ("null", "--kwargs must be a JSON object of keyword arguments"),
+        ('{"a b": 1}', "--kwargs: 'a b' is not a keyword argument's name"),
+        ('{"1a": 1}', "--kwargs: '1a' is not a keyword argument's name"),
+        ('{"": 1}', "--kwargs: '' is not a keyword argument's name"),
+        ('{"a\\n": 1}', "is not a keyword argument's name"),
+        ('{"id": "X-v0"}', "--kwargs: id is gymnasium.make's own argument"),
+        ('{"n": 9007199254740992}', "--kwargs: n is 9007199254740992, a whole number past 9007199254740991"),
+        ('{"n": -9007199254740992}', "--kwargs: n is -9007199254740992, a whole number past"),
+        ('{"a": [0, {"b": 9007199254740993}]}', r"--kwargs: a\[1\]\.b is 9007199254740993"),
+        ('{"x": 1e999}', "--kwargs: x is not a finite number"),
+        ('{"a": {"x": [-1e999]}}', r"--kwargs: a\.x\[0\] is not a finite number"),
+        ('{"x": NaN}', "--kwargs: NaN is not JSON"),
+        ('{"x": -Infinity}', "--kwargs: -Infinity is not JSON"),
+    ):  # fmt: skip
+        with pytest.raises(ValueError, match=why):
+            env_kwargs.parse(bad)
+
+
+def test_a_kwarg_is_a_file_when_its_string_has_a_slash_and_names_an_existing_regular_file(
+    tmp_path,
+):
+    scene = tmp_path / "scene.txt"
+    scene.write_text("2.0\n")
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "link.txt").symlink_to(scene)
+    sha = hashlib.sha256(b"2.0\n").hexdigest()
+    text = json.dumps(
+        {
+            "rel": "./scene.txt",
+            "abs": str(scene),
+            "link": "./link.txt",
+            "bare": "scene.txt",
+            "folder": "./dir",
+            "missing": "./nothing.txt",
+            "nested": ["./scene.txt", {"p": "./scene.txt"}],
+            "g": 1.5,
+            "nul": "./scene.txt\x00",
+        }
+    )
+    kw = EnvKwargs.read(text, tmp_path)
+    here = str(scene.resolve())
+    assert kw.assets == {
+        "rel": {"file": here, "sha256": sha},
+        "abs": {"file": here, "sha256": sha},
+        "link": {"file": here, "sha256": sha},
+    }
+    # Everything else is passed and recorded as it was given, a bare name that is a file's too.
+    assert kw.given == {
+        "bare": "scene.txt",
+        "folder": "./dir",
+        "missing": "./nothing.txt",
+        "nested": ["./scene.txt", {"p": "./scene.txt"}],
+        "g": 1.5,
+        "nul": "./scene.txt\x00",
+    }
+    assert kw.record() == {"kwargs": kw.given, "assets": kw.assets}
+    assert kw.digests() == {"rel": sha, "abs": sha, "link": sha}
+    # The working directory they were read in is kept for a sandboxed child, whatever the base.
+    assert kw.cwd == __import__("os").getcwd() and EnvKwargs().cwd == kw.cwd
+    assert EnvKwargs.read(None).record() == {"kwargs": {}, "assets": {}}
+    # The digest is of the file's bytes: another content is another digest, at the same path.
+    scene.write_text("3.0\n")
+    again = EnvKwargs.read('{"rel": "./scene.txt"}', tmp_path)
+    assert again.assets["rel"] == {
+        "file": here,
+        "sha256": hashlib.sha256(b"3.0\n").hexdigest(),
+    }
+    # A relative path is read against the working directory when no base is given.
+    assert EnvKwargs.read('{"rel": "./scene.txt"}').assets == {}
+    if hasattr(scene, "chmod") and __import__("os").geteuid() != 0:
+        scene.chmod(0)
+        with pytest.raises(
+            ValueError, match="--kwargs: rel names the file .*cannot be read"
+        ):
+            EnvKwargs.read('{"rel": "./scene.txt"}', tmp_path)
+        scene.chmod(0o644)
+
+
+def test_the_environment_is_made_with_the_kwargs_and_its_file_must_stay_the_one_digested(
+    tmp_path,
+):
+    pytest.importorskip("gymnasium")
+    import kwargs_env  # noqa: F401 (registers KwFile-v0)
+
+    # Pendulum without gravity: with no torque the angular velocity never changes.
+    def spin(kwargs):
+        env = EnvKwargs.read(kwargs).make("Pendulum-v1")
+        first, _ = env.reset(seed=0)
+        for _ in range(5):
+            obs, *_ = env.step(np.zeros(1, dtype=np.float32))
+        g = env.unwrapped.g
+        env.close()
+        return g, float(first[2]), float(obs[2])
+
+    g, before, after = spin('{"g": 0.0}')
+    assert g == 0.0 and after == before
+    g, before, after = spin(None)
+    assert g == 10.0 and abs(after - before) > 0.1
+    with pytest.raises(
+        ValueError,
+        match="--kwargs: Pendulum-v1 does not take them: .*unexpected keyword argument 'nope'",
+    ):
+        EnvKwargs.read('{"nope": 1}').make("Pendulum-v1")
+    # Only a keyword the constructor lacks is reported so. A TypeError raised in the constructor's
+    # body is a fault of the environment's, and comes through as itself, with its traceback.
+    with pytest.raises(TypeError, match=r"float\(\) argument must be") as raised:
+        EnvKwargs.read('{"offset": null}').make("KwRoot-v0")
+    assert "does not take them" not in str(raised.value)
+    # (gymnasium re-raises a creator's TypeError with the id added; the constructor's is its context.)
+    assert "__init__" in [
+        f.name for f in traceback.extract_tb(raised.value.__context__.__traceback__)
+    ]
+    # So does the constructor's own call with a keyword that is none of the kwargs.
+    with pytest.raises(TypeError, match="unexpected keyword argument 'nope'") as raised:
+        EnvKwargs.read('{"broken": true}').make("KwRoot-v0")
+    assert "does not take them" not in str(raised.value)
+    with pytest.raises(
+        ValueError,
+        match="--kwargs: KwRoot-v0 does not take them: .*unexpected keyword argument 'scene'",
+    ):
+        EnvKwargs.read('{"offset": null, "scene": "x"}').make("KwRoot-v0")
+
+    scene = tmp_path / "scene.txt"
+    scene.write_text("2.0\n")
+    kw = EnvKwargs.read('{"scene": "./scene.txt", "scale": 0.5}', tmp_path)
+    env = kw.make("KwFile-v0")
+    # The environment is given the absolute path, whatever directory it reads from.
+    assert env.unwrapped.scene == str(scene.resolve()) and env.unwrapped.gain == 1.0
+    env.close()
+    # A file edited after it was digested is refused before an environment is made from it...
+    scene.write_text("5.0\n")
+    made = []
+    kwargs_env.FileEnv.__init__, real = (
+        lambda self, *a, **k: (made.append(1), real(self, *a, **k))[1],
+        kwargs_env.FileEnv.__init__,
+    )
+    try:
+        with pytest.raises(
+            ValueError,
+            match=r"--kwargs: scene's file .*scene\.txt changed while the job ran",
+        ):
+            kw.make("KwFile-v0")
+        assert made == []
+        # ... and one that changes while the environment is made, after it.
+        kw = EnvKwargs.read('{"scene": "./scene.txt", "rewrite": "always"}', tmp_path)
+        with pytest.raises(ValueError, match="changed while the job ran"):
+            kw.make("KwFile-v0")
+        assert made == [1]
+        scene.unlink()
+        with pytest.raises(ValueError, match="scene's file .* can no longer be read"):
+            kw.make("KwFile-v0")
+        assert made == [1]
+    finally:
+        kwargs_env.FileEnv.__init__ = real
+
+
+def test_the_training_job_makes_its_environments_with_the_kwargs_and_records_them_and_the_files_digests(
+    tmp_path, monkeypatch, capsys
+):
+    pytest.importorskip("gymnasium")
+    from pi_embodied_services.rl import describe, train
+
+    tiny = ["--steps", "512", "--rollout", "256", "--epochs", "1", "--hidden", "8", "--eval-episodes", "1"]  # fmt: skip
+
+    def job(name, env, *args):
+        out = tmp_path / name
+        code = train.main(["--env", env, "--out", str(out), *tiny, *args])
+        err = capsys.readouterr().err
+        body = (
+            json.loads((out / "train.json").read_text())
+            if (out / "train.json").exists()
+            else None
+        )
+        return code, body, err
+
+    code, plain, err = job("plain", "Pendulum-v1")
+    assert code == 0, err
+    assert (plain["kwargs"], plain["assets"]) == ({}, {})
+    code, body, err = job("g", "Pendulum-v1", "--kwargs", '{"g": 0.0}')
+    assert code == 0, err
+    assert (body["kwargs"], body["assets"]) == ({"g": 0.0}, {})
+    # Training and evaluation both ran without gravity: the same seeds, other returns.
+    assert (
+        body["curve"][-1]["mean_task_return"] != plain["curve"][-1]["mean_task_return"]
+    )
+    assert (
+        body["evaluation"]["mean_task_return"]
+        != plain["evaluation"]["mean_task_return"]
+    )
+
+    monkeypatch.chdir(tmp_path)
+    scene = tmp_path / "scene.txt"
+    scene.write_text("2.0\n")
+    kwargs = ["--import", "kwargs_env", "--kwargs", '{"scene": "./scene.txt", "scale": 1.0}']  # fmt: skip
+    code, two, err = job("two", "KwFile-v0", *kwargs)
+    assert code == 0, err
+    assert two["kwargs"] == {"scale": 1.0}
+    assert two["assets"] == {
+        "scene": {
+            "file": str(scene.resolve()),
+            "sha256": hashlib.sha256(b"2.0\n").hexdigest(),
+        }
+    }
+    scene.write_text("4.0\n")
+    code, four, err = job("four", "KwFile-v0", *kwargs)
+    assert code == 0, err
+    assert four["assets"]["scene"]["sha256"] == hashlib.sha256(b"4.0\n").hexdigest()
+    assert four["kwargs"] == two["kwargs"]
+    # The file's content is the gain: the same seeds, another environment, other returns.
+    assert (
+        four["evaluation"]["mean_task_return"] != two["evaluation"]["mean_task_return"]
+    )
+
+    for bad, why in (
+        ("{g: 1}", "rl.train: --kwargs is not JSON: "),
+        ("[]", "rl.train: --kwargs must be a JSON object of keyword arguments, not []"),
+        ('{"n": 9007199254740993}', "rl.train: --kwargs: n is 9007199254740993"),
+        ('{"nope": 1}', "rl.train: --kwargs: Pendulum-v1 does not take them: "),
+    ):
+        code, body, err = job("refused", "Pendulum-v1", "--kwargs", bad)
+        assert code == 1 and body is None and err.startswith(why), err
+        assert not (tmp_path / "refused").exists()
+    code, body, err = job("edited", "KwFile-v0", "--import", "kwargs_env", "--kwargs",
+                          '{"scene": "./scene.txt", "rewrite": "always"}')  # fmt: skip
+    assert code == 1 and body is None and "changed while the job ran" in err
+
+    # The description is of the environment the kwargs make.
+    scene.write_text("4.0\n")
+    assert (
+        describe.describe("KwFile-v0", ["kwargs_env"], '{"scene": "./scene.txt"}')[
+            "env"
+        ]
+        == "KwFile-v0"
+    )
+    assert describe.main(["--env", "KwFile-v0", "--import", "kwargs_env"]) == 1
+    assert "missing 1 required positional argument: 'scene'" in capsys.readouterr().err
+    assert describe.main(["--env", "Pendulum-v1", "--kwargs", "[1]"]) == 1
+    assert (
+        capsys.readouterr().err
+        == "rl.describe: --kwargs must be a JSON object of keyword arguments, not [1]\n"
+    )

@@ -16,6 +16,7 @@
  */
 
 import { createHash } from "node:crypto";
+import type { Kwargs } from "./env-kwargs.ts";
 import { CHECK } from "./gen-task.ts";
 import { type Artifact, makeArtifact } from "./records.ts";
 import { describeTask, type EnvDescription, PROGRAM_BYTES } from "./reward-loop.ts";
@@ -118,6 +119,8 @@ export type Attempt = {
 export type Judged = { train: string; steps: number; checker_rate: number; evaluation: Evaluation };
 export type Curriculum = {
 	env: string;
+	/** The environment's keyword arguments as --kwargs gave them (each training's account says which were files). */
+	kwargs?: Kwargs;
 	task: string;
 	proposer: { kind: "model"; model: string } | { kind: "file"; file: string };
 	stages: { instruction: string; reward_sha256: string; checker_sha256: string }[];

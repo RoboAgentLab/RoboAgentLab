@@ -145,13 +145,17 @@ the libraries it read (`memory`: the memory library; `skills`: the program libra
 run's report names no memory library, as it merges what it learns between cells), by digest the limits file the
 actions were held to (`limits`: the gym bridge's `--gym-limits`, the ROS 2 bridge's `--ros-limits`), and by digest the
 robot profile file the env server ran (`profile`: the ROS 2 bridge's `--ros-profile`, which `params` names only by its
-name or path). Without `--ros-limits` the actions were held to the profile's own limits, and `limits` is null:
+name or path), and by kwarg name and digest the files a job's environment was made with (`assets`: the `--kwargs` of
+the RL and MPC jobs that named a file, below; empty for an eval dir, whose result rows name no such file). Without
+`--ros-limits` the actions were held to the profile's own limits, and `limits` is null:
 `profile` names that file already, so an edited profile differs in `profile` alone, and a switch to or from a
 `--ros-limits` file differs in `limits`. A dir whose episodes differ in any of these is refused, as the eval scripts'
 own summaries refuse it; an episode that left no result row (the robot refused to start) is an invalid episode
 outside the composition. The code versions are listed. `--parent` names the record the episodes ran with (a memory
 library, a program library, a checkpoint). Results written before `demos` existed, and the reports built from them,
 do not compose with later ones: every later result records the `demos-file` flag in its `params`, and theirs lack it.
+A report written before `assets` existed lacks the field and compares as one with no assets, which is what it ran
+with, so it still composes with a later report that names none, and not with one that names a file.
 
 `infra/diagnose` (`src/infra/diagnose.ts`) turns the same dir into a `diagnosis`: every episode that did not
 succeed, with the cause its own records show.
@@ -202,6 +206,40 @@ carries both returns, and the final policy is evaluated by the environment's own
 behaviour shows in the record. The reader refuses a directory whose policy or program is not the one `train.json`
 names. Trainers for simulators with many parallel environments come over the same records.
 
+`--kwargs` gives the environment's constructor its keyword arguments, on this job and on the ones below (the reward
+loop, task generation, the curriculum and `exec/mpc`), which pass it to every environment they make:
+
+```bash
+node packages/embodied/src/scripts/rl-train.mjs <dir> --env Pendulum-v1 --kwargs '{"g": 9.81}'
+node packages/embodied/src/scripts/rl-train.mjs <dir> --env <id> --import <module> --kwargs '{"scene": "./scenes/a.xml"}'
+```
+
+It is one JSON object (`src/infra/env-kwargs.ts`, the services' `rl/env_kwargs.py`): the names are keyword names
+(`id` is `gymnasium.make`'s own), the values any JSON. A launcher refuses a malformed one before the interpreter
+starts, and a whole number past 2^53 - 1 with it, since the account read back would name a number the environment
+was not given. The job's account (`train.json`, `task.json`, `mpc.json`) records them in two fields, and each kwarg
+is in exactly one of them. `kwargs` holds the ones that named no file, as given. `assets` holds the ones that named a
+file, by kwarg name: the absolute path the environment was given in place of the string, and the SHA-256 of the
+file's bytes; the string as it was written is not kept. A kwarg is a file when its value is a string with a `/` in it
+that names an existing regular file, read against the directory the launcher runs in. A string without a `/` is
+never a file (write `./name` for one beside the job), nor is a directory, a path to nothing, or a string inside a
+list or an object: those are passed and recorded as given, in `kwargs`. So a directory is recorded by the string that
+named it alone: its contents are not digested, a relative one is not made absolute, and two jobs given `./scene` in
+different places compare equal. An environment whose files should be in the record takes each as a kwarg of its own.
+
+The digest is taken once, when the job reads its arguments, and the file is digested again before and after every
+`gymnasium.make` of the job; a file that changed in between fails the job, so the digest recorded is of the bytes
+the environment was given. That holds for a constructor that reads its files itself. The jobs that run a model's
+program make the sandboxed child's environment, and check the file there, before the child drops to the sandbox uid,
+which may not be able to read it. The child makes it in the directory the launcher runs in, not in its own empty
+one, so a relative directory, or a path the environment completes itself, names there what it names for the
+evaluation; when kwargs were given, the child then resets it once from the job's seed, in its own directory, and the job fails
+unless that first observation is the one the job's own environment gave. An environment that reads a relative path
+only at a reset fails so. One whose reset is not a function of its seed (the job's own two resets from one seed
+differ) is not compared, and neither is a job given no kwargs. A loop's own account (`loop.json`, `gen.json`, `curriculum.json`) keeps the object
+as given; each job under it says which kwargs were files. The loops do not check that a file stayed the same from
+one of their jobs to the next: each `train.json` names the digest its own environments had.
+
 `infra/reward_loop` (`src/infra/reward-loop.ts`) writes the reward from a task in words and revises it from the
 curve, as Eureka does: every round a proposer writes reward programs, each is trained, and the next round's prompt
 carries the best program so far with its evaluation and curve, and the reasons the failed ones gave:
@@ -238,7 +276,9 @@ job owns, from the same seeds, beside a random policy, and the checker's child t
 admitted when the checker passes at least `--min-expert` (0.8) of the expert's episodes and at most `--max-random` (0.2)
 of the random policy's. The expert cannot tell the checker what it did, and neither program writes the account. Each
 later proposal is told the tasks already admitted. An admitted task is a `task` record whose parents are its `checker`
-and `expert` records; scenes and assets (`infra/gen_scene`, `infra/gen_asset`) need a simulator's scene format and are
+and `expert` records. It names the environment's `--kwargs` as a composition does, `kwargs` and `assets` (the files
+by digest) each only when there are some, so a task admitted with none is the record, with the id, that the same
+task was before the job took any; scenes and assets (`infra/gen_scene`, `infra/gen_asset`) need a simulator's scene format and are
 not part of this.
 
 `infra/curriculum` (`src/infra/curriculum.ts`) teaches a target task in stages, as CurricuLLM and Eurekaverse do. A
@@ -295,7 +335,8 @@ success flag (`info`'s, or termination where the adapter says termination is the
 null where the environment names no success, as Pendulum), the same episodes under uniformly random actions, the
 seconds and model steps it took, and the composition that ran. The composition names the environment as the training
 job's does (`robot` is `gym:<env>`; an in-process gymnasium environment is no `env` module), the planner, its settings
-and seed, the judge (`env`, `env:terminated`, or null when no episode was judged), and the modules that ran:
+and seed, the judge (`env`, `env:terminated`, or null when no episode was judged), the environment's `--kwargs` when it
+was given any (both copies are made with them; the files among them as `assets`, by digest), and the modules that ran:
 `exec/mpc:mppi` or `exec/mpc:cem`, with `act/reward` only when a program steered the plan. The program itself is left
 out, so the gate can compare two reward programs planned alike (`--kind reward`). The reader refuses a directory whose
 actions or program are not the ones `mpc.json` names, or whose composition is not the one its other fields give. With
@@ -756,7 +797,11 @@ The report has one scored episode per evaluation episode, in seed order. An epis
 when it had one (`--checker`), else by the environment's success flag; a job whose episodes were not all judged is no
 evidence. The composition is the environment, the trainer and its config, the seed, the evaluation's size, the judge
 and the starting policy, so only two rewards trained alike are compared; the reward program is the one thing that may
-differ. Jobs trained before this change record no per-episode results and must be trained again.
+differ. Jobs trained before this change record no per-episode results and must be trained again. The environment's
+`--kwargs` are compared too: the ones that are no files among the params (`kwargs`, when there are any), and the files
+as the composition's `assets`, by kwarg name and digest and never by path. Two trainings whose file under one kwarg
+differs are refused by the gate, and the same bytes kept at another path, or on another host, compare equal. A
+training from before the jobs took kwargs was given none, and its report composes with a later one given none.
 
 ### Memory and program libraries
 
@@ -894,6 +939,12 @@ ground truth (`--tier S2`, `S3` or `S4`, or `--preset capx-S2` to `capx-S4`) ref
 tier gives the programs the simulator's object coordinates (`obs/gt_poses`, `obs/gt_scene_graph`), as
 `--tier S3 --nav-scene-graph` does: its record would name that setting for a run that had them. An M tier or another
 preset leaves ground truth to the run and starts with such a primitive; its `modules` say what the run had.
+
+A job that runs its own episodes without a planner model (`exec/rl_train`, `exec/mpc`, the admission of a generated
+task) writes an account instead of a result row, and the account names the environment it made: its id, the
+`kwargs` it was given that named no file, and under `assets` the SHA-256 of each file the others named, taken from
+the bytes the environment read. A report built from such an account compares the kwargs and the digests, and a path appears in the account
+alone, so the same file elsewhere is the same environment and an edited file at the same path is not.
 
 An O1 module may give a typed result, a shape its readers can rely on. The first is `Scan`, nav_sim's planar range
 scan under `--nav-scan` (`view_scan`, `obs/lidar:depth_scan`), read from the depth frame over the camera's horizontal

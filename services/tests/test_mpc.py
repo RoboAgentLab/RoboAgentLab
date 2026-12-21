@@ -242,6 +242,7 @@ def test_the_job_plans_pendulum_better_than_random_and_the_same_way_under_the_sa
         },
         "modules": ["exec/mpc:mppi"],
     }
+    assert (body["kwargs"], body["assets"]) == ({}, {})
     assert list(body)[-1] == "composition"
 
     # The actions the job kept are the episode: replayed from the same reset, they give the recorded return.
@@ -805,6 +806,8 @@ def test_the_composition_is_read_from_the_account_field_by_field():
         "evaluation": {"episodes": 5},
         "success_from": "terminated",
         "reward_sha256": None,
+        "kwargs": {"g": 2.0},
+        "assets": {"scene": {"file": "/somewhere/scene.xml", "sha256": "ab" * 32}},
     }
     assert plan.composition(body) == {
         "robot": "gym:MpcLine-v0",
@@ -818,6 +821,79 @@ def test_the_composition_is_read_from_the_account_field_by_field():
             "gymnasium": "9.9.9",
             "eval_episodes": 5,
             "judge": "env:terminated",
+            "kwargs": {"g": 2.0},
         },
         "modules": ["exec/mpc:cem"],
+        # The file by its digest alone: its path is not compared.
+        "assets": {"scene": "ab" * 32},
     }
+    # A job given none names neither: its composition is the one a job wrote before the job took kwargs.
+    none = plan.composition({**body, "kwargs": {}, "assets": {}})
+    assert "kwargs" not in none["params"] and "assets" not in none
+    only = plan.composition({**body, "assets": {}})
+    assert only["params"]["kwargs"] == {"g": 2.0} and "assets" not in only
+
+
+def test_both_copies_of_the_environment_are_made_with_the_kwargs_and_the_account_names_them(
+    tmp_path, capsys, monkeypatch
+):
+    pytest.importorskip("gymnasium")
+    import kwargs_env  # noqa: F401 (registers KwFile-v0)
+
+    envs.ADAPTERS["KwFile-v0"] = envs.Adapter(
+        snapshot=lambda env: env.unwrapped.x,
+        restore=lambda env, x: setattr(env.unwrapped, "x", x),
+    )
+    try:
+        monkeypatch.chdir(tmp_path)
+        small = ["--horizon", "4", "--samples", "8", "--episodes", "1"]
+        code, out = _job(tmp_path, "g", "--env", "Pendulum-v1", *small, "--max-steps", "20",
+                         "--kwargs", '{"g": 0.0}')  # fmt: skip
+        assert code == 0, capsys.readouterr().err
+        g = _body(out)
+        code, out = _job(tmp_path, "plain", "--env", "Pendulum-v1", *small, "--max-steps", "20")  # fmt: skip
+        assert code == 0, capsys.readouterr().err
+        plain = _body(out)
+        assert (g["kwargs"], g["assets"]) == ({"g": 0.0}, {})
+        assert g["composition"]["params"]["kwargs"] == {"g": 0.0}
+        assert (plain["kwargs"], plain["assets"]) == ({}, {})
+        assert "kwargs" not in plain["composition"]["params"]
+        assert "assets" not in plain["composition"]
+        assert "assets" not in g["composition"]
+        # The same seeds under random actions: only the environment differs.
+        assert g["baseline"]["task_returns"] != plain["baseline"]["task_returns"]
+
+        scene = tmp_path / "scene.txt"
+        scene.write_text("2.0\n")
+        sha = hashlib.sha256(b"2.0\n").hexdigest()
+        env = ["--env", "KwFile-v0", "--import", "kwargs_env", *small, "--kwargs"]
+        # The model is made with the file too (KwFile-v0 cannot be made without it), so the plan knows
+        # the gain's sign: pushing forward is what pays.
+        code, out = _job(
+            tmp_path, "file", *env, '{"scene": "./scene.txt", "scale": -1.0}'
+        )
+        assert code == 0, capsys.readouterr().err
+        body = _body(out)
+        assert body["kwargs"] == {"scale": -1.0}
+        assert body["assets"] == {
+            "scene": {"file": str(scene.resolve()), "sha256": sha}
+        }
+        assert body["composition"]["params"]["kwargs"] == {"scale": -1.0}
+        assert body["composition"]["assets"] == {"scene": sha}
+        assert str(tmp_path) not in json.dumps(body["composition"])
+        assert body["evaluation"]["task_returns"][0] > 0 > body["baseline"]["mean_task_return"] - 100  # fmt: skip
+        with np.load(out / "actions.npz") as npz:
+            assert float(npz["episode_0"].mean()) < 0
+        code, out = _job(tmp_path, "edited", *env, '{"scene": "./scene.txt", "rewrite": "always"}')  # fmt: skip
+        assert code == 1 and not out.exists()
+        assert "changed while the job ran" in capsys.readouterr().err
+        for bad, why in (
+            ("[1]", "mpc.plan: --kwargs must be a JSON object of keyword arguments, not [1]\n"),
+            ('{"g": 9007199254740993}', None),
+        ):  # fmt: skip
+            code, out = _job(tmp_path, "refused", "--env", "Pendulum-v1", *small, "--kwargs", bad)  # fmt: skip
+            err = capsys.readouterr().err
+            assert code == 1 and not out.exists()
+            assert err == why if why else "a whole number past 9007199254740991" in err
+    finally:
+        envs.ADAPTERS.pop("KwFile-v0", None)

@@ -1,12 +1,14 @@
 """What a reward program for a gymnasium environment is written against (``infra/reward_loop``).
 
-    python -m pi_embodied_services.rl.describe --env CartPole-v1 [--import <module>]
+    python -m pi_embodied_services.rl.describe --env CartPole-v1 [--import <module>] [--kwargs <json object>]
 
 Prints one JSON object: the environment's id, its observation and action spaces as gymnasium
 prints them, the trainer's reading of them (``ppo.spaces_of``: obs_dim, kind, act_dim and the
 action bounds), the episode step limit and reward threshold its registration states (null when it
 states none), the first observation of a reset from seed 0, and the keys of the numbers the info of
-one random step reports (what a generated task's checker sees). No program of a model's is involved.
+one random step reports (what a generated task's checker sees). ``--kwargs`` are the keyword
+arguments the environment is made with (``rl/env_kwargs.py``), so the description is of the
+environment the jobs will train on. No program of a model's is involved.
 """
 
 from __future__ import annotations
@@ -19,15 +21,14 @@ import sys
 import numpy as np
 
 from pi_embodied_services.rl import ppo
+from pi_embodied_services.rl.env_kwargs import EnvKwargs
 from pi_embodied_services.rl.gen_task import info_numbers
 
 
-def describe(env_id: str, imports: list[str]) -> dict:
+def describe(env_id: str, imports: list[str], kwargs: str | None = None) -> dict:
     for module in imports:
         importlib.import_module(module)
-    import gymnasium
-
-    env = gymnasium.make(env_id)
+    env = EnvKwargs.read(kwargs).make(env_id)
     try:
         sp = ppo.spaces_of(env)
         obs, _ = env.reset(seed=0)
@@ -57,9 +58,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--env", required=True)
     ap.add_argument("--import", dest="imports", action="append", default=[])
+    ap.add_argument(
+        "--kwargs", help="a JSON object of the environment's keyword arguments"
+    )
     args = ap.parse_args(argv)
     try:
-        print(json.dumps(describe(args.env, args.imports)))
+        print(json.dumps(describe(args.env, args.imports, args.kwargs)))
     except (ValueError, ImportError, OSError) as e:
         print(f"rl.describe: {e}", file=sys.stderr)
         return 1

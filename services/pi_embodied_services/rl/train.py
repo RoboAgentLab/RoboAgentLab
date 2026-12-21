@@ -1,12 +1,15 @@
 """The training job (``exec/rl_train``): a policy for a gymnasium environment, under a reward program or its own reward.
 
     python -m pi_embodied_services.rl.train --env CartPole-v1 --out <dir> [--reward reward.py]
-        [--steps 50000] [--seed 0] [--eval-episodes 20] [--import <module>] [--<hyperparameter> <value>]
+        [--steps 50000] [--seed 0] [--eval-episodes 20] [--import <module>] [--kwargs <json object>]
+        [--<hyperparameter> <value>]
 
 Writes ``<dir>/policy.npz`` (the arrays ``ppo.act`` takes), ``<dir>/reward.py`` (the reward program
-it trained under, when there was one) and ``<dir>/train.json``: the environment, the reward
-program's SHA-256 (null without one), the hyperparameters, the curve, and the evaluation of the
-final policy under the environment's own reward. ``<dir>`` must not already hold a
+it trained under, when there was one) and ``<dir>/train.json``: the environment, the keyword
+arguments it was made with (``--kwargs``, ``rl/env_kwargs.py``: under ``kwargs`` the ones that named
+no file, as given, and under ``assets`` the ones that did, by the SHA-256 of its bytes), the reward program's SHA-256
+(null without one), the hyperparameters, the curve, and the evaluation of the final policy under
+the environment's own reward. ``<dir>`` must not already hold a
 ``train.json``. The last line printed is the path of ``train.json``.
 """
 
@@ -23,6 +26,7 @@ from pathlib import Path
 import numpy as np
 
 from pi_embodied_services.rl import ppo
+from pi_embodied_services.rl.env_kwargs import EnvKwargs
 from pi_embodied_services.rl.reward import (
     RewardEnv,
     RewardError,
@@ -42,13 +46,14 @@ def run(args) -> dict:
         raise ValueError(f"--eval-episodes must be >= 1, not {args.eval_episodes}")
     source = Path(args.reward).read_text(encoding="utf-8") if args.reward else None
     fn = load_reward(source) if source is not None else None
+    kwargs = EnvKwargs.read(args.kwargs)
     import gymnasium
 
     for module in args.imports:
         importlib.import_module(module)
 
     def make():
-        env = gymnasium.make(args.env)
+        env = kwargs.make(args.env)
         return RewardEnv(env, fn) if fn else env
 
     env = make()
@@ -79,6 +84,7 @@ def run(args) -> dict:
     }
     body = {
         "env": args.env,
+        **kwargs.record(),
         "imports": list(args.imports),
         "gymnasium": gymnasium.__version__,
         "spaces": sp,
@@ -105,6 +111,9 @@ def main(argv=None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--eval-episodes", type=int, default=20)
     ap.add_argument("--import", dest="imports", action="append", default=[])
+    ap.add_argument(
+        "--kwargs", help="a JSON object of the environment's keyword arguments"
+    )
     for f in fields(ppo.Config):
         ap.add_argument(f"--{f.name}", type=type(f.default), default=f.default)
     args = ap.parse_args(argv)

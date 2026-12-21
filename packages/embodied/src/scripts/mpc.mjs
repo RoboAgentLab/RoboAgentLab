@@ -2,13 +2,16 @@
 /**
  * mpc.mjs <dir> [--env <id> [--planner mppi|cem] [--horizon <n>] [--samples <n>] [--iterations <n>] [--noise <x>]
  *                [--temperature <x> | --elites <n>] [--episodes <n>] [--max-steps <n>] [--seed <n>]
- *                [--reward <file>] [--import <module>]... [--python <exe>]] [--store <dir>] [--text]
+ *                [--reward <file>] [--import <module>]... [--kwargs <json object>] [--python <exe>]]
+ *               [--store <dir>] [--text]
  *
  * With --env, runs the planning job (`python -m pi_embodied_services.mpc.plan`) into <dir>: MPPI or CEM over action
  * sequences for a gymnasium environment with a Box action space, rolled out on in-process copies of the environment
  * itself, with no language model and on a CPU. The planner maximises the environment's own reward, or an operator's
  * reward program (--reward, Python text defining `reward(obs, action, next_obs, info)`); a program a model wrote is
- * refused, since it would be loaded in the planning process. The arguments are checked here before the interpreter
+ * refused, since it would be loaded in the planning process. --kwargs is a JSON object of the keyword arguments both
+ * copies of the environment are made with (src/infra/env-kwargs.ts); a string among them with a `/` in it that names an
+ * existing file is recorded by the file's SHA-256 (`assets`). The arguments are checked here before the interpreter
  * starts. The interpreter is the training job's: --python, else $PI_EMBODIED_RL_PYTHON, else python3; it needs numpy
  * and gymnasium. Without --env, <dir> is a job that already ran, here or on another host.
  *
@@ -27,7 +30,7 @@ import { writeArtifact } from "../infra/records.ts";
 import { jobEnv, jobPython, rewardRecord } from "../infra/rl-train.ts";
 
 const USAGE = "usage: mpc.mjs <dir> [--env <id> [--planner mppi|cem] [--reward <file>] ...] [--store <dir>] [--text]";
-const JOB_ONLY = ["planner", "horizon", "samples", "iterations", "noise", "temperature", "elites", "episodes", "max-steps", "seed", "reward", "import", "python"]; // biome-ignore format: one list
+const JOB_ONLY = ["planner", "horizon", "samples", "iterations", "noise", "temperature", "elites", "episodes", "max-steps", "seed", "reward", "import", "kwargs", "python"]; // biome-ignore format: one list
 try {
 	const { values, positionals } = parseArgs({
 		allowPositionals: true,

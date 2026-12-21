@@ -6,14 +6,18 @@
  * program): one episode per evaluation episode, in seed order, judged by the job's checker when it was given one
  * (`--checker`, its per-episode verdicts), else by the environment's own success flag (every episode must report one).
  * A job whose episodes neither judged cannot be evidence. Its composition holds what must be equal for two rewards to be
- * compared: the environment (`robot` is `gym:<env>`), the trainer and its config, the seed, the evaluation's size, the
- * judge (`checker:<sha256>` or `env`), the policy it started from, and the modules `act/reward` and `exec/rl_train`; the
- * reward program itself is not in it, since it is what a reward revision changes (the gate's ALLOWED_DIFF for `reward`
- * is empty, so everything else must match).
+ * compared: the environment (`robot` is `gym:<env>`), the keyword arguments it was made with (`kwargs` among the
+ * params, when it was given any; the ones that named a file are `assets` instead, by the file's SHA-256, so no path is
+ * compared), the trainer and its config, the seed, the evaluation's size, the judge (`checker:<sha256>` or `env`), the
+ * policy it started from, and the modules `act/reward` and `exec/rl_train`; the reward program itself is not in it,
+ * since it is what a reward revision changes (the gate's ALLOWED_DIFF for `reward` is empty, so everything else must
+ * match). A job that ran before the jobs took kwargs made its environment with none, and its report composes with a
+ * later one made with none.
  *
  *   node src/scripts/rl-report.mjs <job dir> --parent <reward record> --store <dir>
  */
 
+import { assetDigests, kwargsParam } from "./env-kwargs.ts";
 import type { Composition, Episode, EvalReport } from "./eval-report.ts";
 import type { Training } from "./rl-train.ts";
 
@@ -57,8 +61,10 @@ export function rlReport(t: Training): EvalReport {
 				eval_episodes: t.evaluation.episodes,
 				judge,
 				init: t.init?.sha256 ?? null,
+				...kwargsParam(t),
 			},
 			modules: ["act/reward", "exec/rl_train"],
+			assets: assetDigests(t),
 		},
 		verdicts,
 		steps,
@@ -68,17 +74,19 @@ export function rlReport(t: Training): EvalReport {
 /**
  * The report of a job that ran its own episodes with no language model (a training's evaluation, `exec/mpc`'s
  * planned episodes): one scored episode per verdict, `eval-<i>` in the job's order, under a composition that names
- * the environment, the job and its settings, and the modules. `limits` is the digest of the limits file the job
- * held its actions to (`act/controller` with --limits), null for a job that takes none.
+ * the environment, the job and its settings, the modules, and the files its environment was given (`assets`; none
+ * when the job's account names none). `limits` is the digest of the limits file the job held its actions to
+ * (`act/controller` with --limits), null for a job that takes none.
  */
 export function jobReport(
-	of: Pick<Composition, "robot" | "planner" | "params" | "modules">,
+	of: Pick<Composition, "robot" | "planner" | "params" | "modules"> & { assets?: Composition["assets"] },
 	verdicts: boolean[],
 	steps: number[] | null,
 	limits: string | null = null,
 ): EvalReport {
 	const composition: Composition = {
 		...of,
+		assets: of.assets ?? {},
 		model: null,
 		thinking: null,
 		aux_models: null,

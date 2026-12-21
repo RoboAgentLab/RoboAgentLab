@@ -21,6 +21,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { type Assets, accountKwargsError, assetDigests, type Kwargs, kwargsParam, parseKwargs } from "./env-kwargs.ts";
 import type { Composition, EvalReport } from "./eval-report.ts";
 import { type Artifact, listArtifacts, makeArtifact } from "./records.ts";
 import { jobReport } from "./rl-report.ts";
@@ -31,6 +32,10 @@ export type PlannerName = (typeof PLANNERS)[number];
 
 export type Planning = {
 	env: string;
+	/** The keyword arguments both copies of the environment were made with (--kwargs) that named no file. */
+	kwargs?: Kwargs;
+	/** The --kwargs that named a file, by kwarg name: the path the environment was given, and the bytes' SHA-256. */
+	assets?: Assets;
 	imports: string[];
 	gymnasium: string;
 	/** `observation` is the space as gymnasium prints it (a Dict or Tuple space has no one shape to count). */
@@ -54,8 +59,13 @@ export type Planning = {
 	composition: JobComposition;
 };
 
-/** The part of a report's composition a job without a language model fills in (./rl-report.ts jobReport). */
-export type JobComposition = Pick<Composition, "robot" | "planner" | "params" | "modules">;
+/**
+ * The part of a report's composition a job without a language model fills in (./rl-report.ts jobReport). `assets` is
+ * there only when the environment was given a file; a report's composition then names an empty table.
+ */
+export type JobComposition = Pick<Composition, "robot" | "planner" | "params" | "modules"> & {
+	assets?: Composition["assets"];
+};
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -112,6 +122,8 @@ export function planningError(p: unknown): string | undefined {
 	// The composition's judge is read from it, so it must say who judged exactly when someone did.
 	if ((p.success_from === null) === (e.successes as unknown[]).some((v) => v !== null))
 		return "success_from does not name who judged exactly when an episode has a verdict";
+	const kwargs = accountKwargsError(p);
+	if (kwargs) return kwargs;
 	// The account's own statement of what ran must be the one its fields give: a report is built from it as it is.
 	if (!isDeepStrictEqual(p.composition, mpcComposition(p as Omit<Planning, "composition">)))
 		return "composition is not the one the other fields give";
@@ -165,7 +177,10 @@ export const mpcModules = (p: Pick<Planning, "planner" | "reward_sha256">): stri
  * `planningError` holds an account to it): the environment as the training job names it, the planner, its settings
  * and seed, the judge (`env` for the flag in `info`, `env:terminated` for a verdict read from termination, null when
  * no episode was judged) and the modules. The reward program is not in it, so two programs planned alike can be
- * compared by the gate; whether one was used is, in `modules`.
+ * compared by the gate; whether one was used is, in `modules`. The environment's keyword arguments are among the
+ * params and the files among them are `assets`, by digest (./env-kwargs.ts), each only when there are some: the
+ * composition of a job given no kwargs is the one a job wrote before the job took any, so such an account still
+ * reads, and its report composes with a later one.
  */
 export function mpcComposition(p: Omit<Planning, "composition">): JobComposition {
 	return {
@@ -180,8 +195,10 @@ export function mpcComposition(p: Omit<Planning, "composition">): JobComposition
 			gymnasium: p.gymnasium,
 			eval_episodes: p.evaluation.episodes,
 			judge: p.success_from === null ? null : p.success_from === "terminated" ? "env:terminated" : "env",
+			...kwargsParam(p),
 		},
 		modules: mpcModules(p),
+		...(Object.keys(p.assets ?? {}).length ? { assets: assetDigests(p) } : {}),
 	};
 }
 
@@ -285,6 +302,7 @@ export type JobOptions = {
 	seed?: string;
 	reward?: string;
 	import?: string[];
+	kwargs?: string;
 };
 
 /**
@@ -330,6 +348,7 @@ export function jobArgs(dir: string, o: JobOptions, store?: string): string[] {
 		throw new Error(
 			`--elites must be a whole number from 2 to --samples (${samples}), not ${JSON.stringify(o.elites)}`,
 		);
+	parseKwargs(o.kwargs);
 	if (o.reward !== undefined) operatorReward(o.reward, store);
 	const args = ["-m", "pi_embodied_services.mpc.plan", "--env", o.env, "--out", dir, "--planner", planner];
 	for (const k of [
@@ -348,5 +367,7 @@ export function jobArgs(dir: string, o: JobOptions, store?: string): string[] {
 		if (v !== undefined) args.push(`--${k}`, v);
 	}
 	for (const m of o.import ?? []) args.push("--import", m);
+	// As it was written: the job reads the same text, and decides there which kwargs are files.
+	if (o.kwargs !== undefined) args.push("--kwargs", o.kwargs);
 	return args;
 }

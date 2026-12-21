@@ -3,10 +3,13 @@
     python -m pi_embodied_services.mpc.plan --env Pendulum-v1 --out <dir> [--planner mppi|cem]
         [--horizon 20] [--samples 64] [--iterations 2] [--noise 0.5] [--temperature 0.5 | --elites 8]
         [--episodes 2] [--max-steps <n>] [--seed 0] [--reward reward.py] [--import <module>]
+        [--kwargs <json object>]
 
 The model is the true environment: at every step the real environment's state is copied into a
 second copy (``envs.py``), the planner's samples are rolled forward there, and the first action of
 the plan is executed on the real one. No language model takes part, and nothing is learned.
+``--kwargs`` are the keyword arguments both copies are made with (``rl/env_kwargs.py``); a file
+among them is recorded by the SHA-256 of its bytes, and both copies are held to that digest.
 
 The planner maximises the environment's own reward, or an operator's reward program (``--reward``,
 ``rl/reward.py``'s form, loaded in this process as ``rl.train`` loads it). A program a model wrote
@@ -14,10 +17,11 @@ is refused: it would run here with this process's rights. Either way an episode 
 environment's own reward.
 
 Writes ``<dir>/actions.npz`` (the actions executed, ``episode_<i>``), ``<dir>/reward.py`` (the
-reward program, when there was one) and ``<dir>/mpc.json``: the environment, the planner and its
+reward program, when there was one) and ``<dir>/mpc.json``: the environment and the keyword
+arguments it was made with (``kwargs``, and ``assets`` for the files among them), the planner and its
 settings, the evaluation per episode in seed order (shaped like ``rl.train``'s) and where its
 success flags came from, the same episodes under uniformly random actions, the time it took, and
-the composition that ran (``composition``: the environment, the planner and the registry modules),
+the composition that ran (``composition``: the environment, its arguments and files, the planner and the registry modules),
 whether or not the environment judged the episodes. ``<dir>`` must not already hold an
 ``mpc.json``. The last line printed is the path of ``mpc.json``.
 """
@@ -36,6 +40,7 @@ import numpy as np
 
 from pi_embodied_services.mpc import envs, planners
 from pi_embodied_services.rl import sandbox
+from pi_embodied_services.rl.env_kwargs import EnvKwargs
 from pi_embodied_services.rl.reward import RewardError, load_reward, reward_sha256
 
 #: The files a reward loop (``infra/reward_loop``) and a curriculum (``infra/curriculum``) keep at
@@ -96,7 +101,10 @@ def composition(body: dict) -> dict:
     It is part of every account, judged or not, so the record of a job whose environment names no
     success still says which planner and modules it was. The reward program is left out (two
     programs planned alike have one composition); ``act/reward`` says whether one steered the plan.
-    ``judge`` is null when no episode was judged."""
+    ``judge`` is null when no episode was judged. The environment's keyword arguments are among the
+    params, without the ones that named a file: those are ``assets``, by the SHA-256 of the file,
+    so a path is never compared. Each is there only when there are some, so the composition of a
+    job given no kwargs is the one a job wrote before the job took any."""
     judge = {"info": "env", "terminated": "env:terminated", None: None}
     return {
         "robot": f"gym:{body['env']}",
@@ -110,10 +118,16 @@ def composition(body: dict) -> dict:
             "gymnasium": body["gymnasium"],
             "eval_episodes": body["evaluation"]["episodes"],
             "judge": judge[body["success_from"]],
+            **({"kwargs": body["kwargs"]} if body["kwargs"] else {}),
         },
         "modules": sorted(
             [f"exec/mpc:{body['planner']}"]
             + (["act/reward"] if body["reward_sha256"] is not None else [])
+        ),
+        **(
+            {"assets": {name: a["sha256"] for name, a in body["assets"].items()}}
+            if body["assets"]
+            else {}
         ),
     }
 
@@ -160,19 +174,20 @@ def run(args) -> dict:
         raise ValueError(f"--max-steps must be >= 1, not {args.max_steps}")
     source = operator_reward(args.reward) if args.reward else None
     fn = load_reward(source) if source is not None else None
+    kwargs = EnvKwargs.read(args.kwargs)
     import gymnasium
 
     for module in args.imports:
         importlib.import_module(module)
     try:
-        env = gymnasium.make(args.env)
+        env = kwargs.make(args.env)
     except gymnasium.error.Error as e:
         # An unknown id is the operator's to read, like any other refusal, not a traceback.
         raise ValueError(str(e)) from None
     try:
         low, high = envs.bounds_of(env)
         adapter = envs.adapter_of(args.env)
-        model = envs.Model(gymnasium.make(args.env), adapter, fn)
+        model = envs.Model(kwargs.make(args.env), adapter, fn)
         dtype = env.action_space.dtype
         returns, lengths, flags, seconds, taken, random_returns = [], [], [], [], {}, []
         by_termination = False
@@ -232,6 +247,7 @@ def run(args) -> dict:
     judged = [f for f in flags if f is not None]
     body = {
         "env": args.env,
+        **kwargs.record(),
         "imports": list(args.imports),
         "gymnasium": gymnasium.__version__,
         "spaces": {
@@ -300,6 +316,9 @@ def main(argv=None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--reward")
     ap.add_argument("--import", dest="imports", action="append", default=[])
+    ap.add_argument(
+        "--kwargs", help="a JSON object of the environment's keyword arguments"
+    )
     args = ap.parse_args(argv)
     try:
         run(args)

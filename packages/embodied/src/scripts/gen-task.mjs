@@ -2,7 +2,7 @@
 /**
  * gen-task.mjs <dir> --env <id> (--model <provider/id> | --proposals <dir>) [--idea <text>] [--samples 4]
  *              [--episodes 10] [--horizon <n>] [--seed <n>] [--min-expert 0.8] [--max-random 0.2] [--timeout <s>]
- *              [--import <module>]... [--python <exe>] [--pi <exe>] [--thinking <level>] [--store <dir>] [--text]
+ *              [--import <module>]... [--kwargs <json object>] [--python <exe>] [--pi <exe>] [--thinking <level>] [--store <dir>] [--text]
  *
  * `infra/gen_task` with `infra/gen_checker` and `infra/gen_expert` (src/infra/gen-task.ts): --samples times the proposer
  * writes a task for the gymnasium environment --env (an instruction, a checker and an expert), about --idea when one is
@@ -11,7 +11,9 @@
  * only when the checker passes at least --min-expert of the expert's episodes and at most --max-random of a random
  * policy's. The proposer is a planner model (--model, asked through pi in print mode without tools, extensions, skills or
  * context files: --pi, else $PI_EMBODIED_PI, else pi), or a folder of replies (--proposals: `<k>.md`, read as a model's
- * reply; a missing one ends the run).
+ * reply; a missing one ends the run). --kwargs is a JSON object of the keyword arguments the environment is made with
+ * (src/infra/env-kwargs.ts), checked here first and given to the description and to every admission; each task.json
+ * records them, a file among them by its SHA-256 (`assets`), and gen.json as given.
  *
  * The admission job refuses a host where the programs cannot get a uid of their own unless
  * PI_EMBODIED_CODE_ALLOW_UNISOLATED=1 says it is isolated another way; the run then stops.
@@ -27,6 +29,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { parseKwargs } from "../infra/env-kwargs.ts";
 import { admissionLine, extractTask, readAdmission, SYSTEM_PROMPT, taskPrompt, taskRecords } from "../infra/gen-task.ts";
 import { writeArtifact } from "../infra/records.ts";
 import { jobReason } from "../infra/reward-loop.ts";
@@ -59,6 +62,7 @@ try {
 			"max-random": { type: "string" },
 			timeout: { type: "string" },
 			import: { type: "string", multiple: true },
+			kwargs: { type: "string" },
 			python: { type: "string" },
 			pi: { type: "string" },
 			thinking: { type: "string" },
@@ -78,15 +82,18 @@ try {
 	count("seed", values.seed, 0);
 	rate("min-expert", values["min-expert"]);
 	rate("max-random", values["max-random"]);
+	const given = parseKwargs(values.kwargs);
 	if (values.timeout !== undefined && !(Number(values.timeout) > 0)) throw new Error(`--timeout must be > 0, not ${values.timeout}`);
 	const python = values.python?.trim() || process.env.PI_EMBODIED_RL_PYTHON?.trim() || "python3";
 	const pi = values.pi?.trim() || process.env.PI_EMBODIED_PI?.trim() || "pi";
 	const services = fileURLToPath(new URL("../../../../services/", import.meta.url));
 	const pyEnv = { ...process.env, PYTHONPATH: [services, process.env.PYTHONPATH].filter(Boolean).join(":") };
 	const imports = (values.import ?? []).flatMap((m) => ["--import", m]);
+	// --kwargs goes to every job as it was written: each reads the same text, and decides which kwargs are files.
+	const kwargs = values.kwargs === undefined ? [] : ["--kwargs", values.kwargs];
 	const store = values.store?.trim() || process.env.PI_EMBODIED_DIRS_RECORDS?.trim();
 
-	const described = spawnSync(python, ["-m", "pi_embodied_services.rl.describe", "--env", values.env, ...imports], {
+	const described = spawnSync(python, ["-m", "pi_embodied_services.rl.describe", "--env", values.env, ...imports, ...kwargs], {
 		env: pyEnv,
 		encoding: "utf8",
 	});
@@ -97,6 +104,7 @@ try {
 	mkdirSync(dir, { recursive: true });
 	const gen = {
 		env: values.env,
+		kwargs: given,
 		idea: values.idea?.trim() || null,
 		proposer: values.model ? { kind: "model", model: values.model } : { kind: "files", dir: resolve(values.proposals) },
 		samples: [],
@@ -135,7 +143,7 @@ try {
 			writeFileSync(join(here, "act.py"), got.expert);
 			const out = join(here, "admission");
 			const job = ["-m", "pi_embodied_services.rl.gen_task", "--env", values.env, "--checker", join(here, "check.py"),
-				"--expert", join(here, "act.py"), "--out", out, ...imports]; // biome-ignore format: one list
+				"--expert", join(here, "act.py"), "--out", out, ...imports, ...kwargs]; // biome-ignore format: one list
 			const horizon = values.horizon ?? (got.horizon === null ? undefined : String(got.horizon));
 			if (horizon !== undefined) job.push("--horizon", horizon);
 			for (const o of ["episodes", "seed", "min-expert", "max-random", "timeout"]) if (values[o] !== undefined) job.push(`--${o}`, values[o]);

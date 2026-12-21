@@ -13,6 +13,7 @@
  */
 
 import { createHash } from "node:crypto";
+import type { Kwargs } from "./env-kwargs.ts";
 import type { Evaluation, Training } from "./rl-train.ts";
 
 /** The environment as `rl.describe` prints it. */
@@ -49,6 +50,8 @@ export type Candidate = {
 
 export type Loop = {
 	env: string;
+	/** The environment's keyword arguments as --kwargs gave them (each training's account says which were files). */
+	kwargs?: Kwargs;
 	task: string;
 	proposer: { kind: "model"; model: string } | { kind: "files"; dir: string };
 	rounds: number;

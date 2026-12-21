@@ -368,3 +368,140 @@ def test_a_stage_starts_from_the_previous_policy_and_is_judged_by_its_checker(
         err := capsys.readouterr().err
     )
     assert "is float64[4, 8], not float[4, 16]" in err
+
+
+def test_a_file_among_the_kwargs_is_read_and_checked_before_the_child_enters_the_sandbox(
+    tmp_path, waived, capsys, monkeypatch
+):
+    # The child finds the module as the job's interpreter does: on PYTHONPATH.
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parent))
+    monkeypatch.chdir(tmp_path)
+    scene = tmp_path / "scene.txt"
+    scene.write_text("2.0\n")
+    sha = hashlib.sha256(b"2.0\n").hexdigest()
+    for d in "abc":
+        (tmp_path / d).mkdir()
+    env = ["--import", "kwargs_env", "--kwargs"]
+    # KwFile-v0 refuses to be made once the import path is emptied, which entering the sandbox does:
+    # a job that trains made the child's environment, and so read the file, before that. The child's
+    # working directory is its own, so the relative path reached it as an absolute one.
+    out, status = job(tmp_path / "a", ONE, *env, '{"scene": "./scene.txt", "scale": 0.5}', env="KwFile-v0")  # fmt: skip
+    assert status == 0, capsys.readouterr().err
+    t = json.loads((out / "train.json").read_text())
+    assert t["kwargs"] == {"scale": 0.5}
+    assert t["assets"] == {"scene": {"file": str(scene.resolve()), "sha256": sha}}
+    assert t["curve"] and t["evaluation"]["episodes"] == 2
+    # The child holds its environment to the digest this process recorded: a file that changes as
+    # the child reads it (here the environment rewrites it, in the child only) fails the training.
+    out, status = job(tmp_path / "b", ONE, *env, '{"scene": "./scene.txt", "rewrite": "child"}', env="KwFile-v0")  # fmt: skip
+    err = capsys.readouterr().err
+    assert status == 1 and not (out / "train.json").exists()
+    assert "training exited 1" in err and "changed while the job ran" in err
+    assert f"SHA-256 {sha[:12]} when the job read it" in err
+    # Malformed kwargs are refused before anything is made or run.
+    out, status = job(tmp_path / "c", ONE, "--kwargs", "[1]")
+    assert status == 1 and not out.exists()
+    assert (
+        capsys.readouterr().err
+        == "rl.isolated: --kwargs must be a JSON object of keyword arguments, not [1]\n"
+    )
+
+
+def test_every_environment_of_the_isolated_job_is_made_with_the_kwargs(
+    tmp_path, waived, capsys
+):
+    # Without gravity and with no torque Pendulum's speed never changes; the evaluation's return says
+    # which environment it ran in, and the child's curve which one it trained in.
+    (tmp_path / "g").mkdir()
+    (tmp_path / "plain").mkdir()
+    out, status = job(tmp_path / "g", ONE, "--kwargs", '{"g": 0.0}', env="Pendulum-v1")
+    assert status == 0, capsys.readouterr().err
+    g = json.loads((out / "train.json").read_text())
+    out, status = job(tmp_path / "plain", ONE, env="Pendulum-v1")
+    assert status == 0, capsys.readouterr().err
+    plain = json.loads((out / "train.json").read_text())
+    assert (g["kwargs"], g["assets"]) == ({"g": 0.0}, {})
+    assert (plain["kwargs"], plain["assets"]) == ({}, {})
+    assert g["curve"][-1]["mean_task_return"] != plain["curve"][-1]["mean_task_return"]
+    assert (
+        g["evaluation"]["mean_task_return"] != plain["evaluation"]["mean_task_return"]
+    )
+
+
+def test_the_child_trains_on_the_environment_this_process_made_from_a_relative_directory(
+    tmp_path, waived, capsys, monkeypatch
+):
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parent))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "scene").mkdir()
+    (tmp_path / "scene" / "gain.txt").write_text("2.0\n")
+    for d in "ab":
+        (tmp_path / d).mkdir()
+    env = ["--import", "kwargs_env", "--kwargs"]
+    # A directory is no file kwarg: it reaches the child as it was given, and the child's own
+    # working directory is an empty one. KwRoot-v0 falls back to a gain of 1 where it finds no
+    # <root>/gain.txt, and shows its gain in the observation: the statistics the child's trainer
+    # kept of it say which environment the policy saw.
+    out, status = job(tmp_path / "a", ONE, *env, '{"root": "./scene"}', env="KwRoot-v0")
+    assert status == 0, capsys.readouterr().err
+    t = json.loads((out / "train.json").read_text())
+    assert (t["kwargs"], t["assets"]) == ({"root": "./scene"}, {})
+    with np.load(out / "policy.npz") as npz:
+        assert npz["obs_mean"][1] == pytest.approx(2.0, abs=1e-3)
+    # An environment that reads the directory only at its reset reads it in the child's own
+    # directory there: its first observation is not this process's, and the job fails.
+    out, status = job(tmp_path / "b", ONE, *env, '{"root": "./scene", "lazy": true}', env="KwRoot-v0")  # fmt: skip
+    err = capsys.readouterr().err
+    assert status == 1 and not (out / "train.json").exists()
+    assert "training exited 1" in err
+    assert "the sandboxed child's KwRoot-v0 is not the job's: reset from seed 0" in err
+    assert "it observes [0.0, 1.0], and the job's observed [0.0, 2.0]" in err
+
+
+def test_the_first_observation_is_checked_only_where_it_says_something(
+    tmp_path, waived, capsys, monkeypatch
+):
+    import gymnasium as gym
+    import kwargs_env  # noqa: F401
+
+    from pi_embodied_services.rl.env_kwargs import EnvKwargs, child_setup
+
+    # Without kwargs the child's environment is made as it always was: nothing to compare.
+    env = gym.make("Pendulum-v1")
+    assert (
+        child_setup(EnvKwargs({}, {}, str(tmp_path)), "Pendulum-v1", env, 0)[
+            "env_first"
+        ]
+        is None
+    )
+    # With kwargs, an environment whose reset repeats from its seed is held to its first observation.
+    first = child_setup(
+        EnvKwargs({"g": 9.0}, {}, str(tmp_path)), "Pendulum-v1", env, 3
+    )["env_first"]
+    assert first["seed"] == 3 and len(first["observation"]) == 3
+    env.close()
+    # One whose reset draws from the process's own generator would differ in the child whatever the
+    # kwargs: it is not compared, with kwargs or without.
+    env = gym.make("KwUnseeded-v0")
+    assert (
+        child_setup(EnvKwargs({"g": 1.0}, {}, str(tmp_path)), "KwUnseeded-v0", env, 0)[
+            "env_first"
+        ]
+        is None
+    )
+    env.close()
+    # Such an environment trains in the sandbox as it did before --kwargs existed.
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).parent))
+    monkeypatch.chdir(tmp_path)
+    for i, extra in enumerate(([], ["--kwargs", '{"g": 1.0}'])):
+        (tmp_path / f"u{i}").mkdir()
+        out, status = job(
+            tmp_path / f"u{i}",
+            ONE,
+            "--import",
+            "kwargs_env",
+            *extra,
+            env="KwUnseeded-v0",
+        )
+        assert status == 0, capsys.readouterr().err
+        assert (out / "train.json").exists()

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -16,7 +16,7 @@ import {
 	taskPrompt,
 	taskRecords,
 } from "../src/infra/gen-task.ts";
-import { readArtifact } from "../src/infra/records.ts";
+import { idOf, readArtifact } from "../src/infra/records.ts";
 import type { EnvDescription } from "../src/infra/reward-loop.ts";
 
 const SCRIPT = fileURLToPath(new URL("../src/scripts/gen-task.mjs", import.meta.url));
@@ -327,6 +327,109 @@ test("gen-task.mjs: replies from files; a host that cannot isolate stops the run
 			[join(work, "d"), ...base, "--proposals", none],
 			/^sample 0: refused: the reply holds no fenced JSON block with the instruction\n$/,
 		);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("an admission may name the environment's kwargs and files; the task record carries them, the files by digest", () => {
+	const work = mkdtempSync(join(tmpdir(), "gen-task-"));
+	try {
+		const A = "a".repeat(64);
+		admission(join(work, "p"));
+		const plain = taskRecords(join(work, "p"), "Balance.", readAdmission(join(work, "p")));
+		// An admission from before the job took kwargs names none, and neither does its task.
+		assert.ok(!("kwargs" in plain.task.body) && !("assets" in plain.task.body));
+		const at = (file: string, sha256: string) => ({ kwargs: { g: 0 }, assets: { scene: { file, sha256 } } });
+		const made = (name: string, over: Partial<Admission>) => {
+			const a = admission(join(work, name), over);
+			const read = readAdmission(join(work, name));
+			assert.deepEqual(read.admission, a);
+			return taskRecords(join(work, name), "Balance.", read).task;
+		};
+		const here = made("a", at("/here/scene.xml", A));
+		assert.deepEqual([here.body.kwargs, here.body.assets], [{ g: 0 }, { scene: A }]);
+		assert.ok(!JSON.stringify(here.body).includes("/here/"), "no path is in the task");
+		// The same bytes elsewhere are the same task; another file, other kwargs or none are another.
+		assert.equal(made("b", at("/elsewhere/s.xml", A)).id, here.id);
+		assert.notEqual(made("c", at("/here/scene.xml", "b".repeat(64))).id, here.id);
+		assert.notEqual(made("d", { ...at("/here/scene.xml", A), kwargs: { g: 1 } }).id, here.id);
+		assert.notEqual(plain.task.id, here.id);
+		// A job given no kwargs writes both fields, empty. Its task is the one admitted before the job took any: the
+		// body has neither field, and the id is that of the body as it was built then.
+		const a0 = admission(join(work, "e"), { kwargs: {}, assets: {} });
+		const none = taskRecords(join(work, "e"), "Balance.", readAdmission(join(work, "e")));
+		assert.ok(!("kwargs" in none.task.body) && !("assets" in none.task.body));
+		const before = {
+			env: a0.env,
+			instruction: "Balance.",
+			horizon: a0.horizon,
+			checker_sha256: a0.checker_sha256,
+			expert_sha256: a0.expert_sha256,
+			admission: {
+				episodes: a0.episodes,
+				seed: a0.seed,
+				thresholds: a0.thresholds,
+				isolation: a0.isolation,
+				expert_rate: a0.expert.checker_rate,
+				random_rate: a0.random.checker_rate,
+				expert_task_return: a0.expert.mean_task_return,
+			},
+		};
+		assert.equal(none.task.id, idOf("task", before, [none.checker.id, none.expert.id].sort()));
+		assert.equal(none.task.id, plain.task.id);
+		// Each field is there when it has something in it, the other or not.
+		const filesOnly = made("g", { kwargs: {}, assets: { scene: { file: "/here/scene.xml", sha256: A } } });
+		assert.ok(!("kwargs" in filesOnly.body));
+		assert.deepEqual(filesOnly.body.assets, { scene: A });
+		const noFiles = made("h", { kwargs: { g: 0 }, assets: {} });
+		assert.ok(!("assets" in noFiles.body));
+		assert.deepEqual(noFiles.body.kwargs, { g: 0 });
+		const a = admission(join(work, "f"));
+		assert.equal(admissionError({ ...a, kwargs: {} }), "kwargs and assets are not both there");
+		assert.equal(admissionError({ ...a, kwargs: { id: 1 }, assets: {} }), "kwargs: id is gymnasium.make's own argument, the environment's id (--env)"); // biome-ignore format: one line
+		assert.equal(admissionError({ ...a, ...at("/f", "abc") }), "assets.scene.sha256 is not a SHA-256");
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("gen-task.mjs: --kwargs is checked first, then given to the description and to every admission as it was written", () => {
+	const work = mkdtempSync(join(tmpdir(), "gen-task-"));
+	try {
+		const { python } = standIns(work);
+		const props = join(work, "props");
+		mkdirSync(props);
+		writeFileSync(join(props, "0.md"), reply("Balance."));
+		writeFileSync(join(props, "1.md"), reply("Hold."));
+		const text = '{ "g": 5e-1, "scene": "./scenes/a.xml" }';
+		const base = ["--env", "CartPole-v1", "--python", python, "--proposals", props];
+		const r = run([join(work, "a"), ...base, "--import", "m", "--episodes", "3", "--kwargs", text]);
+		assert.equal(r.status, 0, r.stderr);
+		assert.deepEqual(JSON.parse(r.stdout).kwargs, { g: 0.5, scene: "./scenes/a.xml" });
+		const calls = readFileSync(join(work, "calls"), "utf8")
+			.trim()
+			.split("\n")
+			.map((l) => JSON.parse(l) as string[]);
+		assert.deepEqual(calls[0], ["-m", "pi_embodied_services.rl.describe", "--env", "CartPole-v1", "--import", "m", "--kwargs", text]); // biome-ignore format: one list
+		assert.equal(calls.length, 3);
+		for (const c of calls.slice(1))
+			assert.deepEqual(c.slice(10), ["--import", "m", "--kwargs", text, "--horizon", "200", "--episodes", "3"], c.join(" ")); // biome-ignore format: one list
+		const plain = run([join(work, "plain"), ...base, "--samples", "1"]);
+		assert.equal(plain.status, 0, plain.stderr);
+		assert.deepEqual(JSON.parse(plain.stdout).kwargs, {});
+		assert.ok(!readFileSync(join(work, "calls"), "utf8").split("\n").slice(3).join("\n").includes("--kwargs"));
+		rmSync(join(work, "calls"));
+		for (const [bad, why] of [
+			["{g: 1}", /^gen-task: --kwargs is not JSON: /],
+			["7", /^gen-task: --kwargs must be a JSON object of keyword arguments, not 7\n$/],
+			['{"id": "X"}', /^gen-task: --kwargs: id is gymnasium\.make's own argument/],
+		] as [string, RegExp][]) {
+			const refused = run([join(work, "bad"), ...base, "--kwargs", bad]);
+			assert.deepEqual([refused.status, refused.stdout], [1, ""], bad);
+			assert.match(refused.stderr, why);
+		}
+		assert.ok(!existsSync(join(work, "calls")) && !existsSync(join(work, "bad")));
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}
