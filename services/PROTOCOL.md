@@ -69,7 +69,7 @@ Every service except the LingBot-VLA launcher speaks the same JSON-over-HTTP RPC
 
 Service names: `libero-env`, `robocasa-env`, `maniskill-env`, `metaworld-env`, `genesis-env`, `rldx-vla`,
 `robotwin-env`, `robolab-env`, `robodojo-env`, `behavior-env`, `humanclaw-env`, `franka-env`, `dual-franka-env`, `franka-polymetis-env`, `ur5e-env`, `pi05-vla`, `sam3`, `molmo`,
-`unidepth`, `openvla`, `openvla-oft`, `gr00t`, `ik`, `xpolicy-bridge` (`xpolicy.*`, see
+`unidepth`, `openvla`, `openvla-oft`, `gr00t`, `ik`, `asr`, `xpolicy-bridge` (`xpolicy.*`, see
 `components/xpolicy_bridge.py`).
 
 ### `stop` semantics
@@ -1087,6 +1087,7 @@ Same method names; poses are reported in the `right_base` frame. `arm` is `"left
 | molmo | `molmo.ground` | `image_base64`, `query` str | `{"point_xy"? [x, y] pixels, "answer", "image_size" [W, H]}` (byte-identical on both backends) |
 | molmo (`--model molmopoint`) | `molmo.ground_set` | `images_base64` list of 1-4 base64 PNG/JPEG (Image 1, 2, ... in the prompt), `query` str (the pointing prompt as authored) | `{"points": [{"id", "image_index" (0-based), "pixel_x", "pixel_y"}], "point_count", "answer", "image_sizes" [[W, H], ...], "coordinate_convention"}` |
 | unidepth | `depth.estimate` | `rgb` uint8[H,W,3] (or base64 PNG/JPEG), kw `K` 3x3 pinhole intrinsics of that image or null | `{"depth" float32[H,W] metres (0 = none), "confidence"? float32[H,W], "model", "resolution_level", "used_intrinsics", "valid_ratio", "depth_range_m", "inference_s"}` |
+| asr | `asr.transcribe` | exactly one of kw `wav_base64` (the WAV file's bytes) or `path` (a WAV on the server's host), kw `language=null` (a code such as `en`; null: the model's own) | `{"text", "segments": [{"start_s", "end_s", "text"}], "language", "duration_s", "gated", "model"}`: 16-bit PCM, mono or stereo (mixed to mono), any rate (resampled to 16 kHz); another encoding, sample width or channel count is an error, so is a data chunk shorter than its header says; a clip whose loudest 20 ms is below `--silence-dbfs` (-50) is gated: the model does not run, and the reply has `gated` true, `model` null and empty `text` and `segments`; a clip the model ran on and found no words in has empty `text` with `gated` false and its `model` |
 | ik | `ik.robots` | - | `{"backend": "pyroki" \| "curobo", "robots": {name: {"description", "ee_link", "tool_offset_xyz", "arm_joints", "fixed_joints", "home_q", "note", "loaded"[, "lower", "upper"][, "curobo_config", "supported"]}}}` |
 | ik | `ik.solve` | `robot` str, `target_pose` (`{"pos": [x, y, z], "quat_xyzw": [...]}` or flat `[x, y, z, qx, qy, qz, qw]`, TCP in the robot base frame, m), kw `seed_q=null` (arm joints, rad) | `{"robot", "q": [arm joints] \| null, "ok", "error" str \| null, "position_err" m, "orientation_err" rad, "solve_ms"}` plus `seeds_tried` (pyroki) or `self_collision_checked` (curobo); `ok` needs both errors within `--pos-tol` (5 mm) / `--ori-tol` (0.05 rad) and the joints within limits; `q` on failure is the best attempt |
 | ik | `ik.check` | `robot`, exactly one of kw `q` / `path`, kw `obstacles=null` (as `ik.plan`), `margin=0.0` (m) | `{"robot", "backend", "checked", "obstacles", "collision_free", "min_clearance_m" \| null, "clearances", "worst_index", "nearest", "check_ms"}`: PyRoKi's collision capsules or cuRobo's collision spheres against the obstacles |
@@ -1104,6 +1105,24 @@ tuned kernels per thread, so a server tunes them once, at its first action chunk
 an L40S), not at every chunk. A robot's `lerobot_act` tool runs it in closed loop: one
 `policy.reset` with the episode's seed plus the call's index, then per step one `env.observation`, one
 `policy.select_action` (the task: the gym bridge's `policy_task`) and one `env.step`.
+
+`asr` (`components/asr_server.py`, `obs/audio:asr`) is pi's `--listen` (packages/embodied/src/observation/listen.ts):
+the operator's spoken clips, from a recorder's spool folder, as text. It runs faster-whisper (MIT; Whisper on
+CTranslate2; 1.2.1 or later, earlier releases fail at import in a fresh venv) in its own venv (`services/setup.sh asr`,
+the `asr` extra) with `--model tiny.en` (default), `base.en` or
+`small.en`, `--device auto` (a CUDA GPU when CTranslate2 sees one, else the CPU; `cpu` and `cuda` force it), int8 on
+the CPU and float16 on a GPU, and faster-whisper's voice-activity filter on: stretches without speech are not decoded.
+The weights (`Systran/faster-whisper-<model>`) are fetched by huggingface_hub at the first start (`HF_ENDPOINT` for a
+mirror, `HF_HUB_OFFLINE=1` for the cache alone). Its port is 18900 (`services.asr`); the robots that start their own
+model servers (behavior, genesis, libero, maniskill, metaworld, robocasa, robodojo, robolab, robosuite, robotwin)
+start it with `--serve-models asr` (`ASR_MODEL` and `ASR_DEVICE` pass `--model` and `--device`; `--serve-models all`
+includes it only with `--listen`); every other robot (gym_bridge, nav_sim, ros2_bridge, humanclaw, the real ones) has
+no `--serve-models` and attaches to a server started by hand, at `services.asr`. Before the model, the server decodes
+the WAV itself (RIFF chunks, 16-bit PCM only, stereo mixed to mono), resamples it in numpy (a Kaiser-windowed sinc,
+flat to about 6.5 kHz when going down to 16 kHz) and measures the loudest 20 ms frame: below `--silence-dbfs` the clip
+is silence and the gate fires (`gated` true): its text is empty, the model does not run, and the reply's `model` is
+null. pi records such a clip as skipped `silence`, and one the model ran on without finding words as skipped
+`no speech` with the model's name.
 
 `ik` (`components/ik_server.py`) is an internal dependency of the env servers (`env.preview_reach`,
 their motion primitives' reach check and collision-free moves, a Robosuite `move_to`), not an

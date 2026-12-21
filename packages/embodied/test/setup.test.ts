@@ -640,6 +640,26 @@ test("setup.sh flywheel installs the LeRobot v3.0 export venv and names it for -
 	assert.doesNotMatch(out, /preflight:/);
 });
 
+test("setup.sh asr installs the speech recognizer's own venv and names it for --serve-models asr", () => {
+	const script = join(PKG, "../../services/setup.sh");
+	const home = mkdtempSync(join(tmpdir(), "pi-embodied-home-"));
+	const out = execFileSync("bash", [script, "asr", "--dry-run", "--venv", join(home, "asr")], {
+		env: { ...process.env, HOME: home, PI_EMBODIED_WEIGHTS: join(home, "w") },
+		encoding: "utf8",
+	});
+	assert.match(out, /pip install .*services\\\[asr\\\]/);
+	assert.match(out, /export PI_EMBODIED_ASR_PYTHON=/);
+	// Not a robot venv: no PI_EMBODIED_PYTHON and no robot preflight; the dry run imports nothing.
+	assert.doesNotMatch(out, /export PI_EMBODIED_PYTHON=/);
+	assert.doesNotMatch(out, /preflight:/);
+	assert.doesNotMatch(out, /does not import/);
+	// The extra is faster-whisper with a version floor.
+	assert.match(
+		readFileSync(join(PKG, "../../services/pyproject.toml"), "utf8"),
+		/^asr = \[\n(.*\n)*?\s+"faster-whisper>=1\.2\.1",$/m,
+	);
+});
+
 test("setup.sh behavior builds the Isaac Sim 6.1 stack unless B1K_STACK=isaac51 asks for OmniGibson's own", () => {
 	const script = join(PKG, "../../services/setup.sh");
 	const home = mkdtempSync(join(tmpdir(), "pi-embodied-home-"));

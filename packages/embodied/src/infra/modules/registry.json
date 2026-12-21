@@ -136,8 +136,8 @@
 		},
 		{
 			"id": "obs/audio",
-			"state": "planned",
-			"title": "audio",
+			"state": "partial",
+			"title": "operator speech as text (environment sounds planned)",
 			"tier": "O1"
 		},
 		{

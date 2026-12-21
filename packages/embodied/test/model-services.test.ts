@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,7 +9,14 @@ import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { ServiceKey } from "../src/infra/config.ts";
-import { gpuFreeMiB, lockFile, type ModelService, modelServices, servicePort } from "../src/infra/model-services.ts";
+import {
+	ASR,
+	gpuFreeMiB,
+	lockFile,
+	type ModelService,
+	modelServices,
+	servicePort,
+} from "../src/infra/model-services.ts";
 import { RpcClient } from "../src/infra/rpc.ts";
 import { defineRobot } from "../src/robot.ts";
 import { deployFlags } from "./helpers/deployment.ts";
@@ -339,4 +346,166 @@ test("a missing Python executable cannot be mistaken for a healthy service with 
 	await assert.rejects(ms.start(), /failed to start .*ENOENT/);
 	assert.deepEqual(ms.running(), []);
 	assert.equal(await healthy(port), false);
+});
+
+test("all leaves out a model while its inAll is false (naming it starts it), and its venv's own Python comes before python.default", async (t) => {
+	const [a, b] = [await freePort(), await freePort()];
+	const env = "PI_EMBODIED_TEST_OWN_PYTHON";
+	t.after(() => {
+		delete process.env[env];
+	});
+	const flags = {
+		services: servicesDir(),
+		python: PYTHON,
+		sam3: `http://127.0.0.1:${a}`,
+		asr: `http://127.0.0.1:${b}`,
+		"serve-timeout": "20",
+		"serve-log-dir": mkdtempSync(join(tmpdir(), "model-services-logs-")),
+	};
+	let listening = false;
+	const models = [fake("sam3"), { ...fake("asr"), inAll: () => listening, pythonEnv: env }];
+	const started = async (values: Record<string, string>) => {
+		const ms = modelServices(stubPi({ ...flags, ...values }).pi, { models });
+		await ms.start();
+		const running = ms.running().sort();
+		await ms.stop();
+		return running;
+	};
+	assert.deepEqual(await started({ "serve-models": "all" }), ["sam3"]);
+	assert.deepEqual(await started({ "serve-models": "asr" }), ["asr"]);
+	listening = true;
+	assert.deepEqual(await started({ "serve-models": "all" }), ["asr", "sam3"]);
+	// The venv's own variable (services/setup.sh exports it) is used when the deployment names no python.asr.
+	process.env[env] = PYTHON;
+	assert.deepEqual(await started({ "serve-models": "asr", python: "/nonexistent/pi-embodied-python" }), ["asr"]);
+	// It also comes before the robot's own services Python (spec.python: RoboCasa's), which every other model uses.
+	const robots = async (values: Record<string, string>) => {
+		const ms = modelServices(stubPi({ ...flags, ...values }).pi, {
+			models,
+			python: () => "/nonexistent/pi-embodied-robot-python",
+		});
+		await ms.start();
+		const running = ms.running().sort();
+		await ms.stop();
+		return running;
+	};
+	assert.deepEqual(await robots({ "serve-models": "asr" }), ["asr"]);
+	await assert.rejects(robots({ "serve-models": "sam3" }), /failed to start .*ENOENT/);
+	delete process.env[env];
+	await assert.rejects(robots({ "serve-models": "asr" }), /failed to start .*ENOENT/);
+	await assert.rejects(
+		started({ "serve-models": "asr", python: "/nonexistent/pi-embodied-python" }),
+		/failed to start .*ENOENT/,
+	);
+});
+
+test("a robot's --serve-models all starts the speech recognizer only with --listen", async (t) => {
+	// The robot's own ASR entry runs the services' asr_server module: a stand-in of that name, answering as asr.
+	const services = servicesDir();
+	const components = join(services, "pi_embodied_services", "components");
+	mkdirSync(components, { recursive: true });
+	writeFileSync(join(services, "pi_embodied_services", "__init__.py"), "");
+	writeFileSync(join(components, "__init__.py"), "");
+	writeFileSync(
+		join(components, "asr_server.py"),
+		`import argparse, json, os, sys, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+p = argparse.ArgumentParser()
+p.add_argument("--port", type=int)
+a, _ = p.parse_known_args()
+class H(BaseHTTPRequestHandler):
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = json.dumps({"ok": True, "result": {"status": "ok", "service": "asr", "pid": os.getpid()}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        if req["method"] == "shutdown":
+            threading.Timer(0.1, lambda: os._exit(0)).start()
+    def log_message(self, *_):
+        pass
+threading.Thread(target=lambda: (sys.stdin.read(), os._exit(0)), daemon=True).start()
+HTTPServer(("127.0.0.1", a.port), H).serve_forever()
+`,
+	);
+	const spool = mkdtempSync(join(tmpdir(), "model-services-spool-"));
+	const saved = process.env.PI_EMBODIED_ASR_PYTHON;
+	delete process.env.PI_EMBODIED_ASR_PYTHON;
+	t.after(() => {
+		if (saved !== undefined) process.env.PI_EMBODIED_ASR_PYTHON = saved;
+	});
+	const run = async (listen: string) => {
+		const [a, b] = [await freePort(), await freePort()];
+		const { pi, emit } = stubPi({
+			services,
+			python: PYTHON,
+			sam3: `http://127.0.0.1:${a}`,
+			asr: `http://127.0.0.1:${b}`,
+			"serve-models": "all",
+			"serve-timeout": "20",
+			"serve-log-dir": mkdtempSync(join(tmpdir(), "model-services-logs-")),
+			...(listen ? { listen } : {}),
+		});
+		let up: boolean[] | undefined;
+		defineRobot(pi, {
+			name: "toy",
+			task: [],
+			keepImages: 1,
+			services: { models: [fake("sam3")] },
+			start: async () => {
+				up = [await healthy(a), await healthy(b)];
+				return [];
+			},
+			result: () => ({}),
+			finish: {
+				description: "finish",
+				parameters: Type.Object({ status: Type.String(), summary: Type.String() }),
+				result: () => ({ content: [], details: {} }),
+			},
+		});
+		const log = console.error;
+		const errors: string[] = [];
+		console.error = (line: string) => errors.push(line);
+		const ctx = {
+			hasUI: false,
+			cwd: tmpdir(),
+			ui: { notify: () => {} },
+			shutdown: () => {},
+			sessionManager: { getBranch: () => [], getSessionDir: () => tmpdir() },
+		};
+		try {
+			await emit("session_start", ctx);
+			assert.ok(up, errors.join("\n"));
+			await emit("session_shutdown", ctx);
+			assert.deepEqual([await healthy(a), await healthy(b)], [false, false]);
+			return up;
+		} finally {
+			console.error = log;
+			process.exitCode = undefined;
+		}
+	};
+	// Without --listen `all` is the robot's own models: the recognizer is not this run's.
+	assert.deepEqual(await run(""), [true, false]);
+	// With it the recognizer is started too, before the robot asks whether it answers.
+	assert.deepEqual(await run(spool), [true, true]);
+});
+
+test("ASR: the speech recognizer's server, with ASR_MODEL and ASR_DEVICE as its flags", (t) => {
+	const saved = { model: process.env.ASR_MODEL, device: process.env.ASR_DEVICE };
+	t.after(() => {
+		for (const [k, v] of [
+			["ASR_MODEL", saved.model],
+			["ASR_DEVICE", saved.device],
+		] as const)
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+	});
+	assert.deepEqual([ASR.name, ASR.service, ASR.module], ["asr", "asr", "pi_embodied_services.components.asr_server"]);
+	delete process.env.ASR_MODEL;
+	delete process.env.ASR_DEVICE;
+	assert.deepEqual(ASR.args?.(), []);
+	process.env.ASR_MODEL = "small.en";
+	process.env.ASR_DEVICE = "cpu";
+	assert.deepEqual(ASR.args?.(), ["--model", "small.en", "--device", "cpu"]);
 });

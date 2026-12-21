@@ -37,6 +37,13 @@ export type ModelService = {
 	args?: () => string[];
 	/** Extra environment, read at start. */
 	env?: () => Record<string, string>;
+	/**
+	 * The environment variable its own venv's setup exports with that venv's Python (services/setup.sh): below
+	 * the deployment's python.<name>, above the robot's services Python.
+	 */
+	pythonEnv?: string;
+	/** Whether `--serve-models all` starts it (default: always); naming it starts it either way. */
+	inAll?: () => boolean;
 };
 
 export type ModelServicesSpec = {
@@ -56,6 +63,21 @@ export const MOLMO: ModelService = {
 	service: "molmo",
 	module: "pi_embodied_services.components.molmo_server",
 	args: () => (process.env.MOLMO_MODEL ? ["--model", process.env.MOLMO_MODEL] : []),
+};
+/**
+ * Speech recognition for --listen (../observation/listen.ts): faster-whisper in its own venv (`python.asr`, or the
+ * PI_EMBODIED_ASR_PYTHON that `services/setup.sh asr` exports); ASR_MODEL (tiny.en, base.en, small.en) and
+ * ASR_DEVICE (auto, cpu, cuda) pick the model and where it runs.
+ */
+export const ASR: ModelService = {
+	name: "asr",
+	service: "asr",
+	module: "pi_embodied_services.components.asr_server",
+	pythonEnv: "PI_EMBODIED_ASR_PYTHON",
+	args: () => [
+		...(process.env.ASR_MODEL ? ["--model", process.env.ASR_MODEL] : []),
+		...(process.env.ASR_DEVICE ? ["--device", process.env.ASR_DEVICE] : []),
+	],
 };
 /** The Pi0.5 VLA server with one embodiment preset. */
 export const pi05 = (embodiment: string): ModelService => ({
@@ -263,7 +285,7 @@ export function modelServices(pi: ExtensionAPI, spec: ModelServicesSpec) {
 		if (!want) return [];
 		const list =
 			want === "all"
-				? names
+				? spec.models.filter((m) => m.inAll?.() ?? true).map((m) => m.name)
 				: want
 						.split(",")
 						.map((s) => s.trim())
@@ -316,7 +338,10 @@ export function modelServices(pi: ExtensionAPI, spec: ModelServicesSpec) {
 			await Promise.all(
 				models.map((m, i) =>
 					startOne({
-						python: pythons[m.name] ?? spec.python?.() ?? cfgPython(pi, "default"),
+						python:
+							pythons[m.name] ??
+							((m.pythonEnv && process.env[m.pythonEnv]?.trim()) ||
+								(spec.python?.() ?? cfgPython(pi, "default"))),
 						module: m.module,
 						args: [...(m.args?.() ?? []), ...(cuda ? ["--cuda-device", cuda] : [])],
 						port: ports[i],

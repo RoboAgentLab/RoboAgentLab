@@ -91,6 +91,11 @@ export type RunFacts = {
 	skills?: boolean;
 	/** `--critic` was on. */
 	critic?: boolean;
+	/**
+	 * `--listen` was on, in this mode (../../observation/listen.ts): the operator's speech as text, whether or not
+	 * anything was said, so every episode of one configuration lists the same modules.
+	 */
+	listen?: "correction" | "instruction";
 	/** The result's `planner`. */
 	planner: string;
 	/**
@@ -135,6 +140,9 @@ export function runModules(f: RunFacts): string[] {
 	}
 	if (f.verified) out.add("loop/verifier");
 	if (f.critic) out.add("loop/critic");
+	// The operator's words as text; as corrections into the running session they are a person in the loop too.
+	if (f.listen) out.add("obs/audio:asr");
+	if (f.listen === "correction") out.add("loop/human");
 	if (f.safety) out.add("exec/safety");
 	for (const cap of f.requires) if (CAPABILITY_MODULES[cap]) out.add(CAPABILITY_MODULES[cap]);
 	for (const ref of f.provides ?? []) out.add(ref);

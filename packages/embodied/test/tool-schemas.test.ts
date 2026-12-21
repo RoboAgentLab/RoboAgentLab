@@ -6,6 +6,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { SEARCH_TOOLS } from "../src/capabilities/memory/index.ts";
 import { MM_TOOL_SCHEMAS } from "../src/modes/motormind/index.ts";
 import { units } from "../src/modes/units/index.ts";
+import { LISTEN_TOOL_SCHEMA } from "../src/observation/listen.ts";
 import { geometryDefs } from "../src/primitives/geometry.ts";
 import behavior from "../src/robots/behavior/index.ts";
 import dualFranka, { DUAL_FRANKA_UNITS } from "../src/robots/dual_franka/index.ts";
@@ -85,6 +86,9 @@ const ROBOTS: Record<string, (pi: ExtensionAPI) => unknown> = {
 		for (const t of MM_TOOL_SCHEMAS)
 			pi.registerTool({ ...t, execute: async () => ({ content: [], details: {} }) } as never);
 	},
+	// --listen's tool (../src/observation/listen.ts), which every robot registers at start with --listen set.
+	listen: (pi) =>
+		pi.registerTool({ ...LISTEN_TOOL_SCHEMA, execute: async () => ({ content: [], details: {} }) } as never),
 };
 type Tool = { name: string; description: string; parameters: unknown };
 

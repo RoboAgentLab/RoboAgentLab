@@ -9675,6 +9675,16 @@
 					}
 				}
 			}
+		],
+		"listen": [
+			{
+				"name": "listen",
+				"description": "What the operator said since your last listen call (at the first call: since the robot started), oldest first, with the robot's step when it was heard. The words are speech recognition's text and can be misheard: when one matters and seems wrong, act on the clear part or ask. It moves nothing and waits for nothing: an empty list means nothing new was said.",
+				"parameters": {
+					"type": "object",
+					"properties": {}
+				}
+			}
 		]
 	}
 }
