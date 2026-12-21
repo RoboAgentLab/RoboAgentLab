@@ -302,6 +302,8 @@ def test_the_bridge_judges_the_success_term_and_describes_the_terms():
     assert made == [("Isaac-Lift-Franka", {}, [], True)]
     meta = f.get_env_meta()
     assert meta["backend"] == "isaaclab"
+    # The simulator under the bridge is the backend's own declaration.
+    assert meta["modules"] == ["env/isaac-lab"]
     # Isaac Lab registers no step limit: the task's episode length in steps is the environment's own.
     assert meta["env_max_steps"] == 10 and meta["max_steps"] is None
     assert gym.spec("CartPole-v1").max_episode_steps == 500, (

@@ -56,6 +56,11 @@ action that stepped as it ran, with the filter's reason (``limits_applied``). ``
 under ``limits``, and each observation counts what the filter did in the episode (``limits``: ``mode``,
 ``clamped``, ``refused``).
 
+An environment may say which registry modules an episode of it runs (``declared_modules`` on the environment:
+the Isaac Lab backend's ``env/isaac-lab``, a drone adapter's ``exec/drone``) and how its steps relate to time
+(``timing``, a mapping). ``env.get_env_meta`` passes both on as ``modules`` and ``timing``; pi checks the modules
+against its registry before the episode starts.
+
 ``--backend isaaclab`` serves one environment of an Isaac Lab task instead (``--env Isaac-Reach-Franka``; the Kit
 app starts first, ``--kwargs`` set fields of the task's config, the termination terms are the info): see
 :mod:`.isaaclab_backend`.
@@ -112,6 +117,8 @@ INFO_KEYS, INFO_FULL = 32, 16
 BOUND_TOL = 1e-6
 #: A code run keeps at most this many video frames (halved when full).
 CODE_MAX_FRAMES = 300
+#: A module an environment declares: a registry id, with an implementation after a colon when it names one.
+MODULE_REF = re.compile(r"^[a-z]+/[a-z0-9_-]+(:[\w.-]+)?$")
 #: A registered id with a version (``gymnasium.make``'s ``module:EnvId-vN`` form names one after a colon).
 ENV_ID = re.compile(r"^(?:[\w.-]+/)?[\w.-]+-v\d+$")
 
@@ -233,6 +240,31 @@ def default_instruction(env: Any, spec: str) -> str:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return f"Reach the success condition of the {spec} environment."
+
+
+def declared_modules(env: Any) -> list[str]:
+    """The registry modules the environment says an episode of it runs (its ``declared_modules``; none without
+    one), each once, in its order. ValueError for anything but a list of module references: what the run's record
+    will say is not guessed from a malformed declaration."""
+    given = getattr(getattr(env, "unwrapped", env), "declared_modules", None)
+    if given is None:
+        return []
+    if isinstance(given, str) or not isinstance(given, Sequence):
+        raise ValueError(
+            f"the environment's declared_modules is a list of module ids, not {given!r}"
+        )
+    for ref in given:
+        if not isinstance(ref, str) or not MODULE_REF.match(ref):
+            raise ValueError(
+                f"the environment declares the module {ref!r}, which is not <class>/<name> or <class>/<name>:<implementation>"
+            )
+    return list(dict.fromkeys(given))
+
+
+def declared_timing(env: Any) -> dict | None:
+    """How the environment says its steps relate to time (its ``timing``, a mapping of plain values), or None."""
+    given = getattr(getattr(env, "unwrapped", env), "timing", None)
+    return json.loads(json.dumps(dict(given))) if isinstance(given, Mapping) else None
 
 
 def policy_task(env: Any, instruction: str) -> str:
@@ -762,6 +794,8 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             make = isaaclab_backend.make if backend == "isaaclab" else make_env
         self._env = make(env, self._kwargs, self._imports, self._render)
         self._action = space_info(self._env.action_space)
+        self._modules = declared_modules(self._env)
+        self._timing = declared_timing(self._env)
         if limits is not None:
             check_limits(limits, self._action)
         # --limits: env.describe serves its bounds (components/manifest.py reads this attribute).
@@ -818,6 +852,10 @@ class GymBridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             "imports": list(self._imports),
             "backend": self._backend,
             "gym": self._gym,
+            # What the environment declares of itself: the registry modules an episode of it runs, which pi checks
+            # against its registry and records, and how its steps relate to time (None when it says nothing).
+            "modules": list(self._modules),
+            "timing": self._timing,
             # Which limits the server holds actions to: pi compares the file's digest with its --gym-limits.
             "limits": None
             if self.command_limits is None

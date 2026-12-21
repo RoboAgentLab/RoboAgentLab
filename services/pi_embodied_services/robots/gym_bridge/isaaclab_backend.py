@@ -114,6 +114,8 @@ class IsaacLabEnv:
     """
 
     metadata = {"render_modes": ["rgb_array"]}
+    #: The simulator under the bridge, as the run records it (the bridge's ``env.get_env_meta``).
+    declared_modules = ("env/isaac-lab",)
 
     def __init__(
         self,

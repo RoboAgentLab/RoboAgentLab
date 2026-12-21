@@ -317,6 +317,36 @@ export function checkProvides(
 	);
 }
 
+/**
+ * The classes an env server's environment may declare modules of: what it is, what its observations carry and what
+ * runs under its actions. The other classes (the action surface, the loop, memory) are pi's own, recorded from what
+ * pi ran.
+ */
+export const ENV_DECLARED = ["env", "obs", "exec"] as const;
+
+/**
+ * What is wrong with the modules an env server's environment declares of itself (the gym bridge's `env.get_env_meta`
+ * `modules`), one message per problem. `checkProvides` sees the manifests only, and such a declaration arrives when a
+ * run starts: it is held to the same rule then, a module the registry has and does not mark planned, and to the
+ * classes an environment can stand for.
+ */
+export function checkDeclared(refs: unknown, registry: Module[]): string[] {
+	if (!Array.isArray(refs)) return ["the environment's modules are not a list of module ids"];
+	const state = new Map(registry.map((m) => [m.id, m.state]));
+	return refs.flatMap((ref) => {
+		if (typeof ref !== "string" || !/^[a-z]+\/[a-z0-9_-]+(:[\w.-]+)?$/.test(ref))
+			return [`the environment declares ${JSON.stringify(ref)}, which is not a module id`];
+		const s = state.get(moduleOf(ref));
+		if (s === undefined) return [`the environment declares ${ref}, which is not in the module registry`];
+		if (s === "planned") return [`the environment declares ${ref}, which the registry marks planned`];
+		if (!(ENV_DECLARED as readonly string[]).includes(ref.split("/")[0]))
+			return [
+				`the environment declares ${ref}: an environment declares ${ENV_DECLARED.join(", ")} modules only, the others are recorded from what pi ran`,
+			];
+		return [];
+	});
+}
+
 /** Per module: the papers that declare it. A module no paper declares has an empty list. */
 export function reverseIndex(papers: PaperDeclaration[], registry: Module[]): Map<string, string[]> {
 	const idx = new Map<string, string[]>(registry.map((m) => [m.id, []]));

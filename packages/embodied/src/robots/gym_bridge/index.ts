@@ -37,6 +37,16 @@
  * isaaclab). Kit starts headless on the run's GPU ($PI_EMBODIED_KIT_ARGS adds Kit arguments), `--gym-kwargs` set fields
  * of the task's config, the termination terms are the info (a `success` term is the auto success) and the action
  * terms are described in words; the run records `env/isaac-lab`.
+ *
+ *   pi -e packages/embodied/src/robots/gym_bridge --task pi_embodied_services.robots.gym_bridge.adapters.jev_drone:make \
+ *      --gym-embodiment drone
+ *
+ * An environment may declare the registry modules an episode of it runs (the server's `env.get_env_meta` `modules`:
+ * the Isaac Lab backend's `env/isaac-lab`, the drone adapter's `exec/drone`): the run records them. They are checked
+ * against the registry when the episode starts, since no manifest names them: one the registry lacks or marks planned
+ * stops the start. An environment may also say how its steps relate to time (`timing`: the drone adapter holds one
+ * guidance command for a fixed window of simulated time per step, and the simulation is paused between steps); the
+ * result carries it.
  */
 
 import { createHash } from "node:crypto";
@@ -47,6 +57,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { simDistil } from "../../capabilities/explore.ts";
 import { python, servicesDir } from "../../infra/config.ts";
+import { checkDeclared, loadRegistry } from "../../infra/modules/index.ts";
 import { trackFlags } from "../../infra/params.ts";
 import { encodePng } from "../../infra/png.ts";
 import type { NdArray, RpcClient } from "../../infra/rpc.ts";
@@ -109,6 +120,10 @@ type Meta = {
 	gym: string | null;
 	/** The limits the server holds actions to (--limits: its file and that file's SHA-256), null for none. */
 	limits?: { mode: string; file: string | null; sha256: string | null } | null;
+	/** The registry modules the environment declares an episode of it runs (absent on a server older than them). */
+	modules?: string[];
+	/** How the environment says its steps relate to time (the drone adapter's commit window), null when it says nothing. */
+	timing?: Record<string, Json> | null;
 };
 /** One observation (env_server `_packet`): the numbers, the step's reward, the episode's flags, the images. */
 type Packet = {
@@ -248,8 +263,10 @@ export default function gymBridge(pi: ExtensionAPI) {
 		// Tools and code primitives: ../../primitives/manifests/gym_bridge.json (the env server reads it too).
 		manifest: "gym_bridge",
 		capabilities: () => false,
-		// The simulator under the bridge, as the env server reports it.
-		envModules: () => (meta?.backend === "isaaclab" ? ["env/isaac-lab"] : []),
+		// What the environment declares of itself, as the env server reports it and the start checked it (the simulator
+		// under the bridge, a flight controller under the actions). A server older than the declarations names its
+		// backend only.
+		envModules: () => meta?.modules ?? (meta?.backend === "isaaclab" ? ["env/isaac-lab"] : []),
 		// The server held every action to --gym-limits (exec/safety), as its meta says.
 		safety: () => meta?.limits != null,
 		task: ["task", "seed"],
@@ -341,6 +358,8 @@ export default function gymBridge(pi: ExtensionAPI) {
 			ended: packet?.ended ?? null,
 			embodiment: meta?.embodiment ?? flag("gym-embodiment", "arm"),
 			gym: meta?.gym ?? null,
+			// The environment's own timing rule, only when it declares one.
+			...(meta?.timing ? { timing: meta.timing } : {}),
 			// What --gym-limits did in the episode, as the server counted it (null without limits), and which file it
 			// held: the digest of the one the server read, which the eval tooling compares.
 			limits: packet?.limits
@@ -589,6 +608,17 @@ export default function gymBridge(pi: ExtensionAPI) {
 			limitsDiffer(meta.limits ?? null, limits),
 		].filter(Boolean);
 		if (differs.length) throw new Error(`the env server runs ${differs.join(", ")}, not what the flags ask for`);
+		// The modules the environment declares go into the run's record, and no manifest names them: checked here,
+		// before anything is reset. exec/safety is the one the record takes from the limits alone.
+		if (meta.modules !== undefined) {
+			const unfit = [
+				...checkDeclared(meta.modules, loadRegistry()),
+				...(Array.isArray(meta.modules) && meta.modules.some((m) => String(m).split(":")[0] === "exec/safety")
+					? ["the environment declares exec/safety, which a run records only when --gym-limits held its actions"]
+					: []),
+			];
+			if (unfit.length) throw new Error(`the env server cannot start this run: ${unfit.join("; ")}`);
+		}
 		const [p] = await env.call<[Packet, unknown]>("env.reset", {}, 300_000);
 		packet = p;
 		return [...TOOLS];

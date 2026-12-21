@@ -441,6 +441,91 @@ its README, "The code in `code/` and `controllers/` is under the MIT License"), 
 cut for the sandboxed program, rides in real time against a simulation that does not wait, and a controller kept as a
 record of its own.
 
+`exec/drone` has its first provider: Jev_Drone's MuJoCo quadrotor behind the gym bridge
+(`pi_embodied_services/robots/gym_bridge/adapters/jev_drone.py`). Jev_Drone (`RomanSlack/jev-drone`, MIT) flies a
+Skydio X2 through a five-station obstacle course with three layers of ordinary code under a hosted judgment model: a
+geometric controller at 500 Hz (`flight.Pilot`), guidance with a safety reflex at 50 Hz (`run.Guidance`) that turns
+one of six maneuvers into velocity and yaw setpoints, and a camera summary at 15 Hz (`flight.Eye`). Nothing of it is
+copied. The adapter imports those modules from a clone at commit `974b4737` and puts them behind the Gymnasium calls,
+so the planner's action is a guidance command and never a motor command: element 0 of the action names it by position
+(`hold_course`, `gap_left`, `gap_right`, `climb`, `brake`, `reacquire`). A guidance that also flies to points adds a
+last command `go_to` with the point in elements 1 to 3; Jev_Drone's own takes the six maneuvers only. The observation
+is the drone's state by name (position, velocity, yaw, progress along the course, time, collisions, the command last
+held), and with `render_mode` set to `rgb_array` the drone's camera is the bridge's `render` camera. Success is the
+course's own: the drone passed `goal_m` along it (77.5 m by default, the length the README gives for the whole
+course); an episode that has not after `episode_s` of flight (65 s by default) is truncated unsolved. An episode is
+a whole number of windows, so an `episode_s` that is not is rounded up to the next one: 65 s in 0.4 s windows is 163
+windows, 65.2 s of flight. The reward is the new ground made in the step, in metres.
+
+The timing differs from Jev_Drone's own and is declared. There the judgment model runs beside the flight on a wall
+clock: the drone keeps flying while the model thinks, and a judgment that comes late is dropped. pi blocks for one
+call at a time. One step here therefore holds its command for one commit window, `window_s` of simulated time (0.4 s
+by default, 20 guidance ticks), flies it, and returns, and the simulation is paused until the next step, however long
+the planner takes. A run through the adapter says nothing about a planner's latency. The environment states the
+rule in numbers (`timing`: the window, the guidance and control rates, the clock, and the flight time an episode can
+reach, `episode_s`, beside the one asked for, `episode_s_asked`), the bridge serves it in `env.get_env_meta`, the
+planner reads it in the action's description, and the run's result carries it.
+
+The adapter declares the module itself. An environment may name the registry modules an episode of it runs
+(`declared_modules`), the bridge passes them on (`env.get_env_meta` `modules`), and the run records them beside
+`env/gym-bridge`. `checkProvides` reads manifests and cannot see such a declaration, so the gym bridge checks it when
+the episode starts (`checkDeclared`): a module the registry lacks or marks planned stops the start, as does one of a
+class that is pi's own to record (an environment declares `env`, `obs` and `exec` modules) and `exec/safety`, which
+is recorded only when a limits file held the actions. The Isaac Lab backend declares `env/isaac-lab` the same way.
+`--gym-limits` holds the command as it holds any action, so a limits file with `action_high: 0` leaves a run
+`hold_course` alone.
+
+On a Linux host, in the gym bridge's venv (`services/setup.sh gym-bridge`, or any Python with the services tree on
+its path) with Jev_Drone's requirements added (`mujoco`, and `typesafe-sdk`, which its modules import; the adapter
+never calls the hosted model, so no key is set):
+
+```bash
+W=${PI_EMBODIED_WEIGHTS:-~/.cache/pi-embodied}
+git clone https://github.com/RomanSlack/jev-drone $W/jev-drone
+git -C $W/jev-drone checkout 974b4737
+(cd $W/jev-drone && ./setup.sh)                      # its own venv, and the Skydio X2 model the course needs
+source services/.venv-gym-bridge/bin/activate && uv pip install -r $W/jev-drone/requirements.txt
+
+# the hold_course ablation: no model, every window hold_course, through the bridge's own step
+(cd services && MUJOCO_GL=egl python -m pi_embodied_services.robots.gym_bridge.adapters.jev_drone --out hold_course.json)
+
+# the env server alone, and a planner on it (pi starts the server itself)
+(cd services && MUJOCO_GL=egl python -m pi_embodied_services.robots.gym_bridge.env_server \
+    --env pi_embodied_services.robots.gym_bridge.adapters.jev_drone:make --embodiment drone \
+    --kwargs '{"render_mode": "rgb_array"}')
+MUJOCO_GL=egl pi -e packages/embodied/src/robots/gym_bridge \
+    --task pi_embodied_services.robots.gym_bridge.adapters.jev_drone:make --gym-embodiment drone \
+    --gym-kwargs '{"render_mode": "rgb_array"}'
+```
+
+The adapter refuses to start without the clone, and says where it goes and at which commit. It reads the commit from
+the clone's `.git` (`HEAD`, or the ref `HEAD` names: what `git -C <clone> rev-parse HEAD` prints) and takes only one
+that starts with `974b4737`; a folder without a `.git`, an unpacked archive for one, has no commit to check and is
+refused. Files changed in the working tree are not detected. `--gym-kwargs '{"clone": "<dir>"}'` names another
+directory. The ablation writes an account with the windows flown, how the episode ended, the environment's verdict
+and its info (progress, collisions), the timing, the limits when a file was given, and the modules that ran
+(`exec/drone`, with `exec/safety` under a limits file). Its `command` is what the environment flew, read from the
+environment's info after every window. Limits that clamp can rewrite the command before it steps (`--limits-mode
+clamp` with `action_low` above 0 turns `hold_course` into another maneuver): the ablation stops at the first window
+that flew anything else, writes no account and exits 1 with the reason, as it does without the clone or when the
+clone's classes do not fit. It is not Jev_Drone's own `--no-jev` baseline, which steers toward the wider side instead
+of holding course.
+
+What the adapter needs of the three layers is a small protocol in the same file (a world that steps, gives its state,
+its progress and its collisions; a guidance that takes a command and gives setpoints; a pilot that turns a setpoint
+into motor commands), and the tests fly stand-in layers with that protocol. One function, `bind`, maps the clone's
+own classes onto it. That function was written from a description of the repository, not from its source, and has
+not run against the clone: the argument lists it assumes are listed in its doc, each is checked as the rig is built,
+and a method the class does not define or a mismatch stops the start, the mismatch with the class's real signature.
+The first host run confirms or corrects those lines.
+Until then the registry marks `exec/drone` partial, and Jev Drone's declaration is `catalog`.
+
+Not part of this yet: a run of the real course and any number from it; Jev_Drone's own planner, asynchronous and
+advisory, with its hosted model and its range-sector scene summary as the planner's input; whatever its episode loop
+does besides calling the three layers (the scripted rover and the moving stations stand still if the loop is what
+moves them, and every seed starts from the model's initial state); its tunnel experiment; and the other Jev works
+(the PX4 room search among them).
+
 `act/symbolic` over `exec/pddl` on a symbolic world (`env/mock`; `src/infra/symbolic.ts`) splits the work as LLM+P
 does: a writer turns an instruction into PDDL, a planner finds the actions, and the world runs them:
 
