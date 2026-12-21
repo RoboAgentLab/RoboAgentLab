@@ -208,6 +208,8 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	"cache-breakpoints": { introduced: "false", default: "false" },
 	// A run with --listen never passes a result written before the flag as its own: that one heard nothing.
 	listen: { introduced: "", default: "" },
+	// Nor does a run with --preferences: a result written before the flag read no user's preferences.
+	preferences: { introduced: "", default: "" },
 };
 
 const tracked = new WeakMap<object, Tracked>();

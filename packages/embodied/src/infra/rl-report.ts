@@ -97,6 +97,7 @@ export function jobReport(
 		profile: null,
 		limits,
 		demos: null,
+		preferences: null,
 		code: [],
 	};
 	const episodes: Episode[] = verdicts.map((v, e) => ({

@@ -9,8 +9,9 @@ import type { ToolDef } from "./steps.ts";
 
 /**
  * The extras' flags, as the result records them: OpenETA's (./waypoints.ts, ./wrist.ts, ./advisor.ts, ../objects.ts,
- * ../web.ts), the progress list (../capabilities/progress.ts), the question tool (../observation/ask-image.ts) and
- * the operator's speech (../observation/listen.ts).
+ * ../web.ts), the progress list (../capabilities/progress.ts), the question tool (../observation/ask-image.ts), the
+ * operator's speech (../observation/listen.ts) and the tool that writes a user's preference
+ * (../capabilities/preferences.ts; reading them, --preferences, mounts no tool and is no extra).
  */
 export const EXTRAS = [
 	"waypoints",
@@ -21,6 +22,7 @@ export const EXTRAS = [
 	"progress",
 	"ask-image",
 	"listen",
+	"preferences-write",
 ] as const;
 
 /** Whether an extra is on: its switch, or for --listen (a string flag) a spool folder named. */
@@ -59,6 +61,29 @@ function listenUnread(pi: ExtensionAPI, provider?: string): string | undefined {
 }
 
 /**
+ * Why --preferences cannot run here although it names a user: the user's preferences are a section of the prompt the
+ * platform builds, and here no model would read it. MotorMind mode plays its mission from its own prompt,
+ * --vla-alone and --code-oracle run the episode without a planner, and the planners above build their requests
+ * themselves or answer from a recording. The same runs refuse --listen. `provider` is the session's model's.
+ */
+export function preferencesUnread(pi: ExtensionAPI, provider?: string): string | undefined {
+	if (String(pi.getFlag("preferences") ?? "").trim() === "") return undefined;
+	if (pi.getFlag("mm") === "true" || pi.getFlag("mm") === true)
+		return "--preferences cannot run in MotorMind mode (the mission is played from its own prompt: no model would read the user's preferences); drop it";
+	if (String(pi.getFlag("vla-alone") ?? "").trim())
+		return "--preferences cannot run with --vla-alone (the VLA runs alone: no planner reads the user's preferences); drop one";
+	if (String(pi.getFlag("code-oracle") ?? "").trim())
+		return "--preferences cannot run with --code-oracle (the reference program runs without a planner: nothing reads the user's preferences); drop one";
+	const why =
+		provider !== undefined && Object.hasOwn(PLANNERS_WITHOUT_OPERATOR_LINES, provider)
+			? PLANNERS_WITHOUT_OPERATOR_LINES[provider]
+			: undefined;
+	if (why)
+		return `--preferences cannot run with a ${provider}/ model (${why}: its requests do not carry the prompt's preferences section); drop --preferences`;
+	return undefined;
+}
+
+/**
  * Pure units, code or MotorMind mode (--units=true / --code=true / --mm=true) leaves the model only
  * `act` / `run_code` / `mm_observe` and `mm_act`: an extra turned on there would not be mounted, so
  * the robot refuses to start (fails closed) with the reason instead of recording a flag that had no
@@ -66,6 +91,8 @@ function listenUnread(pi: ExtensionAPI, provider?: string): string | undefined {
  * operator's words still reach the planner as messages (the operator lines, the spoken request). The
  * MotorMind mission answers no operator line, so it refuses --listen too, and so does every run
  * without a planner that reads the session (`listenUnread`; `provider`: the session's model's).
+ * --preferences-write is an extra like the others: remember_preference is not among a pure mode's tools, so the
+ * flag is refused there, and it runs wherever the other extras' tools do.
  */
 export function extrasInPureMode(pi: ExtensionAPI, provider?: string): string | undefined {
 	const mm = pi.getFlag("mm") === "true" || pi.getFlag("mm") === true;

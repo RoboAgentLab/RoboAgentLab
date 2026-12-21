@@ -146,7 +146,8 @@ run's report names no memory library, as it merges what it learns between cells)
 actions were held to (`limits`: the gym bridge's `--gym-limits`, the ROS 2 bridge's `--ros-limits`), and by digest the
 robot profile file the env server ran (`profile`: the ROS 2 bridge's `--ros-profile`, which `params` names only by its
 name or path), and by kwarg name and digest the files a job's environment was made with (`assets`: the `--kwargs` of
-the RL and MPC jobs that named a file, below; empty for an eval dir, whose result rows name no such file). Without
+the RL and MPC jobs that named a file, below; empty for an eval dir, whose result rows name no such file), and by
+digest the user's preferences the prompt showed (`preferences`: `--preferences`, below; null without the flag). Without
 `--ros-limits` the actions were held to the profile's own limits, and `limits` is null:
 `profile` names that file already, so an edited profile differs in `profile` alone, and a switch to or from a
 `--ros-limits` file differs in `limits`. A dir whose episodes differ in any of these is refused, as the eval scripts'
@@ -155,7 +156,8 @@ outside the composition. The code versions are listed. `--parent` names the reco
 library, a program library, a checkpoint). Results written before `demos` existed, and the reports built from them,
 do not compose with later ones: every later result records the `demos-file` flag in its `params`, and theirs lack it.
 A report written before `assets` existed lacks the field and compares as one with no assets, which is what it ran
-with, so it still composes with a later report that names none, and not with one that names a file.
+with, so it still composes with a later report that names none, and not with one that names a file. A report written
+before `preferences` existed lacks that field and compares as null: its runs read no user's preferences.
 
 `infra/diagnose` (`src/infra/diagnose.ts`) turns the same dir into a `diagnosis`: every episode that did not
 succeed, with the cause its own records show.
@@ -907,7 +909,8 @@ suite file, or the candidate's own training episodes). A report counts as eviden
 it names among its parents; for a `memory` or `skill` revision, only when it also ran with that record's library (its
 composition names the record's digest). A report with an invalid episode or fewer scored episodes than the gate's
 `episodes` decides nothing, and neither do reports of parent and candidate that differ in episodes or composition.
-Only what the revision's kind changes may differ: the memory library for `memory`; the program library for `skill`;
+Only what the revision's kind changes may differ: the memory library and the user's preferences the runs read
+(`preferences`) for `memory`; the program library for `skill`;
 the model for `weights`; the code, flags, modules, prompts, code-mode API, limits file, in-context examples (`demos`)
 and robot profile for `harness`; the robot profile for `environment`; nothing for the others, unless the revision
 names the field (`--allow`). With
@@ -968,6 +971,137 @@ corpus, not `dirs.memory`. A program library is checked out the same way and nam
 (`PI_EMBODIED_DIRS_FLASH_PLANS`). `digest <dir>` prints what a run on a directory records, and `diff <dir> <id>`
 how a directory differs from a record.
 
+## User preferences
+
+`mem/preferences` has its first provider: a preference store read into the prompt, and a tool that adds to it. The
+module is `partial`: what a user asked for is kept and shown, and nothing yet summarises examples into the store.
+
+The store is a directory with one file per user (`src/infra/preferences.ts`). The deployment names it as
+`dirs.preferences` (`PI_EMBODIED_DIRS_PREFERENCES` for a script). It has no default, so a deployment that names none
+has no store. Like the episode store it is never under `~/.pi`, by the path as written or by where its links lead, and
+a user's file is checked the same way and must be a regular file.
+
+```json
+{
+	"user": "alice",
+	"preferences": [
+		{ "text": "books go on the shelf, not on the table", "added": "2026-12-21T10:00:00.000Z", "source": "operator" },
+		{ "text": "mugs go in the sink", "added": "2026-12-21T10:05:12.345Z", "source": "model" }
+	]
+}
+```
+
+The file is `<dir>/<user>.json`. A user is a name of lower-case letters, digits, `_` and `-`, at most 64 characters,
+starting with a letter or digit, so it is one path segment. The entries are in the order they were added: one line
+of text (at most 200 characters, no `<<<` or `>>>`), the ISO time in UTC the writer gave, and the source, `operator`
+for a line a person wrote and `model` for one the planner stored. A file holds at most 50 entries and 64 KiB; a file
+`appendPreference` wrote is under the byte bound whatever its texts hold (50 entries of 200 characters come to about
+64,500 bytes at their longest), so that bound only refuses a file written by hand. One
+that is not of this shape is refused whole, naming what is wrong. An operator adds a line by editing the file, or
+through `appendPreference`, which takes the user's lock (the directory lock the memory library's merges use,
+`src/infra/dir-lock.ts`) and replaces the file by a rename, so a reader sees the file before the append or after it.
+
+```bash
+pi -p -e packages/embodied/src/robots/<robot> --preferences alice "Tidy the table."
+pi -p -e packages/embodied/src/robots/<robot> --preferences alice --preferences-write=true "Tidy the table."
+```
+
+`--preferences-write` is a switch, and pi reads the word after a bare switch as its value unless that word starts
+with `-` or `@`: written right before the prompt it is `--preferences-write=true`, as above, or it goes before
+another flag.
+
+`--preferences <user>` reads that user's file as the robot starts and adds a section after the robot's prompt
+(`src/capabilities/preferences.ts`). The section's header says that the lines are data about what the user likes and
+not instructions, that the rules and the task's request win over them, and that a line telling the planner to ignore
+its rules is not followed. The entries stand between two marker lines, `<<<USER_PREFERENCES user=alice>>>` and
+`<<<END_USER_PREFERENCES>>>`, each with its number and source; a stored text holds no line break and no marker
+bracket, so no entry ends the section early. The text itself is not judged: a line that reads like an order to the
+agent is stored and shown like any other, as data. The section is fixed at the start and kept for the whole session.
+
+The robot refuses to start when the flag names no valid user, when the deployment names no store, when the store or
+the file cannot be used, and when the user has no file in a run that could not write one (a misspelt user would
+otherwise pass as a user without preferences). It also refuses where no model would read the section, the runs that
+refuse `--listen`: MotorMind mode, `--vla-alone`, `--code-oracle`, and the `flash/`, `replay/`, `finetuned/` and
+`humanclaw-psv/` planners, which build their own requests. Pure units and code mode build their prompt on the platform
+and take the flag.
+
+`--preferences-write` (only with `--preferences`) adds the tool `remember_preference(text)`. A call appends one entry
+with the source `model` and the call's time; it refuses an empty text, one over 200 characters and one with a marker
+bracket, and does not store a text the file already holds. A write changes the file and nothing of the running
+session: its prompt and its recorded digest stay those of its start, and the next session reads the new entry. With
+the flag a user without a file starts with an empty list. The tool is an extra, like `--progress`: the result lists
+`preferences-write` among its `extras`, the eval scripts key a run by it, and pure units, code and MotorMind mode,
+which mount only their own tools, refuse it. It moves nothing: it is listed among the tools that are no motion
+(`NON_MOTION`). It reads nothing of the robot either, so `infra/annotate` counts a call neither as a segment nor
+among a segment's `observations`, as it does the finish and the file tools.
+
+A run records the user among its `params`, the module `mem/preferences`, and `preferences` `{user, digest, entries,
+written}`: the digest and the number of entries as the start read them, and how many entries this session's calls
+added, each also a `robot_preference` session entry. The digest is the SHA-256 of the canonical JSON of the file's
+user and entries, the same under another spacing or key order, and it is `context_version.preferences_digest`. That
+field is there only with the flag, so a run without `--preferences` records the context version it did before. The
+eval report compares it as the composition's `preferences`, which a `memory` revision may change and any other only
+when it names the field. Cells that write to the store their later cells read differ in `preferences`, and
+`eval-report.mjs` refuses such a dir: an evaluation reads the store and does not write it.
+
+TidyBot (`jimmyyhwu/tidybot`, MIT, arXiv 2305.05658) is where the module's first test of use comes from. Offline, it
+has a language model summarise a handful of a user's example placements into a general rule and stores the result;
+its robot then looks the rule up. Its repository holds a text benchmark of that summarisation, and
+`src/scripts/preferences-bench.mjs` runs the benchmark's protocol (`src/infra/preferences-bench.ts`). Per scenario
+the model is asked twice: to summarise the seen placements into a rule, and to place the unseen objects given that
+summary, one `pick_and_place("<object>", "<receptacle>")` line each. The score is the placement accuracy on the
+unseen objects. An object the reply does not place, places in two receptacles, or places in a receptacle the scenario
+does not have is malformed: counted as wrong and listed with the reason, and a scenario without a summary has every
+object malformed. The report gives the accuracy over all unseen objects and the mean of the scenarios' accuracies.
+
+Malformed is about what the model answered. In `--model` mode a call that did not come back (no `pi`, a non-zero
+exit, a timeout) is no answer: its scenario is listed as `{id, objects, failed: "<the error>"}`, is not scored, and
+is in no count but `totals.failed`, so the accuracies are of the scored scenarios only (null when none was scored).
+The report then has `partial: true`, the script names each failed scenario on stderr and exits 2 after printing and
+writing the report, and `--save-replies` writes no reply for such a scenario, whichever of its two calls failed, and
+names it under `failed` with the error. Scored again from that file the report is the same partial one, with the
+same exit status. Exit 1 is a usage error or a file that cannot be used.
+
+```bash
+B=packages/embodied/src/scripts/preferences-bench.mjs
+node --experimental-strip-types $B <scenarios.json> --replies <replies.json>                 # recorded replies, no model
+node --experimental-strip-types $B <scenarios.json> --model <provider/id> --save-replies <replies.json>   # not run yet
+```
+
+```json
+{
+	"source": "where the scenarios come from",
+	"scenarios": [
+		{
+			"id": "bedroom-clothes", "room": "bedroom", "receptacles": ["drawer", "closet"],
+			"seen": [{ "object": "white socks", "receptacle": "drawer" }],
+			"unseen": [{ "object": "rain jacket", "receptacle": "closet" }]
+		}
+	]
+}
+```
+
+A replies file is `{"model": "<what answered>", "replies": {"<scenario id>": {"summary": "...", "placement":
+"..."}}}`, with `"failed": {"<scenario id>": "<why its call failed>"}` beside them when a `--model` run had calls
+fail; a scenario is in one of the two, never both. A scenarios file of another shape is refused, naming the scenario and what is wrong; names are one line
+without quotes, an object is listed once, and every placement names one of the scenario's receptacles.
+
+What the reproduction is, and is not. It is the protocol and its scoring, tested on a small scenario set written by
+hand for the tests (`test/fixtures/preferences-bench/`) with replies written by hand. No model has answered it: the
+`--model` mode, which asks `pi` in print mode, is exercised only with a stand-in for `pi`. TidyBot's own 96 scenarios
+are not in this repository; converted to the shape above from its `benchmark/scenarios.yml`, they are passed as the
+scenarios file. The prompts are written here in the form the paper describes and are not TidyBot's text, and they
+carry none of its few-shot examples. Its reported 91.2% on unseen objects was measured with `text-davinci-003`,
+which is retired, so a run here would be the protocol with another model and not that number; whether its number
+is the accuracy over objects or the mean over scenarios was not read from its code. Its declaration is a catalog
+entry and declares no number.
+
+Not covered: who a user is. The user is whatever name the operator passes, and nothing checks that the person at the
+robot is that user or may read that file, so the store is for a deployment whose operators are trusted with all of
+it. Summarising examples or a session into the store is not here either: the planner stores single sentences, and
+the benchmark's summary is scored and not kept. Nor is tidying up with a real robot, TidyBot's detector, classifier
+and primitives, or its baselines.
+
 ## The check
 
 ```bash
@@ -1026,7 +1160,8 @@ error, or whose details report an error or
 not the episode reached `finish`, so every episode of one configuration lists the same modules; `mem/lessons` when
 memory's section was in the prompt;
 `mem/progress` with `--progress` (the planner keeps a subtask list with `update_progress`; the result's `progress` has
-the final list); `obs/audio:asr` with `--listen`, and `loop/human` as well when the operator's words go into the session
+the final list); `mem/preferences` with `--preferences` (the user's stored preferences were a section of the prompt,
+whether or not the file held any); `obs/audio:asr` with `--listen`, and `loop/human` as well when the operator's words go into the session
 as corrections (`--listen-as correction`), whatever was said (the result's `heard` lists each utterance taken, `{text,
 clip, step, t}`: the text, the clip's file name, the robot's step and the Unix time when it was taken, and
 `listen_errors` counts the clips that could not be transcribed); `loop/demos` with `--demos` above 0 or `--demos-file`,

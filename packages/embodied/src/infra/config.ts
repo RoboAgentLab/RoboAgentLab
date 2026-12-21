@@ -96,6 +96,9 @@ export const DIR_KINDS = [
 	"flash_plans",
 	"api_slots",
 	"episodes",
+	// The preference store (./preferences.ts). It has no default: a reader passes `dir` no fallback, so a deployment
+	// that names none has none, and nothing is ever kept under ~/.pi.
+	"preferences",
 ] as const;
 export type DirKind = (typeof DIR_KINDS)[number];
 

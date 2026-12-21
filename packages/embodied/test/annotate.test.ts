@@ -66,6 +66,42 @@ test("which calls act: every tool but the readers and the ones that close the ep
 	for (const t of ["read", "grep", "find", "ls", "write", "edit"]) assert.equal(acts(t), false, t);
 });
 
+test("a preference written to the user's file is neither a segment nor an observation of the robot", () => {
+	assert.equal(acts("remember_preference"), false);
+	const dir = mkdtempSync(join(tmpdir(), "annotate-"));
+	const lines = (...between: Line[]): Line[] => [
+		custom("robot_task", { robot: "nav_sim", task: "objectnav", seed: "0" }),
+		say("I'll look first.", ["a", "view_env_state", {}]),
+		back("a", { step: 0 }),
+		...between,
+		say("Turn to the open side.", ["b", "turn", { direction: "left" }]),
+		back("b", { step: 1 }),
+		custom("robot_result", { robot: "nav_sim", success: true }),
+	];
+	const plain = annotateSession(session(dir, lines(), undefined, "plain")).segments;
+	assert.deepEqual([plain.length, plain[0].tool, plain[0].observations], [1, "turn", 1]);
+	// The same episode with a preference stored on the way, alone in a turn and beside a look at the scene: the
+	// segments are the ones it had, and the count is of the looks alone.
+	const writing = annotateSession(
+		session(
+			dir,
+			lines(
+				say("Noted.", ["p", "remember_preference", { text: "books go on the shelf" }]),
+				back("p", { stored: true, entries: 1 }),
+				say("And again.", ["q", "remember_preference", { text: "mugs go in the sink" }], ["r", "view_map"]),
+				back("q", { stored: true, entries: 2 }),
+				back("r", {}),
+			),
+			undefined,
+			"writing",
+		),
+	).segments;
+	assert.deepEqual(
+		writing.map((s) => [s.tool, s.observations, s.label]),
+		[["turn", 2, "Turn to the open side."]],
+	);
+});
+
 test("a session's episode: one segment per acting call, labelled with the planner's sentence", () => {
 	const dir = mkdtempSync(join(tmpdir(), "annotate-"));
 	const ep = annotateSession(session(dir, EPISODE()));

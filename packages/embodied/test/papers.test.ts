@@ -511,6 +511,39 @@ test("exec/drone is partial with its provider, and Jev Drone's declaration claim
 	assert.ok((jev?.taxonomy.also ?? []).some((s) => /^not here: a run of the course/.test(s)));
 });
 
+test("mem/preferences is partial with its provider, and TidyBot's declaration claims no run", () => {
+	const prefs = registry.find((m) => m.id === "mem/preferences");
+	assert.equal(prefs?.state, "partial");
+	// The title names what is here and what is not yet.
+	assert.match(prefs?.title ?? "", /one file per user in a preference store, read into the prompt with --preferences/);
+	assert.match(prefs?.title ?? "", /appended by remember_preference under --preferences-write/);
+	assert.match(prefs?.title ?? "", /summarising examples into the store and access control not yet/);
+	const tidy = papers.find((p) => p.id === "tidybot");
+	assert.ok(tidy?.compose.mem.includes("mem/preferences"));
+	assert.deepEqual([tidy?.paper.repo, tidy?.paper.sha, tidy?.paper.license], ["jimmyyhwu/tidybot", "c060278d", "MIT"]);
+	// A catalog entry: no preset is claimed to run it, and no number is declared, since its benchmark is no suite here
+	// and its reported numbers used a model that is retired.
+	assert.deepEqual([tidy?.mode, tidy?.settings, tidy?.reproduce], ["catalog", [], []]);
+	const also = tidy?.taxonomy.also ?? [];
+	assert.ok(
+		also.some(
+			(s) => /text-davinci-003, which is retired/.test(s) && /no number is declared for reproduction/.test(s),
+		),
+	);
+	assert.ok(
+		also.some((s) =>
+			/^covered here: .*\(mem\/preferences\).*preferences-bench\.mjs.*tested on recorded replies/.test(s),
+		),
+	);
+	assert.ok(
+		also.some((s) => /^not covered here: a run of the benchmark with a model or on TidyBot's 96 scenarios/.test(s)),
+	);
+	// No declaration still says the module is not on the platform.
+	for (const p of papers)
+		for (const said of p.taxonomy.also ?? [])
+			assert.doesNotMatch(said, /\(mem\/preferences\),? is not on the platform/, p.id);
+});
+
 test("the papers directory holds declarations only, one per id", () => {
 	assert.deepEqual(
 		problems(() => {}, registry, ["toy.json", "run.py"]),

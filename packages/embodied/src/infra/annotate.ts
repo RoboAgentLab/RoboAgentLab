@@ -4,8 +4,8 @@
  * The labels are the planner's own: a planner that drives a robot through tools says what it is about to do and then
  * calls a tool, so its session already holds a subtask segmentation with a sentence for each part. This pipeline
  * reads it out. A segment is one call of a tool that acts on the robot (every tool but the ones that only read,
- * ../planner/closed-loop.ts NON_MOTION, and the ones outside the robot, OUTSIDE: the finish, the audit, and pi's file
- * tools on the memory library), with
+ * ../planner/closed-loop.ts NON_MOTION, and the ones outside the robot, OUTSIDE: the finish, the audit, pi's file
+ * tools on the memory library, and the write to a user's preference file), with
  *
  *   label         the sentence the planner wrote in the turn of the call (LABEL_CHARS at most; null when it wrote none)
  *   tool, arguments
@@ -69,8 +69,10 @@ const custom = (entries: SessionEntry[], type: string): Json[] =>
 	entries.flatMap((e) => (e.type === "custom" && e.customType === type ? [(e.data ?? {}) as Json] : []));
 
 /**
- * The tools that are neither an act on the robot nor a reading of it: the ones that end or audit an episode, and
- * pi's file tools, which a planner uses on its memory library.
+ * The tools that are neither an act on the robot nor a reading of it: the ones that end or audit an episode, pi's
+ * file tools, which a planner uses on its memory library, and remember_preference, which writes a user's file
+ * (../capabilities/preferences.ts). The last is in NON_MOTION too, where it says that the call moves nothing; here it
+ * says that the call is no look at the robot either, so a segment's `observations` does not count it.
  */
 export const OUTSIDE: ReadonlySet<string> = new Set([
 	"finish",
@@ -82,6 +84,7 @@ export const OUTSIDE: ReadonlySet<string> = new Set([
 	"ls",
 	"write",
 	"edit",
+	"remember_preference",
 ]);
 /** Whether a tool call acts on the robot: not one that only reads it, and not one outside it. */
 export const acts = (tool: string) => !NON_MOTION.has(tool) && !OUTSIDE.has(tool);

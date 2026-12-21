@@ -357,7 +357,7 @@ test("a harness revision may change the in-context examples (demos); another kin
 	const memory = (more: Partial<Proposal> = {}) => propose(dir, proposal(m1, gate, { parent: m0, ...more }));
 	assert.throws(
 		() => decide(dir, memory().id, [parent, cand]),
-		/ran under different compositions: demos \("d0" -> "d1"\); a memory revision may differ in memory$/,
+		/ran under different compositions: demos \("d0" -> "d1"\); a memory revision may differ in memory, preferences$/,
 	);
 	assert.equal(decide(dir, memory({ allowed_diff: ["demos"] }).id, [parent, cand]).decision, "accepted");
 	// A report stored before `demos` existed: no `demos` in its composition, and its runs' params lack the
@@ -375,7 +375,68 @@ test("a harness revision may change the in-context examples (demos); another kin
 	const now = report(dir, [m1], [true, true], { over: { params: { ...flags, "demos-file": "" } } });
 	assert.throws(
 		() => decide(dir, memory({ gate: { ...gate, threshold: 0.5 } }).id, [before.id, now]),
-		/ran under different compositions: params \(demos-file\); a memory revision may differ in memory$/,
+		/ran under different compositions: params \(demos-file\); a memory revision may differ in memory, preferences$/,
+	);
+});
+
+test("a memory revision may change the user's preferences the runs read; another kind only when it names the field", () => {
+	const gate = { type: "parent_vs_candidate", suite: "libero", episodes: 2, threshold: 0 };
+	// What a --preferences run records: the user among the flags, and the digest of what the start read.
+	const read = (dir: string, of: string | undefined, digest: string) => ({
+		params: { ...(result().params as object), preferences: "alice" },
+		context_version: { ...ranWith(dir, of), preferences_digest: digest },
+	});
+	const { dir, ids } = store();
+	const [m0, m1] = ids;
+	const parent = report(dir, [m0], [false, true], { over: read(dir, m0, "p0") });
+	const cand = report(dir, [m1], [true, true], { over: read(dir, m1, "p1") });
+	assert.deepEqual(
+		[parent, cand].map((id) => readArtifact<EvalReport>(dir, id).body.composition.preferences),
+		["p0", "p1"],
+	);
+	const memory = propose(dir, proposal(m1, gate, { parent: m0 }));
+	assert.equal(decide(dir, memory.id, [parent, cand]).decision, "accepted");
+	// A harness revision's parent and candidate read the same preferences, unless the revision allows them to differ.
+	const h = store("harness", 2);
+	const hp = report(h.dir, [h.ids[0]], [false, true], { over: read(h.dir, undefined, "p0") });
+	const hc = report(h.dir, [h.ids[1]], [true, true], { over: read(h.dir, undefined, "p1") });
+	const harness = (more: Partial<Proposal> = {}) =>
+		propose(h.dir, { kind: "harness", parent: h.ids[0], candidate: h.ids[1], gate, ...more });
+	assert.throws(
+		() => decide(h.dir, harness().id, [hp, hc]),
+		/ran under different compositions: preferences \("p0" -> "p1"\); a harness revision may differ in /,
+	);
+	assert.equal(decide(h.dir, harness({ allowed_diff: ["preferences"] }).id, [hp, hc]).decision, "accepted");
+	// A report stored before `preferences` existed lacks the field and compares as one whose runs read none: it
+	// composes with a later report of runs without the flag, and not with one of runs that read a user's.
+	const out = evalDir({
+		libero_spatial_t0_s0: result({ task: 0, status: "failure" }),
+		libero_spatial_t1_s0: result({ task: 1 }),
+	});
+	const body = buildReport(out, suite("libero"));
+	assert.equal(body.composition.preferences, null);
+	delete (body.composition as Partial<Composition>).preferences;
+	const before = reportRecord(out, body, [h.ids[0]]);
+	writeArtifact(h.dir, before);
+	assert.equal("preferences" in readArtifact<EvalReport>(h.dir, before.id).body.composition, false);
+	const without = report(h.dir, [h.ids[1]], [true, true]);
+	const later = (threshold: number) => harness({ gate: { ...gate, threshold } }).id;
+	assert.equal(decide(h.dir, later(0.25), [before.id, without]).decision, "accepted");
+	const withSome = report(h.dir, [h.ids[1]], [true, true], {
+		over: { context_version: { ...ranWith(h.dir, undefined), preferences_digest: "p1" } },
+	});
+	assert.throws(
+		() => decide(h.dir, later(0.5), [before.id, withSome]),
+		/ran under different compositions: preferences \(null -> "p1"\); a harness revision may differ in /,
+	);
+	// One eval dir whose cells read different preferences (a run that wrote between two cells) is no one report.
+	const mixed = evalDir({
+		libero_spatial_t0_s0: result({ task: 0, ...read(dir, undefined, "p0") }),
+		libero_spatial_t1_s0: result({ task: 1, ...read(dir, undefined, "p1") }),
+	});
+	assert.throws(
+		() => buildReport(mixed, suite("libero")),
+		/mixes compositions: libero_spatial_t1_s0 differs from libero_spatial_t0_s0 in preferences \("p0" -> "p1"\)/,
 	);
 });
 
@@ -475,7 +536,7 @@ test("a harness or environment revision may change the robot profile file, a mem
 	assert.throws(
 		() =>
 			decide(dir, r.id, [ros(dir, m0, [false, true], "1".repeat(64)), ros(dir, m1, [true, true], "2".repeat(64))]),
-		/ran under different compositions: profile \("1{64}" -> "2{64}"\); a memory revision may differ in memory$/,
+		/ran under different compositions: profile \("1{64}" -> "2{64}"\); a memory revision may differ in memory, preferences$/,
 	);
 	// Another robot's results name no profile file, and a report stored before the field existed has none in its
 	// composition: the two compose.

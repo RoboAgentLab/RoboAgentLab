@@ -1,0 +1,49 @@
+{
+	"source": "hand-written for the tests of preferences-bench.mjs; not TidyBot's scenarios",
+	"scenarios": [
+		{
+			"id": "bedroom-clothes",
+			"room": "bedroom",
+			"receptacles": ["drawer", "closet", "laundry basket"],
+			"seen": [
+				{ "object": "white socks", "receptacle": "drawer" },
+				{ "object": "wool scarf", "receptacle": "drawer" },
+				{ "object": "winter coat", "receptacle": "closet" },
+				{ "object": "muddy jeans", "receptacle": "laundry basket" }
+			],
+			"unseen": [
+				{ "object": "striped gloves", "receptacle": "drawer" },
+				{ "object": "rain jacket", "receptacle": "closet" },
+				{ "object": "stained shirt", "receptacle": "laundry basket" }
+			]
+		},
+		{
+			"id": "kitchen-counter",
+			"room": "kitchen",
+			"receptacles": ["fridge", "pantry shelf", "sink"],
+			"seen": [
+				{ "object": "milk carton", "receptacle": "fridge" },
+				{ "object": "bag of rice", "receptacle": "pantry shelf" },
+				{ "object": "used mug", "receptacle": "sink" }
+			],
+			"unseen": [
+				{ "object": "block of cheese", "receptacle": "fridge" },
+				{ "object": "box of pasta", "receptacle": "pantry shelf" },
+				{ "object": "dirty plate", "receptacle": "sink" },
+				{ "object": "jar of honey", "receptacle": "pantry shelf" }
+			]
+		},
+		{
+			"id": "playroom",
+			"receptacles": ["toy bin", "bookshelf"],
+			"seen": [
+				{ "object": "wooden train", "receptacle": "toy bin" },
+				{ "object": "picture book", "receptacle": "bookshelf" }
+			],
+			"unseen": [
+				{ "object": "rubber ball", "receptacle": "toy bin" },
+				{ "object": "atlas", "receptacle": "bookshelf" }
+			]
+		}
+	]
+}
