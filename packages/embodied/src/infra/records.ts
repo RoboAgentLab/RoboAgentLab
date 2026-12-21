@@ -1,7 +1,7 @@
 /**
  * Artifact records: the one record every pipeline (`infra/*`) and the revision gate (`evo/gate`, ./gate.ts) share.
  * A record is `{kind, id, digest, parents, produced_by: {pipeline, params, run}, created, body}`: `body` is what the
- * pipeline made (an eval report, a memory snapshot's file list, a skill's code), `digest` is the SHA-256 of its
+ * pipeline made (an eval report, a memory snapshot's file list, a skill's code, the elites a search kept), `digest` is the SHA-256 of its
  * canonical JSON, and `id` is `<kind>-<16 hex>` of the SHA-256 of the body with the parents: the same content made from
  * the same records always has the same id, and a report of the same episodes for another parent is another record.
  *
@@ -34,6 +34,7 @@ export const KINDS = [
 	"skill",
 	"memory",
 	"harness",
+	"archive",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 

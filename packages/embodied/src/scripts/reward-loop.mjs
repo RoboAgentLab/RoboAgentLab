@@ -2,7 +2,7 @@
 /**
  * reward-loop.mjs <dir> --env <id> --task <text> (--model <provider/id> | --proposals <dir>)
  *                 [--rounds 3] [--samples 4] [--fitness success_rate|mean_task_return] [--steps <n>] [--seed <n>]
- *                 [--eval-episodes <n>] [--timeout <s>] [--import <module>]... [--kwargs <json object>]
+ *                 [--keep 1] [--eval-episodes <n>] [--timeout <s>] [--import <module>]... [--kwargs <json object>]
  *                 [--set <name>=<value>]... [--python <exe>] [--pi <exe>] [--thinking <level>] [--store <dir>] [--text]
  *
  * `infra/reward_loop` (src/infra/reward-loop.ts): every round, the proposer writes --samples reward programs for the
@@ -14,6 +14,14 @@
  * loop's proposals; for a replay, or a run without a model). --kwargs is a JSON object of the keyword arguments the
  * environment is made with (src/infra/env-kwargs.ts), checked here first and given to the description and to every
  * training; each train.json records them, a file among them by its SHA-256 (`assets`), and loop.json as given.
+ *
+ * --keep <k> (1 to 8, default 1) keeps the k best programs so far instead of one (`mem/archive`, src/infra/archive.ts):
+ * the next round's prompt carries them best first, each with its curve (ranked as the best is: the higher score, the
+ * earlier on a tie; a program proposed twice counts once; a refused or failed candidate is never one), loop.json
+ * gains `keep` and per round the programs kept, and with a record store every round ends in an `archive` record
+ * whose parent is the round before's (archive.mjs prints the chain, and with --loop <dir> checks it against
+ * loop.json). With --keep 1 nothing of this is written. The
+ * archive is the loop's own selection and no gate decision: the lineage of the `reward` records is the same with any k.
  *
  * The isolated job refuses a host where the program cannot get a uid of its own (a root Linux server) unless
  * PI_EMBODIED_CODE_ALLOW_UNISOLATED=1 says the host is isolated another way: the same switch as code mode's. The loop
@@ -30,18 +38,21 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { archiveOf, archiveRecord, keepCount, topK } from "../infra/archive.ts";
 import { parseKwargs } from "../infra/env-kwargs.ts";
 import {
 	bestOf,
 	describeTask,
 	extractProgram,
 	feedback,
+	fitting,
 	jobReason,
 	loopText,
 	refusedProgram,
 	roundPrompt,
 	SYSTEM_PROMPT,
 	score,
+	scoreRule,
 	sha256,
 } from "../infra/reward-loop.ts";
 import { writeArtifact } from "../infra/records.ts";
@@ -69,6 +80,7 @@ try {
 			proposals: { type: "string" },
 			rounds: { type: "string" },
 			samples: { type: "string" },
+			keep: { type: "string" },
 			fitness: { type: "string" },
 			steps: { type: "string" },
 			seed: { type: "string" },
@@ -92,6 +104,7 @@ try {
 	if (existsSync(join(dir, "loop.json"))) throw new Error(`${join(dir, "loop.json")} already exists: a loop never overwrites another's`);
 	const rounds = count("rounds", values.rounds, 1) ?? 3;
 	const samples = count("samples", values.samples, 1) ?? 4;
+	const keep = keepCount(values.keep);
 	count("steps", values.steps, 1);
 	count("seed", values.seed, 0);
 	count("eval-episodes", values["eval-episodes"], 1);
@@ -131,17 +144,31 @@ try {
 		rounds,
 		samples,
 		fitness,
+		// An account of a loop that kept one program is as it was before --keep: it names no archive.
+		...(keep > 1 ? { keep } : {}),
 		candidates: [],
 		best: null,
+		...(keep > 1 ? { archive: [] } : {}),
 	};
 	const save = () => writeFileSync(join(dir, "loop.json"), `${JSON.stringify(loop, null, 2)}\n`);
 	const sources = new Map(); // sha256 -> {source, feedback, reward record id}
+	const shown = new Map(); // "<round>/<index>" of a trained candidate -> {source, feedback}, for the elites
+	const at = (c) => `${c.round}/${c.index}`;
+	let archived = null; // the archive record of the round before
 	let ended = false;
 	for (let r = 0; r < rounds && !ended; r++) {
 		const best = loop.best ? sources.get(loop.best.sha256) : null;
 		const parent = best?.record ?? null;
 		const failed = loop.candidates.filter((c) => c.status !== "trained" && c.error).map((c) => ({ error: c.error }));
-		const prompt = roundPrompt(head, r, best ?? null, failed);
+		let carried = best ?? null;
+		if (keep > 1) {
+			const elites = topK(loop.candidates, keep).map((c) => shown.get(at(c)));
+			carried = fitting(elites);
+			// Said only when a prompt is sent: programs from a folder are read whatever a prompt would have carried.
+			if (values.model && carried.length < elites.length)
+				console.error(`round ${r}: the prompt carries the best ${carried.length} of ${elites.length} elites (the others' programs do not fit it)`);
+		}
+		const prompt = roundPrompt(head, r, carried, failed);
 		for (let k = 0; k < samples; k++) {
 			const here = join(dir, `round-${r}`, String(k));
 			const rel = (p) => p.slice(dir.length + 1);
@@ -204,12 +231,20 @@ try {
 					record = rw.record.id;
 				}
 				sources.set(c.sha256, { source, feedback: feedback(training), record });
+				shown.set(at(c), { source, feedback: feedback(training) });
 			}
 			loop.candidates.push(c);
 			loop.best = bestOf(loop.candidates);
 			save();
 			const measure = fitness === "success_rate" && c.evaluation?.success_rate !== null ? "success rate" : "mean task return";
 			console.error(`round ${r} candidate ${k}: ${c.status}${c.score === null ? `: ${c.error}` : `, ${measure} ${c.score}`}`);
+		}
+		// The round's archive: the elites the next round's prompt starts from. A round that proposed nothing has none.
+		if (keep > 1 && loop.candidates.some((c) => c.round === r)) {
+			const body = archiveOf({ search: "infra/reward_loop", round: r, keep, score: scoreRule(fitness) }, loop.candidates, (c) => c.records?.reward ?? null); // biome-ignore format: one call
+			if (store) archived = writeArtifact(store, archiveRecord(body, archived, dir)).record.id;
+			loop.archive.push({ round: r, elites: body.elites.map((e) => e.sha256), record: store ? archived : null });
+			save();
 		}
 	}
 	save();

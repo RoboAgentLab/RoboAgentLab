@@ -125,7 +125,7 @@ check; a test compares the RoboTwin and RoboCasa suites with the files their eva
 What a pipeline makes is kept as a record (`src/infra/records.ts`): `{kind, id, digest, parents, produced_by:
 {pipeline, params, run}, created, body}`, with `kind` one of `asset`, `scene`, `task`, `checker`, `expert`,
 `trajectories`, `annotations`, `dataset`, `reward`, `checkpoint`, `eval_report`, `diagnosis`, `skill`, `memory`,
-`harness`. `digest` is the SHA-256 of the body's canonical JSON; `id` is `<kind>-<16 hex>` of the body with its
+`harness`, `archive`. `digest` is the SHA-256 of the body's canonical JSON; `id` is `<kind>-<16 hex>` of the body with its
 parents, so the same content made from the same records has the same id. A store is a directory (`--store`, else
 `$PI_EMBODIED_DIRS_RECORDS`) holding `<kind>/<id>.json`; a record is never rewritten, and its parents must be there
 first.
@@ -259,6 +259,56 @@ the policy in a process that never loads the program, after checking the arrays 
 environment. A candidate is ranked by its success rate when the environment reports one, else by its mean task
 return (`--fitness`). `<dir>/loop.json` is the account; with a store every trained candidate is a `reward` record
 whose parent is the best reward of the rounds before it, with its `checkpoint`.
+
+`--keep <k>` keeps the k best programs so far instead of one (`mem/archive`, `src/infra/archive.ts`; 1 to 8, default
+1). The next round's prompt then carries these elites best first, each with its evaluation and curve as the single
+best has. They are ranked as the best is: the higher score first, the earlier candidate on a tie. A program proposed
+twice is one elite, at its best rank, and a candidate that was refused or whose training failed is never one. Before
+there are k trained programs the prompt carries the ones there are, and a prompt of one reads as it does without the
+flag. A prompt is one argument of the proposer's command, so it carries at most 96 KiB of programs: the best always,
+then the next while they fit, and the loop says on stderr when it left some out. With `--proposals` no prompt is
+sent, so nothing is left out and nothing is said.
+
+```bash
+node packages/embodied/src/scripts/reward-loop.mjs <dir> --env CartPole-v1 --task "..." --model <provider/id> \
+  --keep 3 --store <dir>
+node packages/embodied/src/scripts/archive.mjs --store <dir> --text     # the elites, round by round
+node packages/embodied/src/scripts/archive.mjs --store <dir> --loop <dir> --text   # checked against loop.json
+```
+
+With k above 1 `loop.json` gains `keep` and `archive`, per finished round the elites' program SHA-256s best first and the round's
+record (null without a store), and with a store every such round ends in an `archive` record: `{search, round, keep, ranking, elites}`, where `ranking`
+states the rule (its `score` is `success_rate_else_mean_task_return` or `mean_task_return`, after `--fitness`) and
+each elite has the candidate's round and index, its program's SHA-256, its `score` and
+`evaluation` as the account has them, and its `reward` record. The record's parent is the archive of the round
+before, none in round 0. With
+`--keep 1` none of this is written: the prompts, `loop.json` and the store are what they were before the flag.
+
+`archive.mjs` prints the chain of one archive record, or every chain of the store. A chain follows one rule: a
+round's elites are the top k of the elites of the round before and the round's own candidates. From the store alone
+the reader refuses, in any round's archive:
+
+- a body whose elites are out of order, there twice, more than k, without a score or without a program;
+- an elite of the reward loop that names no `reward` record, or one that is missing from the store or is another
+  program's (the loop stores a `reward` record for a trained candidate only);
+- a parent link that is broken: a parent that is missing, is no archive, is not the round before's, or is of another
+  search, k or ranking;
+- a round that contradicts the one before it: an elite of an earlier round that the archive before had dropped or
+  holds with another program, score or record, and an elite of the archive before that is gone though the archive
+  has room for it or keeps one that ranks after it.
+
+The records do not say which candidate was trained and what it scored: an archive that gives a refused or failed
+candidate a score and the `reward` record of its program reads as valid from the store alone. `--loop <loop dir or
+loop.json>` adds the loop's account. It reads the chain the account ends in (or the one named), and refuses an
+archive that is not the record the account names for its round, an elite that is not a trained candidate of the
+account with that program and score, and elites that are not the best k of the account's candidates up to that
+round. The loop writes its archives from the same account, so its own chain always passes.
+
+The archive is the loop's own selection and never a gate decision. The loop proposes nothing to the gate with any k:
+a `reward` revision is proposed by hand for one candidate against its parent (`evo/reward`, below), the `reward`
+records and their parents are the same whatever k was, and the gate takes no `archive` record as a parent or a
+candidate. The module is `partial`: one population ranked by one score. Islands, MAP-Elites cells and Pareto fronts
+over several scores are not covered, and the reward loop is the only search that writes an archive so far.
 
 `infra/gen_task`, `infra/gen_checker` and `infra/gen_expert` (`src/infra/gen-task.ts`) generate tasks for a gymnasium
 environment: a proposer writes an instruction, a checker `check(observations, actions, infos)` and an expert
@@ -1030,6 +1080,12 @@ task) writes an account instead of a result row, and the account names the envir
 `kwargs` it was given that named no file, and under `assets` the SHA-256 of each file the others named, taken from
 the bytes the environment read. A report built from such an account compares the kwargs and the digests, and a path appears in the account
 alone, so the same file elsewhere is the same environment and an edited file at the same path is not.
+
+A loop's account (`loop.json`) lists no modules, so `mem/archive` is recorded where the archive is: the account's
+`keep` and `archive`, and the `archive` records, whose `produced_by` names `mem/archive` with the search and k. Both
+are there only when the loop kept more than one program (`--keep` above 1); a loop that kept one records what it did
+before the flag. A candidate's `eval_report` (`rl-report.mjs`) lists `act/reward` and `exec/rl_train` with any k: its
+composition is the training's, which never reads the archive, so reports of loops run with different k still compare.
 
 An O1 module may give a typed result, a shape its readers can rely on. The first is `Scan`, nav_sim's planar range
 scan under `--nav-scan` (`view_scan`, `obs/lidar:depth_scan`), read from the depth frame over the camera's horizontal

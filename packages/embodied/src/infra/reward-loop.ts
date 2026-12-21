@@ -10,6 +10,11 @@
  * `round-<r>/<k>/`: `prompt.md` and `reply.md` (a model's), `reward.py` (the program taken), and `train/` (the job's
  * directory, read by ./rl-train.ts). With a record store every trained candidate is a `reward` record whose parent is
  * the best reward of the rounds before it, with its `checkpoint` record as child: the store keeps the lineage.
+ *
+ * With `--keep <k>` above 1 the loop keeps the k best programs so far instead of one (`mem/archive`, ./archive.ts):
+ * the next round's prompt carries them best first, each with its feedback, the account names them per round, and with
+ * a record store every round ends in an `archive` record. The archive is the loop's own selection: the lineage above,
+ * and what a `reward` revision proposes to the gate, are the same with any k.
  */
 
 import { createHash } from "node:crypto";
@@ -58,8 +63,15 @@ export type Loop = {
 	samples: number;
 	/** The score a candidate is ranked by. */
 	fitness: "success_rate" | "mean_task_return";
+	/** How many of the best programs the loop keeps (--keep), when more than one; an account without it kept one. */
+	keep?: number;
 	candidates: Candidate[];
 	best: { round: number; index: number; sha256: string; score: number } | null;
+	/**
+	 * With `keep`: per finished round, the elites' programs best first, and the `archive` record when there was a
+	 * store.
+	 */
+	archive?: { round: number; elites: string[]; record: string | null }[];
 };
 
 /** The longest program a reply may hold (the job's own cap). */
@@ -104,25 +116,63 @@ export function feedback(t: Training, points = 10): string {
 	].join("\n");
 }
 
-/** Round `round`'s prompt: the task, then (after the first round) the best program with its feedback and what failed. */
+/** A program a prompt shows: its text and its training feedback. */
+export type Shown = { source: string; feedback: string };
+
+/**
+ * The bytes of programs one prompt carries when it shows more than one. A prompt is one argument of the proposer's
+ * command, which Linux caps at 128 KiB, and a single program may already be PROGRAM_BYTES.
+ */
+export const ELITES_BYTES = 96 << 10;
+
+/** The elites a prompt shows, best first: as many as fit `bytes` of program text, and always the best. */
+export function fitting<S extends Shown>(elites: S[], bytes = ELITES_BYTES): S[] {
+	let used = 0;
+	return elites.filter((e, i) => {
+		used += Buffer.byteLength(e.source);
+		return i === 0 || used <= bytes;
+	});
+}
+
+/**
+ * Round `round`'s prompt: the task, then (after the first round) the best program with its feedback and what failed.
+ * Given several programs (the loop's elites, best first), it shows each with its feedback; one of them reads as the
+ * single best does.
+ */
 export function roundPrompt(
 	head: string,
 	round: number,
-	best: { source: string; feedback: string } | null,
+	best: Shown | Shown[] | null,
 	failed: { error: string }[],
 ): string {
 	const parts = [head, ""];
-	if (round === 0 || !best) parts.push("Write a reward function for this task.");
-	else
+	const shown = best === null ? [] : Array.isArray(best) ? best : [best];
+	if (round === 0 || !shown.length) parts.push("Write a reward function for this task.");
+	else if (shown.length === 1)
 		parts.push(
 			"The best reward function so far:",
 			"```python",
-			best.source.trimEnd(),
+			shown[0].source.trimEnd(),
 			"```",
 			"",
-			best.feedback,
+			shown[0].feedback,
 			"",
 			"Write an improved reward function. Look at which parts of the training curve fall short of the task, and change the terms that should drive them; a term the policy ignores can be rescaled or dropped.",
+		);
+	else
+		parts.push(
+			`The ${shown.length} best reward functions so far, the best first:`,
+			...shown.flatMap((e, i) => [
+				"",
+				`Reward function ${i + 1}:`,
+				"```python",
+				e.source.trimEnd(),
+				"```",
+				"",
+				e.feedback,
+			]),
+			"",
+			"Write a reward function that improves on all of them. Compare their training curves: keep the terms that the better ones share, and change the ones that fall short of the task; a term the policy ignores can be rescaled or dropped.",
 		);
 	const reasons = [...new Set(failed.map((f) => f.error))].slice(0, 4);
 	if (reasons.length)
@@ -148,6 +198,13 @@ export function extractProgram(reply: string): { source: string } | { error: str
 export function score(e: Evaluation, fitness: Loop["fitness"]): number {
 	return fitness === "success_rate" && e.success_rate !== null ? e.success_rate : e.mean_task_return;
 }
+
+/**
+ * The name of `score`'s rule, as an archive's `ranking` states it (./archive.ts): under `success_rate` a candidate
+ * whose environment reported no success is scored by its mean task return, and the name says so.
+ */
+export const scoreRule = (fitness: Loop["fitness"]) =>
+	fitness === "success_rate" ? "success_rate_else_mean_task_return" : "mean_task_return";
 
 /** The best trained candidate: the highest score, the earlier one on a tie. */
 export function bestOf(candidates: Candidate[]): Loop["best"] {
@@ -186,6 +243,8 @@ export function loopText(l: Loop): string {
 		const scores = l.candidates.filter((c) => c.round === r && c.score !== null).map((c) => c.score as number);
 		if (scores.length) lines.push(`round ${r}: best ${fmt(Math.max(...scores))}`);
 	}
+	const last = l.archive?.at(-1);
+	if (l.keep && last) lines.push(`archive: the best ${l.keep} kept, ${last.elites.length} after round ${last.round}`);
 	lines.push(
 		l.best
 			? `best: round ${l.best.round} candidate ${l.best.index}, ${measure} ${fmt(l.best.score)} (reward ${l.best.sha256.slice(0, 12)})`
