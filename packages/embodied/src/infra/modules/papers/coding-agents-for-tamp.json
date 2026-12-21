@@ -13,7 +13,7 @@
 		"also": [
 			"a sandboxed coding agent writes one program per environment, which then runs with no model",
 			"exec/tamp and exec/pddl are the paper's planner baselines (bilevel planning, PDDLStream with Fast Downward); the platform's exec/tamp is a bilevel search of its own on a 2D world and runs neither",
-			"the method itself, a program a model writes that acts at every step (act/controller), is not on the platform"
+			"the method itself is a program a model writes that acts at every step (act/controller): the platform rides such a program when an operator gives it one (the controller job, in the sandbox); a controller a model writes inside an agent loop, and the sandboxed authoring of one, are not on the platform"
 		]
 	},
 	"mode": "catalog",

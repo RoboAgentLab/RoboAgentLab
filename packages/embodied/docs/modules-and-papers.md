@@ -309,6 +309,97 @@ run in the sandbox, MuJoCo and robot environments, models that are learned or ge
 itself, and runs at a paper's budget. With its own reward MountainCarContinuous-v0 pays only at the goal, which no
 short random plan reaches, so the planners stay put there; an energy-shaped operator reward reaches it.
 
+`act/controller` (`src/infra/controller.ts`, the services' `pi_embodied_services/utils/controller_exec.py`) rides a
+controller program at control rate on a gymnasium environment, with no language model in the loop. It is the half of
+code as policy that runs after the writing: Thinking Faster's second arm has a model write `control(state)` and then
+lets that function ride alone at 20 Hz. The program here is Python text whose `step(obs)` is called once per control
+tick with the observation and returns the action:
+
+```bash
+node packages/embodied/src/scripts/controller-run.mjs <dir> --env CartPole-v1 --controller pd.py --hz 50 --store <dir>
+node packages/embodied/src/scripts/controller-run.mjs <dir> --env Pendulum-v1 --controller swing.py --hz 20 \
+    --limits limits.json --limits-mode clamp --episodes 5
+node packages/embodied/src/scripts/controller-run.mjs <dir> --text      # a job that already ran, here or elsewhere
+```
+
+```python
+def reset(obs):          # optional: once per episode, under no deadline; None, or the action to hold at first
+    return None
+
+def step(obs):           # once per control tick: the action for this tick
+    x, v, angle, rate = obs
+    return 1 if angle + 0.5 * rate > 0 else 0
+```
+
+`step` and `reset` take exactly `obs`, a copy of the environment's observation, and the program imports `math` and
+`numpy` only. `step` returns one action of the environment's own action space, as the gym bridge's `step` takes it.
+The module is loaded once per job, so what it keeps at module level lasts over the ticks and the episodes. The
+environment is made as the gym bridge makes one: `--env` is a registered id or `module:callable`, with `--kwargs` and
+`--import`; an environment that names no step limit needs `--max-steps`. Episode `i` is reset with `seed + i`.
+
+`--hz` is the control rate that one step of the environment stands for, and the period is its inverse. The simulation
+waits for the program, and the time `step` took is charged in ticks: an answer within the period runs on its own tick,
+and a later one missed `ceil(time / period) - 1` deadlines. On each of those ticks the previous action is held, the
+one the environment last ran or the one `reset` named, and then the late answer runs on the next tick (`--late apply`,
+the default and the rule of Thinking Faster's controller host) or is dropped (`--late drop`); the program is next
+called with the observation that follows. A late first answer with nothing to hold runs on its own tick and is still
+counted late. An action that held ticks or ran late is marked so in `actions.npz` (`source_<i>`: 0 in time, 1 held, 2
+late), and the account counts the late ticks, the held ones among them, the calls that overran and the answers dropped.
+
+Every action, a held one included, passes the gym bridge's check of the action space and then, with `--limits`, the
+shared limit filter (`exec/safety`, `components/limits.py`) before it reaches the environment. In `clamp` mode an
+action outside the limits is clamped and counted; in `refuse` mode, the default, it ends the ride (`limits`) before
+anything steps. A ride also ends when the program raises (`error`) or returns what is no action of the space
+(`action`). These three ends are recorded with their reason and end the ride, not the job; the next episode still
+rides. That holds for whatever the program raises, a `KeyboardInterrupt`, a `SystemExit` or an exception class of
+its own included. A real signal is another thing: the operator's Ctrl-C goes to the job, which never runs the
+program and ends the riding child, and the child takes SIGINT with the system's default action, so a signal sent
+to it ends it (the job fails and writes no account) and is never raised inside `step`.
+
+The program is someone else's code, a model's or a paper's, so it runs as the isolated training job runs a reward
+program (`rl/sandbox.py`): a child builds the environment, sets its limits, on a root Linux server drops to the sandbox
+uid for good, and only then reads the program. Where no uid of its own can be given (not root, or not Linux) the job
+is refused with exit status 3 unless the operator waived isolation for a host isolated another way
+(`PI_EMBODIED_CODE_ALLOW_UNISOLATED=1`), and `isolation` in the account says which it was: the uid, or the waiver. The
+sandbox does not cut the network, and the account says that too (`isolation.network` is `open`); a host that must keep
+a program off the network runs the job in a container. The job's own process never loads the program. The child
+leaves the action it sent at every tick, and the job replays them on an environment of its own under the same seeds,
+through the same checks and limits: the returns, lengths, success flags and limit counts of the account are the
+replay's. A replay whose observations differ from the child's is refused, so an environment that is not deterministic
+under its seed cannot be ridden this way yet. Which ticks were late and how long `step` took only the child can know,
+and `isolation.timing` marks them as the sandbox's.
+
+The job reads back at most 32 MiB of actions and 8 MiB of per-episode summary from the child, and refuses before
+anything rides a job whose episodes and step cap could leave more (the summary allows about 1,300 episodes).
+
+The job writes `controller.json`, `controller.py`, `actions.npz` and the limits file when there was one. The account
+holds the environment and its `kwargs`, the program's digest, the rate, the period and the late rule, the limits by
+file, digest, mode and bounds, per ride the return, the length, the environment's success flag where it reports one in
+`info` (null where it names none, as CartPole and Pendulum), how the ride ended and why, its late and held ticks and
+what the limits did, the totals, the isolation and the timing. Its composition names the environment as the other jobs
+do (`robot` is `gym:<env>`), `controller` as the planner, the settings, the limits by digest, the judge, and the
+modules that ran: `act/controller`, with `exec/safety` only when a limits file held the actions. The program is left
+out of the composition, so two controllers ridden alike can be compared, and is named by its digest in the account.
+The reader refuses a directory whose program, actions or limits file are not the ones `controller.json` names, an
+account whose counts do not agree with each other, and one whose composition is not the one its fields give. How a
+ride ended and its reason are held to one set of rules by the job as it writes the account and by the reader
+(`test/fixtures/controller-ends.json` holds the cases both decide). With a store the rides are a `trajectories`
+record of `act/controller`, and an `eval_report` under it when the environment judged every ride; the report's
+composition names the limits file by its digest (`limits`), as the other reports name theirs.
+
+The gym bridge gets no `controller.run` tool with this: a tool that takes a controller would need a planner session
+that writes one, and a session's model can already step its own loop in code mode. The job is the provider, and the
+writing half (a session that writes, practises and submits a controller) is a later step.
+`pi_embodied_services/robots/gym_bridge/adapters/` holds what such environments need to reach the bridge: a base class
+that puts a repository's own environment class, one with its own observation dictionary and command, behind the
+Gymnasium calls, so that `--env <module>:<callable>` serves it and a controller rides it.
+
+Not part of this yet: Thinking Faster's own held-out rides (they need its repository in its own Python on a root
+Linux host, behind an adapter; its declaration is `catalog`, and the index's licence guess `NOASSERTION` is settled by
+its README, "The code in `code/` and `controllers/` is under the MIT License"), MuJoCo rides of any kind, a network
+cut for the sandboxed program, rides in real time against a simulation that does not wait, and a controller kept as a
+record of its own.
+
 `act/symbolic` over `exec/pddl` on a symbolic world (`env/mock`; `src/infra/symbolic.ts`) splits the work as LLM+P
 does: a writer turns an instruction into PDDL, a planner finds the actions, and the world runs them:
 

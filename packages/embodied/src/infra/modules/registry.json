@@ -310,8 +310,8 @@
 		},
 		{
 			"id": "act/controller",
-			"state": "planned",
-			"title": "controller code run at control rate",
+			"state": "partial",
+			"title": "controller code run at control rate (a controller program ridden on a gymnasium environment by the controller job, in the sandbox; a tool for the planner's own session, MuJoCo rides and a network cut not yet)",
 			"level": "A3"
 		},
 		{

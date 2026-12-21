@@ -475,6 +475,29 @@ test("a reported number carries its source, and a level claims only what was mea
 	);
 });
 
+test("what a declaration says of act/controller is what the registry says of it", () => {
+	// A sentence that says a module (named in brackets) is not on the platform holds only while the registry marks
+	// that module planned: a provider that lands must take the sentence with it.
+	const state = new Map(registry.map((m) => [m.id, m.state]));
+	for (const p of papers)
+		for (const said of p.taxonomy.also ?? []) {
+			const absent = /\(([a-z]+\/[\w-]+)\),? is not on the platform/.exec(said);
+			if (absent) assert.equal(state.get(absent[1]), "planned", `${p.id}: ${said}`);
+		}
+	// Coding Agents for TAMP composes the module, and says which half of its method the platform has.
+	const tamp = papers.find((p) => p.id === "coding-agents-for-tamp");
+	assert.ok(tamp?.compose.act.includes("act/controller"));
+	const said = (tamp?.taxonomy.also ?? []).filter((s) => s.includes("act/controller"));
+	assert.equal(state.get("act/controller"), "partial");
+	assert.deepEqual(said, [
+		"the method itself is a program a model writes that acts at every step (act/controller): the platform rides such a program when an operator gives it one (the controller job, in the sandbox); a controller a model writes inside an agent loop, and the sandboxed authoring of one, are not on the platform",
+	]);
+	// The registry's own title names the same split: what rides, and the session's own tool that does not yet.
+	const title = registry.find((m) => m.id === "act/controller")?.title ?? "";
+	assert.match(title, /ridden on a gymnasium environment by the controller job, in the sandbox/);
+	assert.match(title, /a tool for the planner's own session, .* not yet/);
+});
+
 test("the papers directory holds declarations only, one per id", () => {
 	assert.deepEqual(
 		problems(() => {}, registry, ["toy.json", "run.py"]),
