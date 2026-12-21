@@ -23,7 +23,8 @@
 		"obs": [
 			"obs/rgb",
 			"obs/proprio",
-			"obs/keypoints"
+			"obs/keypoints",
+			"obs/back_project"
 		],
 		"act": [
 			"act/units"
@@ -55,6 +56,16 @@
 	"settings": [
 		{
 			"preset": "showharness"
+		},
+		{
+			"preset": "showharness",
+			"flags": {
+				"units-plugins": "recovery,auto_release,proprioception,variable_step,action_chunk,rotation,plan,mem_text,point"
+			},
+			"modules": [
+				"obs/back_project",
+				"obs/keypoints:vlm"
+			]
 		}
 	],
 	"reproduce": []

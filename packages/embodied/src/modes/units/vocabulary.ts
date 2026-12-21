@@ -86,6 +86,17 @@ export const DEFAULT_PLUGINS: readonly Plugin[] = [
 ];
 
 /**
+ * The robots that give the units mode a point spec (`UnitsSpec.point`), each with the registry modules its `locate`
+ * implements: LIBERO's turns a mark into world xyz through the depth world map its `back_project` reads. The robot's
+ * spec reads its `provides` from here, so a paper declaration's check (../../infra/modules/index.ts) derives what a
+ * point-on run records from the same table without loading a robot. On every other robot the point plugin is
+ * dropped from the plugins that run.
+ */
+export const POINT_PROVIDES: Readonly<Record<string, readonly string[]>> = {
+	libero: ["obs/back_project"],
+};
+
+/**
  * One grounded unit: a base-frame translation (m), a yaw about base +z (rad), a gripper command.
  * `continuous`: the same MV_* unit runs next in this act call, so the robot may flow through the join.
  */

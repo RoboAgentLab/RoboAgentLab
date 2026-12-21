@@ -1990,7 +1990,7 @@ test("point: each mark is drawn alone, checked by a side VLM call and corrected,
 	assert.equal(off.details.points[0].verified, undefined);
 });
 
-test("the units' point records what the robot's locate provides and no Molmo, which a robot's Molmo point records", async () => {
+test("the units' point records proposed keypoints and what the robot's locate provides, and no Molmo, which a robot's Molmo point records", async () => {
 	// The shared manifest entry named point is Molmo's. LIBERO's manifest declares it because the units' point plugin
 	// registers its tool under that name (LIBERO's Molmo is molmo_point); ./fixtures/manifests/toypoint.json does too.
 	// The marks are the planner's; LIBERO's locate turns each into world xyz through its depth map, and says so.
@@ -1999,13 +1999,21 @@ test("the units' point records what the robot's locate provides and no Molmo, wh
 		locate: async () => ({ xyz: [] }),
 		provides: ["obs/back_project"],
 	};
-	/** Whether the episode's tools had a point, and whether its result lists Molmo and the back-projection. */
+	/**
+	 * Whether the episode's tools had a point, and whether its result lists Molmo, the back-projection and the
+	 * keypoint proposer; the last follows the result's units_plugins.
+	 */
 	const episode = async (f: Awaited<ReturnType<typeof toyRobot>>) => {
 		const active = f.active().includes("point");
 		await f.emit("agent_start");
 		await f.emit("session_shutdown");
 		const result = f.entries.find((e) => e.customType === RESULT_ENTRY)?.data;
-		return [active, ...["obs/pointing:molmo", "obs/back_project"].map((m) => result.modules.includes(m))];
+		assert.equal(result.units_plugins.includes("point"), result.modules.includes("obs/keypoints:vlm"));
+		assert.ok(!result.modules.includes("obs/keypoints"), "the implementation is named");
+		return [
+			active,
+			...["obs/pointing:molmo", "obs/back_project", "obs/keypoints:vlm"].map((m) => result.modules.includes(m)),
+		];
 	};
 	const pure = await episode(await toyRobot({ "units-plugins": "point" }, { point, manifest: "toypoint" }));
 	const both = await episode(
@@ -2017,13 +2025,50 @@ test("the units' point records what the robot's locate provides and no Molmo, wh
 	const molmo = await episode(
 		await toyRobot({ units: "both", "units-plugins": "", molmo: SAM3 }, { molmoPoint: true, manifest: "toypoint" }),
 	);
+	// point named for a robot with no point spec: the units mode drops it, and the run records no keypoints.
+	const dropped = await episode(await toyRobot({ "units-plugins": "plan,point" }, { manifest: "toypoint" }));
+	// A point spec that says nothing of its locate: the marks are proposed all the same.
+	const bare = await episode(
+		await toyRobot(
+			{ "units-plugins": "point" },
+			{ point: { cameras: point.cameras, locate: point.locate }, manifest: "toypoint" },
+		),
+	);
+	// The side check is optional: with --units-point-verify 0 no side call is made, and the marks are the planner's
+	// proposals all the same. Both runs record the same modules, and the rounds are in each one's params.
+	const rounds = async (n: string) => {
+		const f = await toyRobot(
+			{ "units-plugins": "point", "units-point-verify": n },
+			{
+				point: { ...point, locate: async () => ({ image: Buffer.from("img"), xyz: [[0, 0, 0]] }) },
+				manifest: "toypoint",
+				vlm: ['{"present":true,"on_target":true,"why":"on the cube"}'],
+			},
+		);
+		await f.run("point", { camera: "agentview", points: [{ label: "cube", yx: [500, 500] }] });
+		await f.emit("agent_start");
+		await f.emit("session_shutdown");
+		const result = f.entries.find((e) => e.customType === RESULT_ENTRY)?.data;
+		return {
+			modules: result.modules as string[],
+			verify: result.params["units-point-verify"],
+			asked: f.asked.length,
+		};
+	};
+	const [none, two] = [await rounds("0"), await rounds("2")];
+	assert.deepEqual(none.modules, two.modules);
+	assert.ok(none.modules.includes("obs/keypoints:vlm"));
+	assert.deepEqual([none.asked, none.verify], [0, "0"]);
+	assert.deepEqual([two.asked, two.verify], [1, "2"]);
 	assert.deepEqual(
-		[pure, both, off, molmo],
+		[pure, both, off, molmo, dropped, bare],
 		[
-			[true, false, true],
-			[true, false, true],
-			[false, false, false],
-			[true, true, false],
+			[true, false, true, true],
+			[true, false, true, true],
+			[false, false, false, false],
+			[true, true, false, false],
+			[false, false, false, false],
+			[true, false, false, true],
 		],
 	);
 });

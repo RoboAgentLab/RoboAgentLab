@@ -23,6 +23,16 @@ States: `exists`; `partial` (the function is in the platform, but not yet behind
 robot); `planned` (named so that declarations can refer to it; no code yet). A reference may name an implementation
 after a colon, `obs/segmenter:sam3`; the module is the part before it.
 
+Two modules give the planner image points and are kept apart by who chooses the point. `obs/pointing` is a pointing
+model's answer to a phrase: the planner describes a target and Molmo says where it is (`point`, `molmo_point`).
+`obs/keypoints` is proposed contact points: candidates for where the gripper should touch, which the planner then
+acts on. Its first provider is the units mode's point plugin (`obs/keypoints:vlm`): the planner, a VLM, marks the
+points on a camera image itself, and that is all the module name says. The side check is optional
+(`--units-point-verify` rounds, 0 for none): with one round or more a side vision call judges each mark on the
+marked image and may move it, with 0 no side call is made, and the run records `obs/keypoints:vlm` either way, with
+the rounds in its `params`. The module is `partial`: only robots with a units point spec have it (LIBERO), and
+candidates proposed from masks, as MOKA draws them, are not here yet.
+
 ## A paper declaration
 
 `src/infra/modules/papers/<id>.json`, one per paper. It holds no code.
@@ -49,10 +59,40 @@ after a colon, `obs/segmenter:sam3`; the module is the part before it.
 }
 ```
 
+Show-Harness's preset reproduces its released `configs/robot_franka.yaml`, which has the affordance (point) plugin
+off, so the preset stays without it and the point-on run is a second setting:
+
+```json
+"settings": [
+	{ "preset": "showharness" },
+	{
+		"preset": "showharness",
+		"flags": { "units-plugins": "recovery,auto_release,proprioception,variable_step,action_chunk,rotation,plan,mem_text,point" },
+		"modules": ["obs/back_project", "obs/keypoints:vlm"]
+	}
+]
+```
+
+The point-on run stays a setting of this form, a preset with flags, and is no preset of its own: `--preset` names
+remain the released configurations, and the setup wizard lists presets only. The point-on run is started by giving
+the flag on top of `--preset showharness`.
+
 - `compose` is the paper's method: every module it uses, planned ones included.
 - `mode`: `native` (run from the shared modules), `bridge` (the source repository's own code runs behind an env
   server, a policy server or MCP), `catalog` (declared only).
-- `settings` are the `--preset` names that run the paper here (`capx-<tier>` is `--tier <tier>`).
+- `settings` are the `--preset` names that run the paper here (`capx-<tier>` is `--tier <tier>`). A setting may give
+  flags on top of its preset, with the modules those flags add: a run of the paper that its released config leaves
+  off. The check derives the added modules itself and compares: it runs the record's own derivation
+  (`runModules`) for the preset's run with and without the flags, and refuses a setting whose `modules` differ from
+  the result in either direction, so `modules` is exactly what the flags add. A declaration names no robot, so this
+  works only for a flag whose effect is settled by its value and a table the robots share. `units-plugins` is the
+  one flag with such a rule so far (`SETTING_FLAGS`): its names must be units plugins, the preset must run units
+  mode, and of the plugins only point changes the record, on the robots with a units point spec that the
+  declaration's `env` lists (`POINT_PROVIDES` in `src/modes/units/vocabulary.ts`, which those robots' specs read).
+  On LIBERO point adds `obs/keypoints:vlm` and `obs/back_project`, the depth map that turns each mark into a world
+  xyz, so `compose` lists both. Any other flag in a setting is refused, a misspelt name included, until a rule for
+  it exists; a flag the preset settles is refused with the message the robot gives at start. The listed modules
+  must also be in `compose` and in the registry, and not planned.
 - `reproduce`: a number the paper reports, with its source, and how far a run here has come: `not_run`, `runnable`
   (an episode ends with the environment's verdict), `protocol` (the paper's suite, episode count and metric),
   `matched` (the measured value agrees with the reported one), or `blocked` with the reason. Every level but
@@ -513,7 +553,10 @@ node --experimental-strip-types packages/embodied/src/scripts/papers-check.mjs
 
 It fails when a declaration names a module the registry does not have or lists it under the wrong class; when a
 setting is not a preset; when a preset runs a module (read from what the preset expands to, `implied` in
-`src/infra/modules/index.ts`) that the declaration does not list or the registry marks planned; when a reported
+`src/infra/modules/index.ts`) that the declaration does not list or the registry marks planned; when a setting
+gives a flag other than `units-plugins` (the one flag whose added modules the check derives, `flagAdds`), a
+`units-plugins` naming something that is no units plugin or given to a preset that does not run the units alone, a plugin that needs a flag a setting cannot give (`action_ablation`), or
+`modules` that are not exactly the ones the flags add, are not in `compose` or the registry, or are planned; when a reported
 number has no source; when a level claims a run without a measured value; or when the directory holds anything but
 `<id>.json`. It prints, per paper, the modules the paper still waits for. `test/papers.test.ts` runs the same check
 and requires a declaration for every preset.
@@ -536,7 +579,8 @@ colon where the run names one.
 
 It is read from what ran (`src/infra/modules/run.ts`): the env; the action surface (`act/code`, `act/units`, or
 `act/tools` unless a mode with its own tools replaced them, `act/skills` in its place when `--only-tools` narrowed
-the robot's tools to a fixed list); the feedback (`obs/rgb` when frames are kept or the
+the robot's tools to a fixed list); `obs/keypoints:vlm` when the units' point plugin ran, read from the result's
+`units_plugins`; the feedback (`obs/rgb` when frames are kept or the
 anchor image is on, `obs/vqa` with VDM or `--ask-image` (the planner's own question about the views), `obs/gt_poses` with `--privileged`); the module behind each capability that
 an exposed manifest entry requires (an activated tool, or a code primitive of the run's tier), and the modules such an
 entry `provides` (every robot's back-projection tools provide `obs/back_project`, RoboTwin's cuRobo motions
@@ -575,7 +619,12 @@ inactive, or one whose `requires` name it. So a LIBERO `--code=true` run whose S
 `obs/segmenter:sam3` nor `obs/detector:sam3`. The units' own tools (`act`, `plan`, the point plugin's `point`) stand for
 `act/units`, and `point` also for what the robot's point spec says its `locate` provides: LIBERO's turns each mark into
 a world xyz through the depth map its `back_project` reads, `obs/back_project`. The shared entry named `point` is
-Molmo's, which LIBERO mounts as `molmo_point`. Results recorded before this change keep the lists they were written
+Molmo's, which LIBERO mounts as `molmo_point`. The marks themselves are `obs/keypoints:vlm`, whatever the spec says of
+`locate`, and whether or not the planner called `point` in the episode, as with every tool. `units_plugins` is the
+list of plugins that ran, not the one `--units-plugins` named: a `point` named for a robot without a point spec is
+dropped from it, and that run records no keypoints. A units run with point is O2 where the same run without it is
+O1, and it differs in `modules` from a run of that configuration recorded before the module had a provider, so the
+two are not pooled. Results recorded before this change keep the lists they were written
 with: those counted every entry that shares an activated tool's name (Molmo, without the back-projection, for LIBERO's
 units `point`) and, in code mode, the code-side primitives of the robot's registry whatever their tier (of its
 privileged tier under `--privileged`) and whatever the probe found, and an env-side one only as an active tool.

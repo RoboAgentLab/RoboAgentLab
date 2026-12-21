@@ -27,6 +27,7 @@ import { NdArray, RpcClient } from "../../infra/rpc.ts";
 import { norm as flagValue } from "../../infra/tiers.ts";
 import { imageOf, type Segment } from "../../modes/motormind/index.ts";
 import { finishMove, type Move, type UnitsSpec } from "../../modes/units/index.ts";
+import { POINT_PROVIDES } from "../../modes/units/vocabulary.ts";
 import { flipRows, type ObservationDecl } from "../../observation/path.ts";
 import { template } from "../../planner/context-version.ts";
 import { vlaAlone } from "../../planner/vla-alone.ts";
@@ -770,7 +771,7 @@ export default function libero(pi: ExtensionAPI) {
 				cameras: ["agentview", "wrist"],
 				locate: (camera, points) => locate(camera as Camera, points),
 				// Each mark becomes a world xyz through the depth world map back_project reads; Molmo is molmo_point.
-				provides: ["obs/back_project"],
+				provides: POINT_PROVIDES.libero,
 			},
 		},
 		// MotorMind mode (../../modes/motormind): the env server's mm RPCs; `home` (--mm-home reset) is the
