@@ -14,14 +14,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { type Archive, elitesError } from "../src/infra/archive.ts";
+import { propose } from "../src/infra/gate.ts";
 import { readArtifact } from "../src/infra/records.ts";
 import {
 	bestOf,
 	type Candidate,
 	describeTask,
+	ELITES_BYTES,
 	type EnvDescription,
 	extractProgram,
 	feedback,
+	fitting,
 	jobReason,
 	type Loop,
 	loopText,
@@ -30,10 +34,12 @@ import {
 	roundPrompt,
 	SYSTEM_PROMPT,
 	score,
+	scoreRule,
 } from "../src/infra/reward-loop.ts";
 import type { Training } from "../src/infra/rl-train.ts";
 
 const SCRIPT = fileURLToPath(new URL("../src/scripts/reward-loop.mjs", import.meta.url));
+const ARCHIVE = fileURLToPath(new URL("../src/scripts/archive.mjs", import.meta.url));
 const CARTPOLE: EnvDescription = {
 	env: "CartPole-v1",
 	observation_space: "Box(-inf, inf, (4,), float32)",
@@ -143,6 +149,8 @@ test("candidates rank by success rate when the environment reports one, else by 
 	assert.equal(score(e, "success_rate"), 120);
 	assert.equal(score({ ...e, success_rate: 0.5 }, "success_rate"), 0.5);
 	assert.equal(score({ ...e, success_rate: 0.5 }, "mean_task_return"), 120);
+	assert.equal(scoreRule("success_rate"), "success_rate_else_mean_task_return");
+	assert.equal(scoreRule("mean_task_return"), "mean_task_return");
 	const c = (round: number, index: number, s: number | null, status: Candidate["status"] = "trained"): Candidate => ({
 		round,
 		index,
@@ -182,8 +190,9 @@ test("a job's reason is its own last line; a refusal of the program is the model
 
 /**
  * A stand-in `python`: `-m ...rl.describe` prints CartPole; `-m ...rl.isolated` scores a program by its
- * `# score=<n>` comment, refuses one with `# refuse`, fails on `# fail`, exits 3 on `# unisolated`, and writes what the
- * job writes. The arguments of every call go to <work>/calls.
+ * `# score=<n>` comment (its success rate is the percentage of a `# success=<n>` comment, none without one), refuses
+ * one with `# refuse`, fails on `# fail`, exits 3 on `# unisolated`, and writes what the job writes. The arguments
+ * of every call go to <work>/calls.
  */
 function standIns(work: string) {
 	const python = join(work, "python");
@@ -204,6 +213,7 @@ if (src.includes("# unisolated")) { console.error("rl.isolated: a program from a
 if (src.includes("# refuse")) { console.error("rl.isolated: the reward program imports 'os' (line 1): it may import math and numpy only"); process.exit(1); }
 if (src.includes("# fail")) { console.error("rl.isolated: training exited 1: RewardError: \`reward\` returned str, not a number"); process.exit(1); }
 const s = Number(/# score=(\\d+)/.exec(src)[1]);
+const ok = /# success=(\\d+)/.exec(src);
 const out = arg("--out"); fs.mkdirSync(out, { recursive: true });
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
 fs.writeFileSync(path.join(out, "policy.npz"), "policy " + s);
@@ -212,7 +222,7 @@ fs.writeFileSync(path.join(out, "train.json"), JSON.stringify({
 	env: arg("--env"), imports: [], gymnasium: "1.4.0", spaces: { obs_dim: 4, kind: "discrete", act_dim: 2 },
 	reward_sha256: sha(src), trainer: "ppo-numpy", config: { steps: 100 }, seed: 0,
 	curve: [{ steps: 100, episodes: 2, mean_return: 1, mean_task_return: s }],
-	evaluation: { episodes: 2, mean_task_return: s, min_task_return: s, mean_length: s, success_rate: null },
+	evaluation: { episodes: 2, mean_task_return: s, min_task_return: s, mean_length: s, success_rate: ok ? Number(ok[1]) / 100 : null },
 	policy: { file: "policy.npz", sha256: sha("policy " + s) },
 }));
 console.log(path.join(out, "train.json"));
@@ -465,6 +475,364 @@ test("reward-loop.mjs: --kwargs is checked first, then given to the description 
 			assert.match(refused.stderr, why);
 		}
 		assert.ok(!existsSync(join(work, "calls")) && !existsSync(join(work, "bad")));
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+// --- --keep: the loop's elites (mem/archive)
+
+/** The account and the prompts the loop wrote before it had --keep (captured from that code with these stand-ins). */
+const BEFORE = {
+	account: readFileSync(new URL("./fixtures/reward-loop-account.json", import.meta.url), "utf8"),
+	prompts: JSON.parse(
+		readFileSync(new URL("./fixtures/reward-loop-prompts.json", import.meta.url), "utf8"),
+	) as string[],
+};
+/** Three rounds of three from files: two programs tie in round 0, one is refused, one fails, round 2 ends early. */
+const SCORES: Record<string, string> = {
+	"r0-0.py": "# score=10",
+	"r0-1.py": "# score=30",
+	"r0-2.py": "# score=30 again",
+	"r1-0.py": "# refuse",
+	"r1-1.py": "# score=50",
+	"r1-2.py": "# score=20",
+	"r2-0.py": "# fail",
+	"r2-1.py": "# score=40",
+};
+function fromFiles(work: string, name: string, python: string, more: string[]) {
+	const props = join(work, "props");
+	if (!existsSync(props)) {
+		mkdirSync(props);
+		for (const [f, s] of Object.entries(SCORES)) writeFileSync(join(props, f), prog(s));
+	}
+	const [dir, store] = [join(work, name), join(work, `${name}-store`)];
+	const r = run(
+		[dir, "--env", "CartPole-v1", "--task", "Balance the pole.", "--proposals", props, "--rounds", "3", "--samples", "3",
+			"--python", python, "--store", store, ...more],
+	); // biome-ignore format: one call
+	assert.equal(r.status, 0, r.stderr);
+	return { dir, store, text: readFileSync(join(dir, "loop.json"), "utf8"), stdout: r.stdout, stderr: r.stderr };
+}
+/** Three rounds of two from a model: 7 and 12, a refusal and 9, then 3 and 1. The prompts of rounds 0, 1 and 2. */
+function fromModel(work: string, name: string, python: string, pi: string, more: string[], pad = "") {
+	const replies = join(work, "replies");
+	for (const f of readdirSync(replies)) rmSync(join(replies, f));
+	for (const [i, t] of ["# score=7", "# score=12", "# refuse", "# score=9", "# score=3", "# score=1"].entries())
+		writeFileSync(join(replies, `${i}.md`), `\`\`\`python\n${prog(t + pad)}\`\`\``);
+	const dir = join(work, name);
+	const r = run(
+		[dir, "--env", "CartPole-v1", "--task", "Balance the pole.", "--model", "selfhost/qwen", "--rounds", "3",
+			"--samples", "2", "--python", python, ...more],
+		{ PI_EMBODIED_PI: pi },
+	); // biome-ignore format: one call
+	assert.equal(r.status, 0, r.stderr);
+	const prompts = [0, 2, 4].map((n) =>
+		(JSON.parse(readFileSync(join(replies, `asked${n}.json`), "utf8")) as string[]).at(-1),
+	);
+	return { dir, prompts, stderr: r.stderr, loop: JSON.parse(readFileSync(join(dir, "loop.json"), "utf8")) as Loop };
+}
+
+test("reward-loop.mjs --keep 1: the prompts, the account and the store are what they were before the flag", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python, pi } = standIns(work);
+		for (const [name, more] of [
+			["plain", []],
+			["one", ["--keep", "1"]],
+		] as [string, string[]][]) {
+			// Byte for byte: the account names no keep and no archive, and the store holds no archive record.
+			const files = fromFiles(work, name, python, more);
+			assert.equal(files.text.replaceAll(work, "<work>"), BEFORE.account, name);
+			assert.deepEqual(readdirSync(files.store).sort(), ["checkpoint", "reward"], name);
+			assert.deepEqual(fromModel(work, `${name}-model`, python, pi, more).prompts, BEFORE.prompts, name);
+			assert.doesNotMatch(loopText(JSON.parse(files.text)), /archive/);
+		}
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("reward-loop.mjs --keep 3: an archive record per round, chained; the candidates, the lineage and the gate's proposal are unchanged", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python } = standIns(work);
+		const one = fromFiles(work, "one", python, []);
+		const kept = fromFiles(work, "kept", python, ["--keep", "3"]);
+		const before: Loop = JSON.parse(one.text);
+		const loop: Loop = JSON.parse(kept.text);
+		assert.deepEqual(JSON.parse(kept.stdout), loop);
+		// The account gains keep and archive, where a reader of the older account does not trip on them.
+		assert.deepEqual(Object.keys(loop), ["env", "kwargs", "task", "proposer", "rounds", "samples", "fitness", "keep",
+			"candidates", "best", "archive"]); // biome-ignore format: one list
+		assert.equal(loop.keep, 3);
+		// Everything the loop had before is the same: the candidates with their record ids (an id is its body with its
+		// parents, so every reward has the parent it had), and the best.
+		assert.deepEqual(loop.candidates, before.candidates);
+		assert.deepEqual(loop.best, before.best);
+		const sha = (f: string) => loop.candidates.find((c) => c.sha256 !== null && files(c) === f)?.sha256 as string;
+		const files = (c: Candidate) => `r${c.round}-${c.index}.py`;
+		// Round 0: the two that tie at 30 in the order they were proposed, then 10. Round 1: the refused one is not
+		// there, 20 does not make it. Round 2 (ended after two proposals): the failed one is not there, 40 displaces the
+		// later of the two at 30.
+		assert.deepEqual(
+			loop.archive?.map((a) => [a.round, a.elites]),
+			[
+				[0, [sha("r0-1.py"), sha("r0-2.py"), sha("r0-0.py")]],
+				[1, [sha("r1-1.py"), sha("r0-1.py"), sha("r0-2.py")]],
+				[2, [sha("r1-1.py"), sha("r2-1.py"), sha("r0-1.py")]],
+			],
+		);
+		const records = (loop.archive ?? []).map((a) => readArtifact<Archive>(kept.store, a.record as string));
+		assert.deepEqual(readdirSync(join(kept.store, "archive")).sort(), records.map((r) => `${r.id}.json`).sort());
+		assert.deepEqual(
+			records.map((r) => r.parents),
+			[[], [records[0].id], [records[1].id]],
+		);
+		for (const [i, r] of records.entries()) {
+			assert.equal(r.kind, "archive");
+			assert.deepEqual(r.produced_by, {
+				pipeline: "mem/archive",
+				params: { provider: "top_k", search: "infra/reward_loop", keep: 3 },
+				run: kept.dir,
+			});
+			assert.deepEqual(
+				{ ...r.body, elites: r.body.elites.map((e) => e.sha256) },
+				{
+					search: "infra/reward_loop",
+					round: i,
+					keep: 3,
+					ranking: {
+						score: "success_rate_else_mean_task_return",
+						order: "highest_first",
+						ties: "earliest_first",
+						distinct: "sha256",
+					},
+					elites: loop.archive?.[i].elites,
+				},
+			);
+			// Each elite as the account has the candidate: its place, score, evaluation and reward record.
+			for (const e of r.body.elites) {
+				const c = loop.candidates.find((o) => o.round === e.round && o.index === e.index) as Candidate;
+				assert.deepEqual(e, { round: c.round, index: c.index, sha256: c.sha256, score: c.score, evaluation: c.evaluation,
+					record: c.records?.reward }); // biome-ignore format: one object
+				assert.equal(c.status, "trained");
+			}
+		}
+		assert.deepEqual(
+			records[2].body.elites.map((e) => e.score),
+			[50, 40, 30],
+		);
+		// The loop writes each archive from its account, so the two agree: every record holds against loop.json, and
+		// archive.mjs --loop reads the account's chain as it reads the store's.
+		for (const r of records) assert.equal(elitesError(r.body, loop.candidates), undefined);
+		const reader = (args: string[]) =>
+			spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", ARCHIVE, "--store", kept.store, ...args], { encoding: "utf8" }); // biome-ignore format: one call
+		const [alone, checked] = [reader([]), reader(["--loop", kept.dir])];
+		assert.deepEqual([checked.status, checked.stderr], [0, ""]);
+		assert.equal(checked.stdout, alone.stdout);
+		assert.deepEqual(JSON.parse(checked.stdout)[0].map((a: { record: string }) => a.record), records.map((r) => r.id)); // biome-ignore format: one line
+		// An account that has an elite as failed: the store's records still read, the account refuses them.
+		const failed: Loop = JSON.parse(kept.text);
+		Object.assign(failed.candidates[1], { status: "failed", score: null, evaluation: null, error: "why" });
+		mkdirSync(join(work, "failed"));
+		writeFileSync(join(work, "failed", "loop.json"), JSON.stringify(failed));
+		const against = reader(["--loop", join(work, "failed")]);
+		assert.deepEqual([against.status, against.stdout], [1, ""]);
+		assert.equal(against.stderr, `archive: ${records[0].id}: elite 0 (round 0 candidate 1) was failed: never an elite (the account is ${join(work, "failed", "loop.json")})\n`); // biome-ignore format: one line
+		// A loop that kept one program names no archive for the reader to check.
+		assert.match(reader(["--loop", one.dir]).stderr, /loop\.json names no archive record: the loop kept one program/);
+		assert.match(loopText(loop), /\narchive: the best 3 kept, 3 after round 2\nbest: round 1 candidate 1,/);
+		// The archive is no gate decision: the loop proposes nothing (no revision, no report), and the store's rewards
+		// and checkpoints are the ones a loop that kept one program wrote.
+		assert.deepEqual(readdirSync(kept.store).sort(), ["archive", "checkpoint", "reward"]);
+		for (const kind of ["reward", "checkpoint"])
+			assert.deepEqual(readdirSync(join(kept.store, kind)).sort(), readdirSync(join(one.store, kind)).sort());
+		// So the revision an operator proposes for the best reward is the same revision in both stores.
+		const proposal = {
+			kind: "reward",
+			parent: loop.candidates[1].records?.reward as string,
+			candidate: loop.candidates[4].records?.reward as string,
+			gate: { type: "parent_vs_candidate", episodes: 20, threshold: 0 },
+		};
+		const [a, b] = [one.store, kept.store].map((s) => propose(s, proposal, { now: "2026-01-01T00:00:00.000Z" }));
+		assert.deepEqual(a, b);
+		assert.equal(b.candidate, readArtifact(kept.store, loop.candidates[4].records?.reward as string).id);
+		// And an archive record is nothing a revision can name.
+		assert.throws(
+			() => propose(kept.store, { ...proposal, candidate: records[2].id }),
+			/is not a record of reward, which a reward revision changes/,
+		);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("reward-loop.mjs --keep: later prompts carry the elites best first, as many as there are; no store, no record", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python, pi } = standIns(work);
+		const block = (s: number) =>
+			`\`\`\`python\n${prog(`# score=${s}`).trimEnd()}\n\`\`\`\n\nEvaluation of the final policy over 2 episodes: mean task return ${s} (min ${s}), mean episode length ${s}.\nDuring training (steps: mean reward under your program / mean task return, over the last finished episodes):\n  100: 1 / ${s}`;
+		const closing =
+			"Write a reward function that improves on all of them. Compare their training curves: keep the terms that the better ones share, and change the ones that fall short of the task; a term the policy ignores can be rescaled or dropped.";
+		const head = BEFORE.prompts[0].replace(/\n\nWrite a reward function for this task\.$/, "");
+		const three = fromModel(work, "three", python, pi, ["--keep", "3"]);
+		// Round 0 has nothing to carry; round 1 has two trained programs, fewer than k; round 2 has three, and the
+		// refusal's reason as before.
+		assert.equal(three.prompts[0], BEFORE.prompts[0]);
+		assert.equal(
+			three.prompts[1],
+			`${head}\n\nThe 2 best reward functions so far, the best first:\n\nReward function 1:\n${block(12)}\n\nReward function 2:\n${block(7)}\n\n${closing}`,
+		);
+		assert.equal(
+			three.prompts[2],
+			`${head}\n\nThe 3 best reward functions so far, the best first:\n\nReward function 1:\n${block(12)}\n\nReward function 2:\n${block(9)}\n\nReward function 3:\n${block(7)}\n\n${closing}\n\nPrograms of earlier rounds that could not be trained, and why:\n- the reward program imports 'os' (line 1): it may import math and numpy only`,
+		);
+		assert.equal(readFileSync(join(three.dir, "round-2", "0", "prompt.md"), "utf8"), `${three.prompts[2]}\n`);
+		// Without a store the account still names the elites, and no record.
+		assert.deepEqual(
+			three.loop.archive?.map((a) => [a.round, a.elites.length, a.record]),
+			[[0, 2, null], [1, 3, null], [2, 3, null]],
+		); // biome-ignore format: a table
+		// k = 2 drops the third.
+		const two = fromModel(work, "two", python, pi, ["--keep", "2"]);
+		assert.equal(
+			two.prompts[2],
+			`${head}\n\nThe 2 best reward functions so far, the best first:\n\nReward function 1:\n${block(12)}\n\nReward function 2:\n${block(9)}\n\n${closing}\n\nPrograms of earlier rounds that could not be trained, and why:\n- the reward program imports 'os' (line 1): it may import math and numpy only`,
+		);
+		assert.deepEqual(two.loop.archive?.at(-1)?.elites, three.loop.archive?.at(-1)?.elites.slice(0, 2));
+		assert.doesNotMatch(two.stderr, /the prompt carries/);
+		// Three programs too long to go into one prompt together: round 2's carries the best two and the loop says
+		// so, while the account still names every elite.
+		const long = fromModel(work, "long", python, pi, ["--keep", "3"], ` ${"x".repeat(40_000)}`);
+		assert.match(long.prompts[1] as string, /^Reward function 2:\n```python\n.*\n.*# score=7 x+\n```\n\nEvaluation/m);
+		assert.match(long.prompts[2] as string, /^Reward function 2:\n```python\n.*\n.*# score=9 x+\n```\n\nEvaluation/m);
+		assert.doesNotMatch(long.prompts[2] as string, /Reward function 3:|# score=7 /);
+		assert.deepEqual(
+			long.stderr.split("\n").filter((l) => l.includes("the prompt carries")),
+			["round 2: the prompt carries the best 2 of 3 elites (the others' programs do not fit it)"],
+		);
+		assert.deepEqual(long.loop.archive?.map((a) => a.elites.length), [2, 3, 3]); // biome-ignore format: one line
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("reward-loop.mjs --keep: elites that do not fit a prompt are named only when a prompt is sent", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python, pi } = standIns(work);
+		const pad = ` ${"x".repeat(40_000)}`;
+		// From a model: round 2 has three elites of 40 kB, and its prompt carries two.
+		const model = fromModel(work, "model", python, pi, ["--keep", "3"], pad);
+		assert.equal(model.stderr.split("\n").filter((l) => l.includes("the prompt carries")).length, 1);
+		// From a folder: the same three elites after round 0, and no prompt is built for anyone, so nothing is said.
+		const props = join(work, "long");
+		mkdirSync(props);
+		for (const [i, s] of [7, 12, 9, 3].entries())
+			writeFileSync(join(props, `r${Math.floor(i / 3)}-${i % 3}.py`), prog(`# score=${s}${pad}`));
+		const dir = join(work, "files");
+		const r = run(
+			[dir, "--env", "CartPole-v1", "--task", "Balance the pole.", "--proposals", props, "--rounds", "2", "--samples", "3",
+				"--python", python, "--keep", "3"],
+		); // biome-ignore format: one call
+		assert.equal(r.status, 0, r.stderr);
+		const loop: Loop = JSON.parse(r.stdout);
+		assert.deepEqual(loop.archive?.map((a) => a.elites.length), [3, 3]); // biome-ignore format: one line
+		assert.equal(loop.candidates.length, 4);
+		assert.doesNotMatch(r.stderr, /prompt/);
+		assert.deepEqual(r.stderr.trimEnd().split("\n").map((l) => l.replace(/, mean task return \d+$/, "")), [
+			"round 0 candidate 0: trained",
+			"round 0 candidate 1: trained",
+			"round 0 candidate 2: trained",
+			"round 1 candidate 0: trained",
+		]); // biome-ignore format: a table
+		assert.ok(!existsSync(join(dir, "round-1", "0", "prompt.md")));
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("reward-loop.mjs --keep: an archive record names the score it ranks by, for either --fitness", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python } = standIns(work);
+		const props = join(work, "rated");
+		mkdirSync(props);
+		// Three programs: the environment reports a success rate for two of them, and none for the third.
+		for (const [i, s] of ["# score=10 # success=100", "# score=30 # success=50", "# score=20"].entries())
+			writeFileSync(join(props, `r0-${i}.py`), prog(s));
+		const archive = (name: string, more: string[]) => {
+			const [dir, store] = [join(work, name), join(work, `${name}-store`)];
+			const r = run(
+				[dir, "--env", "CartPole-v1", "--task", "Balance the pole.", "--proposals", props, "--rounds", "1", "--samples", "3",
+					"--python", python, "--store", store, "--keep", "2", ...more],
+			); // biome-ignore format: one call
+			assert.equal(r.status, 0, r.stderr);
+			const loop: Loop = JSON.parse(r.stdout);
+			const { body } = readArtifact<Archive>(store, loop.archive?.[0].record as string);
+			assert.equal(elitesError(body, loop.candidates), undefined);
+			return { ranking: body.ranking, elites: body.elites.map((e) => [e.index, e.score]) };
+		};
+		// By return, whatever the environment says of success.
+		assert.deepEqual(archive("return", ["--fitness", "mean_task_return"]), {
+			ranking: { score: "mean_task_return", order: "highest_first", ties: "earliest_first", distinct: "sha256" },
+			elites: [[1, 30], [2, 20]],
+		}); // biome-ignore format: a table
+		// By success rate (the default, named or not): a candidate without one is scored by its return, 20 here against
+		// rates of 1 and 0.5, and the rule's name says that the scores may be of either measure.
+		for (const [name, more] of [["rate", ["--fitness", "success_rate"]], ["default", []]] as [string, string[]][])
+			assert.deepEqual(archive(name, more), {
+				ranking: { score: "success_rate_else_mean_task_return", order: "highest_first", ties: "earliest_first", distinct: "sha256" },
+				elites: [[2, 20], [0, 1]],
+			}); // biome-ignore format: a table
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("a prompt of one elite is the single best's; several fit a budget of program bytes, the best always", () => {
+	const head = describeTask("Balance.", CARTPOLE);
+	const a = { source: PROGRAM, feedback: feedback(training(3)) };
+	assert.equal(roundPrompt(head, 1, [a], []), roundPrompt(head, 1, a, []));
+	assert.equal(roundPrompt(head, 1, [], []), roundPrompt(head, 1, null, []));
+	assert.equal(roundPrompt(head, 0, [a, a], []), roundPrompt(head, 0, null, []));
+	const big = (n: number) => ({ source: "#".repeat(n), feedback: "" });
+	assert.equal(ELITES_BYTES, 96 << 10);
+	assert.deepEqual(fitting([big(10), big(20), big(30)], 30).map((e) => e.source.length), [10, 20]); // biome-ignore format: one line
+	// The best is shown whatever its size (the loop without --keep shows it too); bytes are counted, not characters.
+	assert.deepEqual(fitting([big(50), big(1)], 30).map((e) => e.source.length), [50]); // biome-ignore format: one line
+	assert.equal(fitting([big(10), { source: "é".repeat(10), feedback: "" }], 29).length, 1);
+	assert.equal(fitting([big(10), { source: "é".repeat(10), feedback: "" }], 30).length, 2);
+	assert.equal(fitting([big(PROGRAM_BYTES), big(ELITES_BYTES - PROGRAM_BYTES), big(1)]).length, 2);
+});
+
+test("reward-loop.mjs --keep takes a whole number from 1 to 8", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python } = standIns(work);
+		const props = join(work, "props");
+		mkdirSync(props);
+		writeFileSync(join(props, "r0-0.py"), prog("# score=5"));
+		const base = [join(work, "b"), "--env", "CartPole-v1", "--task", "t", "--python", python, "--proposals", props];
+		for (const bad of ["0", "9", "1.5", "2e0", "-1", "", "two", "99999999999999999999999"]) {
+			const r = run([...base, `--keep=${bad}`]);
+			assert.deepEqual([r.status, r.stdout], [1, ""], bad);
+			assert.equal(r.stderr, `reward-loop: --keep must be a whole number from 1 to 8, not ${bad}\n`);
+		}
+		// Refused before the environment is described or anything is written.
+		assert.ok(!existsSync(join(work, "calls")) && !existsSync(join(work, "b")));
+		const most = run([...base, "--keep", "8", "--rounds", "1", "--samples", "1"]);
+		assert.equal(most.status, 0, most.stderr);
+		assert.equal(JSON.parse(most.stdout).keep, 8);
+		// A round the proposals ended before has no candidate, and no archive: one entry, for round 0.
+		const ended = run([join(work, "c"), ...base.slice(1), "--keep", "2", "--rounds", "3", "--samples", "1"]);
+		assert.equal(ended.status, 0, ended.stderr);
+		assert.deepEqual(
+			(JSON.parse(ended.stdout) as Loop).archive?.map((a) => [a.round, a.elites.length, a.record]),
+			[[0, 1, null]],
+		);
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}

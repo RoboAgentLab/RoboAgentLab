@@ -1,0 +1,162 @@
+{
+  "env": "CartPole-v1",
+  "kwargs": {},
+  "task": "Balance the pole.",
+  "proposer": {
+    "kind": "files",
+    "dir": "<work>/props"
+  },
+  "rounds": 3,
+  "samples": 3,
+  "fitness": "success_rate",
+  "candidates": [
+    {
+      "round": 0,
+      "index": 0,
+      "status": "trained",
+      "sha256": "9756f7d7f92b5ab88f113c15d904d9e13c671e56d9209aaa67a2c6097b07be7f",
+      "error": null,
+      "score": 10,
+      "evaluation": {
+        "episodes": 2,
+        "mean_task_return": 10,
+        "min_task_return": 10,
+        "mean_length": 10,
+        "success_rate": null
+      },
+      "train": "round-0/0/train",
+      "records": {
+        "reward": "reward-b712b3a4ab110f5f",
+        "checkpoint": "checkpoint-027a4260393953d4"
+      }
+    },
+    {
+      "round": 0,
+      "index": 1,
+      "status": "trained",
+      "sha256": "82677b0d29c671b0e65533a2b308f65bf4bba5f36d1605526818d35d2c887cbf",
+      "error": null,
+      "score": 30,
+      "evaluation": {
+        "episodes": 2,
+        "mean_task_return": 30,
+        "min_task_return": 30,
+        "mean_length": 30,
+        "success_rate": null
+      },
+      "train": "round-0/1/train",
+      "records": {
+        "reward": "reward-e3e12663785c05a2",
+        "checkpoint": "checkpoint-d096b9cb9f2ba504"
+      }
+    },
+    {
+      "round": 0,
+      "index": 2,
+      "status": "trained",
+      "sha256": "115a2d929a683eb8c563bbf2c5422e16d0fbc27ec2a8f336815aae080b7786dd",
+      "error": null,
+      "score": 30,
+      "evaluation": {
+        "episodes": 2,
+        "mean_task_return": 30,
+        "min_task_return": 30,
+        "mean_length": 30,
+        "success_rate": null
+      },
+      "train": "round-0/2/train",
+      "records": {
+        "reward": "reward-1d49a0edf949abf7",
+        "checkpoint": "checkpoint-3dad74a233d316c3"
+      }
+    },
+    {
+      "round": 1,
+      "index": 0,
+      "status": "refused",
+      "sha256": "8b4dce88069cd87e00a18851ad7eb51644f7a9287be22fed72866e2fe4a5debe",
+      "error": "the reward program imports 'os' (line 1): it may import math and numpy only",
+      "score": null,
+      "evaluation": null,
+      "train": null,
+      "records": null
+    },
+    {
+      "round": 1,
+      "index": 1,
+      "status": "trained",
+      "sha256": "fd1bb542dbd9cffc6368dbf1b1f8ca8f1ffa25b0a4df412217abbec18676f1a0",
+      "error": null,
+      "score": 50,
+      "evaluation": {
+        "episodes": 2,
+        "mean_task_return": 50,
+        "min_task_return": 50,
+        "mean_length": 50,
+        "success_rate": null
+      },
+      "train": "round-1/1/train",
+      "records": {
+        "reward": "reward-755fb13edbebb383",
+        "checkpoint": "checkpoint-07fe4094f5281492"
+      }
+    },
+    {
+      "round": 1,
+      "index": 2,
+      "status": "trained",
+      "sha256": "bbf91a6764205d7d4b475264bf280700245c513f26e95669baa8125074b2b7d1",
+      "error": null,
+      "score": 20,
+      "evaluation": {
+        "episodes": 2,
+        "mean_task_return": 20,
+        "min_task_return": 20,
+        "mean_length": 20,
+        "success_rate": null
+      },
+      "train": "round-1/2/train",
+      "records": {
+        "reward": "reward-b9cd3f1d52dedf4d",
+        "checkpoint": "checkpoint-1bbd564e31ba79d4"
+      }
+    },
+    {
+      "round": 2,
+      "index": 0,
+      "status": "failed",
+      "sha256": "d6c1a6abab1edc8ab4a344477e0b26685f1e05de25741e924b3f06c7890464bb",
+      "error": "training exited 1: RewardError: `reward` returned str, not a number",
+      "score": null,
+      "evaluation": null,
+      "train": null,
+      "records": null
+    },
+    {
+      "round": 2,
+      "index": 1,
+      "status": "trained",
+      "sha256": "9629e2045cc73655ebda829359dd12ad7e10d3bcebac9a8f577878d8ff37f7de",
+      "error": null,
+      "score": 40,
+      "evaluation": {
+        "episodes": 2,
+        "mean_task_return": 40,
+        "min_task_return": 40,
+        "mean_length": 40,
+        "success_rate": null
+      },
+      "train": "round-2/1/train",
+      "records": {
+        "reward": "reward-670806a6033ec28c",
+        "checkpoint": "checkpoint-9c0731af724b20ac"
+      }
+    }
+  ],
+  "best": {
+    "round": 1,
+    "index": 1,
+    "sha256": "fd1bb542dbd9cffc6368dbf1b1f8ca8f1ffa25b0a4df412217abbec18676f1a0",
+    "score": 50
+  }
+}

@@ -513,8 +513,8 @@
 		},
 		{
 			"id": "mem/archive",
-			"state": "planned",
-			"title": "candidates of a search"
+			"state": "partial",
+			"title": "candidates of a search (the reward loop's top-k elites, an archive record per round; islands, MAP-Elites cells and Pareto fronts not yet)"
 		},
 		{
 			"id": "infra/eval",
