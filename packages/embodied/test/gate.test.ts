@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -69,7 +69,12 @@ function report(
 	dir: string,
 	of: string[],
 	outcomes: (boolean | "env_error")[],
-	o: { suite?: string | null; over?: Record<string, unknown>; ids?: string[] } = {},
+	o: {
+		suite?: string | null;
+		over?: Record<string, unknown>;
+		each?: (i: number) => Record<string, unknown>;
+		ids?: string[];
+	} = {},
 ) {
 	const cv = ranWith(
 		dir,
@@ -84,6 +89,7 @@ function report(
 					status: s === "env_error" ? s : s ? "success" : "failure",
 					context_version: cv,
 					...o.over,
+					...o.each?.(i),
 				}),
 			]),
 		),
@@ -1174,7 +1180,7 @@ test("what a morphology revision may change is its alone, and an asset that is n
 		environment: ["profile"],
 		dataset: [],
 		reward: [],
-		tool: [],
+		tool: ["harness"],
 		morphology: [],
 	});
 	assert.deepEqual(BODY_DIFF, ["assets"]);
@@ -1545,9 +1551,12 @@ test("a harness record that is no folder reads as before, and is not compared wi
 		decide(dir, alone.id, [cand]).reason,
 		"libero (train_success): candidate 100.0%, at least the threshold 50.0%",
 	);
-	// A tool revision's candidates are harness records too, and are read as they were: nothing ties their reports.
-	const tool = propose(dir, { kind: "tool", candidate: next.id, gate: { ...PAIR, type: "train_success" } });
-	assert.equal(decide(dir, tool.id, [bare]).decision, "accepted");
+	// A tool revision changes a folder's tools: a folder without any, or a record that is no folder, is none's candidate.
+	for (const candidate of [next.id, ids[1]])
+		assert.throws(
+			() => propose(dir, { kind: "tool", candidate, gate: { ...PAIR, type: "train_success" } }),
+			new RegExp(`^Error: the candidate ${candidate} is no harness folder with tools \\(tools/<name>\\.py\\), which a tool revision changes$`),
+		); // biome-ignore format: one line
 	// A record whose files are not all in the store cannot be read, so nothing is decided on it.
 	const gone = makeArtifact("harness", { files: { "harness.json": "0".repeat(64) } }, { pipeline: "test" });
 	writeArtifact(dir, gone);
@@ -1557,4 +1566,140 @@ test("a harness record that is no folder reads as before, and is not compared wi
 		/the bytes of harness\.json \(0{64}\) are not in/,
 	);
 	assert.equal(readRevision(dir, lost.id).decision, "pending");
+});
+
+const PY = (name: string, body = "return v") => `def ${name}(v):\n    """Doc."""\n    ${body}\n`;
+/** A harness folder with these tools (name to source) as a record of `dir`. */
+function tooled(dir: string, tools: Record<string, string>, o: { flags?: Record<string, unknown>; prompt?: string } = {}) {
+	const at = mkdtempSync(join(tmpdir(), "gate-tools-"));
+	writeFileSync(join(at, "harness.json"), JSON.stringify({ flags: o.flags ?? {} }));
+	if (o.prompt !== undefined) writeFileSync(join(at, "prompt.md"), o.prompt);
+	if (Object.keys(tools).length) mkdirSync(join(at, "tools"));
+	for (const [name, source] of Object.entries(tools)) writeFileSync(join(at, "tools", `${name}.py`), source);
+	return snapshotLibrary(dir, "harness", at).record;
+} // biome-ignore format: one line
+/** What the runs with tools recorded besides: how often their programs called each. */
+const called = (calls: Record<string, number>, uncounted = 0) => ({ code_tools: { names: Object.keys(calls), calls, uncounted } }); // biome-ignore format: one line
+
+test("a tool revision is kept on runs that read the folder and called a tool it changes", () => {
+	const { dir } = store("harness", 0);
+	const root = tooled(dir, { pole: PY("pole", "return 1"), gone: PY("gone") });
+	const next = tooled(dir, { pole: PY("pole", "return -v"), aim: PY("aim") });
+	const r = propose(dir, { kind: "tool", parent: root.id, candidate: next.id, gate: PAIR });
+	assert.deepEqual(r.allowed_diff, []);
+	const parent = report(dir, [root.id], [false, true], { over: ranOn(root, called({ gone: 4, pole: 4 })) });
+	// A report of runs that did not read the candidate, and one whose programs never called what it changes.
+	const bare = report(dir, [next.id], [true, true], { over: ranOn(undefined) });
+	assert.throws(() => decide(dir, r.id, [parent, bare]), /\(the candidate\) ran with no harness, not harness-/);
+	const idle = report(dir, [next.id], [true, true], { over: ranOn(next, called({ aim: 0, pole: 0 })) });
+	const uncalled = new RegExp(
+		`^Error: ${idle} \\(the candidate\\) has no scored episode that called aim, pole: a tool revision is decided on runs that called a tool it adds or changes`,
+	);
+	assert.throws(() => decide(dir, r.id, [parent, idle]), uncalled);
+	// The parent's calls are the parent's: they say nothing of the candidate's tools.
+	const silent = report(dir, [next.id], [true, true], { over: ranOn(next) });
+	assert.throws(() => decide(dir, r.id, [parent, silent]), /has no scored episode that called aim, pole/);
+	// A count that is no whole number of 0 or more is no count.
+	for (const n of [0.5, -1, "3", null, 2 ** 60])
+		assert.throws(
+			() => decide(dir, r.id, [parent, report(dir, [next.id], [true, true], { over: ranOn(next, called({ pole: n as number })) })]),
+			/has no scored episode that called aim, pole/,
+			String(n),
+		); // biome-ignore format: one line
+	assert.equal(readRevision(dir, r.id).decision, "pending");
+	const cand = report(dir, [next.id], [true, true], { over: ranOn(next, called({ aim: 0, pole: 3 })) });
+	const done = decide(dir, r.id, [parent, cand]);
+	assert.equal(done.decision, "accepted");
+	assert.equal(
+		done.reason,
+		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; the candidate changes nothing a run reads; the reports differ in harness; the candidate's tools: aim (0 calls in 0 of 2 scored episodes), pole (6 calls in 2 of 2 scored episodes), without gone",
+	);
+	// The calls decide whether there is evidence, never the verdict: a candidate that called its tool and lost is rejected.
+	const worse = tooled(dir, { pole: PY("pole", "return 0"), gone: PY("gone") });
+	const lost = propose(dir, { kind: "tool", parent: root.id, candidate: worse.id, gate: PAIR });
+	const low = report(dir, [worse.id], [false, false], { over: ranOn(worse, called({ gone: 1, pole: 1 })) });
+	const no = decide(dir, lost.id, [parent, low]);
+	assert.equal(no.decision, "rejected");
+	assert.match(no.reason ?? "", /; the candidate's tools: pole \(2 calls in 2 of 2 scored episodes\)$/);
+});
+
+test("a tool revision changes tools/ alone, and one that only removes tools has no call to show", () => {
+	const { dir, ids } = store("harness", 1);
+	const root = tooled(dir, { pole: PY("pole"), gone: PY("gone") });
+	const gate = PAIR;
+	for (const [o, what] of [
+		[{ prompt: "Lean.\n" }, "prompt\\.md"],
+		[{ flags: { "max-turns": 100 } }, "harness\\.json"],
+		[{ flags: { "max-turns": 100 }, prompt: "Lean.\n" }, "harness\\.json, prompt\\.md"],
+	] as const) {
+		const other = tooled(dir, { pole: PY("pole", "return -v") }, o);
+		assert.throws(
+			() => propose(dir, { kind: "tool", parent: root.id, candidate: other.id, gate }),
+			new RegExp(`^Error: ${other.id} differs from its parent ${root.id} in ${what}: a tool revision changes tools/ alone \\(propose a harness revision for the rest\\)$`),
+		); // biome-ignore format: one line
+		// The same pair is a harness revision's.
+		propose(dir, { kind: "harness", parent: root.id, candidate: other.id, gate });
+	}
+	assert.throws(
+		() => propose(dir, { kind: "tool", parent: ids[0], candidate: root.id, gate }),
+		new RegExp(`^Error: the parent ${ids[0]} is no harness folder, which a tool revision changes the tools of$`),
+	);
+	// A parent without tools is a folder all the same: every tool of the candidate is new.
+	const empty = folder(dir, {});
+	const first = propose(dir, { kind: "tool", parent: empty.id, candidate: root.id, gate });
+	const before = report(dir, [empty.id], [false, false], { over: ranOn(empty) });
+	const after = report(dir, [root.id], [true, false], { over: ranOn(root, called({ gone: 0, pole: 1 })) });
+	assert.match(
+		decide(dir, first.id, [before, after]).reason ?? "",
+		/; the candidate's tools: gone \(0 calls in 0 of 2 scored episodes\), pole \(2 calls in 2 of 2 scored episodes\)$/,
+	);
+	// Only removals: no tool of the candidate's is new, so its runs are asked for none.
+	const less = tooled(dir, { pole: PY("pole") });
+	const drop = propose(dir, { kind: "tool", parent: root.id, candidate: less.id, gate: { ...gate, threshold: 0 } });
+	const kept = report(dir, [less.id], [true, false], { over: ranOn(less, called({ pole: 0 })) });
+	const done = decide(dir, drop.id, [after, kept]);
+	assert.equal(done.decision, "accepted");
+	assert.match(
+		done.reason ?? "",
+		/; the candidate's tools: without gone: it only removes tools, so no call is asked of it$/,
+	);
+	// Without a parent the gate is a threshold, and the candidate's own runs called its tools.
+	const alone = propose(dir, { kind: "tool", candidate: root.id, gate: { ...gate, type: "train_success" } });
+	const quiet = report(dir, [root.id], [true, true], { over: ranOn(root, called({ gone: 0, pole: 0 })) });
+	assert.throws(() => decide(dir, alone.id, [quiet]), /has no scored episode that called gone, pole/);
+	assert.match(
+		decide(dir, alone.id, [after]).reason ?? "",
+		/^libero \(train_success\): candidate 50\.0%, at least the threshold 50\.0%; the candidate's tools: gone \(0 calls in 0 of 2 scored episodes\), pole \(2 calls in 2 of 2 scored episodes\)$/,
+	);
+});
+
+test("a harness revision whose folders differ in tools names them and asks for no call; current follows both kinds", () => {
+	const { dir } = store("harness", 0);
+	const root = tooled(dir, { pole: PY("pole") });
+	const tools = tooled(dir, { pole: PY("pole", "return -v") });
+	const both = tooled(dir, { pole: PY("pole", "return 2 * v") }, { prompt: "Lean.\n" });
+	const one = propose(dir, { kind: "tool", parent: root.id, candidate: tools.id, gate: PAIR });
+	const a = report(dir, [root.id], [false, false], { over: ranOn(root, called({ pole: 1 })) });
+	const b = report(dir, [tools.id], [true, false], { over: ranOn(tools, called({ pole: 1 })) });
+	decide(dir, one.id, [a, b], { now: T(1) });
+	const two = propose(dir, { kind: "harness", parent: tools.id, candidate: both.id, gate: PAIR });
+	const c = report(dir, [both.id], [true, true], { over: ranOn(both, called({ pole: 0 })) });
+	assert.equal(
+		decide(dir, two.id, [b, c], { now: T(2) }).reason,
+		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; the candidate changes the prompt; the reports differ in harness; the candidate's tools: pole (0 calls in 0 of 2 scored episodes)",
+	);
+	// One line of both kinds, whichever the question names: a checkout asks with the record's kind.
+	for (const kind of ["harness", "tool"] as const)
+		assert.deepEqual(current(dir, kind, root.id), { head: both.id, path: [one.id, two.id], forks: [] });
+	assert.deepEqual(current(dir, "memory", root.id), { head: root.id, path: [], forks: [] });
+	// Two folders with the same tools say nothing of them.
+	const same = tooled(dir, { pole: PY("pole", "return 2 * v") }, { prompt: "Lean more.\n" });
+	const three = propose(dir, {
+		kind: "harness",
+		parent: both.id,
+		candidate: same.id,
+		gate: { ...PAIR, threshold: -1 },
+	});
+	const d = report(dir, [same.id], [true, true], { over: ranOn(same) });
+	assert.doesNotMatch(decide(dir, three.id, [c, d]).reason ?? "", /tools/);
 });

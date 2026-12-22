@@ -1571,7 +1571,8 @@ how a directory differs from a record.
 `evo/harness` has its first provider: a harness as a folder that a run reads, that the store keeps as a record, and that
 the gate retains on reports whose runs read it. A harness here is a section of the planner's prompt and the platform
 flags it needs. The module is `partial`: nothing proposes a harness yet (a person, or another program, edits the
-folder), and a harness holds no code, tool or workflow graph.
+folder), and a harness holds no workflow graph and no code but its tools, which are `evo/tool`'s (Tools of a harness,
+below).
 
 ```json
 { "flags": { "max-turns": 100, "units": "both", "progress": true } }
@@ -1579,8 +1580,8 @@ folder), and a harness holds no code, tool or workflow graph.
 
 That is `harness.json`. Beside it stands `prompt.md`, the section, which a harness without one leaves out
 (`src/infra/harness.ts`). A flag's value is a string without white space, a number, `true` or `false`; the section is
-UTF-8 text and not blank. The folder holds these two files only, and `harness.json` that one key only, so whatever is in
-the record's digest is something a run reads. No flags and no section is a harness too: the root, which stands for
+UTF-8 text and not blank. The folder holds these two files and its tools (`tools/<name>.py`) only, and `harness.json` that
+one key only, so whatever is in the record's digest is something a run reads. No flags and no section is a harness too: the root, which stands for
 the runs made without one. Like a demos file, a harness is never read under `~/.pi`.
 
 Not every flag is a harness's to choose, and a folder that declares another is refused, each flag with its reason. A
@@ -1669,6 +1670,89 @@ to the side the pole leans to when the candidate's sentence is in the system pro
 The candidate declared that sentence and `max-turns: 100`. The root's five episodes failed, the candidate's five
 succeeded, and the gate accepted it. The robot refused to start the candidate without its flags, and the gate refused
 the root's episodes reported as the candidate's and a candidate run with a `--keep-images` it does not declare.
+
+### Tools of a harness
+
+`evo/tool` has its first provider: a harness folder may hold tools, small Python functions that the programs of a
+code-mode run call beside the robot's primitives, and the gate keeps a folder whose tools changed only on runs that
+called them. The module is `partial`: nothing proposes a tool yet (a person, or another program, writes the file).
+
+```python
+"""tools/pole_action.py"""
+import math
+
+
+def pole_action(obs):
+    """The CartPole action that pushes the cart toward the side the pole leans to: 0 (left) or 1 (right)."""
+    return 1 if obs[2] + 0.5 * obs[3] > 0 else 0
+```
+
+A tool is `tools/<name>.py` in the folder, and `<name>` (`[a-z][a-z0-9_]*`) is what a program calls. A harness holds at
+most 32, of at most 64 KiB of source together, as UTF-8 text; `tools/` holds nothing else, and a harness without tools
+leaves the folder out (`src/infra/harness.ts`). The files are in the record's digest, so a changed byte of a tool is
+another harness.
+
+The form of a tool is checked by the services (`utils/tool_check.py`) from its text alone, which never runs there. The
+top level holds a docstring, imports, constants and functions, so loading a tool defines things and calls nothing: a
+constant is a literal, a container or arithmetic of literals, or a name like `np.pi`, and a default value and an
+annotation are held to the same. One function is public, named as the file, with a docstring of at most 1,000
+characters, which is what the planner reads of it, and no decorator; a helper's name starts with `_`. A tool imports
+`math`, `numpy`, `numpy.linalg`, `numpy.random` and `numpy.fft`, the parts the sandboxed process has loaded before it
+gives up its uid. It may not use `open`, `exec`, `eval`, `compile`, `input`, `breakpoint`, `globals`, `locals`, `vars`,
+`getattr`, `setattr`, `delattr` or `__import__`, nor a name with two underscores at each end, and its own name may not
+be Python's, a global of every program (`np`, `math`, `RESULT`), a helper's or a primitive's of any tier of the robot.
+`python -m pi_embodied_services.utils.tool_check <folder>` prints what each tool is, or why it is refused. This check
+states what a tool is; it is no sandbox. numpy's own file functions get past it. The boundary is the one every program
+of code mode runs behind: a process of its own, under the sandbox uid on a root server, with its limits.
+
+A run reads the tools with the folder (`--harness`), once, at its start, and code mode (`src/modes/code`) gives those
+bytes to every program: the server describes them (`code.tools`, which also refuses a name that is a primitive's), the
+prompt lists each tool's signature and docstring under `TOOLS`, after the helpers, and every `code.run` carries the
+sources, so a server on another host, or one that was restarted, has them. In the program's process each tool is
+loaded after the limits and the uid drop, in a namespace of its own that holds `np` and `math`: it sees no primitive,
+no helper and no other tool, so it computes and cannot move the robot. A tool that fails to load ends the run with an
+error that names it before a line of the program runs. A harness with tools is refused where no program could call
+them or where they would go unseen, instead of running without them: outside code mode, on a real robot (its operator
+confirms a program by its text and would not see the tools), with the fine-tuned planner's code surface (its own text
+of the API never names them), and by a server from before `code.tools`. `--code-oracle` runs them.
+
+Every call of a tool is counted in the program's process, and the run's result has `code_tools` `{names, calls,
+uncounted}`: the calls of each tool over the run's programs, and how many programs were killed before they reported.
+The count is the sandboxed program's own word. The server passes on only the tools it sent, as whole numbers, so a
+program cannot report a tool that was not there; it can under-report or over-report its own calls, and a call is not a
+use: a program may call a tool and ignore what it returns. An episode of a report has `tools` when its row has the
+field.
+
+```bash
+node $S/library.mjs snapshot work --kind harness --parent <root> --pipeline evo/tool        # work/tools/ edited
+node $S/gate.mjs propose --kind tool --parent <root> --candidate <candidate> --gate parent_vs_candidate \
+  --episodes 10 --threshold 0.5
+```
+
+A `tool` revision is a harness revision of two folders that differ in `tools/` alone; a candidate that also changes the
+prompt or a flag is proposed as a `harness` revision. Its reports are held to what a harness's are: each names its
+folder's digest, and they differ in nothing else. One thing more is asked. The candidate's report on the gate's suite
+must hold a scored episode that called a tool the candidate adds or changes, or nothing is decided: a rate that no call
+of the tool went into says nothing of the tool. A candidate that only removes tools has no such call to show. The
+reason lists each changed tool with its calls and the scored episodes that made them, and a `harness` revision whose
+folders differ in tools lists them in the same words and asks for no call. Both kinds change the one record a run
+reads, so `gate.mjs current` and `library.mjs checkout --current` follow the accepted revisions of both as one line.
+
+Not covered: a model that proposes tools, test cases beside a tool, a call inside an episode that keeps one, tools
+that call primitives or each other, SciPy and OpenCV in a tool, real robots, and runs without code mode. Mibot-RUA
+(`papers/mibot-rua.json`) keeps such tools in a snapshot its agent writes during development, behind a gate of cited
+evidence; of that, only where a kept tool lives and how it is kept is here.
+
+What was run here: the gym bridge's `CartPole-v1`, seeds 0 to 4, on a Linux host as root, so every program ran under the
+sandbox uid (the rows say `code_isolated: true`), with `--code=true --code-api=low --gym-max-steps 60 --gym-success
+'return>=40'`. No model took part: `--code-oracle` ran one reference program, a loop of `step([pole_action(obs)])`, and
+no model wrote or chose the tool, so this shows that the pieces work together and nothing about tools a planner would
+write. The parent's `pole_action` always pushes right, the candidate's is the one above. The parent's five episodes
+failed with 8 to 10 calls each, the candidate's five succeeded with 60 calls each, and the gate accepted the candidate,
+its reason ending in `the candidate's tools: pole_action (300 calls in 5 of 5 scored episodes)`; `library.mjs checkout
+<parent> --current` then gave the candidate. Two refusals were kept: the candidate's folder run with a program that
+balances the pole without the tool succeeded five times and decided nothing, and a harness whose tool is named `step`
+did not start.
 
 ## User preferences
 

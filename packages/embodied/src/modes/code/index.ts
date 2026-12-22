@@ -51,6 +51,7 @@ import { fileURLToPath } from "node:url";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import type { HarnessTool } from "../../infra/harness.ts";
 import type { RpcClient } from "../../infra/rpc.ts";
 import { simCoordinates } from "../../infra/tiers.ts";
 import { withoutBoundThinking } from "../../planner/bound-thinking.ts";
@@ -98,6 +99,8 @@ export function codeTier(explicitApi: string, manifest: Manifest | undefined, pr
 export type Tier = (typeof TIERS)[number];
 /** A helper as the server's `code.helpers` lists it (services/.../utils/code_exec.py). */
 export type Helper = { name: string; signature: string; doc: string };
+/** A harness's tool as the server's `code.tools` describes it (services/.../utils/tool_check.py): the signature holds its name. */
+export type ToolDoc = { name: string; signature: string; doc: string; sha256: string };
 /** `code.run`'s result (services/.../utils/code_exec.py `CodeRunner.run`), plus the robot's `finish` fields. */
 export type RunResult = {
 	status: "ran" | "error" | "timeout";
@@ -109,6 +112,8 @@ export type RunResult = {
 	calls: Record<string, unknown>[];
 	n_calls: number;
 	move_m: number;
+	/** Only when tools were sent: how often the program called each, or null when it was killed before it said. */
+	tools?: Record<string, number> | null;
 	limit?: string;
 	cancelled?: boolean;
 	stop_issued?: boolean;
@@ -216,6 +221,11 @@ export function renderHelpers(helpers: Helper[]): string {
 	return helpers.map((h) => `def ${h.name}${h.signature}:${h.doc.trim() ? `\n${indent(h.doc)}` : ""}`).join("\n\n");
 }
 
+/** A harness's tools as the prompt shows them: a `def` line and the docstring. */
+export function renderTools(tools: ToolDoc[]): string {
+	return tools.map((t) => `def ${t.signature}:\n${indent(t.doc)}`).join("\n\n");
+}
+
 /** Register the code-mode flags and `run_code`; `mode()`, `start()`, `tools()`, `entries()`, `prompt()` and `result()` are read by ../robot.ts. */
 export function code(
 	pi: ExtensionAPI,
@@ -239,6 +249,8 @@ export function code(
 		vars?: () => Vars;
 		/** --approval already asked the operator about each run_code (../../capabilities/operator.ts): skip the real-robot prompt. */
 		confirmed?: (code: string) => boolean;
+		/** The tools of the run's harness (../../capabilities/harness.ts), as the session's start read them. */
+		harnessTools?: () => HarnessTool[];
 	} = { unitsOn: () => false, privileged: () => false },
 ) {
 	pi.registerFlag("code", {
@@ -326,11 +338,21 @@ export function code(
 	/** The manifest entries behind them, whatever their side: the ones the run's `modules` count (../../robot.ts). */
 	let entries: ManifestEntry[] = [];
 	let helpers: Helper[] = [];
+	/** The harness's tools every program of this session is given (the bytes of the start's read), and the server's description of them. */
+	let harnessTools: HarnessTool[] = [];
+	let toolDocs: ToolDoc[] = [];
+	/** How often the session's programs called each tool, by their own word, and how many were killed before they gave it. */
+	let toolCalls: Record<string, number> = {};
+	let uncounted = 0;
+	const resetToolCalls = () => {
+		toolCalls = Object.fromEntries(harnessTools.map((t) => [t.name, 0]));
+		uncounted = 0;
+	};
 	let registered = "";
 
 	function registerTool() {
 		const names = primitives.map((p) => p.name);
-		const description = `Execute a Python program on the robot (code mode, ${tier()} tier). It may call the primitives ${names.join(", ")}${helpersOn() ? " and the numpy helpers" : ""}; assign RESULT to report a value. Returns stdout, stderr, the traceback, RESULT, the primitive call log and the new camera images and state. Limits: ${timeoutCap()} s, ${maxCalls()} primitive calls, ${maxMove()} m of translation per call.`;
+		const description = `Execute a Python program on the robot (code mode, ${tier()} tier). It may call the primitives ${names.join(", ")}${helpersOn() ? " and the numpy helpers" : ""}${harnessTools.length ? ` and the harness's tools ${harnessTools.map((t) => t.name).join(", ")}` : ""}; assign RESULT to report a value. Returns stdout, stderr, the traceback, RESULT, the primitive call log and the new camera images and state. Limits: ${timeoutCap()} s, ${maxCalls()} primitive calls, ${maxMove()} m of translation per call.`;
 		if (description === registered) return;
 		registered = description;
 		tool(
@@ -391,6 +413,8 @@ export function code(
 					max_calls: maxCalls(),
 					max_move_m: maxMove(),
 					helpers: helpersOn(),
+					// Only with a harness that has some: every other run sends what it always did.
+					...(harnessTools.length ? { tools: harnessTools } : {}),
 				},
 				(timeout_s + 60) * 1000,
 				[],
@@ -415,6 +439,12 @@ export function code(
 			if (!signal?.aborted) throw err;
 			observed = { content: [text("aborted: the latest images were not fetched")], details: {} };
 		}
+		if (harnessTools.length) {
+			// The child's own word, which the server passed on only for the tools it sent.
+			if (r.tools && typeof r.tools === "object")
+				for (const t of harnessTools) toolCalls[t.name] = (toolCalls[t.name] ?? 0) + (Number(r.tools[t.name]) || 0);
+			else uncounted += 1;
+		}
 		const report: Json = {
 			status: r.status,
 			...(r.error ? { error: r.error } : {}),
@@ -427,6 +457,7 @@ export function code(
 			calls: r.calls,
 			n_calls: r.n_calls,
 			move_m: r.move_m,
+			...(r.tools && typeof r.tools === "object" ? { tools: r.tools } : {}),
 			ms: r.ms,
 		};
 		const details = (observed.details ?? {}) as Json;
@@ -454,6 +485,7 @@ export function code(
 		oracleRun = undefined;
 		preflighted = false;
 		isolated = null;
+		resetToolCalls();
 	});
 
 	/**
@@ -581,6 +613,20 @@ export function code(
 			// Unless the robot asked before its reset and operator confirmation (a real robot does).
 			await preflight(client as RpcClient);
 			helpers = helpersOn() ? await client.call<Helper[]>("code.helpers", {}, 30_000) : [];
+			// Only with tools: a run without them makes the calls it always made, and an older server lacks the method.
+			harnessTools = base.harnessTools?.() ?? [];
+			toolDocs = [];
+			resetToolCalls();
+			if (harnessTools.length) {
+				try {
+					toolDocs = await client.call<ToolDoc[]>("code.tools", { tools: harnessTools }, 30_000);
+				} catch (err) {
+					if (!/unknown (RPC )?method/i.test(err instanceof Error ? err.message : String(err))) throw err;
+					throw new Error(
+						`the harness has tools (${harnessTools.map((t) => t.name).join(", ")}) and the env server does not serve code.tools: start the server from this checkout`,
+					);
+				}
+			}
 			registerTool();
 			return ["run_code"];
 		},
@@ -594,6 +640,7 @@ export function code(
 			let p = section(TEMPLATE, "pure", m === "pure");
 			p = section(p, "both", m === "both");
 			p = section(p, "helpers", helpersOn());
+			p = section(p, "tools", toolDocs.length > 0);
 			// Both mode keeps the robot's prompt, which says this itself: there the notes would be a second copy.
 			const notes = m === "pure" ? (spec.notes?.().trim() ?? "") : "";
 			p = section(p, "notes", notes !== "");
@@ -613,6 +660,7 @@ export function code(
 				max_move: String(maxMove()),
 				api: renderPrimitives(primitives) || "(none)",
 				helpers: renderHelpers(helpers),
+				tools: renderTools(toolDocs),
 				notes,
 			};
 			return p.replace(/\{\{(\w+)\}\}/g, (match, k: string) => vars[k] ?? match).trim();
@@ -639,6 +687,11 @@ export function code(
 						...(api ? { code_tier_digest: api.digest } : {}),
 						// A reference program ran, not the model: never comparable with a planner's run.
 						...(oracleRun ? { code_oracle: oracleRun.name, code_oracle_sha256: oracleRun.sha256 } : {}),
+						// Only with a harness that has tools: how often the programs called each (their own word, a lower
+						// bound), and how many programs were killed before they gave it.
+						...(harnessTools.length
+							? { code_tools: { names: harnessTools.map((t) => t.name), calls: toolCalls, uncounted } }
+							: {}),
 					}
 				: {},
 	};

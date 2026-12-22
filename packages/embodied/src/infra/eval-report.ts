@@ -125,6 +125,11 @@ export type Episode = {
 	cost_usd: number | null;
 	tokens: { input: number; output: number } | null;
 	exit_code: number | null;
+	/**
+	 * Only for a run whose harness has tools (`evo/tool`): how often the episode's programs called each, by the programs'
+	 * own word (the result's `code_tools.calls`), which is a lower bound.
+	 */
+	tools?: Record<string, number>;
 };
 
 export type EvalReport = {
@@ -261,6 +266,14 @@ export function compositionDiff(a: Composition, b: Composition, fields: readonly
 	return out;
 }
 
+/** A result's `code_tools.calls` as {tool: calls}, whole numbers of 0 or more only; undefined for a row without the field. */
+function toolCalls(v: unknown): Record<string, number> | undefined {
+	const calls = (v as { calls?: unknown } | null)?.calls;
+	if (!calls || typeof calls !== "object" || Array.isArray(calls)) return undefined;
+	const whole = Object.entries(calls).filter(([, n]) => Number.isSafeInteger(n) && (n as number) >= 0);
+	return Object.fromEntries(whole.sort(([a], [b]) => (a < b ? -1 : 1))) as Record<string, number>;
+}
+
 /** The split of a suite an episode belongs to: the one whose id or selection is the result's suite or split. */
 export function splitOf(suite: Suite, r: Record<string, unknown>): string | null {
 	const names = [r.suite, r.split, r.evaluation_split].filter((v): v is string => typeof v === "string");
@@ -309,6 +322,8 @@ export function buildReport(out: string, suite?: Suite): EvalReport {
 					? { input: num(tokens.input) ?? 0, output: num(tokens.output) ?? 0 }
 					: null,
 			exit_code: num(r.exit_code),
+			// Written only for such a row, so every other report keeps its bytes.
+			...(toolCalls(r.code_tools) ? { tools: toolCalls(r.code_tools) } : {}),
 		};
 	});
 	const scored = episodes.filter((e) => e.success !== null);

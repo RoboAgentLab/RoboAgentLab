@@ -619,7 +619,7 @@
 		{
 			"id": "evo/harness",
 			"state": "partial",
-			"title": "retains a harness change (a section of the planner's prompt and the platform flags it needs, one folder recorded by digest, read by a run with --harness and kept by the gate on reports whose runs read it; a proposer of candidates, and changes of code, tools or workflow graphs, not yet)"
+			"title": "retains a harness change (a section of the planner's prompt and the platform flags it needs, one folder recorded by digest, read by a run with --harness and kept by the gate on reports whose runs read it; a proposer of candidates, and changes of workflow graphs or of code other than a folder's tools, which are evo/tool's, not yet)"
 		},
 		{
 			"id": "evo/environment",
@@ -633,8 +633,8 @@
 		},
 		{
 			"id": "evo/tool",
-			"state": "planned",
-			"title": "retains a tool"
+			"state": "partial",
+			"title": "retains a tool (a harness folder's tools/<name>.py: one Python function each, which a program of code mode calls beside the robot's primitives, checked by its form, loaded in the sandboxed program's own process and counted per call; kept by the gate on reports whose runs read the folder and called a tool the candidate adds or changes; a model that proposes tools, test cases of a tool, a call inside an episode that keeps one, tools that call primitives or each other, real robots and runs without code mode not yet)"
 		},
 		{
 			"id": "evo/morphology",

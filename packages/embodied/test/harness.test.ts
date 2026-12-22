@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	existsSync,
 	mkdirSync,
@@ -17,7 +18,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { changedFlags, harnessArgs, readHarness, readHarnessRecord, undeclarable } from "../src/infra/harness.ts";
+import { harness as harnessCapability } from "../src/capabilities/harness.ts";
+import { changedFlags, changedTools, harnessArgs, MAX_TOOL_BYTES, MAX_TOOLS, readHarness, readHarnessRecord, undeclarable } from "../src/infra/harness.ts"; // biome-ignore format: one line
 import { checkoutLibrary, libraryDigest, snapshotLibrary } from "../src/infra/libraries.ts";
 import { argvFlags, CELL_FLAGS, DEPLOYMENT, EVALUATION_FLAGS, PI_FLAGS } from "../src/infra/params.ts";
 import { makeArtifact, writeArtifact } from "../src/infra/records.ts";
@@ -120,7 +122,7 @@ test("a folder that is no harness is refused, naming what is wrong, and no recor
 	refused(join(d, "file"), /: not a folder$/);
 	refused({ "prompt.md": "x" }, /: it has no harness\.json$/);
 	// Any other file, folder or key: a run would not read it, and it would be in the digest.
-	refused({ ...flags({}), "README.md": "x", "run.py": "x" }, /: it holds README\.md, run\.py: a harness is harness\.json and prompt\.md only$/); // biome-ignore format: one line
+	refused({ ...flags({}), "README.md": "x", "run.py": "x" }, /: it holds README\.md, run\.py: a harness is harness\.json, prompt\.md and tools\/<name>\.py only$/); // biome-ignore format: one line
 	const nested = put(d, "nested", flags({}));
 	mkdirSync(join(nested, "skills"));
 	refused(nested, /: it holds skills: /);
@@ -707,4 +709,113 @@ test("an eval script takes a result as a run with --harness only when it ran wit
 	// Not a folder's digest at all: the row does not say what it read.
 	renameSync(`${dir}-gone`, dir);
 	assert.match(match({ params: ran.params }, args).stderr, /ran a harness of digest unrecorded, now [0-9a-f]{64}/);
+});
+
+const TOOL = (name: string, body = "return v") => `def ${name}(v):\n    """Doc."""\n    ${body}\n`;
+/** A harness folder under `dir` with these tools (a file name under tools/ to its bytes) and whatever else. */
+function withTools(dir: string, name: string, tools: Record<string, string | Buffer>, files: Record<string, unknown> = flags({})) {
+	const at = put(dir, name, files);
+	mkdirSync(join(at, "tools"));
+	for (const [file, body] of Object.entries(tools)) writeFileSync(join(at, "tools", file), body);
+	return at;
+} // biome-ignore format: one line
+
+test("a harness's tools are its tools/<name>.py as written, sorted, in its digest and in its record", (t) => {
+	const d = tmp(t);
+	const store = join(d, "store");
+	const bom = `\ufeff${TOOL("zed")}`;
+	const dir = withTools(d, "h", { "zed.py": bom, "aim_2.py": TOOL("aim_2") });
+	const h = readHarness(dir);
+	const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+	assert.deepEqual(h.tools, [
+		{ name: "aim_2", source: TOOL("aim_2"), sha256: sha(TOOL("aim_2")) },
+		{ name: "zed", source: bom, sha256: sha(bom) },
+	]);
+	assert.equal(h.digest, libraryDigest(dir, "harness"), "the digest a snapshot of the folder has");
+	const { record } = snapshotLibrary(store, "harness", dir);
+	assert.deepEqual(Object.keys(record.body.files).sort(), ["harness.json", "tools/aim_2.py", "tools/zed.py"]);
+	assert.deepEqual(readHarnessRecord(store, record.id), { flags: {}, prompt: null, tools: h.tools, digest: h.digest });
+	assert.deepEqual(readHarness(put(d, "none", flags({}))).tools, []);
+	// A changed byte of a tool is another harness; so is a tool more.
+	const other = readHarness(withTools(d, "o", { "zed.py": TOOL("zed", "return -v"), "new.py": TOOL("new") }));
+	assert.notEqual(other.digest, h.digest);
+	assert.deepEqual(changedTools(h, other), { changed: ["new", "zed"], removed: ["aim_2"] });
+	assert.deepEqual(changedTools(h, h), { changed: [], removed: [] });
+	assert.deepEqual(changedTools(other, h), { changed: ["aim_2", "zed"], removed: ["new"] });
+});
+
+test("what is no tool of a harness is refused by name, and nothing of it is cut to fit", (t) => {
+	const d = tmp(t);
+	let n = 0;
+	const refused = (tools: Record<string, string | Buffer>, why: RegExp) => {
+		const dir = withTools(d, `bad${n++}`, tools);
+		assert.throws(() => readHarness(dir), (e: Error) => e.message.startsWith(`harness: ${dir}: `) && why.test(e.message), String(why)); // biome-ignore format: one line
+		return dir;
+	};
+	refused({}, /: tools\/ is empty: leave the folder out for a harness without tools$/);
+	for (const file of ["Aim.py", "aim.txt", "2aim.py", "a-b.py", ".py", "aim.py.bak", "aim"])
+		refused({ [file]: TOOL("aim") }, new RegExp(`: tools/${file.replace(".", "\\.")} is no tool: a tool's file is named \\[a-z\\]\\[a-z0-9_\\]\\*\\.py, after its function$`)); // biome-ignore format: one line
+	refused({ "aim.py": Buffer.from([0x64, 0xff, 0x66]) }, /: tools\/aim\.py is not UTF-8 text$/);
+	const nested = withTools(d, "nested", { "aim.py": TOOL("aim") });
+	mkdirSync(join(nested, "tools", "lib"));
+	assert.throws(() => readHarness(nested), /: tools\/lib is a folder: tools\/ holds <name>\.py files only$/);
+	const file = put(d, "file", { ...flags({}), tools: "x" });
+	assert.throws(() => readHarness(file), /: tools is not a folder: a harness's tools are tools\/<name>\.py$/);
+	const many = (k: number) => Object.fromEntries(Array.from({ length: k }, (_, i) => [`t${i}.py`, TOOL(`t${i}`)]));
+	assert.equal(readHarness(withTools(d, "most", many(MAX_TOOLS))).tools.length, 32);
+	refused(many(MAX_TOOLS + 1), /: it has 33 tools: a harness holds at most 32$/);
+	const pad = (bytes: number) => `${TOOL("big")}#${"x".repeat(bytes - TOOL("big").length - 1)}`;
+	assert.equal(readHarness(withTools(d, "full", { "big.py": pad(MAX_TOOL_BYTES) })).tools[0].source.length, 65536);
+	refused({ "big.py": pad(MAX_TOOL_BYTES), "one.py": "#" }, /: its tools are 65537 bytes of source together: a harness holds at most 65536$/); // biome-ignore format: one line
+	// A record that was not made from a folder is held to the same.
+	const store = join(d, "store");
+	const good = snapshotLibrary(store, "harness", withTools(d, "good", { "aim.py": TOOL("aim") })).record;
+	const body = (files: Record<string, string>) => {
+		const a = makeArtifact("harness", { files: { ...good.body.files, ...files } }, { pipeline: "test" });
+		writeArtifact(store, a);
+		return a.id;
+	};
+	const hash = good.body.files["tools/aim.py"];
+	assert.throws(() => readHarnessRecord(store, body({ "tools/lib/aim.py": hash })), /: tools\/lib\/aim\.py is in a folder inside tools\/, which holds <name>\.py files only$/); // biome-ignore format: one line
+	assert.throws(() => readHarnessRecord(store, body({ "tools/Aim.py": hash })), /: tools\/Aim\.py is no tool: /);
+	assert.throws(
+		() => readHarnessRecord(store, body({ "toolsx/aim.py": hash })),
+		/: it holds toolsx\/aim\.py: a harness is /,
+	);
+	// A record's tools are counted as a folder's are.
+	const raw = snapshotLibrary(
+		store,
+		"memory",
+		withTools(d, "raw", { "big.py": pad(MAX_TOOL_BYTES), "one.py": "#" }, {}),
+	).record;
+	const tools = Object.fromEntries(Object.entries(raw.body.files).map(([rel, h]) => [rel, h]));
+	assert.throws(() => readHarnessRecord(store, body(tools)), /^Error: harness-[0-9a-f]{16}: its tools are 655\d\d bytes of source together: a harness holds at most 65536$/); // biome-ignore format: one line
+});
+
+test("a harness with tools is refused with the fine-tuned planner's code surface, which never names them", (t) => {
+	const d = tmp(t);
+	const dir = withTools(d, "h", { "aim.py": TOOL("aim") });
+	const start = (values: Record<string, unknown>, provider?: string, real = false) => {
+		const pi = { registerFlag: () => {}, getFlag: (name: string) => values[name], on: () => {} } as unknown as ExtensionAPI;
+		return harnessCapability(pi, { real: () => real }).configError(provider);
+	}; // biome-ignore format: one line
+	const surface =
+		/^--harness .* has tools \(aim\), which --ft-surface code would never name: the fine-tuned planner writes the API's text itself$/;
+	assert.match(start({ harness: dir, code: "both", "ft-surface": "code" }, "finetuned") ?? "", surface);
+	// The flag alone moves nothing under another planner, and the student's other surfaces run no program.
+	assert.equal(start({ harness: dir, code: "both", "ft-surface": "code" }, "anthropic"), undefined);
+	assert.equal(start({ harness: dir, code: "both", "ft-surface": "tools" }, "finetuned"), undefined);
+	assert.equal(start({ harness: dir, code: true }), undefined);
+	assert.match(start({ harness: dir, code: true }, undefined, true) ?? "", /on a real robot the operator confirms/);
+	assert.match(start({ harness: dir, code: false }) ?? "", /which only a program of code mode can call/);
+	assert.match(start({ harness: dir }) ?? "", /which only a program of code mode can call/);
+	// The tools a run is given are those of the start's read, whatever is written to the folder since.
+	const pi = { registerFlag: () => {}, getFlag: (name: string) => ({ harness: dir, code: true })[name], on: () => {} } as unknown as ExtensionAPI; // biome-ignore format: one line
+	const h = harnessCapability(pi);
+	assert.equal(h.configError(), undefined);
+	writeFileSync(join(dir, "tools", "aim.py"), TOOL("aim", "return -v"));
+	assert.deepEqual(h.tools().map((tool) => tool.source), [TOOL("aim")]); // biome-ignore format: one line
+	assert.equal(h.result().harness && (h.result().harness as { tools: { sha256: string }[] }).tools[0].sha256, createHash("sha256").update(TOOL("aim")).digest("hex")); // biome-ignore format: one line
+	// Without tools none of this is asked.
+	assert.equal(start({ harness: put(d, "plain", flags({})), "ft-surface": "code" }, "finetuned", true), undefined);
 });

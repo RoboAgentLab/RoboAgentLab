@@ -1014,6 +1014,26 @@ test("every module a run can record is in the registry, and the cell is the high
 	assert.deepEqual(cellOf(["obs/telepathy", "act/units"], registry), { o: null, a: "A1" });
 });
 
+test("evo/tool is partial with its provider; Mibot-RUA says what of its kept tools is here", () => {
+	const module = registry.find((m) => m.id === "evo/tool");
+	assert.equal(module?.state, "partial");
+	assert.match(module?.title ?? "", /a harness folder's tools\/<name>\.py: one Python function each, which a program of code mode calls/);
+	assert.match(module?.title ?? "", /kept by the gate on reports whose runs read the folder and called a tool the candidate adds or changes/);
+	for (const gap of [/a model that proposes tools/, /test cases of a tool/, /tools that call primitives or each other/, /real robots/, /runs without code mode/])
+		assert.match(module?.title ?? "", gap);
+	assert.match(module?.title ?? "", / not yet\)$/);
+	const p = papers.find((x) => x.id === "mibot-rua") as PaperDeclaration;
+	// Its level is what it was: the declaration gains two sentences and nothing else.
+	assert.equal(p.mode, "native");
+	assert.deepEqual(p.compose.evo, [{ module: "evo/memory", gate: "train_success" }, { module: "evo/tool", gate: "train_success" }]);
+	const said = (part: RegExp) => (p.taxonomy.also ?? []).find((s) => part.test(s)) ?? "";
+	assert.match(said(/^covered here: /), /\(evo\/tool\), written natively with none of the repository's code/);
+	for (const gap of [/the agent that writes a tool during its development episodes/, /its gate of cited evidence/, /SciPy and OpenCV/])
+		assert.match(said(/^not covered here: /), gap);
+	// A run with a harness, tools or none, lists no module for it: what retains a tool is the pipeline, not the run.
+	assert.deepEqual(missing(p, registry), []);
+}); // biome-ignore format: long lines
+
 test("evo/harness is partial with its provider; SERA claims no run, and its declaration says what is not here", () => {
 	const module = registry.find((m) => m.id === "evo/harness");
 	assert.equal(module?.state, "partial");
@@ -1022,7 +1042,7 @@ test("evo/harness is partial with its provider; SERA claims no run, and its decl
 	assert.match(module?.title ?? "", /read by a run with --harness and kept by the gate on reports whose runs read it/);
 	assert.match(
 		module?.title ?? "",
-		/a proposer of candidates, and changes of code, tools or workflow graphs, not yet/,
+		/a proposer of candidates, and changes of workflow graphs or of code other than a folder's tools, which are evo\/tool's, not yet/,
 	);
 	const p = papers.find((x) => x.id === "sera") as PaperDeclaration;
 	assert.ok(p, "sera is declared");

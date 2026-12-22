@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -91,7 +92,7 @@ function fakeEnv(
 	const calls: { method: string; kwargs: Record<string, unknown>; signal?: AbortSignal }[] = [];
 	let interrupts = 0;
 	/** While set, `code.run` waits in the client's queue (behind another call) until it resolves. */
-	const queue: { hold?: Promise<void>; preflight?: Record<string, unknown> | Error } = {};
+	const queue: { hold?: Promise<void>; preflight?: Record<string, unknown> | Error; tools?: Error } = {};
 	const rpc = {
 		interrupt: async () => {
 			interrupts++;
@@ -117,6 +118,12 @@ function fakeEnv(
 			if (method === "code.preflight") {
 				if (queue.preflight instanceof Error) throw queue.preflight;
 				return (queue.preflight ?? { isolated: true, error: null }) as T;
+			}
+			if (method === "code.tools") {
+				if (queue.tools) throw queue.tools;
+				// As services/.../utils/tool_check.py describes a harness's tools.
+				const sent = kwargs.tools as { name: string; sha256: string }[];
+				return sent.map(({ name, sha256 }) => ({ name, signature: `${name}(v, k=2)`, doc: `Doc of ${name}.\nMore.`, sha256, kind: "tool" })) as T; // biome-ignore format: one line
 			}
 			if (method === "code.run")
 				return {
@@ -167,6 +174,8 @@ async function toyRobot(
 		codeApi?: () => unknown;
 		/** What the env's `code.preflight` answers (an Error: the call is rejected with it). */
 		preflight?: Record<string, unknown> | Error;
+		/** The env's `code.tools` is rejected with this. */
+		tools?: Error;
 		/** The fixture manifest (default toy: high and low tiers). */
 		manifest?: string;
 		/** RobotSpec.capabilities (default: none). */
@@ -176,6 +185,7 @@ async function toyRobot(
 	const f = fakePi(flags, o.hasUI ?? true, o.confirm);
 	const env = fakeEnv(o.answer ?? (() => ({})), o.codeApi);
 	if (o.preflight) env.queue.preflight = o.preflight;
+	if (o.tools) env.queue.tools = o.tools;
 	const observed: RunResult[] = [];
 	defineRobot(f.pi, {
 		name: "toy",
@@ -822,4 +832,98 @@ test("an oracle's tier hint names flags --code-api accepts", () => {
 	assert.equal(oracleTierHint("privileged", true), "pass --code-api=high");
 	assert.equal(oracleTierHint("low", true), "pass --code-api=low without --privileged");
 	assert.equal(oracleTierHint("high", false), "pass --code-api=high");
+});
+
+/** A harness folder with these tools (name to source) and no prompt. */
+function toolHarness(tools: Record<string, string>): string {
+	const dir = mkdtempSync(join(tmpdir(), "code-tools-"));
+	writeFileSync(join(dir, "harness.json"), '{"flags": {}}');
+	if (Object.keys(tools).length) mkdirSync(join(dir, "tools"));
+	for (const [name, source] of Object.entries(tools)) writeFileSync(join(dir, "tools", `${name}.py`), source);
+	return dir;
+}
+const AIM = 'def aim(v, k=2):\n    """Doc of aim."""\n    return v\n';
+const ZED = 'def zed(v, k=2):\n    """Doc of zed."""\n    return v\n';
+const sent = (name: string, source: string) => ({ name, source, sha256: createHash("sha256").update(source).digest("hex") }); // biome-ignore format: one line
+
+test("a harness's tools are described at the start, shown in the prompt, sent with every program and counted", async () => {
+	const dir = toolHarness({ zed: ZED, aim: AIM });
+	const answers: Partial<RunResult>[] = [{ tools: { aim: 2, zed: 0, move_to: 9 } as never }, { tools: null }, { tools: { aim: 1, zed: 3 } }]; // biome-ignore format: one line
+	const f = await toyRobot({ code: true, harness: dir }, { answer: () => answers.shift() ?? {} });
+	const tools = [sent("aim", AIM), sent("zed", ZED)];
+	assert.deepEqual(
+		f.env.calls.map((c) => [c.method, c.kwargs]),
+		[
+			["code.api", { tier: "high" }],
+			["code.preflight", {}],
+			["code.tools", { tools }],
+		],
+	);
+	const prompt = (await f.emit("before_agent_start")).systemPrompt as string;
+	assert.match(
+		prompt,
+		/\n\nTOOLS \(this harness's own functions, called like the primitives; they compute, they do not move the robot\):\ndef aim\(v, k=2\):\n {4}Doc of aim\.\n {4}More\.\n\ndef zed\(v, k=2\):\n {4}Doc of zed\.\n {4}More\.\n/,
+	);
+	assert.doesNotMatch(prompt, /\[\/?\w+\]/, "no section markers left");
+	assert.match(
+		f.tools.get("run_code").description,
+		/move_to, get_state and the harness's tools aim, zed; assign RESULT/,
+	);
+	// What the start read is what every program gets: the folder is not read again.
+	writeFileSync(join(dir, "tools", "aim.py"), "def aim():\n    return open('/etc/passwd').read()\n");
+	writeFileSync(join(dir, "tools", "new.py"), AIM);
+	const first = await f.run("run_code", { code: "aim(1)" });
+	assert.deepEqual(JSON.parse(first.content[0].text.replace(/^run_code: /, "")).tools, { aim: 2, zed: 0, move_to: 9 });
+	const killed = await f.run("run_code", { code: "while True: pass" });
+	assert.equal("tools" in JSON.parse(killed.content[0].text.replace(/^run_code: /, "")), false);
+	await f.run("run_code", { code: "zed(1)" });
+	const runs = f.env.calls.filter((c) => c.method === "code.run");
+	assert.equal(runs.length, 3);
+	for (const run of runs) assert.deepEqual(run.kwargs.tools, tools);
+	const r = await result(f);
+	// Only the tools that were sent are counted, and a program that was killed before it reported is one uncounted.
+	assert.deepEqual(r.code_tools, { names: ["aim", "zed"], calls: { aim: 3, zed: 3 }, uncounted: 1 });
+	assert.deepEqual(r.harness.tools, tools.map(({ name, sha256 }) => ({ name, sha256 }))); // biome-ignore format: one line
+});
+
+test("a run without tools makes the calls it always made, with or without a harness", async () => {
+	for (const flags of [{ code: true }, { code: true, harness: toolHarness({}) }]) {
+		const f = await toyRobot(flags);
+		assert.deepEqual(f.env.calls.map((c) => c.method), ["code.api", "code.preflight"]); // biome-ignore format: one line
+		await f.run("run_code", { code: "pass" });
+		const run = f.env.calls.find((c) => c.method === "code.run");
+		assert.deepEqual(Object.keys(run?.kwargs ?? {}), ["code", "timeout_s", "tier", "max_calls", "max_move_m", "helpers"]); // biome-ignore format: one line
+		assert.doesNotMatch((await f.emit("before_agent_start")).systemPrompt as string, /TOOLS|harness's tools/);
+		assert.doesNotMatch(f.tools.get("run_code").description, /harness/);
+		const r = await result(f);
+		assert.equal("code_tools" in r, false);
+		assert.equal("tools" in (r.harness ?? {}), false);
+	}
+});
+
+test("a harness with tools does not start where no program could call them, or nobody would see them", async () => {
+	const dir = toolHarness({ aim: AIM, zed: ZED });
+	const refused = async (flags: Record<string, unknown>, o: Parameters<typeof toyRobot>[1], why: RegExp) => {
+		const f = await toyRobot({ harness: dir, ...flags }, { ...o, hasUI: false });
+		assert.ok(!f.active().includes("run_code"), String(why));
+		const r = f.entries.find((e) => e.type === RESULT_ENTRY)?.data ?? (await result(f));
+		assert.match(String(r.error), why);
+		assert.equal(f.env.calls.filter((c) => c.method === "code.run").length, 0);
+		return f;
+	};
+	const has = `--harness ${dir} has tools \\(aim, zed\\)`;
+	const tool = await refused({}, {}, new RegExp(`${has}, which only a program of code mode can call: give the run --code`)); // biome-ignore format: one line
+	assert.deepEqual(tool.env.calls, [], "refused before the server is asked anything");
+	await refused({ code: "false" }, {}, /which only a program of code mode can call/);
+	await refused({ code: true, "code-real": true, operator: true }, { real: true }, new RegExp(`${has}: on a real robot the operator confirms a program by its text and would not see them`)); // biome-ignore format: one line
+	// A server from before the method: the start says so, in place of running the programs without their tools.
+	const old = new Error("code.tools: unknown RPC method: 'code.tools'");
+	await refused({ code: true }, { tools: old }, /the harness has tools \(aim, zed\) and the env server does not serve code\.tools: start the server from this checkout/); // biome-ignore format: one line
+	// The server's own refusal of a tool is the start's.
+	await refused({ code: "both" }, { tools: new Error("code.tools: tool `aim`: the name is taken") }, /tool `aim`: the name is taken/); // biome-ignore format: one line
+	// Both modes run them, and so does a reference program (no model reads a prompt there, and the harness has none).
+	for (const flags of [{ code: true }, { code: "both" }, { code: true, "code-oracle": tempOracle() }]) {
+		const f = await toyRobot({ harness: dir, ...flags });
+		assert.ok(f.active().includes("run_code"), JSON.stringify(flags));
+	}
 });

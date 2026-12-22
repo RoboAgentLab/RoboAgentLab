@@ -50,6 +50,17 @@
  * harness.json, is read as it was before there were such folders, and its reports do not compare with a folder's. The
  * gate compares two success rates and makes no statistical test: on few episodes their difference may be chance.
  *
+ * `evo/tool`: a `tool` revision's candidate is a harness folder with tools (tools/<name>.py, which a code-mode program
+ * calls), and it differs from its parent folder in tools/ alone: a folder that also changes the prompt or a flag is a
+ * `harness` revision. Its reports are held to what a harness's are (each names its folder's digest, and they differ in
+ * nothing else), and one thing more: the candidate's report on the gate's suite has a scored episode that called a
+ * tool the candidate adds or changes, or nothing is decided, since a rate that no call of the tool went into says
+ * nothing of it. A candidate that only removes tools has no such call to show. The reason lists each changed tool with
+ * its calls and the episodes that made them; a `harness` revision whose folders differ in tools too lists them in the
+ * same words and asks for no call. The calls are the sandboxed programs' own word (a lower bound), and a call is not
+ * a use that mattered: a program may call a tool and ignore what it returns. Both kinds change the one record a run
+ * reads, so `current` follows the accepted revisions of both as one line.
+ *
  * A report evaluated the record its `parents` name (eval-report.mjs --parent); for a memory or skill revision it must
  * also have run with that record's library (./libraries.ts: its composition names the record's digest, which the run
  * recorded at its start). A report with an invalid episode,
@@ -63,7 +74,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { join } from "node:path";
 import { isBodyAsset } from "./asset.ts";
 import { COMPARED, compositionDiff, type EvalReport, reportRate } from "./eval-report.ts";
-import { changedFlags, type Harness, readHarnessRecord } from "./harness.ts";
+import { changedFlags, changedTools, type Harness, readHarnessRecord } from "./harness.ts";
 import { GATES } from "./modules/index.ts";
 import { canonical, hasArtifact, type Kind, kindOfId, readArtifact } from "./records.ts";
 
@@ -113,7 +124,8 @@ export const ALLOWED_DIFF: Record<RevisionKind, string[]> = {
 	environment: ["profile"],
 	dataset: [],
 	reward: [],
-	tool: [],
+	// The folder's digest, which is all a changed tool moves; two folders' own terms (HARNESS_DIFF) say the same.
+	tool: ["harness"],
 	// Nothing by the kind alone: two bodies differ in `assets`, and that is allowed where both were checked (BODY_DIFF).
 	morphology: [],
 };
@@ -279,6 +291,27 @@ export function propose(store: string, p: Proposal, o: { suites?: string[]; now?
 		if (!hasArtifact(store, id)) throw new Error(`the ${role} ${id} is not in ${store}`);
 	}
 	if (parent === p.candidate) throw new Error("the candidate is its own parent");
+	if (kind === "tool") {
+		const to = readHarnessRecord(store, p.candidate);
+		if (!to?.tools.length)
+			throw new Error(
+				`the candidate ${p.candidate} is no harness folder with tools (tools/<name>.py), which a tool revision changes`,
+			);
+		if (parent !== null) {
+			if (!readHarnessRecord(store, parent))
+				throw new Error(`the parent ${parent} is no harness folder, which a tool revision changes the tools of`);
+			const rest = (id: string) => {
+				const files = readArtifact<{ files: Record<string, string> }>(store, id).body.files;
+				return Object.entries(files).filter(([rel]) => !rel.startsWith("tools/"));
+			};
+			const [a, b] = [new Map(rest(parent)), new Map(rest(p.candidate))];
+			const other = [...new Set([...a.keys(), ...b.keys()])].filter((rel) => a.get(rel) !== b.get(rel)).sort();
+			if (other.length)
+				throw new Error(
+					`${p.candidate} differs from its parent ${parent} in ${other.join(", ")}: a tool revision changes tools/ alone (propose a harness revision for the rest)`,
+				);
+		}
+	}
 	const gate: Gate = {
 		type: p.gate.type as GateType,
 		suite: p.gate.suite ?? null,
@@ -482,6 +515,41 @@ function harnessChange(
 	return `the candidate changes ${what.join(", ") || "nothing a run reads"}`;
 }
 
+/** Whether `kind` changes a harness record: the two kinds whose folders, reports and accepted line are read alike. */
+const ofHarness = (kind: RevisionKind) => kind === "harness" || kind === "tool";
+
+/**
+ * What a revision of two harness folders (`parent` null: of one, all of whose tools are new) changes in tools/, as a
+ * clause of its reason, from the candidate's report on the gate's suite: each added or changed tool with its calls
+ * and the scored episodes that made them, then the removed ones. Undefined when the folders hold the same tools.
+ * `required` (a `tool` revision): a changed tool must have been called in a scored episode, or this throws.
+ */
+function toolChange(parent: Harness | null, candidate: Harness, cand: Report, required: boolean): string | undefined {
+	const { changed, removed } = parent
+		? changedTools(parent, candidate)
+		: { changed: candidate.tools.map((tool) => tool.name), removed: [] };
+	if (!changed.length && !removed.length) return undefined;
+	const scored = cand.report.episodes.filter((e) => e.success !== null);
+	const of = (name: string) => {
+		const calls = scored.map((e) => e.tools?.[name] ?? 0);
+		return { calls: calls.reduce((a, b) => a + b, 0), episodes: calls.filter((n) => n > 0).length };
+	};
+	if (required && changed.length && !changed.some((name) => of(name).calls > 0))
+		throw new Error(
+			`${cand.id} (the candidate) has no scored episode that called ${changed.join(", ")}: a tool revision is decided on runs that called a tool it adds or changes (their rows count the calls in code_tools)`,
+		);
+	const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+	const what = [
+		...changed.map((name) => {
+			const { calls, episodes } = of(name);
+			return `${name} (${plural(calls, "call")} in ${episodes} of ${plural(scored.length, "scored episode")})`;
+		}),
+		...(removed.length ? [`without ${removed.join(", ")}`] : []),
+	];
+	const none = required && !changed.length ? ": it only removes tools, so no call is asked of it" : "";
+	return `the candidate's tools: ${what.join(", ")}${none}`;
+}
+
 /**
  * Parent and candidate reports of one suite: the same episodes, and the same composition but for what `terms` let
  * differ, which the revision's `allowed_diff` widens. Gives the fields that do differ.
@@ -528,9 +596,13 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 			const n = g.episodes as number;
 			const t = g.threshold as number;
 			const folder = (record: string | null) =>
-				r.kind === "harness" && record !== null ? readHarnessRecord(store, record) : null;
+				ofHarness(r.kind) && record !== null ? readHarnessRecord(store, record) : null;
 			const [from, to] = [folder(r.parent), folder(r.candidate)];
 			const terms: Terms = from && to ? harnessTerms(from, to) : { fields: ALLOWED_DIFF[r.kind], flags: [], of: "" };
+			if (r.kind === "tool" && !to?.tools.length)
+				throw new Error(
+					`the candidate ${r.candidate} is no harness folder with tools, which a tool revision changes`,
+				);
 			const pick = (record: string, suite: string | null, role: string) => {
 				const x = reportOf(reports, record, suite, n, role);
 				ranWith(store, r, x, role);
@@ -549,6 +621,8 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 			const judge = ownJudge(store, r, cand, g.type === "parent_vs_candidate");
 			const body = ownBody(store, cand, "candidate");
 			const judged = judge ?? body;
+			// Before anything is decided: a tool revision whose changed tools no scored episode called stays pending.
+			const tools = to && (from || r.parent === null) ? toolChange(from, to, cand, r.kind === "tool") : undefined;
 			const cr = reportRate(cand.report) as number;
 			const on = g.suite ?? "without a suite";
 			if (g.type === "parent_vs_candidate") {
@@ -590,6 +664,7 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 				reasons.push(harnessChange([from, to], terms.flags, pair && [pair[0], cand], regressions));
 				if (pair) reasons.push(`the reports differ in ${[...differ].join(", ") || "nothing"}`);
 			}
+			if (tools) reasons.push(tools);
 		}
 		const done: Revision = {
 			...r,
@@ -656,7 +731,9 @@ export function current(
 ): { head: string | null; path: string[]; forks: string[] } {
 	if (!(REVISION_KINDS as readonly string[]).includes(kind))
 		throw new Error(`kind ${kind} is not one of ${REVISION_KINDS.join(", ")}`);
-	const accepted = listRevisions(store).filter((r) => r.kind === kind && r.decision === "accepted");
+	// A `harness` and a `tool` revision change the same record: one line of both.
+	const same = (k: RevisionKind) => k === kind || (ofHarness(k) && ofHarness(kind));
+	const accepted = listRevisions(store).filter((r) => same(r.kind) && r.decision === "accepted");
 	const latest = (rs: Revision[]) => [...rs].sort((a, b) => ((a.decided ?? "") < (b.decided ?? "") ? -1 : 1)).at(-1);
 	const forks: string[] = [];
 	const path: string[] = [];
