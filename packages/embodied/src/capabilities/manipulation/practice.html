@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>robo-panda · RoboAgentLab</title>
+<style>
+:root{--ink:#142036;--blue:#214fb9;--muted:#536883;--hair:#dce3ee;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink)}
+*{box-sizing:border-box}body{height:100dvh;margin:0;display:flex;flex-direction:column}
+header,.row,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{padding:9px 16px;border-bottom:1px solid var(--hair)}
+header a{color:var(--blue);font-size:13px;text-decoration:none}
+header a:first-child{font-weight:600}
+h2{margin:0;font-size:20px}
+button{cursor:pointer}button,select{background:white;font:inherit;color:inherit;border:1px solid var(--hair);border-radius:8px;padding:6px 10px;max-width:100%}
+button.primary{background:var(--blue);color:white;border-color:var(--blue)}
+button:disabled{cursor:default;opacity:.55}
+main{min-height:0;flex:1;position:relative;background:#10202a}
+iframe{border:0;display:block;width:100%;height:100%}
+#feedback{font-size:12px;color:var(--muted);margin-right:auto}
+#error{position:absolute;inset:0;display:grid;place-items:center;background:#f6f8fd;padding:20px;text-align:center}
+[hidden]{display:none!important}
+@media(max-width:760px){header{gap:6px;padding:6px}header a:not(:first-child),#feedback{display:none}header strong{font-size:12px}select{max-width:37vw}}
+</style>
+</head>
+<body>
+<header>
+ <a href="/gallery" id="home">‹ 图谱</a>
+ <strong>robo-panda</strong>
+ <select id="profile" aria-label="仿真任务"></select>
+ <button id="restart">重置</button>
+ <span id="feedback" role="status">加载本机 MuJoCo…</span>
+ <div id="promptBar" role="group" aria-label="Skydive 提示词">
+ <button id="quickPrompt" disabled title="复制当前任务和界面的 Skydive 提示词"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></svg><span aria-live="polite">复制 Prompt</span></button>
+ <button id="briefButton" disabled aria-haspopup="dialog" aria-label="预览和编辑 Skydive 提示词" title="预览和编辑 Skydive 提示词"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="m4 6 4 4 4-4"/></svg></button>
+</div>
+ <a id="source" rel="noreferrer" target="_blank">原项目 ↗</a>
+ <a href="/credits" rel="noreferrer" target="_blank">License</a>
+</header>
+<main>
+ <iframe title="robo-panda" sandbox="allow-scripts allow-downloads"></iframe>
+ <div id="error" hidden><div><p></p><button onclick="location.reload()">重试</button></div></div>
+</main>
+<!--RAL_BRIEF-->
+<script>
+const data=/*RAL_PRACTICE*/;
+const $=s=>document.querySelector(s);
+const iframe=$('iframe'),menu=$('#profile');
+let gui=data.panel,task=data.task,goal='',busy=true;
+const feedback=text=>$('#feedback').textContent=text;
+const from=new URLSearchParams(location.hash.slice(1)).get('from');
+if(from)$('#home').hash=from;
+$('#source').href='https://github.com/'+gui.repo;
+for(const t of data.tasks)menu.add(new Option(t.label+' · '+t.task,t.id));
+function update(){
+ menu.value=task.id;
+ document.title=gui.name+' · '+task.label+' · RoboAgentLab';
+ history.replaceState(null,'','/?'+new URLSearchParams({gui:gui.id,profile:task.id})+location.hash);
+}
+function restart(){
+ location.replace('/?'+new URLSearchParams({gui:gui.id,profile:menu.value,trial:'1'})+location.hash)
+}
+$('#restart').onclick=menu.onchange=restart;
+function error(message){$('#error p').textContent=message;$('#error').hidden=false;disableBrief(true);feedback('加载失败')}
+setupBrief(()=>[{...task,goal},gui]);
+function receive(event){
+ if(event.source!==iframe.contentWindow||event.origin!=='null')return;
+ const d=event.data;
+ if(d?.type==='error'){error(d.reason);return}
+ if(d?.type!=='practice')return;
+ const selected=data.tasks[d.index],panel=data.panels.find(p=>p.id===d.panel);
+ if(!selected||!panel||typeof d.goal!=='string')return;
+ if(busy&&(selected.id!==task.id||panel.id!==gui.id)){error('打开的任务或界面与选择不一致。');return}
+ busy=false;gui=panel;task=selected;goal=d.goal;
+ $('#error').hidden=true;
+ disableBrief(!d.active);
+ feedback(gui.control+' · 本机练习');
+ update()
+}
+window.addEventListener('message',receive);
+update();
+iframe.src=data.src;
+setTimeout(()=>{if(busy)error('MuJoCo 尚未就绪。请检查浏览器的 WebGL 支持并重试。')},30000)
+</script>
+</body></html>

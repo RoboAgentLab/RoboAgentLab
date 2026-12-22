@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 from typing import Callable
@@ -39,7 +40,11 @@ def watch_parent_death(on_death: Callable[[], None]) -> None:
 
     def _watch() -> None:
         try:
-            sys.stdin.buffer.read()
+            # The parent may request an RPC shutdown while its pipe is still open.
+            # A blocked BufferedReader holds the lock CPython needs at exit.
+            fd = sys.stdin.fileno()
+            while os.read(fd, 4096):
+                pass
         except Exception:
             pass
         on_death()

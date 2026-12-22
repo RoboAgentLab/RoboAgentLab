@@ -1,0 +1,60 @@
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f4f6;color:#242a34;font:13px -apple-system,system-ui,sans-serif;overflow:auto;display:flex;align-items:center;min-height:100vh}
+#field{display:grid;place-items:center;flex:1;min-width:0;min-height:100vh;background:#eee;overflow:hidden}
+aside{width:320px;align-self:flex-start;margin:14px;padding:14px;background:white;box-shadow:0 4px 25px #30394b1a;border-radius:8px}
+header,summary {font-weight:620}
+header{padding:3px 0 13px;display:flex;align-items:center;gap:10px}
+header i{height:11px;width:11px;border:2px solid #58bb39;transform:rotate(30deg);border-radius:3px}
+details{border:1px solid #dfe3e8;border-radius:4px;padding:10px}
+summary{cursor:pointer}
+details+details{margin-top:8px}
+.row{min-height:26px;margin-top:9px;display:grid;align-items:center;grid-template-columns:83px minmax(0,1fr);gap:6px;font-size:12px;color:#596273}
+input{min-width:0;accent-color:#1971fa;cursor:pointer;width:100%;margin:0}
+.row span{display:flex;gap:5px}
+.row output{font:11px/1.5 ui-monospace,monospace;color:#303641;padding:4px 6px;border-radius:4px;background:#f2f4f7}
+button{font:inherit;flex:1;padding:6px;background:white;color:#303641;border-radius:4px;border:1px solid #d6dbe3;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+button:hover{border-color:#2674e2}
+button.active{color:white;background:#2674e2;border-color:#2674e2}
+#task{color:#667181;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
+#eye{width:100%;display:block;margin-top:10px;border-radius:5px}
+@media(max-width:840px){body{display:block}aside{width:calc(100% - 28px)}#field{min-height:auto;position:sticky;top:0;z-index:3}#surface{width:min(100%,78vh)}}
+</style>
+<aside>
+ <header><i></i>RoboSimStudio</header>
+ <details open><summary id="name">Arm</summary>
+  <div class="row">EE<output id="ee"></output></div>
+  <div class="row">Grip<span><button id="open">Open</button><button id="close">Close</button></span></div>
+  <label class="row">Grip amount<input id="amount" type="range" min="0" max="1" step=".01"></label>
+  <div class="row">Opening<output id="opening"></output></div>
+ </details>
+ <details open><summary>Scene</summary>
+  <p id="task"></p>
+  <div class="row">Gizmo<span><button id="move" class="active">Move</button><button id="rotate">Rotate</button></span></div>
+  <div class="row">Camera<span><button id="home">Recenter</button><button id="zoom">Zoom in</button></span></div>
+ </details>
+ <details><summary id="eye-label">Wrist</summary><img id="eye" alt="Second camera"></details>
+</aside>
+<script>
+(()=>{
+ const $=id=>document.getElementById(id);
+ const gizmo=bindGizmo();
+ $('home').onclick=()=>RAL.act({type:'view',...RAL.frame.viewDefault});
+ $('zoom').onclick=()=>gizmo.zoomBy(-85);
+ $('open').onclick=()=>RAL.act({type:'grip',opening:1});
+ $('close').onclick=()=>RAL.act({type:'grip',opening:0});
+ $('amount').onchange=e=>RAL.act({type:'grip',opening:1-Number(e.target.value)});
+ RAL.observe((f,{state,side})=>{
+   $('name').textContent='Arm: '+state.profile.robot+(side==='arm'?'':' · '+side);
+   $('task').textContent=state.profile.task+' · '+f.engine;
+   $('ee').textContent=RAL.arm.xyz.map(v=>v.toFixed(3)).join(', ')+' m';
+   $('opening').textContent=(100*RAL.arm.opening).toFixed(1)+'%';
+   $('amount').value=1-RAL.arm.targetOpening;
+   for(const id of ['open','close','amount'])$(id).disabled=!f.controls.grip||f.ended;
+   $('eye-label').textContent=f.images.detail?'Auxiliary camera':'Wrist';
+   RAL.show('scene',f.rgb);RAL.show('eye',f.images[side]||f.images.wrist||f.images.detail);
+   gizmo.sync(true)
+ });
+})();
+</script>

@@ -1,0 +1,200 @@
+{
+  "bigym": {
+    "repo": "swirl-uk/BiGym2",
+    "commit": "b46d0903c64c1aca48ff61cc5d8876e285144b38",
+    "files": {
+      "bigym/loco/teleop/static/index.html": "f635dad9ecd2ec563c1e14ec2007ad11e6ef428162a53572f39dbf7e949232fb",
+      "bigym/loco/teleop/static/style.css": "c623d944f2dc004794afeb547acef76dcf34c6a53f7639644d447dffc02d1b9c",
+      "bigym/loco/teleop/static/app.js": "9c33a744e899e97dfe91ec4ccdc04a166a094df36e911d1a606d959a344519f3",
+      "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "NOTICE": "f6ad0f159b72325080974e540a434b783557f913ea7888f2000c3d9b987bc49c",
+      "THIRD_PARTY_NOTICES.md": "04be003d8c2faf9de79cf29d0855750506ba61a0c33e260a087e7ac7851541fa"
+    }
+  },
+  "roboclock": {
+    "repo": "roboclockai/roboclock",
+    "commit": "a6f49de91df59bfd51ddf803968d8dfaf1026a60",
+    "files": {
+      "src/roboclock/policies/teleop/index.html": "2704ce8ba7420e561fcd96225ebe5eb85d18af757e70fe8ea5918a90477da339",
+      "LICENSE": "ba9ab36a61195c880338b734ce6124750be0a00075ee7d4bcfa45fe94f2b17ca"
+    }
+  },
+  "robopanda": {
+    "repo": "vegetabledogzy/robo-panda",
+    "commit": "703a971a0e394f8e445d43a77036283c3ef83b96",
+    "files": {
+      "sim.html": "625e60da1e71767be157fd18b7cc1e3e08c0ffa7275fb3d62448ba0c9faaba99",
+      "NOTICE.md": "d76d94cb9973b691ae6036fc6f1ebcb9d60d897a526dc5c4bb7d97d6eeac74b7",
+      "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "licenses/Apache-2.0.txt": "69849221bfb90053de2134ef5e6d540287b4b98062326492f1f96f5da685524b",
+      "licenses/three-MIT.txt": "852e0e8699169bf9f6fdc6bda3e682d078dcbc738b5d33e74df594721bff271d"
+    }
+  },
+  "gumi": {
+    "repo": "showlab/Show-Harness",
+    "commit": "5e2fc7af5ad4b74d004f2bf2a65f5ca221618250",
+    "files": {
+      "gumi/web_teleop/static/index.html": "27b2a7879e76905714120a0e2af93e54a458948031574b606b09dd3819b225a9",
+      "gumi/web_teleop_dual/static/index.html": "e97a77c68a45d361141f967e10441f4030b9d2b233ec6d9d6216c83e8c8c7dfc",
+      "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    }
+  },
+  "ui": {
+    "repo": "ICLWorld/ICLWorld",
+    "commit": "2ce5316c33da9b2eeb2cb22164e40ab02ea6b044",
+    "files": {
+      "robot/harness/iclworld_harness/apps/portal/public/embodied/index.html": "62ab1d887091218cfa61d0470c430901474456208981e97112be3bc2c7c5cbb3",
+      "robot/harness/iclworld_harness/apps/portal/public/embodied/style.css": "16be6aa65eba7894746f31c421e21a3e7b2edbc5673e3f229dc4a0fe6a84807a",
+      "robot/harness/iclworld_harness/apps/portal/public/embodied/app.js": "f9959d9b46045cd55fa1a64bff3690eb6c0f6d3485b5a9d822982de69d163abe",
+      "LICENSE": "b8a3c14c7eab8cf8e2ce34bc8f1ade00bd8c6c676d67d785617d9abb20da2387"
+    }
+  },
+  "sky": {
+    "repo": "619lyz/skydive-in-robotics",
+    "commit": "1922f532b2a61caf34e44682e7cc1214b6f3741d",
+    "files": {
+      "web/index.html": "41eadddd0a13d9ad6e06a09b406ee5be404a03b8b4511149734f266de6c33ae1",
+      "web/vendor/three.min.js": "518569adc298d0e4ff9c868e844ecd6f173fa5aafe98d3db93a2005e69a37731",
+      "web/licenses/three.txt": "852e0e8699169bf9f6fdc6bda3e682d078dcbc738b5d33e74df594721bff271d",
+      "web/licenses/octicons.txt": "da259c8bd0de62713ccdcf88910aebca810644f98c2c912bad814fc79ea778df",
+      "web/src/style.css": "85d7585cbdd6ccd726202c1eb9a69c588ef3f85c94f4e12db2d3c82ebd2a9e7a",
+      "web/src/focus.css": "822c7e0396836e471880d75e1c4c7f965d2b5331f4c37d74eaaad4fd502e9998",
+      "web/src/ui.js": "ef6c8781518507c2fe8aa06e262dd01a50f1e139fdc4834b41b8fb53381830c6",
+      "web/src/gizmo.js": "5096833df9b2170ed4bb8a4f7f07032c4149f4876c0ef1269ee05483f7ca4cd1",
+      "web/assets/star.svg": "d7ba9072025b71e314cfedd8ceaef807bafb7f99233f0a84943967e992ff37cf",
+      "web/assets/github.svg": "bce494189797623c34e39a41c2c38a132bdca23ce4e6ac06b70116ed7e91ce26",
+      "LICENSE": "3a44c3c935dd9a379aec9f93d7c1385b93d8d9de792719d2a2a7ed26e08f6315"
+    }
+  },
+  "touch": {
+    "repo": "gulucaptain/skydive-GUI",
+    "commit": "5fe8a495d20258a462dc6dce63c3575e86280185",
+    "files": {
+      "web/index.html": "40c61c9f8274ff78399ace08434cfb45a75d3c89727cac53ab4148941b06367e",
+      "web/vendor/three.min.js": "518569adc298d0e4ff9c868e844ecd6f173fa5aafe98d3db93a2005e69a37731",
+      "web/licenses/three.txt": "852e0e8699169bf9f6fdc6bda3e682d078dcbc738b5d33e74df594721bff271d",
+      "web/licenses/octicons.txt": "da259c8bd0de62713ccdcf88910aebca810644f98c2c912bad814fc79ea778df",
+      "web/src/style.css": "85d7585cbdd6ccd726202c1eb9a69c588ef3f85c94f4e12db2d3c82ebd2a9e7a",
+      "web/src/focus.css": "822c7e0396836e471880d75e1c4c7f965d2b5331f4c37d74eaaad4fd502e9998",
+      "web/src/tactile.css": "3e04dbf39b62fa71bd3b4d6202851da5bddb8e0615b211cee92cde1080d1deb5",
+      "web/src/ui.js": "62aa6a441b98ac2682d0b32e31b58f3b29dc20929f9245463748b6d254e675cc",
+      "web/src/gizmo.js": "5096833df9b2170ed4bb8a4f7f07032c4149f4876c0ef1269ee05483f7ca4cd1",
+      "web/src/tactile.js": "7c47fc736d1fd2ffd46ea3f423e5265e2eb7f6701723ef01af50497e7f444c9f",
+      "web/assets/star.svg": "d7ba9072025b71e314cfedd8ceaef807bafb7f99233f0a84943967e992ff37cf",
+      "web/assets/github.svg": "bce494189797623c34e39a41c2c38a132bdca23ce4e6ac06b70116ed7e91ce26",
+      "LICENSE": "3a44c3c935dd9a379aec9f93d7c1385b93d8d9de792719d2a2a7ed26e08f6315"
+    }
+  },
+  "via": {
+    "repo": "hengyuan-hu/via",
+    "commit": "f321b70bb043e57e7c607a71e1fc755d0367fafc",
+    "files": {
+      "via/UI/template_index.html": "cf699a277b84743f6f2762a0464e7cce0072e56758fb881047c3d7fd6be75a15",
+      "via/UI/franka.obj": "c0ed36b6525ab3c9c2147680b7822bd972db41eb26a110ef43b17c1bb0cdbce2",
+      "via/UI/franka_closed.obj": "a92c063cda889eea8cd08a273afc3838dc8646c4d530ea0e6fd23e63b09c2ff4",
+      "LICENSE": "5ca7bb2626eb63d7c6e067aefdedae0aa78804f2389e11e8cb5e258cf26cd207"
+    }
+  },
+  "arc": {
+    "repo": "Satvik1701/RoboARCade",
+    "commit": "a3a2ed8915e1e14023b29ffe8c978d32850bdf5e",
+    "files": {
+      "core/UI/index.html": "e89f762cab053be8cd6d62f633fca51b7043d9853c47ef00e3dda58df56f27f9",
+      "core/UI/franka.obj": "861c6ced71510eb73e8d96bd7978daf0b8b63c471f46ea1f95f5646c9c287c0b",
+      "core/UI/franka_closed.obj": "8e19e4fcb79b3e18b0cc2a40cad97bac91c7bedae113e046dbd2577ca86c513c",
+      "core/UI/yam.obj": "4d02e21f1df1fbb8b4cc6a075143b60215028afd727875866eac2743598f59c8",
+      "core/UI/yam_closed.obj": "bedc8f996f033a575131a5d0174606a1d0668b0b97b59f6d3abfdc27d3501124",
+      "core/UI/vendor/three.min.js": "9274bbcec8d96168626c732b5d31c775aa8cfb7eaa0599bec0c175908a2c1ce2",
+      "core/UI/vendor/OBJLoader.js": "20ea42cc973c95cd6e5f651c33fbf7b5472f632f07be6ccc29de21b774ac7674",
+      "core/UI/vendor/TransformControls.js": "391744d70fbaa915f7c8abd6588b9dd520273a879d3150bf2da9e41be8d6175b",
+      "core/UI/vendor/msgpack.min.js": "c670cb2d82b1285c0b12640ad52919f48ec8c268dd794446b57524ff45a74d1a",
+      "LICENSE": "9053cef1bbd0622378634f1660467cb722b1be5db33ce9ce9b54cf58a1ba5a77"
+    }
+  },
+  "urai": {
+    "repo": "HexaFuture/URAI",
+    "commit": "cfc8a131f844f5a4dc3a9722476b81dae385371e",
+    "files": {
+      "urai/static/index.html": "86eb1bab990abfcf3a629e33c566008f7eaaf06c9bfd3ee71d310aa57d6ff324",
+      "urai/static/style.css": "3c9591323ee871111e70894c296d71f4f64832ebf5ee98113911c382ddb88980",
+      "NOTICE": "f5e262e8c99d3c5635c5610f57046401a1e32b45ea4588d05bfe66ebe9e188d0",
+      "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    }
+  },
+  "moss": {
+    "repo": "metrox-eth/moss-jev",
+    "commit": "31fc2f4346fa3608efa1e8d06a37bb5231a69b0e",
+    "files": {
+      "live/public/index.html": "f2883f8bfe2426245e57263efd672708a8d7e6530eb9c197e7179618c3d61ba7",
+      "live/public/style.css": "52da9900a49b7ca0c85d442d74bd7b765b7fa5c8b5d42d16547b5a8fbb27f31e",
+      "live/NOTICE": "068aa2e21833d0609151bd116f4ad91530926a15dad6cccb1a5c2af9412e33a7",
+      "live/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    }
+  },
+  "insp": {
+    "repo": "inspatio/InSpatio-R2S2R",
+    "commit": "4a076bbc238db27791240d719d78ae33aec5048a",
+    "files": {
+      "src/r2s2r/deploy/ui/console/static/index.html": "68814bf7b823c993e79cd25eb7f7855cc971ace8663ac98a213a9e5af17b7b6d",
+      "src/r2s2r/deploy/ui/console/static/css/console.css": "a2d37bef722a78aee0c2d8032cb5a1b0bbbaa788696ad8de90596ddd154e443d",
+      "LICENSE": "6ed29789853e906bdf5391e0b25cb504db0f08334919cd9cf9e086e450651596"
+    }
+  },
+  "strands": {
+    "repo": "strands-labs/robots",
+    "commit": "db1c7deab620c39771ed6f66c2421d84c2e85958",
+    "files": {
+      "strands_robots/dashboard/static/index.html": "0f5e337ae72a4f2a92b00514da8bae0d4a8ea47961255dc196afff41930138e4",
+      "strands_robots/dashboard/static/mark.svg": "3f158cfe9482d23a64d94f0e44b42b99c4783f62bfccd0906b7c14d3634832e4",
+      "LICENSE": "5df2a0d87d6c562f0ea11c688ac52532aa28d744cabc7994ff0537f64b3b3320"
+    }
+  },
+  "rpent": {
+    "repo": "RLinf/RPent",
+    "commit": "52c162a37eff451eca5e57c343d67469cbdc87c6",
+    "files": {
+      "rpent/dashboard/index.html": "2a13c0a2455fbc763f9f51e51d8736f64760cbbbb7cfe133651a276d89f8d884",
+      "rpent/dashboard/static/dashboard.css": "1e48430bd769de3ae107f9c23cdf3e7aaa9433dd088cc07b274b21dca2df0456",
+      "rpent/dashboard/static/primitive_controls.js": "b86ee66360a7826a65ff8f23291dfb7b5f84a4eaa2a366687f7d41e52b1b91b0",
+      "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    }
+  },
+  "tidy": {
+    "repo": "jimmyyhwu/tidybot",
+    "commit": "c060278de506699b46ff7361357109cf9dcd5654",
+    "files": {
+      "LICENSE": "6f1c4e947d58ae0961b368e12438c94933837e9da8c66c7af2adf42eb2ffeaa1"
+    }
+  },
+  "yam": {
+    "repo": "i2rt-robotics/i2rt",
+    "commit": "efd1e43186abfc5a9659d8d50823dbc900198447",
+    "files": {
+      "LICENSE": "7cd0a0224a287ebd6c45703eb6623d264c7810f8958d65de8f99e87ccd9f4891"
+    }
+  },
+  "rss": {
+    "repo": "robosimstudio/robosimstudio",
+    "commit": "c418751a39d524c67cb117af9ba20bb1f27c5efb",
+    "files": {
+      "LICENSE": "243b5de614a38e490ec5de01fce7bb73d84cd0bb1f8f32b0bca12cd1b58714a1"
+    }
+  },
+  "nebius": {
+    "repo": "nebius/nebius-physical-ai",
+    "commit": "b6c6f87b546a7eceb6c2cf8dd46b2eed8b8e9ff2",
+    "files": {
+      "npa/src/npa/cli/agent_ui.html": "b6280b9039521a7d5fe4b58b3ca27eb263d911dc6f9d76556b5262962b8aef00",
+      "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    }
+  },
+  "butler": {
+    "repo": "threefruits/zoom_robot_interface",
+    "commit": "2174833bb85b3ef5d3df38a7c8ef067a2610f600",
+    "files": {
+      "webgesture/web/index_button.html": "573d59744a8a7b9e51ef98fbcabd861ece0f0350710b482194c00948739feef9",
+      "webgesture/web/style.css": "e9e31f6a0114366fd3ee42d45af51ac278ab718cd9b505d328fdcf305d058c09",
+      "LICENSE": "8e42e2dcdcdbb049103aa5aacd9a5c0ce4b9df6167b67fbbb4b6af4c5aa12a97"
+    }
+  }
+}

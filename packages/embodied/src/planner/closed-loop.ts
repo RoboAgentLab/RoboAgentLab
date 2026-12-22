@@ -31,7 +31,7 @@ export const CLOSED_LOOP = template(new URL("./closed-loop.md", import.meta.url)
 export const CLOSED_LOOP_ENTRY = "closed_loop";
 
 /** Tools that fetch a fresh observation of the scene without moving anything. */
-export const OBSERVE = ["view_env_state", "render", "look", "mm_observe"] as const;
+export const OBSERVE = ["view_env_state", "render", "look", "mm_observe", "gui_observe"] as const;
 
 /** Robot tools that never move the robot: observation, perception, planning, checks, metadata, and halting an arm. */
 export const NON_MOTION: ReadonlySet<string> = new Set([

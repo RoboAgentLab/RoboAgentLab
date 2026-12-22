@@ -1,0 +1,168 @@
+<style>
+#main-view,#side-view {position:absolute;inset:0}
+.main-view .canvas-wrap{height:clamp(260px,calc(100vh - 322px),710px)}
+#ral-pos{font:12px ui-monospace,monospace;line-height:1.7;white-space:pre-wrap;color:#91adc1}
+#ral-travel{display:flex;gap:7px;flex-wrap:wrap}
+#ral-travel button{font-size:13px}
+#ral-speed{margin-left:auto;font:12px ui-monospace,monospace}
+#ral-height{display:flex;gap:8px;align-items:center}
+#ral-height input{max-width:85px}
+#main-hint{overflow-wrap:anywhere}
+</style>
+<script>
+(()=>{
+const $=id=>document.getElementById(id),q=sel=>document.querySelector(sel);
+const text=(id,msg)=>{if($(id))$(id).textContent=msg};
+const remove=sel=>document.querySelectorAll(sel).forEach(el=>el.remove());
+const press=(id,v)=>$(id).setAttribute('aria-pressed',String(v));
+let side,home,mode='pick-place',pts=[],plan=[],revision,drag=null,edit=false,generation=0;
+const cv=$('main-view'),stage=Strokes.stroke(cv,()=>pts,'#55d0ec');
+const tools={
+ 'pick-place':['两点抓放','在物体上按下，拖到放置点后松开。','① 抓住','↑ 抬起','② 放下'],
+ grasp:['画线抓取','沿目标画一条短线，在中点闭合夹爪并抬起。','选取','闭合','抬起'],
+ brush:['轨迹画笔','点选一个位置或按住鼠标画一条轨迹。','按下','移动','抬起']
+};
+function active(){
+ text('editing-arm','当前画笔 · '+({arm:'单臂',left:'左臂',right:'右臂'})[side]);
+ text('action-context',tools[mode][0]+' · '+({arm:'单臂',left:'左臂',right:'右臂'})[side]);
+ press('arm-left',side!=='right');press('arm-right',side==='right');
+ $('editing-arm').className=side==='right'?'right-arm':'left-arm';
+}
+function change(name){
+ if(Strokes.running)return;
+ clear();mode=name;active();const [title,desc,...steps]=tools[name];
+ text('skill-title',title);text('skill-description',desc);
+ text('main-hint',desc);
+ $('skill-steps').replaceChildren(...steps.map(str=>{const el=document.createElement('span');el.textContent=str;return el}));
+ $('ral-height').hidden=name!=='brush';
+ for(const id of Object.keys(tools))press(id+'-tool',id===name);
+ text('message',desc)
+}
+function clear(){
+ if(Strokes.running)return;
+ generation++;pts=[];plan=[];revision=null;drag=null;edit=false;
+ $('undo-stroke').disabled=true;$('execute').disabled=true;$('edit-tool').disabled=true;
+ $('execution-progress').value=0;
+ text('draft-readiness','');text('message','');text('plan-notes','');stage.draw();sideView()
+}
+function sideView(){
+ const el=$('side-view');if(!el||!$('spatial-panel').open||!side)return;
+ const w=el.width=el.parentElement.clientWidth,h=el.height=el.parentElement.clientHeight,ctx=el.getContext('2d');
+ const axis=$('side-axis').value,flat=p=>[axis==='xz'?p[0]:axis==='yz'?p[1]:(p[0]-p[1])*.707,axis==='iso'?p[2]+(p[0]+p[1])*.22:p[2]];
+ const a=flat(RAL.frame.arms[side].xyz);
+ const vs=[a,...plan.map(v=>flat(v.xyz))],xs=vs.map(pt=>pt[0]),zs=vs.map(pt=>pt[1]);
+ const minX=Math.min(...xs)-.04,yFloor=axis==='iso'?Math.min(...zs)-.04:RAL.frame.table-.01,span=Math.max(.15,Math.max(...xs)-minX+.04);
+ const to=([x,z])=>[24+(x-minX)/span*(w-48),h-20-(z-yFloor)/Math.max(.12,Math.max(...zs)-yFloor+.02)*(h-46)];
+ ctx.strokeStyle='#2c495f';ctx.beginPath();ctx.moveTo(0,h-20);ctx.lineTo(w,h-20);ctx.stroke();
+ ctx.beginPath();vs.forEach((p,i)=>{if(i)ctx.lineTo(...to(p));else ctx.moveTo(...to(p))});ctx.lineWidth=2;ctx.strokeStyle='#9de5f9';ctx.stroke();
+ vs.forEach((p,i)=>{ctx.beginPath();ctx.arc(...to(p),i?4:6,0,Math.PI*2);ctx.fillStyle=i?'#77bddb':'#ffb86f';ctx.fill()});
+ text('depth-quality','TCP · '+vs.length+' 个点')
+}
+const fail=e=>{text('message',e.message);RAL.error(e)};
+async function execute(){
+ if(!plan.length||Strokes.running)return;
+ if(RAL.packet.state.version!==revision)return fail(Error('画面已变化，请重新预览'));
+ const copy=plan.slice();$('execute').disabled=true;$('cancel').disabled=false;revision=null;
+ text('execution-state','执行中');$('execution-progress').max=copy.length;
+ try{
+  const done=await Strokes.execute(copy,(i,n)=>{text('message','执行 '+i+' / '+n);$('execution-progress').value=i});
+  text('message',!done?'已停止':RAL.frame.ended?'回合结束':'动作执行完毕');
+ }catch(e){fail(e)}finally{
+  text('execution-state','待机');$('cancel').disabled=true;
+  plan=[];pts=[];stage.draw();sideView();
+ }
+}
+async function preview(auto=false){
+ if(!pts.length||Strokes.running||RAL.busy)return;
+ const ticket=++generation;
+ const lift=Math.max(.02,Math.min(.3,Number($('approach-clearance').value)));
+ const distance=Number($('height-mm').value)/1000;
+ if(!Number.isFinite(distance)||!Number.isFinite(lift))return fail(Error('请填写有效高度'));
+ const moving=mode==='brush',isLine=pts.length>1&&Strokes.near(pts[0],pts.at(-1))>.011;
+ try{
+  let pixels=pts;
+  if(!moving)pixels=mode==='grasp'?[[0,1].map(j=>(pts[0][j]+pts.at(-1)[j])/2)]:isLine?[pts[0],pts.at(-1)]:[pts[0]];
+  const path=await Strokes.project(pixels,moving?distance:-.018,moving?null:.03);
+  if(ticket!==generation)return;
+  plan=Strokes.plan(path,moving?'move':mode,lift,side);
+  revision=RAL.packet.state.version;
+  $('execute').disabled=false;
+  $('edit-tool').disabled=false;$('undo-stroke').disabled=false;
+  text('message',plan.length+' 个动作 · 可执行');sideView();
+  if(auto&&$('auto-execute').checked)await execute();
+ }catch(e){fail(e)}
+}
+cv.onpointerdown=e=>{
+ if(Strokes.running||RAL.busy)return;
+ const p=stage.xy(e);if(!p)return;e.preventDefault();cv.setPointerCapture(e.pointerId);
+ if(edit&&pts.length){
+  drag=pts.map(pt=>Strokes.near(pt,p)).reduce((m,d,i,ds)=>d<ds[m]?i:m,0);pts[drag]=p
+ }else{clear();pts=[p];drag=-1}
+ stage.draw();
+};
+cv.onpointermove=e=>{
+ if(drag==null)return;
+ const p=stage.xy(e);if(!p)return;
+ if(drag>=0)pts[drag]=p;
+ else if(mode==='brush'){
+  if(pts.length<18&&Strokes.near(pts.at(-1),p)>.024)pts.push(p);
+ }else pts[1]=p;
+ stage.draw()
+};
+cv.onpointercancel=()=>{drag=null};
+cv.onpointerup=e=>{
+ if(drag==null)return;
+ const p=stage.xy(e);
+ if(p&&drag===-1&&Strokes.near(pts[0],p)>.011){
+  if(mode==='brush'&&Strokes.near(p,pts.at(-1))>.007)pts.push(p);else if(mode!=='brush')pts[1]=p;
+ }
+ drag=null;stage.draw();preview(!edit)
+};
+function chooseArm(v){if(Strokes.running||!RAL.frame.arms[v])return;side=v;active();clear();update(RAL.frame)}
+function update(f){
+ if($('live').checked||!home)stage.update(f.rgb);
+ text('image-mode','STEP '+f.step);
+ text('ral-pos','TCP · mm\n'+f.arms[side].xyz.map(n=>(n*1000).toFixed(1)).join('   /   '));
+ text('connection','在线');
+ sideView()
+}
+function setup(f,data){
+ side=data.side;
+ q('header .brand span').textContent='Universal Robot–Agent Interface · '+data.state.profile.robot;
+ remove('.speed-console-grid,.speed-console-foot,.speed-curve-details,#skill-speed-group,#empty-view,#api-mode,#pour-tool,#skill-tool,#select-tool,#queue-panel,#recover-home,#recover,#trajectory-editor,aside>details,#pick-place-options,#grasp-options,#pour-options,#skill-options');
+ $('dual-arm').closest('label').remove();
+ $('speed-console').replaceChildren();
+ const bar=document.createElement('summary');bar.textContent='速度控制';$('speed-console').append(bar);
+ const speed=document.createElement('select');speed.id='ral-speed';
+ for(const n of [0,100,300,500])speed.add(new Option(n?n+' ms':'连续',n));
+ const setting=document.createElement('label');setting.textContent='动作间隔　';setting.append(speed);$('speed-console').append(setting);
+ if(!f.arms.left){q('.arm-switch').style.display='none';q('.arm-legend').style.display='none'}
+ $('arm-left').onclick=()=>chooseArm('left');$('arm-right').onclick=()=>chooseArm('right');
+ for(const k of Object.keys(tools))$(k+'-tool').onclick=()=>change(k);
+ const controls=q('.task-settings');
+ controls.insertAdjacentHTML('beforeend','<label id="ral-height">离表面高度 · mm<input id="height-mm" type="number" value="60" min="0" max="300"></label><div id="ral-travel"></div><pre id="ral-pos"></pre>');
+ for(const [name,action] of [['张开',{type:'grip',opening:1}],['闭合',{type:'grip',opening:0}],['上移 20 mm',{type:'jog',mm:[0,0,20]}],['下移 20 mm',{type:'jog',mm:[0,0,-20]}]]){
+  if(action.type==='grip'&&!f.controls.grip)continue;
+  const b=document.createElement('button');b.textContent=name;b.onclick=()=>{if(!Strokes.running){clear();RAL.act({...action,arm:side})}};$('ral-travel').append(b)
+ }
+ if(!f.controls.grip){RAL.disable($('grasp-tool'));RAL.disable($('pick-place-tool'))}
+ $('preview').onclick=()=>preview();$('execute').onclick=execute;
+ $('cancel').onclick=()=>Strokes.cancel();
+ $('spatial-panel').ontoggle=sideView;$('side-axis').onchange=sideView;
+ $('observe').onclick=()=>stage.update(RAL.frame.rgb);
+ $('live').onchange=()=>stage.update(RAL.frame.rgb);
+ $('home').onclick=()=>{
+  if(!Strokes.running)RAL.act({type:'waypoint',arm:side,xyz:home[side].xyz,...(f.controls.grip?{opening:1}:{})})
+ };
+ $('clear-paths').onclick=clear;
+ $('edit-tool').onclick=()=>{edit=true;$('more-tools').open=false;text('message','拖动任意点后重新预览')};
+ $('undo-stroke').onclick=()=>{if(!Strokes.running){pts.pop();if(pts.length){stage.draw();preview()}else clear()}};
+ $('auto-execute').onchange=()=>text('execution-hint',$('auto-execute').checked?'完成笔画后自动执行。':'预览轨迹后按执行。');
+ $('auto-execute').onchange();
+ $('approach-clearance').onchange=$('height-mm').onchange=()=>preview();
+ $('execution-progress').value=0;
+ change(f.controls.grip?'pick-place':'brush');
+}
+RAL.observe((f,data)=>{if(!home)setup(f,data);update(f);home=home||f.arms});
+})();
+</script>

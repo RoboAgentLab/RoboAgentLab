@@ -1,0 +1,443 @@
+[
+  {
+    "id": "panda",
+    "slug": "panda-mujoco-gym",
+    "work": "Panda MuJoCo Gym",
+    "task": "FrankaPickAndPlaceSparse-v0",
+    "robot": "Franka Panda",
+    "label": "Pick & place",
+    "driver": "panda"
+  },
+  {
+    "id": "aloha",
+    "slug": "act-aloha-sim",
+    "work": "ACT",
+    "task": "sim_transfer_cube",
+    "robot": "2 × ViperX 300",
+    "label": "Transfer cube",
+    "driver": "act"
+  },
+  {
+    "id": "xarm",
+    "slug": "gym-xarm",
+    "work": "gym-xarm",
+    "task": "gym_xarm/XarmLift-v0",
+    "robot": "xArm",
+    "label": "Lift",
+    "driver": "xarm"
+  },
+  {
+    "id": "so101",
+    "slug": "so101-nexus",
+    "work": "SO-101 Nexus",
+    "task": "MuJoCoPickLift-v1",
+    "robot": "SO-101",
+    "label": "Pick & lift",
+    "driver": "so101"
+  },
+  {
+    "id": "suite",
+    "slug": "robosuite",
+    "work": "robosuite",
+    "task": "Lift",
+    "robot": "Franka Panda",
+    "label": "Lift",
+    "driver": "suite"
+  },
+  {
+    "id": "hil",
+    "slug": "gym-hil",
+    "work": "gym-hil",
+    "task": "gym_hil/PandaArrangeBoxesBase-v0",
+    "robot": "Franka Panda",
+    "label": "Arrange boxes",
+    "driver": "hil"
+  },
+  {
+    "id": "bullet",
+    "slug": "gym-panda",
+    "work": "gym-panda",
+    "task": "panda-v0",
+    "robot": "Franka Panda",
+    "label": "Grasp",
+    "driver": "bullet"
+  },
+  {
+    "id": "insertion",
+    "slug": "act-aloha-sim",
+    "work": "ACT",
+    "task": "sim_insertion",
+    "robot": "2 × ViperX 300",
+    "label": "Insertion",
+    "driver": "act"
+  },
+  {
+    "id": "nut",
+    "slug": "robosuite",
+    "work": "robosuite",
+    "task": "NutAssemblySquare",
+    "robot": "Franka Panda",
+    "label": "Square nut",
+    "driver": "suite"
+  },
+  {
+    "id": "stack",
+    "slug": "robosuite",
+    "work": "robosuite",
+    "task": "Stack",
+    "robot": "Franka Panda",
+    "label": "Stack",
+    "driver": "suite"
+  },
+  {
+    "id": "pickcube",
+    "slug": "gym-hil",
+    "work": "gym-hil",
+    "task": "gym_hil/PandaPickCubeBase-v0",
+    "robot": "Franka Panda",
+    "label": "Pick cube",
+    "driver": "hil"
+  },
+  {
+    "id": "push",
+    "slug": "panda-mujoco-gym",
+    "work": "Panda MuJoCo Gym",
+    "task": "FrankaPushSparse-v0",
+    "robot": "Franka Panda",
+    "label": "Push",
+    "driver": "panda"
+  },
+  {
+    "id": "slide",
+    "slug": "panda-mujoco-gym",
+    "work": "Panda MuJoCo Gym",
+    "task": "FrankaSlideSparse-v0",
+    "robot": "Franka Panda",
+    "label": "Slide",
+    "driver": "panda"
+  },
+  {
+    "id": "so-stack",
+    "slug": "so101-nexus",
+    "work": "SO-101 Nexus",
+    "task": "MuJoCoStackCube-v1",
+    "robot": "SO-101",
+    "label": "Stack cube",
+    "driver": "so101"
+  },
+  {
+    "id": "so-place",
+    "slug": "so101-nexus",
+    "work": "SO-101 Nexus",
+    "task": "MuJoCoPickAndPlace-v1",
+    "robot": "SO-101",
+    "label": "Pick & place",
+    "driver": "so101"
+  },
+  {
+    "id": "door",
+    "slug": "robosuite",
+    "work": "robosuite",
+    "task": "Door",
+    "robot": "Franka Panda",
+    "label": "Door",
+    "driver": "suite"
+  },
+  {
+    "id": "mw-pick",
+    "slug": "metaworld",
+    "work": "MetaWorld",
+    "task": "pick-place-v3",
+    "robot": "Sawyer",
+    "label": "Pick & place",
+    "driver": "metaworld"
+  },
+  {
+    "id": "libero-bowl",
+    "slug": "libero",
+    "work": "LIBERO",
+    "task": "libero_goal/put_the_bowl_on_the_plate",
+    "robot": "Franka Panda",
+    "label": "Bowl → plate",
+    "driver": "libero"
+  },
+  {
+    "id": "mw-drawer",
+    "slug": "metaworld",
+    "work": "MetaWorld",
+    "task": "drawer-open-v3",
+    "robot": "Sawyer",
+    "label": "Open drawer",
+    "driver": "metaworld"
+  },
+  {
+    "id": "mw-push",
+    "slug": "metaworld",
+    "work": "MetaWorld",
+    "task": "push-v3",
+    "robot": "Sawyer",
+    "label": "Push",
+    "driver": "metaworld"
+  },
+  {
+    "id": "libero-drawer",
+    "slug": "libero",
+    "work": "LIBERO",
+    "task": "libero_goal/open_the_middle_drawer_of_the_cabinet",
+    "robot": "Franka Panda",
+    "label": "Middle drawer",
+    "driver": "libero"
+  },
+  {
+    "id": "libero-stove",
+    "slug": "libero",
+    "work": "LIBERO",
+    "task": "libero_goal/turn_on_the_stove",
+    "robot": "Franka Panda",
+    "label": "Turn on stove",
+    "driver": "libero"
+  },
+  {
+    "id": "og-one",
+    "slug": "ogbench",
+    "work": "OGBench",
+    "task": "cube-single-v0",
+    "robot": "UR5e · Robotiq 2F-85",
+    "label": "Single cube",
+    "driver": "ogbench"
+  },
+  {
+    "id": "og-double",
+    "slug": "ogbench",
+    "work": "OGBench",
+    "task": "cube-double-v0",
+    "robot": "UR5e · Robotiq 2F-85",
+    "label": "Two cubes",
+    "driver": "ogbench"
+  },
+  {
+    "id": "og-puzzle",
+    "slug": "ogbench",
+    "work": "OGBench",
+    "task": "puzzle-3x3-v0",
+    "robot": "UR5e · Robotiq 2F-85",
+    "label": "Puzzle 3 × 3",
+    "driver": "ogbench"
+  },
+  {
+    "id": "og-scene",
+    "slug": "ogbench",
+    "work": "OGBench",
+    "task": "scene-v0",
+    "robot": "UR5e · Robotiq 2F-85",
+    "label": "Play scene",
+    "driver": "ogbench"
+  },
+  {
+    "id": "zoo-kitchen",
+    "slug": "robosuite-task-zoo",
+    "work": "robosuite Task Zoo",
+    "task": "KitchenEnv",
+    "robot": "Franka Panda",
+    "label": "Kitchen",
+    "driver": "zoo"
+  },
+  {
+    "id": "zoo-hammer",
+    "slug": "robosuite-task-zoo",
+    "work": "robosuite Task Zoo",
+    "task": "HammerPlaceEnv",
+    "robot": "Franka Panda",
+    "label": "Stow hammer",
+    "driver": "zoo"
+  },
+  {
+    "id": "pal-pick",
+    "slug": "robopal",
+    "work": "RoboPal",
+    "task": "PickAndPlace-v1",
+    "robot": "Franka Panda",
+    "label": "Pick & place",
+    "driver": "robopal"
+  },
+  {
+    "id": "desk-green",
+    "slug": "robodesk",
+    "work": "RoboDesk",
+    "task": "push_green",
+    "robot": "Franka Panda",
+    "label": "Green button",
+    "driver": "robodesk"
+  },
+  {
+    "id": "desk-drawer",
+    "slug": "robodesk",
+    "work": "RoboDesk",
+    "task": "open_drawer",
+    "robot": "Franka Panda",
+    "label": "Open drawer",
+    "driver": "robodesk"
+  },
+  {
+    "id": "desk-slide",
+    "slug": "robodesk",
+    "work": "RoboDesk",
+    "task": "open_slide",
+    "robot": "Franka Panda",
+    "label": "Slide door",
+    "driver": "robodesk"
+  },
+  {
+    "id": "desk-lift",
+    "slug": "robodesk",
+    "work": "RoboDesk",
+    "task": "lift_upright_block",
+    "robot": "Franka Panda",
+    "label": "Lift upright block",
+    "driver": "robodesk"
+  },
+  {
+    "id": "av-hook",
+    "slug": "av-aloha",
+    "work": "AV-ALOHA",
+    "task": "gym_guided_vision/HookPackage-2Arms-v0",
+    "robot": "2 × ViperX 300",
+    "label": "Hook Package",
+    "driver": "guided"
+  },
+  {
+    "id": "av-slot",
+    "slug": "av-aloha",
+    "work": "AV-ALOHA",
+    "task": "gym_guided_vision/SlotInsertion-2Arms-v0",
+    "robot": "2 × ViperX 300",
+    "label": "Slot Insertion",
+    "driver": "guided"
+  },
+  {
+    "id": "av-sew",
+    "slug": "av-aloha",
+    "work": "AV-ALOHA",
+    "task": "gym_guided_vision/SewNeedle-2Arms-v0",
+    "robot": "2 × ViperX 300",
+    "label": "Sew Needle",
+    "driver": "guided"
+  },
+  {
+    "id": "av-tube",
+    "slug": "av-aloha",
+    "work": "AV-ALOHA",
+    "task": "gym_guided_vision/TubeTransfer-2Arms-v0",
+    "robot": "2 × ViperX 300",
+    "label": "Tube Transfer",
+    "driver": "guided"
+  },
+  {
+    "id": "av-peg",
+    "slug": "av-aloha",
+    "work": "AV-ALOHA",
+    "task": "gym_guided_vision/InsertPeg-2Arms-v0",
+    "robot": "2 × ViperX 300",
+    "label": "Insert Peg",
+    "driver": "guided"
+  },
+  {
+    "id": "duo-carry-pot",
+    "slug": "duobench",
+    "work": "DuoBench",
+    "task": "duobench/carry_pot",
+    "robot": "2 × Franka FR3",
+    "label": "Carry pot",
+    "driver": "duo"
+  },
+  {
+    "id": "duo-transfer-cube",
+    "slug": "duobench",
+    "work": "DuoBench",
+    "task": "duobench/transfer_cube",
+    "robot": "2 × Franka FR3",
+    "label": "Transfer cube",
+    "driver": "duo"
+  },
+  {
+    "id": "duo-transfer-gate",
+    "slug": "duobench",
+    "work": "DuoBench",
+    "task": "duobench/transfer_gate",
+    "robot": "2 × Franka FR3",
+    "label": "Transfer gate",
+    "driver": "duo"
+  },
+  {
+    "id": "duo-transfer-reorient",
+    "slug": "duobench",
+    "work": "DuoBench",
+    "task": "duobench/transfer_reorient",
+    "robot": "2 × Franka FR3",
+    "label": "Transfer reorient",
+    "driver": "duo"
+  },
+  {
+    "id": "duo-hinge-chest",
+    "slug": "duobench",
+    "work": "DuoBench",
+    "task": "duobench/hinge_chest",
+    "robot": "2 × Franka FR3",
+    "label": "Hinge chest",
+    "driver": "duo"
+  },
+  {
+    "id": "duo-spring-door",
+    "slug": "duobench",
+    "work": "DuoBench",
+    "task": "duobench/spring_door",
+    "robot": "2 × Franka FR3",
+    "label": "Spring door",
+    "driver": "duo"
+  },
+  {
+    "id": "duo-bin-sort",
+    "slug": "duobench",
+    "work": "DuoBench",
+    "task": "duobench/bin_sort",
+    "robot": "2 × Franka FR3",
+    "label": "Bin sort",
+    "driver": "duo"
+  },
+  {
+    "id": "duo-block-balance",
+    "slug": "duobench",
+    "work": "DuoBench",
+    "task": "duobench/block_balance",
+    "robot": "2 × Franka FR3",
+    "label": "Block balance",
+    "driver": "duo"
+  },
+  {
+    "id": "duo-ball-maze",
+    "slug": "duobench",
+    "work": "DuoBench",
+    "task": "duobench/ball_maze",
+    "robot": "2 × Franka FR3",
+    "label": "Ball maze",
+    "driver": "duo"
+  },
+  {
+    "id": "duo-join-blocks",
+    "slug": "duobench",
+    "work": "DuoBench",
+    "task": "duobench/join_blocks",
+    "robot": "2 × Franka FR3",
+    "label": "Join blocks",
+    "driver": "duo"
+  },
+  {
+    "id": "duo-pour-marbles",
+    "slug": "duobench",
+    "work": "DuoBench",
+    "task": "duobench/pour_marbles",
+    "robot": "2 × Franka FR3",
+    "label": "Pour marbles",
+    "driver": "duo"
+  }
+]

@@ -22,6 +22,7 @@
 #                   on sm_120 install torch==2.7.1+cu128 into the venv afterwards)
 #   genesis         [genesis] py3.11 (Genesis 1.4, OpenETA's Franka cube_pick, no assets; wants torch>=2.8,
 #                   on sm_120 install a cu128 torch into the venv first)
+#   manipulation    macOS GUI profiles with separate OXS Scene environments and an optional local planner
 #   gym-bridge      [gym-bridge] py3.11 (gymnasium with classic-control and MuJoCo; install the environment's own
 #                   package into the venv, or point python.gym_bridge / PI_EMBODIED_GYM_PYTHON at its Python)
 #   isaaclab        Isaac Sim 6.1 venv with Isaac Lab 3.0 and its tasks for the gym bridge's --gym-backend isaaclab
@@ -118,7 +119,7 @@ franka | dual-franka) extra=franka,sam3 py=3.11 ;;
 franka-polymetis) extra=franka-polymetis py=3.10 ;;
 piper) extra=piper py=system ;;
 ur5e) extra=ur5e py=3.11 ;;
-isaaclab | robolab | robodojo | behavior | finetuned | llamafactory | humanclaw) extra="" py="" ;;
+manipulation | isaaclab | robolab | robodojo | behavior | finetuned | llamafactory | humanclaw) extra="" py="" ;;
 *) die "unknown target '$target' (see --help)" ;;
 esac
 # pi-embodied.env is sourced from any directory: every path in it is absolute.
@@ -275,6 +276,18 @@ shutil.rmtree(os.path.dirname(z))' "$wdir/liberoplus-zip/assets.zip" "$dir" \
 
 note "target $target, services $SERVICES, venv $venv$($dry && echo ' (dry run)')"
 case $target in
+manipulation)
+	# The selected profile always runs under OXS. The common shell environment
+	# names a default Python for pi utilities and the pinned video encoder.
+	[ -n "$PKG" ] || die "run this target from a RoboAgentLab checkout"
+	root=$(abspath "${OXS_SCENE_ROOT:-$HOME/workspace/open-x-simulation-scene}")
+	run env OXS_SCENE_ROOT="$root" bash "$PKG/src/robots/manipulation/run.sh" --prepare
+	run mkdir -p "$venv"
+	PY=$root/local/_ral-manipulation/envs/panda-mujoco-gym/bin/python
+	export_env OXS_SCENE_ROOT "$root"
+	export_env PI_EMBODIED_MANIPULATION_PYTHON "$PY"
+	ENV_LINES+=("export PATH=$(printf '%q' "$root/local/_ral-manipulation/media/bin"):\$PATH")
+	;;
 humanclaw)
 	root=${HUMANCLAW_ROOT:-$HOME/HumanCLAW}
 	run bash "$SERVICES/pi_embodied_services/robots/humanclaw/install.sh" "$venv" "$root" ${HSSD_ROOT:-}

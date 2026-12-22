@@ -284,6 +284,15 @@ export const ROBOTS: Robot[] = [
 		task: "--task cube_pick --seed 0",
 	},
 	{
+		id: "manipulation",
+		kind: "sim",
+		label: "Manipulation GUIs",
+		extension: "src/robots/manipulation/index.ts",
+		needs: "a local Mac with OXS Scene, uv and Node.js. Use /manipulation to open the selected task in the GUI.",
+		axes: { O1: "", O3: "--privileged", A2: "" },
+		task: "--task panda --seed 2",
+	},
+	{
 		id: "gym-bridge",
 		kind: "sim",
 		label: "Gym bridge",

@@ -1,0 +1,133 @@
+<style>
+.ral-index{--task-width:192px;color:#16233c;background:#fff;min-width:0}
+.ral-index .tools{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:0 0 10px}
+.ral-index .tools :is(input,select){height:35px;padding:6px 12px;font-family:inherit;font-size:13px;line-height:1.4;border:1px solid #d6dfee;border-radius:9px;background:#fff;color:inherit;min-width:0;max-width:100%}
+.ral-index .tools input{width:min(310px,39vw);flex:1 1 144px;max-width:365px}
+.ral-index .tools output{font-size:12px;color:#62748e;white-space:nowrap;margin-left:auto}
+.ral-index .viewport{overflow:auto;max-height:min(69dvh,calc(91dvh - 190px));overscroll-behavior:contain;isolation:isolate}
+.ral-index table{table-layout:fixed;width:100%;min-width:0;font-size:13px;line-height:1.28;border-collapse:separate;border-spacing:0}
+.ral-index :is(th,td){text-align:center;background:#fff;border:0;padding:2px;vertical-align:middle;white-space:normal}
+.ral-index th{font-weight:600;color:#192d4c;background:white;position:sticky;top:0;z-index:2;padding-block:6px 9px;font-size:11.5px}
+.ral-index th:first-child{width:var(--task-width);text-align:left;position:sticky;left:0;top:auto;z-index:1;padding:5px 10px 5px 6px;font-size:13px}
+.ral-index thead th:first-child{top:0;z-index:3;color:#5f728c}
+.ral-index tbody td{color:#c1cde0}
+.ral-index small{font-weight:440;font-size:11.5px;color:#65758d;display:block;margin-top:3px}
+.ral-index tbody+tbody tr:first-child>:is(th,td){border-top:1px solid #dde6f2}
+.ral-index tbody tr:is(:hover,:focus-within) th,.ral-index thead th.target{background:#edf3ff;color:#184cab}
+.ral-index thead th.target{box-shadow:inset 0 -2px #245ac5}
+.ral-index td :is(a,button){display:grid;place-items:center;padding:0;border-radius:6px;border:0;background:#eaf1fb;color:#2452aa;width:100%;min-height:38px;height:100%;font:15px/1.2 system-ui;cursor:pointer;transition:background .1s}
+.ral-index td :is(button.selected,a:focus,button:focus,a:hover,button:hover){background:#2253c4;color:white;text-decoration:none}
+.ral-index td button:disabled{color:#8090a4;background:#f0f1f5;cursor:default}
+.ral-index thead button{border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:0;white-space:normal;height:auto}
+.ral-index thead button:hover{color:#2452aa}
+.ral-index th .comparison{float:right;display:grid;place-items:center;width:27px;height:27px;min-width:0;padding:0 0 0 2px;margin:1px 0 0 3px;border-radius:50%;background:#f2f6fc;color:#2859b8;font:11px/1 system-ui;border:1px solid #d9e4f4;cursor:pointer;text-decoration:none}
+.ral-index th .comparison:is(:hover,:focus-visible){background:#2055bc;color:white}
+.ral-index a svg{width:16px;height:16px}
+@media(max-width:1240px){.ral-index{--task-width:148px}}
+@media(max-width:680px){.ral-index{--task-width:131px}.ral-index .tools output{margin:0}.ral-index .tools select{width:120px}}
+</style>
+<script>
+function groupTasks(profiles){
+ const groups=new Map();
+ for(const p of profiles){
+  if(!groups.has(p.slug))groups.set(p.slug,[]);
+  groups.get(p.slug).push(p)
+ }
+ return groups
+}
+function fillMenu(menu,profiles,option){
+ const groups=groupTasks(profiles);
+ for(const tasks of groups.values()){
+  const g=document.createElement('optgroup');g.label=tasks[0].work;
+  for(const task of tasks)g.append(option(task));
+  menu.append(g)
+ }
+}
+function combinationIndex(root,panels,profiles,activate,inspect,compare){
+ root.classList.add('ral-index');
+ root.replaceChildren();
+ const node=(parent,tag,label,cls)=>{
+   const n=document.createElement(tag);
+   if(label)n.textContent=label;
+   if(cls)n.className=cls;
+   parent.append(n);return n
+ };
+ const tools=node(root,'div','','tools'),project=node(tools,'select'),query=node(tools,'input');
+ const report=node(tools,'output'),area=node(root,'div','','viewport'),table=node(area,'table');
+ project.setAttribute('aria-label','仿真项目');
+ project.add(new Option('全部项目',''));
+ const groups=groupTasks(profiles);
+ for(const [slug,group] of groups)project.add(new Option(group[0].work,slug));
+ project.hidden=groups.size===1;
+ query.type='search';query.placeholder='查找任务、项目或机械臂';query.setAttribute('aria-label',query.placeholder);
+ const head=table.createTHead().insertRow();
+ table.style.minWidth='calc(var(--task-width) + '+panels.length*57+'px)';
+ node(head,'th','原生任务 / GUI');
+ for(const gui of panels){
+  const th=node(head,'th',inspect?'':gui.name);th.scope='col';
+  const label=inspect?node(th,'button',gui.name):th;
+  if(inspect)label.onclick=()=>inspect(gui);
+  if(gui.name.startsWith('Robo')||gui.id==='butler'){
+   const split=gui.id==='rss'?7:4;
+   label.replaceChildren(gui.name.slice(0,split),document.createElement('br'),gui.name.slice(split));
+   label.setAttribute('aria-label',gui.name)
+  }
+ }
+ // Make both axes visible while picking a cell deep in the grid.
+ let marked;
+ function highlight(target){
+  const next=head.cells[target?.closest('td')?.cellIndex];
+  if(next===marked)return;
+  marked?.classList.remove('target');
+  marked=next;
+  marked?.classList.add('target')
+ }
+ table.onpointerover=e=>highlight(e.target);
+ table.onpointerleave=()=>highlight(document.activeElement);
+ table.onfocusin=e=>highlight(e.target);
+ table.onfocusout=e=>highlight(e.relatedTarget);
+ const norm=s=>s.toLowerCase().replace(/[\s./_-]+/g,'');
+ function draw(){
+  highlight(null);
+  for(const body of [...table.tBodies])body.remove();
+  const search=norm(query.value);
+  let count=0,total=0;
+  for(const [slug,group] of groups){
+   if(project.value&&project.value!==slug)continue;
+   const visible=group.filter(p=>norm([p.id,p.label,p.task,p.work,p.robot].join(' ')).includes(search));
+   if(!visible.length)continue;
+   const body=table.createTBody();
+   for(const env of visible){
+    const row=body.insertRow(),name=node(row,'th',env.label);
+    name.title=env.task+' · '+env.robot;name.scope='row';node(name,'small',env.work);
+    if(compare&&env.installed&&env.comparison){
+     const play=compare(env);
+     play.className='comparison';play.textContent='▶';
+     play.title='逐个试用 '+env.panels.length+' 套界面 · '+env.work+' / '+env.label;
+     play.setAttribute('aria-label',play.title);name.prepend(play)
+    }
+    total++;
+    for(const gui of panels){
+     const cell=row.insertCell();
+     if(!env.panels.includes(gui.id)){
+       cell.textContent='—';
+       cell.title=env.driver==='robopanda'||gui.id.startsWith('rp-')?'robo-panda 使用自己的仿真器和原生面板':'此任务未接入该界面';
+       continue
+     }
+     if(env.installed)count++;
+     const button=activate(gui,env);
+     if(env.nativeJoints===false&&['insp','strands'].includes(gui.id)){
+       button.title=(button.title||gui.name)+' · XYZ (mm)';
+       button.setAttribute('aria-label',button.title);
+     }
+     cell.append(button);
+    }
+   }
+  }
+  report.textContent=total+' 个任务 · '+count+' 种组合';
+  area.scrollTop=0
+ }
+ query.oninput=project.onchange=draw;
+ draw()
+}
+</script>
