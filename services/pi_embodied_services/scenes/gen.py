@@ -1,6 +1,6 @@
 """The scene job (``infra/gen_scene``): a spec file validated, compiled to MJCF and audited in MuJoCo.
 
-    python -m pi_embodied_services.scenes.gen --spec spec.json --out <dir> [--settle 2.0] [--penetration 0.001]
+    python -m pi_embodied_services.scenes.gen --spec spec.json --out <dir> [--settle 2.0] [--penetration 0.001] [--timeout <s>]
 
 ``<dir>`` (which must not hold a ``scene.json`` yet) gets ``spec.json`` (the spec's bytes as they
 were given), the compiled model, and ``scene.json``, the account: the format, the scene's name,
@@ -12,9 +12,11 @@ and ``passed``, the audit's verdict. The model is
 
 ``--settle`` is 0.002 to 60 seconds (at least one step of the simulation) and ``--penetration`` 0 to 1 m.
 
-Exit 0 when the account was written, whatever the verdict; 4 when the spec was refused by
-validation (nothing is written; the reason is the last line of stderr); 1 on anything else (an
-option out of its bounds, no MuJoCo, a directory that cannot be written).
+Exit 0 when the account was written, whatever the verdict; 4 when the spec was refused, by
+validation or because the scene has more contacts than MuJoCo has memory for (nothing is written;
+the reason is the last line of stderr); 1 on anything else (an option out of its bounds, no MuJoCo,
+a directory that cannot be written). A job that is not done after ``--timeout`` seconds ends itself
+by SIGALRM and writes no account.
 """
 
 from __future__ import annotations
@@ -95,9 +97,11 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--settle", type=float, default=auditing.SETTLE_S)
     ap.add_argument("--penetration", type=float, default=auditing.PENETRATION)
+    ap.add_argument("--timeout", type=float)
     args = ap.parse_args(argv)
     try:
-        run(args)
+        with ending_after(args.timeout):
+            run(args)
     except SpecError as e:
         print(f"scenes.gen: {e}", file=sys.stderr)
         return EXIT_REFUSED

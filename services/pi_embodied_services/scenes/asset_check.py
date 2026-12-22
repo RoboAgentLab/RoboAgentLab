@@ -241,34 +241,14 @@ class _Held:
         return not unstable(self.data)
 
     def _go(self, function) -> None:
-        """Let MuJoCo compute. SpecError when it had no memory for all the contacts: it goes on without them and without
-        the joints' stops then, and nothing it does says anything of the asset."""
-        of = self.mj.mjtWarning
-        try:
-            function(self.model, self.data)
-            full = any(self.data.warning[w].number for w in (of.mjWARN_CONTACTFULL, of.mjWARN_CNSTRFULL))  # fmt: skip
-        except self.mj.FatalError as e:
-            # The contacts had just enough of it, and the solver's own work none.
-            if "out of memory" not in str(e):
-                raise
-            full = True
-        if full:
+        """Let MuJoCo compute. SpecError when it had no memory for all the contacts (``rl.bodies.whole``)."""
+        from pi_embodied_services.rl.bodies import whole
+
+        if not whole(function, self.model, self.data):
             raise SpecError(
                 f"the checks of its {self.count} shapes ran out of memory at {self.data.ncon} contacts: use fewer "
                 "shapes, and leave a gap between the parts"
             )
-
-    def shapes(self) -> overlap.Shapes:
-        """Every geom as ``overlap.py`` reads it, where it is now; the kinds are the ones a spec has, and the ground."""
-        import numpy as np
-
-        kinds = {int(getattr(self.mj.mjtGeom, f"mjGEOM_{name.upper()}")): kind for name, kind in overlap.KINDS.items()}  # fmt: skip
-        return overlap.Shapes(
-            np.array([kinds[int(k)] for k in self.model.geom_type]),
-            self.model.geom_size.copy(),
-            self.data.geom_xpos.copy(),
-            self.data.geom_xmat.reshape(-1, 3, 3).copy(),
-        )
 
     def name(self, geom: int) -> str:
         return self.model.geom(geom).name
@@ -276,14 +256,9 @@ class _Held:
     def overlaps(self) -> tuple[dict[tuple[str, str], float], float]:
         """The pairs of geoms of different links, and of a geom and the ground, that are in each other at
         the current pose, with how far; and the depth of the deepest pair, 0 when none is."""
-        import numpy as np
-
-        shapes, body = self.shapes(), self.model.geom_bodyid
-        a, b = np.triu_indices(len(shapes), 1)
-        other = body[a] != body[b]
-        a, b = a[other], b[other]
-        depth, _ = overlap.depths(shapes.take(a), shapes.take(b))
-        out = {(self.name(a[k]), self.name(b[k])): float(depth[k]) for k in np.flatnonzero(depth > 0)}  # fmt: skip
+        shapes = overlap.of_model(self.model, self.data)
+        found = zip(*overlap.overlapping(shapes, self.model.geom_bodyid))
+        out = {(self.name(a), self.name(b)): float(d) for a, b, d in found}
         return out, max(out.values(), default=0.0)
 
     def sweep(self, joint: dict) -> overlap.Swept:
@@ -291,7 +266,8 @@ class _Held:
         import numpy as np
 
         self.rest()
-        shapes, j = self.shapes(), self.model.joint(joint["name"]).id
+        shapes = overlap.of_model(self.model, self.data)
+        j = self.model.joint(joint["name"]).id
         _, moved = self.moved(joint["child"])
         still = np.setdiff1d(np.arange(len(shapes)), moved)
         motion = overlap.Motion(

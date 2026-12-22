@@ -11,6 +11,8 @@ import hashlib
 import json
 import math
 import os
+import re
+import signal
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -23,7 +25,7 @@ from pi_embodied_services.scenes import compile as compiling
 from pi_embodied_services.scenes import gen, spec
 from pi_embodied_services.scenes.compile import SceneError, read_scene, to_mjcf
 from pi_embodied_services.scenes.spec import Scene, SpecError, load, validate
-from tests.test_asset_check import cabinet, chest, drawer
+from tests.test_asset_check import cabinet, chest, drawer, rack
 
 
 def good() -> dict:
@@ -718,13 +720,12 @@ def test_the_audit_fails_bodies_that_start_inside_each_other(mujoco):
     report = audit(to_mjcf(validate(overlapping())))
     assert report["passed"] is False and report["loads"] is True
     assert len(report["reasons"]) == 1
-    assert report["reasons"][0].startswith(
-        "1 contact(s) at the start deeper than 0.001 m: "
-    )
+    # The ball's centre is inside the block, 0.02 m under its top: it has to go up by that and its radius.
+    assert report["reasons"][0] == "1 pair(s) of geoms overlap at the start by more than 0.001 m: block_0 and ball_0 by 0.07 m"  # fmt: skip
     assert report["start"]["count"] == 1
     (hit,) = report["start"]["penetrations"]
-    assert {hit["a"], hit["b"]} == {"block_0", "ball_0"}
-    assert 0.01 < hit["depth"] == report["start"]["deepest"] < 0.1
+    assert (hit["a"], hit["b"]) == ("block_0", "ball_0")
+    assert hit["depth"] == report["start"]["deepest"] == pytest.approx(0.07, abs=1e-9)
     # The tolerance is the caller's: a wide one passes the same scene, and reports the depth still.
     lax = audit(to_mjcf(validate(overlapping())), penetration=0.5)
     assert lax["passed"] is True and lax["start"]["penetrations"] == []
@@ -746,6 +747,68 @@ def test_the_audit_fails_bodies_that_start_inside_each_other(mujoco):
         "pi_ground",
         "block_0",
     }
+
+
+def two(first: dict, second: dict, at=(0.0, 0.0, 0.5), quat=(1, 0, 0, 0), fixed=(True, False)) -> dict:  # fmt: skip
+    """Two bodies ``a`` and ``b`` of one geom each in the middle of the air, ``b`` where it is put."""
+    value = good()
+    value["bodies"] = [
+        {"name": "a", "pos": [0.0, 0.0, 0.5], "fixed": fixed[0], "geoms": [first]},
+        {"name": "b", "pos": list(at), "quat": list(quat), "fixed": fixed[1], "geoms": [second]},
+    ]  # fmt: skip
+    return value
+
+
+ROD = {"type": "cylinder", "radius": 0.05, "length": 0.2}
+CUBE = {"type": "box", "size": [0.1, 0.1, 0.1]}
+BAR = {"type": "box", "size": [0.4, 0.04, 0.04]}
+SIDEWAYS = (math.sqrt(0.5), 0, 0, math.sqrt(0.5))
+
+
+@pytest.mark.parametrize(
+    "value, depth",
+    [
+        # About one centre: MuJoCo 3.3.0 lists no contact of a cylinder with a box, a cylinder or a capsule.
+        (two(CUBE, ROD), 0.1),
+        (two(ROD, {**ROD, "radius": 0.02}), 0.07),
+        (two(ROD, {**ROD, "type": "capsule", "radius": 0.02}), 0.07),
+        # Two bars crossed at their middles, and one put through the other from end to end.
+        (two(BAR, BAR, quat=SIDEWAYS), 0.04),
+        (two(CUBE, {**BAR, "size": [0.4, 0.04, 0.04]}), 0.07),
+        # By 1.5 mm at a face, which is over the tolerance: half of it, as a contact may say, is not.
+        (two(CUBE, CUBE, at=(0.0985, 0.0, 0.5)), 0.0015),
+    ],
+)
+def test_the_audit_finds_overlaps_from_the_shapes(mujoco, value, depth):
+    from pi_embodied_services.scenes.audit import audit
+
+    report = audit(to_mjcf(validate(value)))
+    assert report["passed"] is False
+    assert report["start"]["count"] == 1
+    (hit,) = report["start"]["penetrations"]
+    assert (hit["a"], hit["b"]) == ("a_0", "b_0")
+    assert hit["depth"] == report["start"]["deepest"] == pytest.approx(depth, abs=2.1e-4)  # fmt: skip
+    # The same two as fixed bodies are welded to the world: nothing moves either, and one may be in the other.
+    value["bodies"][1]["fixed"] = True
+    still = audit(to_mjcf(validate(value)))
+    assert (still["passed"], still["start"]) == (True, {"deepest": 0.0, "penetrations": [], "count": 0})  # fmt: skip
+
+
+def test_the_audit_lists_the_deepest_overlaps_first_and_counts_them_all(mujoco):
+    from pi_embodied_services.scenes.audit import LISTED, audit
+
+    # A row of balls, each further in the next: ball k is 0.002 k in ball k + 1 and clear of the others.
+    value, x = good(), -0.9
+    value["bodies"] = []
+    for k in range(LISTED + 4):
+        ball = {"type": "sphere", "radius": 0.03}
+        value["bodies"].append({"name": f"ball_{k}", "pos": [x, 0.0, 0.5], "geoms": [ball]})  # fmt: skip
+        x += 0.06 - 0.002 * k if k < 15 else 0.06 - 0.028
+    report = audit(to_mjcf(validate(value)), settle_s=0.002)
+    depths = [p["depth"] for p in report["start"]["penetrations"]]
+    assert len(depths) == LISTED < report["start"]["count"]
+    assert depths == sorted(depths, reverse=True)
+    assert depths[0] == report["start"]["deepest"]
 
 
 def alone(gravity, friction=0.0) -> dict:
@@ -957,6 +1020,19 @@ def test_the_job_writes_the_scene_and_its_account(mujoco, tmp_path, capsys):
     # A job never overwrites another's.
     assert gen.main(["--spec", str(tmp_path / "in.json"), "--out", str(out)]) == 1
     assert capsys.readouterr().err.endswith("already exists: a scene job never overwrites another's\n")  # fmt: skip
+
+
+def test_a_scene_job_whose_seconds_are_over_ends_itself(tmp_path):
+    code = (
+        "import sys\n"
+        "from pi_embodied_services.scenes import gen\n"
+        "gen.auditing.audit = lambda *args: sum(range(10**13))\n"
+        "sys.exit(gen.main(sys.argv[1:]))\n"
+    )
+    (tmp_path / "in.json").write_text(json.dumps(good()))
+    job = [sys.executable, "-c", code, "--spec", str(tmp_path / "in.json"), "--out", str(tmp_path / "out")]  # fmt: skip
+    ended = subprocess.run([*job, "--timeout", "0.2"], cwd=Path(__file__).parents[1], timeout=60)  # fmt: skip
+    assert ended.returncode == -signal.SIGALRM and not (tmp_path / "out").exists()
 
 
 def test_the_job_keeps_a_failed_scene_out_of_scene_xml_and_writes_nothing_for_a_refused_spec(
@@ -1504,6 +1580,40 @@ def test_a_scene_that_holds_assets_is_audited_with_their_joints(mujoco):
     # Hinged near the wall and let go a little past upright, the lid falls out of the world while the tub stays in.
     spec_["joints"][0].update(range=[0, 3], rest=1.7)
     assert audit(to_mjcf(validate(out)))["left_world"] == ["chest"]
+
+
+def test_a_scene_with_more_contacts_than_there_is_memory_for_is_refused_by_name(mujoco, tmp_path, monkeypatch, capsys):  # fmt: skip
+    from pi_embodied_services.scenes.audit import audit
+
+    # MuJoCo goes on without any contact then: whatever lies on the ground falls through it, and the audit said it left.
+    value = furnished(*({"name": f"rack{k}", "pos": [k - 3.0, 3, 1], "spec": rack(11)} for k in range(4)))  # fmt: skip
+    value["world"]["size"] = [20, 20, 5]
+    out, status = run_gen(tmp_path, value)
+    assert status == gen.EXIT_REFUSED and not out.exists()
+    shapes = sum(len(b["geoms"]) for b in value["bodies"]) + 4 * 92
+    why = f"scenes.gen: the audit of its {shapes} shapes ran out of memory at \\d+ contacts: use fewer shapes, and leave a gap between them"
+    assert re.fullmatch(why, capsys.readouterr().err.splitlines()[-1])
+    # And one that has too many only later, on its way to rest.
+    steps, real = [], mujoco.mj_step
+
+    def full_at_the_third(model, data):
+        real(model, data)
+        steps.append(1)
+        data.warning[mujoco.mjtWarning.mjWARN_CNSTRFULL].number += len(steps) == 3
+
+    monkeypatch.setattr(mujoco, "mj_step", full_at_the_third)
+    with pytest.raises(SpecError, match="ran out of memory at"):
+        audit(to_mjcf(validate(good())))
+    assert len(steps) == 3
+
+    # MuJoCo may also stop altogether, already where the audit looks at the start.
+    def none_left(model, data):
+        raise mujoco.FatalError("mj_stackAlloc: out of memory, stack overflow")
+
+    monkeypatch.setattr(mujoco, "mj_forward", none_left)
+    with pytest.raises(SpecError, match="ran out of memory at 0 contacts"):
+        audit(to_mjcf(validate(good())))
+    assert len(steps) == 3
 
 
 def test_the_job_counts_a_scenes_assets(mujoco, tmp_path):
