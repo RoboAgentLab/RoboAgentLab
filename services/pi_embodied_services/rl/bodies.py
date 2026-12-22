@@ -458,6 +458,23 @@ def unstable(data) -> bool:
     )
 
 
+def whole(function, model, data) -> bool:
+    """Let MuJoCo compute with ``function`` (``mj_step``, ``mj_forward``). False when it had no memory for all the
+    contacts: it then goes on without them and without the joints' stops, and nothing it does says anything of the
+    model. (It prints a warning and counts it until the next reset.)"""
+    import mujoco
+
+    try:
+        function(model, data)
+    except mujoco.FatalError as e:
+        # The contacts had just enough of it, and the solver's own work none.
+        if "out of memory" not in str(e):
+            raise
+        return False
+    full = (mujoco.mjtWarning.mjWARN_CONTACTFULL, mujoco.mjtWarning.mjWARN_CNSTRFULL)
+    return not any(data.warning[w].number for w in full)
+
+
 def _strokes(motors: int) -> dict:
     """Each stroke of :data:`STROKES` as the command of its ``k``-th hold."""
     import numpy as np

@@ -45,18 +45,13 @@ import {
 	specError,
 	unfinished,
 } from "../infra/gen-asset.ts";
-import { jobReason } from "../infra/gen-scene.ts";
+import { jobReason, jobSeconds, runJob } from "../infra/gen-scene.ts";
 import { sha256 } from "../infra/morphology.ts";
 import { writeArtifact } from "../infra/records.ts";
 import { jobAt, jobPython } from "../infra/rl-train.ts";
 
 const USAGE = "usage: gen-asset.mjs <dir> (--model <provider/id> --task <text> [--rounds 3] [--samples 1] | --proposals <dir>) ...";
 const PROPOSE_MS = 10 * 60_000;
-/** Seconds the checks of one asset may take, and the most --timeout can give them. */
-const CHECK_S = 300;
-const MAX_CHECK_S = 86_400;
-/** Milliseconds after which a job that should have ended itself by then is killed. */
-const GRACE_MS = 5000;
 const count = (name, v, fallback) => {
 	if (v === undefined) return fallback;
 	if (!/^\d+$/.test(v) || Number(v) < 1) throw new Error(`--${name} must be a whole number >= 1, not ${v}`);
@@ -85,9 +80,7 @@ try {
 		throw new Error("name one proposer: --model <provider/id> or --proposals <dir>");
 	for (const o of ["thinking", "rounds", "samples"])
 		if (values[o] !== undefined && values.model === undefined) throw new Error(`--${o} is the model's: it needs --model`);
-	const timeout = Number(values.timeout ?? CHECK_S);
-	if (!(timeout > 0 && timeout <= MAX_CHECK_S))
-		throw new Error(`--timeout must be a number of seconds in (0, ${MAX_CHECK_S}], not ${values.timeout}`);
+	const timeout = jobSeconds(values.timeout);
 	const task = values.task?.trim() || null;
 	if (values.model !== undefined && !task) throw new Error("--model needs --task <text>: what the object is");
 	const dir = resolve(positionals[0]);
@@ -150,14 +143,9 @@ try {
 				const out = join(here, "asset");
 				// In the proposal's directory: the checks step physics, and MuJoCo logs an unstable simulation into the working
 				// directory (MUJOCO_LOG.TXT). That belongs with the asset it is of. The paths are absolute.
-				const job = ["-m", "pi_embodied_services.scenes.gen_asset", "--spec", join(here, "proposal.json"), "--out", out, "--timeout", String(timeout)]; // biome-ignore format: one list
-				const started = performance.now();
-				const ran = spawnSync(python, job, { cwd: here, env, encoding: "utf8", maxBuffer: 16 << 20, timeout: Math.ceil(timeout * 1000) + GRACE_MS, killSignal: "SIGKILL" }); // biome-ignore format: one call
-				// The job ends itself, since a kill would leave it running behind a wrapper around the interpreter. What is
-				// seen of that here is a signal or a status of the wrapper's own, once its seconds are over.
-				const late = performance.now() - started >= timeout * 1000 && ran.status !== 0 && ran.status !== EXIT_REFUSED;
-				if (late || ran.error?.code === "ETIMEDOUT") sample.error = unfinished(proposal, timeout);
-				else if (ran.error) throw new Error(`${python}: ${ran.error.message}`);
+				const job = ["-m", "pi_embodied_services.scenes.gen_asset", "--spec", join(here, "proposal.json"), "--out", out];
+				const ran = runJob(python, job, here, env, timeout);
+				if (ran.late) sample.error = unfinished(proposal, timeout);
 				else if (ran.status === EXIT_REFUSED) sample.error = jobReason(ran.stderr, "scenes.gen_asset");
 				// Any other failure is the job's, not the spec's (no MuJoCo, a directory it cannot write): no later one would run.
 				else if (ran.status !== 0)

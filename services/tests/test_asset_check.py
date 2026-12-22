@@ -836,7 +836,7 @@ def test_the_geoms_are_read_and_moved_as_the_simulator_moves_them(mujoco):
     asset = validate({**arm(), "mount": "standing"})
     held = asset_check._Held(asset, hold=True)
     held.rest()
-    shapes = held.shapes()
+    shapes = overlap.of_model(held.model, held.data)
     assert shapes.kind[held.model.geom("pi_ground").id] == overlap.PLANE
     for j in asset.spec["joints"]:
         held.rest()

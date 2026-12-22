@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
  * gen-scene.mjs <dir> (--model <provider/id> --task <text> [--samples 1] | --proposals <dir> [--task <text>])
- *               [--settle <s>] [--penetration <m>] [--python <exe>] [--pi <exe>] [--thinking <level>] [--store <dir>] [--text]
+ *               [--settle <s>] [--penetration <m>] [--timeout <s>] [--python <exe>] [--pi <exe>] [--thinking <level>]
+ *               [--store <dir>] [--text]
  *
  * `infra/gen_scene` (src/infra/gen-scene.ts): a proposer writes scenes as JSON specs of primitive bodies (the format:
  * services/pi_embodied_services/scenes/spec.py), and the scene job (`python -m pi_embodied_services.scenes.gen`)
- * validates each, compiles it to MJCF and audits it in MuJoCo: it must load, start with no contact deeper than
- * --penetration (0.001 m) and keep every body in the world for --settle (2) seconds (0.002 to 60: at least one step
- * of the simulation). The proposer is a planner model (--model, asked --samples times for a scene for --task through
+ * validates each, compiles it to MJCF and audits it in MuJoCo: it must load, start with no two bodies in each other by
+ * more than --penetration (0.001 m) and keep every body in the world for --settle (2) seconds (0.002 to 60: at least
+ * one step of the simulation). The proposer is a planner model (--model, asked --samples times for a scene for --task through
  * pi in print mode without tools, extensions, skills or context files: --pi, else $PI_EMBODIED_PI, else pi), or a
  * folder of spec files (--proposals: every `*.json` in it, in name order). The interpreter is --python, else
  * $PI_EMBODIED_RL_PYTHON, else python3; it needs numpy and mujoco.
@@ -19,7 +20,9 @@
  *
  * A proposer's text reaches MuJoCo only as a validated spec through the compiler. A spec that is refused (here, by
  * the checks that need no interpreter, or by the job's validation) or whose scene fails the audit is in the account
- * with the reason and is never stored.
+ * with the reason and is never stored. The job has --timeout seconds (300) for a scene and ends itself after them: most
+ * take a second or two, and many shapes deep in each other can take the simulator many minutes. A scene whose job does
+ * not finish is refused.
  *
  * <dir> must not hold a gen.json yet; per proposal it gets `<k>/` with `prompt.md` and `reply.md` (a model's),
  * `proposal.json` (the spec handed to the job) and the job's directory `<k>/scene/` (`scene.json`, `spec.json`, and
@@ -43,9 +46,11 @@ import {
 	extractSpec,
 	inlineAssets,
 	jobReason,
+	jobSeconds,
 	MAX_SETTLE_S,
 	MIN_SETTLE_S,
 	readScene,
+	runJob,
 	SPEC_BYTES,
 	SYSTEM_PROMPT,
 	sceneRecord,
@@ -75,6 +80,7 @@ try {
 			samples: { type: "string" },
 			settle: { type: "string" },
 			penetration: { type: "string" },
+			timeout: { type: "string" },
 			python: { type: "string" },
 			pi: { type: "string" },
 			thinking: { type: "string" },
@@ -95,6 +101,7 @@ try {
 	// timestep would step nothing, and an audit that stepped nothing says nothing about the scene.
 	within("settle", values.settle, MIN_SETTLE_S, MAX_SETTLE_S);
 	within("penetration", values.penetration, 0, 1);
+	const timeout = jobSeconds(values.timeout);
 	const dir = resolve(positionals[0]);
 	if (existsSync(join(dir, "gen.json"))) throw new Error(`${join(dir, "gen.json")} already exists: a run never overwrites another's`);
 	let files = null;
@@ -170,9 +177,9 @@ try {
 			for (const o of ["settle", "penetration"]) if (values[o] !== undefined) job.push(`--${o}`, values[o]);
 			// In the proposal's directory: the audit steps physics, and MuJoCo logs an unstable simulation into the working
 			// directory (MUJOCO_LOG.TXT). That belongs with the scene it is of, not where this was started. The paths are absolute.
-			const ran = spawnSync(python, job, { cwd: here, env, encoding: "utf8", maxBuffer: 16 << 20 });
-			if (ran.error) throw new Error(`${python}: ${ran.error.message}`);
-			if (ran.status === EXIT_REFUSED) sample.error = jobReason(ran.stderr);
+			const ran = runJob(python, job, here, env, timeout);
+			if (ran.late) sample.error = `the audit did not finish in ${timeout} s: use fewer shapes, and leave a gap between them`;
+			else if (ran.status === EXIT_REFUSED) sample.error = jobReason(ran.stderr);
 			// Any other failure is the job's, not the spec's (no MuJoCo, a directory it cannot write): no later one would run.
 			else if (ran.status !== 0) throw new Error(`the scene job exited ${ran.status ?? ran.signal}: ${jobReason(ran.stderr)}`);
 			else {

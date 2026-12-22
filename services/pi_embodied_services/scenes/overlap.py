@@ -1,9 +1,10 @@
 """How deep two primitive geoms are in each other, from their shapes and poses alone (numpy only).
 
-The asset checks (``asset_check.py``) ask this of every pair of geoms of different links. It is not
-asked of MuJoCo: its collider (3.3.0) lists no contact for a cylinder that shares its centre with a
-box, a cylinder or a capsule, nor for many boxes that pierce each other, and ``mj_geomDistance``
-says 0 for the first kind too.
+The asset checks (``asset_check.py``) ask this of every pair of geoms of different links, and the
+scene audit (``audit.py``) of every pair of geoms that can meet. It is not asked of MuJoCo: its
+collider (3.3.0) lists no contact for a cylinder that shares its centre with a box, a cylinder or a
+capsule, nor for many boxes that pierce each other, and ``mj_geomDistance`` says 0 for the first
+kind too.
 
 The depth is the shortest way one of the two must be moved to part them, and negative when they are
 apart. All shapes are convex, so along any unit direction ``d`` the sum of their reaches less the
@@ -276,6 +277,33 @@ def depths(a: Shapes, b: Shapes, over: float = 0.0) -> tuple[np.ndarray, int]:
                 value[part], more = _alike(x.take(part), y.take(part), over)
                 work += more
     return value, work
+
+
+def of_model(model, data) -> Shapes:
+    """The geoms of a loaded MuJoCo model where ``data`` has them. Of the kinds the compiler writes, the
+    ground's plane included: any other is a KeyError."""
+    import mujoco
+
+    kinds = {int(getattr(mujoco.mjtGeom, f"mjGEOM_{name.upper()}")): kind for name, kind in KINDS.items()}  # fmt: skip
+    return Shapes(
+        np.array([kinds[int(k)] for k in model.geom_type]),
+        model.geom_size.copy(),
+        data.geom_xpos.copy(),
+        data.geom_xmat.reshape(-1, 3, 3).copy(),
+    )
+
+
+def overlapping(shapes: Shapes, group: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # fmt: skip
+    """The pairs of shapes of different groups that are in each other: the lower index of each, the higher,
+    and how deep (:func:`depths`)."""
+    a, b = np.triu_indices(len(shapes), 1)
+    other = group[a] != group[b]
+    a, b, depth = a[other], b[other], np.zeros(int(other.sum()))
+    for k in range(0, len(a), _POSES):
+        part = slice(k, k + _POSES)
+        depth[part], _ = depths(shapes.take(a[part]), shapes.take(b[part]))
+    into = depth > 0
+    return a[into], b[into], depth[into]
 
 
 @dataclass(frozen=True)

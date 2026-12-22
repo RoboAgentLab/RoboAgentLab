@@ -218,6 +218,36 @@ def swept(still, moved, levers, motion, span, most=10**9, slack=5e-5):
     return overlap.sweep(shapes(still), shapes(moved), np.array(levers, float), motion, span, 0.001, slack, 33, most)  # fmt: skip
 
 
+def test_the_pairs_in_each_other_are_those_of_different_groups(monkeypatch):
+    # A row of balls of radius 0.1, each 0.15 from the next: it is 0.05 in it, and clear of the one after.
+    row = shapes([shape("sphere", [0.1], (0.15 * k, 0, 0)) for k in range(7)])
+    a, b, how = overlap.overlapping(row, np.arange(7))
+    assert (a.tolist(), b.tolist()) == ([0, 1, 2, 3, 4, 5], [1, 2, 3, 4, 5, 6])
+    assert how == pytest.approx(np.full(6, 0.05))
+    # Those of one group may be in each other: here 0 and 1, 4 and 5, and the two ends.
+    group = np.array([3, 3, 0, 1, 2, 2, 3])
+    a, b, _ = overlap.overlapping(row, group)
+    assert (a.tolist(), b.tolist()) == ([1, 2, 3, 5], [2, 3, 4, 6])
+    assert [len(part) for part in overlap.overlapping(row, np.zeros(7))] == [0, 0, 0]
+    assert [len(part) for part in overlap.overlapping(row.take([0]), np.zeros(1))] == [0, 0, 0]  # fmt: skip
+    # The same however few pairs are measured at once.
+    rng = np.random.default_rng(3)
+    heap = shapes([
+        shape(SOLID[k % 4], rng.uniform(0.02, 0.1, 3), rng.uniform(-0.15, 0.15, 3), rng.normal(size=4))
+        for k in range(24)
+    ])  # fmt: skip
+    whole = overlap.overlapping(heap, np.arange(24) // 2)
+    first, second = np.triu_indices(24, 1)
+    alone = np.array([depths(heap.take([i]), heap.take([j]))[0][0] for i, j in zip(first, second)])  # fmt: skip
+    into = (alone > 0) & (first // 2 != second // 2)
+    assert 20 < into.sum() < 250
+    for given, wanted in zip(whole, (first[into], second[into], alone[into])):
+        assert given == pytest.approx(wanted)
+    monkeypatch.setattr(overlap, "_POSES", 7)
+    for given, wanted in zip(overlap.overlapping(heap, np.arange(24) // 2), whole):
+        assert given == pytest.approx(wanted)
+
+
 def test_no_panel_is_thin_enough_to_pass_between_two_poses_of_a_sweep():
     slide = Motion(False, X, np.zeros(3))
     # The thinnest a geom may be: 2 mm.

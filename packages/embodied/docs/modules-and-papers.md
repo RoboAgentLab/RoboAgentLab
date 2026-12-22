@@ -377,22 +377,28 @@ MuJoCo, and validation is what stands between the two; the writer also escapes e
 compiled scene (`read_scene`, which the audit and the environment load a file through) takes only the elements the
 compiler writes, so a scene file edited by hand brings in no file or plugin either.
 
-The audit (`scenes/audit.py`) loads the model in MuJoCo and steps it for `--settle` seconds (2) with nothing acting
-on it. It fails a scene that does not load, that has a contact at the start deeper than `--penetration` (0.001 m),
-whose state stops being finite, or one of whose bodies leaves the world's box. Leaving is judged as validation judges
-the start: by each geom's extent along each axis, rotations counted, wherever the body's frame is. A geom may reach
-5 mm past the sides or the top (`world_slack` in the report). Below the ground it may reach 0.5 m (`ground_slack`),
-because the ground is a plane no body passes and a body that lands is in MuJoCo's soft contact for a moment, by
-centimetres after a fall of a metre; where the settling ends the bound below is the 5 mm again, so a body that stays in the ground fails. `--settle` is 0.002 to 60 seconds: one timestep at least, so every audit steps
-the scene, and the launcher and the job refuse a shorter one by the same bound before anything runs. A report with no
-steps never says passed. The audit also reports every body's resting pose and how far it moved, the energy at the end
-and whether the scene is at rest; a scene that is still moving is reported and not failed. Two fixed bodies never
-collide in MuJoCo, so their overlap is not a contact and is not reported. The scene job (`python -m pi_embodied_services.scenes.gen --spec <file> --out <dir>`) runs the three steps
-and writes `scene.json`: the SHA-256 of the spec's bytes and of the model's, MuJoCo's version and the audit's report.
-The model is `scene.xml` when the audit passed and `rejected.xml` when it did not. The job's interpreter (`--python`,
-else `$PI_EMBODIED_RL_PYTHON`) needs numpy and mujoco, and the environment below gymnasium as well; the services pin
-`mujoco==3.3.0`. `services/test.sh` runs the tests that load a model in a second run on Python 3.12, which that
-version has wheels for, so CI exercises the audit and the environment.
+The audit (`scenes/audit.py`) loads the model in MuJoCo and steps it for `--settle` seconds (2) with nothing acting on
+it. It fails a scene that does not load, that starts with two geoms in each other by more than `--penetration` (0.001
+m), whose state stops being finite, or one of whose bodies leaves the world's box. Leaving is judged as validation
+judges the start: by each geom's extent along each axis, rotations counted, wherever the body's frame is. A geom may
+reach 5 mm past the sides or the top (`world_slack` in the report). Below the ground it may reach 0.5 m
+(`ground_slack`), because the ground is a plane no body passes and a body that lands is in MuJoCo's soft contact for a
+moment, by centimetres after a fall of a metre; where the settling ends the bound below is the 5 mm again, so a body
+that stays in the ground fails. `--settle` is 0.002 to 60 seconds: one timestep at least, so every audit steps the
+scene, and the launcher and the job refuse a shorter one by the same bound before anything runs. A report with no steps
+never says passed. The audit also reports every body's resting pose and how far it moved, the energy at the end and
+whether the scene is at rest; a scene that is still moving is reported and not failed. How far two geoms are in each
+other is measured from their shapes, as the checks of an asset do below (`scenes/overlap.py`), because MuJoCo's list of
+contacts leaves out some pairs altogether. Two fixed bodies, or a fixed one and the ground, never collide in MuJoCo, so
+they may be in each other and are not reported. The scene job (`python -m pi_embodied_services.scenes.gen --spec <file>
+--out <dir>`) runs the three steps and writes `scene.json`: the SHA-256 of the spec's bytes and of the model's,
+MuJoCo's version and the audit's report. The model is `scene.xml` when the audit passed and `rejected.xml` when it did
+not. The job has `--timeout` (300) seconds and ends itself after them, since many shapes deep in each other can take
+the simulator minutes; a scene whose job does not finish is refused. So is one with more contacts than MuJoCo has
+memory for, some thousands: it would go on without any. The job's interpreter (`--python`, else
+`$PI_EMBODIED_RL_PYTHON`) needs numpy and mujoco, and the environment below gymnasium as well; the services pin
+`mujoco==3.3.0`. `services/test.sh` runs the tests that load a model in a second run on Python 3.12, which that version
+has wheels for, so CI exercises the audit and the environment.
 
 `PiScene-v0` (`scenes/env.py`, registered when the module is imported) is a gymnasium environment on a compiled
 scene, so the RL jobs train on one through `--kwargs`:

@@ -13,6 +13,7 @@
  * compiles, and the record that keeps it, need nothing else to be read.
  */
 
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -262,7 +263,7 @@ export function accountError(t: unknown): string | undefined {
 			return "the audit passed a scene that did not load, did not stay finite or lost a body";
 		if (!Number.isInteger(audit.steps) || (audit.steps as number) < 1) return "the audit names no steps";
 		if (!isObject(audit.start) || !isNumber(audit.start.deepest) || audit.start.count !== 0)
-			return "the audit passed a scene with contacts deeper than its tolerance at the start";
+			return "the audit passed a scene with overlaps deeper than its tolerance at the start";
 		if (!isObject(audit.energy) || !isNumber(audit.energy.kinetic) || !isNumber(audit.energy.potential))
 			return "the audit names no energy";
 		if (typeof audit.at_rest !== "boolean") return "the audit does not say whether the scene is at rest";
@@ -327,7 +328,7 @@ export type SceneBody = {
 		settle_s: number;
 		steps: number;
 		penetration_tolerance: number;
-		deepest_start_contact: number;
+		deepest_start_overlap: number;
 		max_moved: number;
 		kinetic_energy: number;
 		at_rest: boolean;
@@ -361,7 +362,7 @@ export function sceneRecord(
 				settle_s: audit.settle_s,
 				steps: audit.steps,
 				penetration_tolerance: audit.penetration_tolerance,
-				deepest_start_contact: audit.start.deepest,
+				deepest_start_overlap: audit.start.deepest,
 				max_moved: Math.max(...Object.values({ ...audit.bodies, ...a.audit.assets }).map((b) => b.moved)),
 				kinetic_energy: audit.energy.kinetic,
 				at_rest: audit.at_rest,
@@ -369,6 +370,40 @@ export function sceneRecord(
 		},
 		{ pipeline: "infra/gen_scene", params, run: dir, parents },
 	);
+}
+
+/** Seconds a scene or asset job has when --timeout does not say, and the most it can be given. */
+const JOB_S = 300;
+const MAX_JOB_S = 86_400;
+/** Milliseconds after which a job that should have ended itself by then is killed. */
+const GRACE_MS = 5000;
+
+/** The seconds `--timeout` gives a job. */
+export function jobSeconds(given: string | undefined): number {
+	const seconds = Number(given ?? JOB_S);
+	if (seconds > 0 && seconds <= MAX_JOB_S) return seconds;
+	throw new Error(`--timeout must be a number of seconds in (0, ${MAX_JOB_S}], not ${given}`);
+}
+
+/**
+ * Runs a scene or asset job with `seconds` to do it in, from `cwd`; `late` when it was not done by then. The job ends
+ * itself, since a kill would leave it running behind a wrapper around the interpreter. What is seen of that here is a
+ * signal, or a status of the wrapper's own, once its seconds are over.
+ */
+export function runJob(python: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, seconds: number) {
+	const started = performance.now();
+	const ran = spawnSync(python, [...args, "--timeout", String(seconds)], {
+		cwd,
+		env,
+		encoding: "utf8",
+		maxBuffer: 16 << 20,
+		timeout: Math.ceil(seconds * 1000) + GRACE_MS,
+		killSignal: "SIGKILL",
+	});
+	const over = performance.now() - started >= seconds * 1000 && ran.status !== 0 && ran.status !== EXIT_REFUSED;
+	const late = over || (ran.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+	if (ran.error && !late) throw new Error(`${python}: ${ran.error.message}`);
+	return { ...ran, late };
 }
 
 /** What a scene or asset job that exited non-zero said last of itself (`scenes.gen: ...`), capped. */

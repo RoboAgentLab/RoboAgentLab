@@ -4,9 +4,11 @@
 with nothing acting on it. It reports:
 
 - ``loads``, and MuJoCo's ``error`` when it does not;
-- ``start``: the contacts of the pose the spec gives that are deeper than the tolerance, as pairs
-  of geoms with their depth, and the deepest contact of all. Two fixed bodies never collide in
-  MuJoCo, so their overlap is not a contact and is not reported;
+- ``start``: the pairs of geoms that are in each other by more than the tolerance in the pose the
+  spec gives, with how deep, and the depth of the deepest pair of all. The depths are measured from
+  the shapes (``overlap.py``) and not read from MuJoCo's contacts, which miss some pairs altogether.
+  Two bodies that are both fixed, or a fixed one and the ground, never collide in MuJoCo, so they
+  may be in each other and are not reported;
 - ``left_world``: the bodies one of whose geoms reached outside the world's box at some step by
   more than ``world_slack`` (:data:`WORLD_SLACK`; below the ground, ``ground_slack``,
   :data:`GROUND_SLACK`, which is wider because a landing body is in the ground for a moment). It
@@ -25,22 +27,27 @@ with nothing acting on it. It reports:
   :data:`REST_ENERGY`). A scene that is still moving is reported, not failed: a ball on a slope is
   a scene.
 
-``passed`` is the verdict and ``reasons`` why not: the scene does not load, a contact at the start
-is deeper than the tolerance, a body left the world, or the state is not finite. A scene that was
+``passed`` is the verdict and ``reasons`` why not: the scene does not load, two geoms are in each
+other at the start by more than the tolerance, a body left the world, or the state is not finite. A scene that was
 not stepped at all is never passed: the settling time must be at least one timestep
 (:data:`MIN_SETTLE_S`), and a report of no steps says so in its reasons.
+
+A scene with more contacts than MuJoCo has memory for is refused (SpecError) and gets no report: MuJoCo
+goes on without any contact, and every body falls through the ground.
 """
 
 from __future__ import annotations
 
 import math
 
+from pi_embodied_services.scenes import overlap
 from pi_embodied_services.scenes.compile import (
     SEPARATOR,
     TIMESTEP,
     SceneError,
     read_scene,
 )
+from pi_embodied_services.scenes.spec import SpecError
 
 #: Seconds of simulation an audit steps the scene for.
 SETTLE_S = 2.0
@@ -49,7 +56,7 @@ SETTLE_S = 2.0
 MIN_SETTLE_S = TIMESTEP
 #: The longest.
 MAX_SETTLE_S = 60.0
-#: Metres of overlap a contact at the start may have.
+#: Metres two geoms may be in each other at the start.
 PENETRATION = 1e-3
 #: Metres a geom may reach past the world's sides or its top while settling. Nothing holds a body back there,
 #: so the slack only keeps a body the spec stands exactly at the edge from failing over a rounding.
@@ -62,7 +69,7 @@ WORLD_SLACK = 5e-3
 GROUND_SLACK = 0.5
 #: Joules of kinetic energy under which the scene counts as at rest.
 REST_ENERGY = 1e-4
-#: How many of the deepest contacts at the start are listed.
+#: How many of the deepest pairs at the start are listed.
 LISTED = 20
 
 
@@ -94,9 +101,12 @@ def check_options(settle_s: float, penetration: float) -> None:
 def audit(
     xml: str, settle_s: float = SETTLE_S, penetration: float = PENETRATION
 ) -> dict:
-    """The audit's report of one compiled scene (the module doc lists its fields)."""
+    """The audit's report of one compiled scene (the module doc lists its fields). SpecError when the scene has more
+    contacts than MuJoCo has memory for."""
     import mujoco
     import numpy as np
+
+    from pi_embodied_services.rl.bodies import whole
 
     check_options(settle_s, penetration)
     report: dict = {
@@ -119,16 +129,24 @@ def audit(
         report["reasons"] = [f"the scene does not load: {report['error']}"]
         return report
     data = mujoco.MjData(model)
-    mujoco.mj_forward(model, data)
+
+    def go(function):
+        if not whole(function, model, data):
+            raise SpecError(
+                f"the audit of its {model.ngeom - 1} shapes ran out of memory at {data.ncon} contacts: use fewer "
+                "shapes, and leave a gap between them"
+            )
+
+    go(mujoco.mj_forward)
     report["loads"] = True
     name = lambda g: mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g)  # noqa: E731
-    contacts = sorted(
-        ((-float(c.dist), name(c.geom1), name(c.geom2)) for c in data.contact),
-        reverse=True,
-    )
-    deep = [c for c in contacts if c[0] > penetration]
+    # What is welded to the same thing never collides: the fixed bodies and the ground are welded to the world.
+    welded = model.body_weldid[model.geom_bodyid]
+    found = zip(*overlap.overlapping(overlap.of_model(model, data), welded))
+    pairs = sorted(((float(d), name(a), name(b)) for a, b, d in found), key=lambda p: -p[0])  # fmt: skip
+    deep = [p for p in pairs if p[0] > penetration]
     report["start"] = {
-        "deepest": max(0.0, contacts[0][0]) if contacts else 0.0,
+        "deepest": pairs[0][0] if pairs else 0.0,
         "penetrations": [
             {"a": a, "b": b, "depth": depth} for depth, a, b in deep[:LISTED]
         ],
@@ -156,7 +174,7 @@ def audit(
     bad = False
     steps = int(round(settle_s / model.opt.timestep))
     for _ in range(steps):
-        mujoco.mj_step(model, data)
+        go(mujoco.mj_step)
         # MuJoCo resets a diverged state and counts a warning: either way the scene did not hold.
         if (
             not np.all(np.isfinite(data.qpos))
@@ -216,7 +234,7 @@ def audit(
     if deep:
         depth, a, b = deep[0]
         reasons.append(
-            f"{len(deep)} contact(s) at the start deeper than {penetration:g} m: {a} and {b} overlap by {depth:.4g} m"
+            f"{len(deep)} pair(s) of geoms overlap at the start by more than {penetration:g} m: {a} and {b} by {depth:.4g} m"
         )
     if bad:
         reasons.append("the simulation's state stopped being finite numbers")

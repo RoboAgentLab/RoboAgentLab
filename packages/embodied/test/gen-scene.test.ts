@@ -134,7 +134,9 @@ function sceneDir(
 	const xml = `<mujoco model="${name}"/>\n`;
 	writeFileSync(join(dir, "spec.json"), text(name, specOver));
 	writeFileSync(join(dir, passed ? "scene.xml" : "rejected.xml"), xml);
-	const reasons = passed ? [] : ["1 contact(s) at the start deeper than 0.001 m: a_0 and b_0 overlap by 0.07 m"];
+	const reasons = passed
+		? []
+		: ["1 pair(s) of geoms overlap at the start by more than 0.001 m: a_0 and b_0 by 0.07 m"];
 	const a: SceneAccount = {
 		format: 1,
 		name,
@@ -193,7 +195,7 @@ test("a scene job's directory is read only when its files are the ones scene.jso
 				settle_s: 2,
 				steps: 1000,
 				penetration_tolerance: 0.001,
-				deepest_start_contact: 0.0004,
+				deepest_start_overlap: 0.0004,
 				max_moved: 0.0001,
 				kinetic_energy: 1e-12,
 				at_rest: true,
@@ -228,10 +230,10 @@ test("a scene job's directory is read only when its files are the ones scene.jso
 		assert.equal(accountError(two), "the audit does not give every body's resting pose");
 		// A scene that failed its audit is read, and is no record.
 		const f = sceneDir(join(work, "f"), "table", undefined, false);
-		assert.equal(auditLine(f), "failed: table (1 contact(s) at the start deeper than 0.001 m: a_0 and b_0 overlap by 0.07 m)"); // biome-ignore format: one line
+		assert.equal(auditLine(f), "failed: table (1 pair(s) of geoms overlap at the start by more than 0.001 m: a_0 and b_0 by 0.07 m)"); // biome-ignore format: one line
 		assert.throws(
 			() => sceneRecord(join(work, "f"), readScene(join(work, "f"))),
-			/the scene failed its audit \(1 contact\(s\) at the start deeper/,
+			/the scene failed its audit \(1 pair\(s\) of geoms overlap at the start/,
 		);
 		assert.equal(auditLine({ ...a, bodies: 3, audit: { ...a.audit, at_rest: false } }), "passed: table, 3 bodies, still moving after 2 s"); // biome-ignore format: one line
 		// A file that is not the one named, or is missing.
@@ -301,8 +303,8 @@ test("an account that contradicts itself is refused, field by field", () => {
 			[(a) => { a.audit.non_finite = undefined; }, lost],
 			[(a) => { a.audit.left_world = ["block"]; }, lost],
 			[(a) => { a.audit.steps = 0; }, "the audit names no steps"],
-			[(a) => { a.audit.start = { deepest: 0.07, count: 1 }; }, "the audit passed a scene with contacts deeper than its tolerance at the start"],
-			[(a) => { a.audit.start = undefined; }, "the audit passed a scene with contacts deeper than its tolerance at the start"],
+			[(a) => { a.audit.start = { deepest: 0.07, count: 1 }; }, "the audit passed a scene with overlaps deeper than its tolerance at the start"],
+			[(a) => { a.audit.start = undefined; }, "the audit passed a scene with overlaps deeper than its tolerance at the start"],
 			[(a) => { a.audit.energy = { potential: 1, kinetic: Number.POSITIVE_INFINITY }; }, "the audit names no energy"],
 			[(a) => { a.audit.energy = { kinetic: 1 } as unknown as { potential: number; kinetic: number }; }, "the audit names no energy"],
 			[(a) => { a.audit.at_rest = undefined; }, "the audit does not say whether the scene is at rest"],
@@ -367,7 +369,9 @@ test("the training command names the environment, its import and the scene as a 
  * A stand-in python for the scene job, steered by the spec's `description`: `refuse` exits 4 as the job's validation
  * does, `overlap` fails the audit (rejected.xml), `unstepped` fails it having stepped nothing, `no mujoco` fails the job,
  * `liar` accounts for another spec, `diverge` also leaves MUJOCO_LOG.TXT in its working directory as MuJoCo does when a
- * simulation goes unstable (holding that directory and its PYTHONPATH); anything else passes. And a stand-in pi that prints `replies/<n>.md` and records how it was asked.
+ * simulation goes unstable (holding that directory and its PYTHONPATH), `slow` ends itself after its --timeout as a shell
+ * around the job reports it, `hung` takes a minute, `tight` its --timeout to the last; anything else passes. And a
+ * stand-in pi that prints `replies/<n>.md` and records how it was asked.
  */
 function standIns(work: string) {
 	const python = join(work, "python");
@@ -382,12 +386,16 @@ const raw = fs.readFileSync(arg("--spec")), spec = JSON.parse(new TextDecoder().
 if (says.includes("diverge")) fs.writeFileSync("MUJOCO_LOG.TXT", JSON.stringify({ cwd: process.cwd(), path: process.env.PYTHONPATH }));
 if (says.includes("refuse")) { console.error("Traceback (most recent call last):\\nscenes.gen: bodies[0].geoms[0] reaches outside the world along z"); process.exit(4); }
 if (says.includes("no mujoco")) { console.error("scenes.gen: No module named 'mujoco'"); process.exit(1); }
+const sleep = (s) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, s * 1000);
+if (says.includes("slow")) { sleep(Number(arg("--timeout"))); process.exit(128 + 14); }
+if (says.includes("hung")) sleep(60);
+if (says.includes("tight")) sleep(Number(arg("--timeout")));
 const unstepped = says.includes("unstepped"), passed = !says.includes("overlap") && !unstepped;
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
 const out = arg("--out"); fs.mkdirSync(out, { recursive: true });
 const xml = '<mujoco model="' + spec.name + '"/>\\n', model = passed ? "scene.xml" : "rejected.xml";
 fs.writeFileSync(path.join(out, "spec.json"), says.includes("liar") ? raw + " " : raw); fs.writeFileSync(path.join(out, model), xml);
-const reasons = passed ? [] : [unstepped ? "the scene was not stepped" : "1 contact(s) at the start deeper than 0.001 m: block_0 and ball_0 overlap by 0.07 m"];
+const reasons = passed ? [] : [unstepped ? "the scene was not stepped" : "1 pair(s) of geoms overlap at the start by more than 0.001 m: block_0 and ball_0 by 0.07 m"];
 const bodies = Object.fromEntries(spec.bodies.map((b) => [b.name, { pos: b.pos, quat: [1, 0, 0, 0], moved: 0.0001 }]));
 const placed = (spec.assets || []).map((x) => [x.name, { pos: x.pos, quat: [1, 0, 0, 0], moved: 0.0002, joints: {} }]);
 fs.writeFileSync(path.join(out, "scene.json"), JSON.stringify({ format: 1, name: spec.name, bodies: spec.bodies.length, ...(placed.length ? { assets: placed.length } : {}),
@@ -492,14 +500,14 @@ test("gen-scene.mjs: a folder of specs; what is refused or fails its audit is in
 				null,
 			],
 		);
-		assert.deepEqual(samples[1].reasons, ["1 contact(s) at the start deeper than 0.001 m: block_0 and ball_0 overlap by 0.07 m"]); // biome-ignore format: one line
+		assert.deepEqual(samples[1].reasons, ["1 pair(s) of geoms overlap at the start by more than 0.001 m: block_0 and ball_0 by 0.07 m"]); // biome-ignore format: one line
 		assert.deepEqual(samples[0].reasons, []);
 		// Only what passed the checks made here reached the job, each with the audit's options, and as the bytes given.
 		const jobs = calls(work);
 		assert.deepEqual(
 			jobs.map((c) => c.slice(0, 3).concat(c.slice(4))),
 			[0, 1, 2, 7].map((k) => ["-m", "pi_embodied_services.scenes.gen", "--spec", "--out", join(dir, String(k), "scene"),
-				"--settle", "1.5", "--penetration", "0.002"]),
+				"--settle", "1.5", "--penetration", "0.002", "--timeout", "300"]),
 		); // biome-ignore format: one table
 		assert.equal(jobs[0][3], join(dir, "0", "proposal.json"));
 		assert.equal(readFileSync(join(dir, "0", "proposal.json"), "utf8"), text("table"));
@@ -538,7 +546,7 @@ test("gen-scene.mjs: a folder of specs; what is refused or fails its audit is in
 				"proposal 0: passed: table, 1 body, at rest after 1.5 s",
 				`stored ${samples[0].record} in ${store}`,
 				`train on it: ${train}`,
-				"proposal 1: failed: stack (1 contact(s) at the start deeper than 0.001 m: block_0 and ball_0 overlap by 0.07 m)",
+				"proposal 1: failed: stack (1 pair(s) of geoms overlap at the start by more than 0.001 m: block_0 and ball_0 by 0.07 m)",
 				"proposal 2: refused: bodies[0].geoms[0] reaches outside the world along z",
 				"proposal 7: passed: bench, 1 body, at rest after 1.5 s",
 				`stored ${samples[7].record} in ${store}`,
@@ -552,7 +560,7 @@ test("gen-scene.mjs: a folder of specs; what is refused or fails its audit is in
 		assert.equal(t.status, 0, t.stderr);
 		assert.deepEqual(t.stdout.trimEnd().split("\n").slice(0, 4), [
 			"0 passed: table",
-			"1 failed: stack (1 contact(s) at the start deeper than 0.001 m: block_0 and ball_0 overlap by 0.07 m)",
+			"1 failed: stack (1 pair(s) of geoms overlap at the start by more than 0.001 m: block_0 and ball_0 by 0.07 m)",
 			"2 refused (bodies[0].geoms[0] reaches outside the world along z)",
 			"3 refused (version must be 1: the one format this reader takes)",
 		]);
@@ -701,6 +709,8 @@ test("gen-scene.mjs: usage errors name what is wrong; a job that cannot run stop
 		refused([c, ...base, "--settle=-1"], /--settle must be a number/);
 		refused([c, ...base, "--penetration", "2"], /--penetration must be a number in \[0, 1\], not 2/);
 		refused([c, ...base, "--penetration", "NaN"], /--penetration must be a number/);
+		for (const s of ["0", "-1", "86401", "soon", "NaN"])
+			refused([c, ...base, `--timeout=${s}`], /--timeout must be a number of seconds in \(0, 86400\], not /);
 		refused([c, "--proposals", join(work, "nowhere")], /--proposals .*nowhere is not a directory/);
 		refused([c, "--proposals", join(props, "0.json")], /is not a directory/);
 		mkdirSync(join(work, "empty"));
@@ -711,13 +721,13 @@ test("gen-scene.mjs: usage errors name what is wrong; a job that cannot run stop
 		// The numbers the audit takes are taken: zero tolerance, a short settle.
 		const ok = run(work, [join(work, "ok"), ...base, "--penetration", "0", "--settle", "0.5"]);
 		assert.equal(ok.status, 0, ok.stderr);
-		assert.deepEqual(calls(work)[0].slice(6), ["--settle", "0.5", "--penetration", "0"]);
+		assert.deepEqual(calls(work)[0].slice(6), ["--settle", "0.5", "--penetration", "0", "--timeout", "300"]);
 		refused([join(work, "ok"), ...base], /gen\.json already exists: a run never overwrites another's/);
 		// One timestep is a settling time, and so is the longest.
 		for (const [k, settle] of ["0.002", "2e-3", "60"].entries()) {
 			const edge = run(work, [join(work, `edge${k}`), ...base, "--settle", settle]);
 			assert.equal(edge.status, 0, edge.stderr);
-			assert.deepEqual(calls(work).at(-1)?.slice(6), ["--settle", settle]);
+			assert.deepEqual(calls(work).at(-1)?.slice(6), ["--settle", settle, "--timeout", "300"]);
 		}
 		// An account of an audit that stepped nothing is a failed scene, not the end of the run.
 		const mixed = join(work, "mixed");
@@ -766,6 +776,30 @@ test("gen-scene.mjs: usage errors name what is wrong; a job that cannot run stop
 		assert.deepEqual(JSON.parse(nothing.stdout).samples.map((s: Sample) => s.status), ["failed", "refused"]); // biome-ignore format: one line
 		assert.ok(!existsSync(join(work, "store")), "nothing is stored");
 		assert.deepEqual(readdirSync(join(work, "home")), []);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("gen-scene.mjs: a proposal whose audit does not finish is refused, and the next one is still made", () => {
+	const work = mkdtempSync(join(tmpdir(), "gen-scene-"));
+	try {
+		const { python } = standIns(work);
+		const props = join(work, "props");
+		mkdirSync(props);
+		// One job ends itself after its seconds; the other does not, and is killed a little later. The third is just done.
+		for (const [i, says] of ["slow", "hung", "tight"].entries())
+			writeFileSync(join(props, `${i}.json`), text(`s${i}`, { description: says }));
+		const started = performance.now();
+		const r = run(work, [join(work, "gen"), "--proposals", props, "--python", python, "--timeout", "0.75"]);
+		assert.equal(r.status, 0, r.stderr);
+		assert.ok(performance.now() - started < 50_000, "a job was waited for");
+		const why = "the audit did not finish in 0.75 s: use fewer shapes, and leave a gap between them";
+		assert.deepEqual(
+			(JSON.parse(r.stdout).samples as Sample[]).map((s) => [s.status, s.error]),
+			[["refused", why], ["refused", why], ["passed", null]],
+		); // biome-ignore format: a table
+		assert.ok(calls(work).every((a) => a.slice(-2).join(" ") === "--timeout 0.75"));
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}
