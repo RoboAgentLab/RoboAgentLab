@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isArticulatedAsset } from "./asset.ts";
+import type { SceneViews } from "./real2sim.ts";
 import { type Artifact, makeArtifact } from "./records.ts";
 
 /** The spec format (`version`), the longest spec taken and the most bodies in one: the services' numbers. */
@@ -333,17 +334,21 @@ export type SceneBody = {
 		kinetic_energy: number;
 		at_rest: boolean;
 	};
+	/** Only of a scene reconstructed from depth views (`infra/real2sim`): the views, and what they say of it. */
+	views?: SceneViews;
 };
 
 /**
  * A scene that passed its audit as a `scene` record. Refuses one that did not. `parents` are the records of the assets
- * it was given from the store; `max_moved` is over the bodies and the assets.
+ * it was given from the store, or of the scene its views were taken of; `max_moved` is over the bodies and the assets.
+ * A scene with `views` was made by `infra/real2sim`, any other by `infra/gen_scene`.
  */
 export function sceneRecord(
 	dir: string,
 	read: { account: SceneAccount; spec: unknown },
 	params: Record<string, unknown> = {},
 	parents: string[] = [],
+	views?: SceneViews,
 ): Artifact<SceneBody> {
 	const a = read.account;
 	if (!a.passed)
@@ -367,8 +372,9 @@ export function sceneRecord(
 				kinetic_energy: audit.energy.kinetic,
 				at_rest: audit.at_rest,
 			},
+			...(views ? { views } : {}),
 		},
-		{ pipeline: "infra/gen_scene", params, run: dir, parents },
+		{ pipeline: views ? "infra/real2sim" : "infra/gen_scene", params, run: dir, parents },
 	);
 }
 
@@ -406,8 +412,29 @@ export function runJob(python: string, args: string[], cwd: string, env: NodeJS.
 	return { ...ran, late };
 }
 
-/** What a scene or asset job that exited non-zero said last of itself (`scenes.gen: ...`), capped. */
-export function jobReason(stderr: string, job: "scenes.gen" | "scenes.gen_asset" = "scenes.gen"): string {
+/**
+ * The audit's options for the scene job, as a line gave them. Throws outside the audit's own bounds, which a launcher
+ * wants to know before it does anything else: a settling time under one timestep would step nothing, and an audit that
+ * stepped nothing says nothing about the scene.
+ */
+export function settleArgs(given: { settle?: string; penetration?: string }): string[] {
+	const within = (name: string, v: string | undefined, min: number, max: number) => {
+		if (v === undefined) return [];
+		if (!/^(\d+(\.\d*)?|\.\d+)(e-?\d+)?$/i.test(v) || !(Number(v) >= min && Number(v) <= max))
+			throw new Error(`--${name} must be a number in [${min}, ${max}], not ${v}`);
+		return [`--${name}`, v];
+	};
+	return [
+		...within("settle", given.settle, MIN_SETTLE_S, MAX_SETTLE_S),
+		...within("penetration", given.penetration, 0, 1),
+	];
+}
+
+/** What a job of the services' `scenes` that exited non-zero said last of itself (`scenes.gen: ...`), capped. */
+export function jobReason(
+	stderr: string,
+	job: "scenes.gen" | "scenes.gen_asset" | "scenes.capture" | "scenes.reconstruct" = "scenes.gen",
+): string {
 	const lines = stderr.trim().split("\n").filter(Boolean);
 	const own = lines.filter((l) => l.startsWith(`${job}: `)).at(-1);
 	const text = own?.slice(job.length + 2) ?? lines.at(-1) ?? "the job failed without a reason";

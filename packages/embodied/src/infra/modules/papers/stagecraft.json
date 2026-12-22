@@ -74,7 +74,7 @@
 			},
 			"level": "blocked",
 			"measured": null,
-			"blocked": "every motion is first rehearsed in a scene the agent reconstructs and imports into an Isaac sandbox; the platform has no such sandbox yet (infra/real2sim is planned, and infra/gen_scene compiles MuJoCo scenes of primitive bodies from a spec: no reconstruction, and no Isaac scene)"
+			"blocked": "every motion is first rehearsed in a scene the agent reconstructs and imports into an Isaac sandbox; the platform has no such sandbox yet (infra/real2sim makes MuJoCo scenes of primitive bodies from posed depth views, and infra/gen_scene from a spec: no meshes, no reconstruction the agent takes part in, and no Isaac scene)"
 		}
 	]
 }

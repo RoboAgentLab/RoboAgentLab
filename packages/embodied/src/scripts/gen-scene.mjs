@@ -47,14 +47,13 @@ import {
 	inlineAssets,
 	jobReason,
 	jobSeconds,
-	MAX_SETTLE_S,
-	MIN_SETTLE_S,
 	readScene,
 	runJob,
 	SPEC_BYTES,
 	SYSTEM_PROMPT,
 	sceneRecord,
 	scenePrompt,
+	settleArgs,
 	shellLine,
 	specError,
 	trainArgs,
@@ -64,11 +63,6 @@ import { jobAt, jobPython } from "../infra/rl-train.ts";
 
 const USAGE = "usage: gen-scene.mjs <dir> (--model <provider/id> --task <text> [--samples 1] | --proposals <dir>) ...";
 const PROPOSE_MS = 10 * 60_000;
-const within = (name, v, min, max) => {
-	if (v === undefined) return;
-	if (!/^(\d+(\.\d*)?|\.\d+)(e-?\d+)?$/i.test(v) || !(Number(v) >= min && Number(v) <= max))
-		throw new Error(`--${name} must be a number in [${min}, ${max}], not ${v}`);
-};
 
 try {
 	const { values, positionals } = parseArgs({
@@ -97,10 +91,8 @@ try {
 	if (values.model !== undefined && !task) throw new Error("--model needs --task <text>: what the scene is for");
 	if (values.samples !== undefined && (!/^\d+$/.test(values.samples) || Number(values.samples) < 1))
 		throw new Error(`--samples must be a whole number >= 1, not ${values.samples}`);
-	// The audit's own bounds, refused here before a directory is made or a proposer asked: a settling time under one
-	// timestep would step nothing, and an audit that stepped nothing says nothing about the scene.
-	within("settle", values.settle, MIN_SETTLE_S, MAX_SETTLE_S);
-	within("penetration", values.penetration, 0, 1);
+	// Checked before a directory is made or a proposer asked.
+	const audit = settleArgs(values);
 	const timeout = jobSeconds(values.timeout);
 	const dir = resolve(positionals[0]);
 	if (existsSync(join(dir, "gen.json"))) throw new Error(`${join(dir, "gen.json")} already exists: a run never overwrites another's`);
@@ -173,8 +165,7 @@ try {
 		if (proposal !== undefined && sample.error === null) {
 			writeFileSync(join(here, "proposal.json"), proposal);
 			const out = join(here, "scene");
-			const job = ["-m", "pi_embodied_services.scenes.gen", "--spec", join(here, "proposal.json"), "--out", out];
-			for (const o of ["settle", "penetration"]) if (values[o] !== undefined) job.push(`--${o}`, values[o]);
+			const job = ["-m", "pi_embodied_services.scenes.gen", "--spec", join(here, "proposal.json"), "--out", out, ...audit];
 			// In the proposal's directory: the audit steps physics, and MuJoCo logs an unstable simulation into the working
 			// directory (MUJOCO_LOG.TXT). That belongs with the scene it is of, not where this was started. The paths are absolute.
 			const ran = runJob(python, job, here, env, timeout);
