@@ -2156,7 +2156,8 @@ export default function libero(pi: ExtensionAPI) {
 				env: {
 					...liberoServerEnv(flag("libero-type", "pro"), flag("libero-config", "")),
 					PYTHONPATH: services,
-					MUJOCO_GL: "egl",
+					// EGL unless the caller picks MUJOCO_GL=osmesa (CPU rendering).
+					MUJOCO_GL: process.env.MUJOCO_GL ?? "egl",
 					ROBOT_PLATFORM: "LIBERO",
 				},
 				log: (port) => join(tmpdir(), `pi-embodied-env-${suite}-t${task}-s${seed}-${port}.log`),
