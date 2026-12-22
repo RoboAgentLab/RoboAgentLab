@@ -50,7 +50,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 /** Names are compared without regard to case or outer spaces: a reply that capitalises one still names it. */
 const key = (s: string) => s.trim().toLowerCase();
 
-function readJson(path: string, what: string): { value: unknown; sha256: string } {
+export function readJson(path: string, what: string): { value: unknown; sha256: string } {
 	let text: Buffer;
 	try {
 		text = readFileSync(path);
@@ -64,8 +64,11 @@ function readJson(path: string, what: string): { value: unknown; sha256: string 
 	}
 }
 
-/** The scenarios of a parsed file, or an error that names the scenario and what is wrong. */
-export function checkScenarios(value: unknown, where: string): ScenarioFile {
+/**
+ * The scenarios of a parsed file, or an error that names the scenario and what is wrong. With `examples` a scenario holds
+ * seen placements only, and `unseen` is [] (./preferences-learn.ts).
+ */
+export function checkScenarios(value: unknown, where: string, examples = false): ScenarioFile {
 	function fail(why: string): never {
 		throw new Error(`${where}: ${why}`);
 	}
@@ -110,7 +113,7 @@ export function checkScenarios(value: unknown, where: string): ScenarioFile {
 			});
 		};
 		const seen = placements(s.seen, "seen");
-		const unseen = placements(s.unseen, "unseen");
+		const unseen = examples ? [] : placements(s.unseen, "unseen");
 		return {
 			id: s.id as string,
 			...(s.room === undefined ? {} : { room: s.room as string }),

@@ -517,7 +517,10 @@ test("mem/preferences is partial with its provider, and TidyBot's declaration cl
 	// The title names what is here and what is not yet.
 	assert.match(prefs?.title ?? "", /one file per user in a preference store, read into the prompt with --preferences/);
 	assert.match(prefs?.title ?? "", /appended by remember_preference under --preferences-write/);
-	assert.match(prefs?.title ?? "", /summarising examples into the store and access control not yet/);
+	assert.match(
+		prefs?.title ?? "",
+		/preferences-learn\.mjs has a model summarise example placements into one entry; access control not yet/,
+	);
 	const tidy = papers.find((p) => p.id === "tidybot");
 	assert.ok(tidy?.compose.mem.includes("mem/preferences"));
 	assert.deepEqual([tidy?.paper.repo, tidy?.paper.sha, tidy?.paper.license], ["jimmyyhwu/tidybot", "c060278d", "MIT"]);
