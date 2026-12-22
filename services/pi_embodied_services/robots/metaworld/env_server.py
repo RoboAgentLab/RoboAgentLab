@@ -66,7 +66,12 @@ import numpy as np
 
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
 from pi_embodied_services.utils import grasp_chain as chain
-from pi_embodied_services.utils import ground_truth, sam3_segment, sim_snapshot
+from pi_embodied_services.utils import (
+    ground_truth,
+    primitives,
+    sam3_segment,
+    sim_snapshot,
+)
 from pi_embodied_services.utils.code_exec import CodeRunMixin
 from pi_embodied_services.utils.gpu import add_cuda_argument, pin_egl
 from pi_embodied_services.utils.grasp import (
@@ -245,6 +250,9 @@ SETTLE_STEPS = 12
 SETTLED_M = 0.0005
 #: Largest translation ``env.move_delta`` accepts per call, m.
 MAX_MOVE_M = 0.2
+#: The moves a leg of a scripted path may add to reach its point: a long or a blocked move leaves
+#: the hand 1 to 3 cm behind its mocap target, and each further move takes up a third to a half of that.
+PATH_CORRECTIONS = 5
 #: The Sawyer stand and the table, fixed at the origin: not objects for ``ground_truth_poses``.
 STAND_BODIES = {"base", "controller_box", "pedestal", "pedestal_feet", "torso"}
 #: A target may leave the workspace box by this much (m) before it is refused.
@@ -266,6 +274,7 @@ MOTIONS = (
     "env.set_gripper",
     "env.execute_grasp",
     "env.execute_place",
+    *primitives.SCRIPTED_METHODS,
     "env.step",
     "env.chunk_step",
     "env.mm_run_step",
@@ -384,7 +393,11 @@ def program_info(info: dict) -> dict:
 
 
 class MetaworldEnvFacade(
-    MotorMindMixin, CodeRunMixin, MainThreadServeMixin, BaseEnvFacade
+    primitives.ScriptedMotions,
+    MotorMindMixin,
+    CodeRunMixin,
+    MainThreadServeMixin,
+    BaseEnvFacade,
 ):
     """One Metaworld task env; every call runs on the main thread (MuJoCo EGL)."""
 
@@ -399,6 +412,8 @@ class MetaworldEnvFacade(
     #: --sam3 (env.segment) and the grasp planner (env.execute_*): set in main().
     _sam3 = sam3_segment.Sam3(None)
     _grasp: GraspPlanner | None = None
+    #: ``--scripted``: push, pull, pick, place (utils/primitives.py, the registry's exec/primitive).
+    _scripted_on = False
 
     def __init__(
         self,
@@ -481,6 +496,7 @@ class MetaworldEnvFacade(
             "place": self._grasp is not None
             and bool(self._grasp.capabilities().get("place")),
             "unidepth": "env.enhance_depth" in self._rpc,
+            "scripted": self._scripted_on,
             "privileged": True,
         }.get(capability, False)
 
@@ -650,6 +666,7 @@ class MetaworldEnvFacade(
             "env.set_gripper",
             "env.execute_grasp",
             "env.execute_place",
+            *primitives.SCRIPTED_METHODS,
         ):
             out = dict(out)
             self._keep_frames(out.pop("frames", []))
@@ -686,6 +703,12 @@ class MetaworldEnvFacade(
         if method == "env.move_delta":
             d = np.asarray(kwargs["delta_xyz"], dtype=np.float64).reshape(3)
             return float(np.linalg.norm(d))
+        if method in primitives.SCRIPTED_METHODS:
+            # The path the call runs: the travel up, across, the motion and the way back.
+            start = self._tcp()
+            return primitives.path_length(
+                start, primitives.legs_for(method, start, kwargs)
+            )
         if method in ("env.step", "env.chunk_step"):
             a = kwargs["action"] if method == "env.step" else kwargs["actions"]
             a = np.clip(np.asarray(a, dtype=np.float64).reshape(-1, 4)[:, :3], -1, 1)
@@ -834,9 +857,8 @@ class MetaworldEnvFacade(
             )
         start = self._tcp()
         target = start + delta
-        box = self._box or self._workspace()
-        lo, hi = np.asarray(box["min"]) - BOX_TOL_M, np.asarray(box["max"]) + BOX_TOL_M
-        if np.any(target < lo) or np.any(target > hi):
+        if self._outside(target):
+            box = self._box or self._workspace()
             raise ValueError(
                 f"target {target.round(4).tolist()} is outside the workspace box "
                 f"min {box['min']} max {box['max']}; nothing commanded"
@@ -1028,11 +1050,18 @@ class MetaworldEnvFacade(
             # The Sawyer hand points down at yaw 0 (the planner's eef_pose).
             yaw=lambda: 0.0,
         )
+        return self._path_reply(out)
+
+    def _gripper_command(self) -> str:
+        return "close" if self._gripper_effort > 0 else "open"
+
+    def _path_reply(self, out: dict) -> dict:
+        """A path's report (its legs' ``frames`` and ``control_steps``) as move_delta answers."""
         frames = out.pop("frames", []) or [self._pack()]
         steps = out.pop("control_steps", 0)
         return {
             **out,
-            "gripper": "close" if self._gripper_effort > 0 else "open",
+            "gripper": self._gripper_command(),
             "gripper_width": round(self._gripper_width(), 5),
             "steps_used": steps,
             "frames": frames,
@@ -1048,6 +1077,51 @@ class MetaworldEnvFacade(
     def execute_place(self, place_id: str, standoff: float | None = None) -> dict:
         """Run one planned place id: to the pre-place above it, descend, open, retreat."""
         return self._chain("place", place_id, standoff)
+
+    # ---- the scripted primitives (--scripted; utils/primitives.py) ----
+
+    def enable_scripted(self) -> None:
+        """--scripted: serve push, pull, pick and place, in code.api too (``_has``)."""
+        self._scripted_on = True
+        self._register_scripted()
+
+    def _outside(self, target: np.ndarray) -> bool:
+        """Whether ``target`` lies outside the box ``move_delta`` keeps the TCP in."""
+        box = self._box or self._workspace()
+        lo, hi = np.asarray(box["min"]) - BOX_TOL_M, np.asarray(box["max"]) + BOX_TOL_M
+        return bool(np.any(target < lo) or np.any(target > hi))
+
+    def _scripted(self, method: str, kwargs: dict) -> dict:
+        """move_delta's answer for a scripted path. Nothing moves when the arguments are refused
+        or a point of the path lies outside the workspace box; a solved task runs nothing."""
+        name = method.removeprefix("env.")
+        legs = primitives.legs_for(method, self._tcp(), kwargs)
+        for leg in legs:
+            if leg.to is not None and self._outside(np.asarray(leg.to)):
+                box = self._box or self._workspace()
+                raise ValueError(
+                    f"{name}'s {leg.name} point {np.round(leg.to, 4).tolist()} is outside the "
+                    f"workspace box min {box['min']} max {box['max']}; nothing commanded"
+                )
+
+        def held(g: str | None) -> str | None:
+            # move_delta waits GRIPPER_STEPS for a gripper command: only a change is one.
+            return None if g == self._gripper_command() else g
+
+        out = primitives.run(
+            name,
+            legs,
+            primitives.Mover(
+                current=self._tcp,
+                move=lambda d, g: self.move_delta([float(v) for v in d], held(g)),
+                gripper=lambda g: self.set_gripper(g == "close"),
+                stop=self.stop_requested,
+                solved=lambda: self._success_once,
+                max_step=MAX_MOVE_M,
+                corrections=PATH_CORRECTIONS,
+            ),
+        )
+        return self._path_reply(out)
 
     # ---- MotorMind mode (utils/motormind.py) ----
 
@@ -1297,6 +1371,11 @@ def main():
     p.add_argument(
         "--mm-truth", default=None, help="MotorMind mode's privileged truth log (jsonl)"
     )
+    p.add_argument(
+        "--scripted",
+        action="store_true",
+        help="serve the scripted push, pull, pick and place (utils/primitives.py)",
+    )
     add_perception_arguments(p, sam3=True)
     add_grasp_arguments(p)
     add_cuda_argument(p)
@@ -1312,6 +1391,9 @@ def main():
         mm_home=args.mm_home,
         mm_truth=args.mm_truth,
     )
+    if args.scripted:
+        # Before perception and the planner, whose ids expire after every motion (MOTIONS).
+        facade.enable_scripted()
     # --sam3: env.segment; --sam3 / --unidepth: env.detect, env.select_detection,
     # env.reject_detection, env.enhance_depth.
     facade._sam3 = sam3_segment.Sam3(args.sam3)

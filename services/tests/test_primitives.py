@@ -309,6 +309,27 @@ def test_each_move_aims_from_where_the_hand_is_and_a_leg_left_short_gets_correct
     assert out["legs"][0]["final_dist_m"] == pytest.approx(0.0034, abs=1e-4)
 
 
+@pytest.mark.parametrize(
+    "reach, status, moves",
+    # 0.12 m at 0.4 of each move: the usual five moves leave it short, a few more do not. A hand that no
+    # longer gains gets the usual corrections and no more.
+    [(0.4, "done", None), (0.0, "stalled", 5), (0.05, "stalled", 5)],
+)
+def test_a_robot_may_ask_for_more_corrections_while_each_gains(reach, status, moves):
+    robot = Robot()
+    robot.reach = reach
+    mover = robot.mover(max_step=0.05)
+    mover.corrections = 8
+    out = P.run_legs("move", [P.Leg("to", (0.12, 0.0, 0.3), "open")], mover)
+    assert out["status"] == status, out
+    if moves is None:
+        assert P.CORRECTIONS + 3 < robot.moves() < 3 + 8
+        assert out["legs"][0]["final_dist_m"] <= P.TOL_M
+        assert one_leg(reach)[0]["status"] == "stalled"
+    else:
+        assert robot.moves() == moves
+
+
 def test_a_hand_that_does_not_move_stalls_after_the_planned_moves_and_the_corrections():
     out, deltas = one_leg(0.0)
     assert out["status"] == "stalled" and out["error"] == P.SHORT
@@ -410,22 +431,56 @@ def test_the_path_length_and_the_legs_a_call_runs():
         P.legs_for("env.move_delta", start, {})
 
 
-@pytest.mark.parametrize("robot", ["libero", "maniskill"])
+def test_a_pick_opens_comes_down_closes_and_lifts_and_a_place_lets_go_where_told():
+    legs = P.pick_legs([0.0, 0.0, 0.05], [0.2, 0.1, 0.03], hover=0.08)
+    assert names(legs) == ["open", "rise", "above", "grasp", "close", "lift"]
+    assert [leg.gripper for leg in legs] == ["open"] * 4 + ["close"] * 2
+    assert at(legs, "rise") == pytest.approx((0.0, 0.0, 0.11))
+    assert at(legs, "grasp") == pytest.approx((0.2, 0.1, 0.03))
+    assert at(legs, "above") == pytest.approx((0.2, 0.1, 0.11))
+    assert at(legs, "lift") == pytest.approx((0.2, 0.1, 0.11))
+    legs = P.place_legs([0.0, 0.0, 0.3], [0.2, 0.1, 0.05])
+    # The gripper stays as it is until the hand is at the point.
+    assert names(legs) == ["above", "release", "open", "lift"]
+    assert [leg.gripper for leg in legs] == [None, None, "open", "open"]
+    assert at(legs, "release") == pytest.approx((0.2, 0.1, 0.05))
+    assert at(legs, "lift") == pytest.approx((0.2, 0.1, 0.15))
+
+
+@pytest.mark.parametrize("method", ["env.pick", "env.place"])
+def test_a_pick_and_a_place_refuse_what_they_cannot_run(method):
+    start, point = [0.0, 0.0, 0.3], [0.2, 0.1, 0.05]
+    build = {"env.pick": P.pick_legs, "env.place": P.place_legs}[method]
+    assert P.legs_for(method, start, {"point": point}) == build(start, point)
+    assert P.legs_for(method, start, {"point": point, "hover": 0.2}) == build(
+        start, point, hover=0.2
+    )
+    for hover in (0.0, 0.019, 0.21, float("nan"), "high"):
+        with pytest.raises(ValueError, match="hover must be"):
+            P.legs_for(method, start, {"point": point, "hover": hover})
+    for bad in (None, [0.1, 0.2], [0.1, 0.2, float("inf")]):
+        with pytest.raises(ValueError, match="point must be"):
+            P.legs_for(method, start, {"point": bad})
+    with pytest.raises(ValueError, match="no gripper to p"):
+        P.legs_for(method, start, {"point": point}, gripper=False)
+
+
+@pytest.mark.parametrize("robot", ["libero", "maniskill", "metaworld"])
 def test_the_manifest_examples_are_paths_the_servers_accept(robot):
     calls = []
 
     def primitive(method):
-        def run(point, direction, distance, **kw):
+        def run(point, direction=None, distance=None, **kw):
             args = {"point": point, "direction": direction, "distance": distance, **kw}
             legs = P.legs_for(method, [0.0, 0.0, 0.3], args)
             calls.append(method)
-            return {"status": "done", "waypoints": P.waypoints(legs)}
+            return {"status": "done", "legs": legs, "waypoints": P.waypoints(legs)}
 
         return run
 
-    scope = {"push": primitive("env.push"), "pull": primitive("env.pull")}
+    scope = {m[4:]: primitive(m) for m in P.SCRIPTED_METHODS}
     scope["print"] = lambda *a: None
     for e in load_manifest(robot)["primitives"]:
-        if e["name"] in ("push", "pull"):
+        if e.get("method") in P.SCRIPTED_METHODS:
             exec(textwrap.dedent(e["doc"]["code"].split("Example:\n", 1)[1]), scope)
-    assert calls == ["env.push", "env.pull", "env.pull"]
+    assert calls == ["env.push", "env.pull", "env.pull", "env.pick", "env.place"]

@@ -454,6 +454,18 @@
 			"use": "modules/mm_observe"
 		},
 		{
+			"use": "scripted/push"
+		},
+		{
+			"use": "scripted/pull"
+		},
+		{
+			"use": "scripted/pick"
+		},
+		{
+			"use": "scripted/place"
+		},
+		{
 			"use": "modules/mm_act"
 		},
 		{

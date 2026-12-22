@@ -835,6 +835,12 @@
 			"use": "scripted/pull"
 		},
 		{
+			"use": "scripted/pick"
+		},
+		{
+			"use": "scripted/place"
+		},
+		{
 			"use": "sim/ground_truth_poses"
 		},
 		{

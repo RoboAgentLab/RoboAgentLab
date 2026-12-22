@@ -454,7 +454,7 @@ async function fakeEnv(
 	return { url, calls, close };
 }
 
-test("--scripted: push and pull run on the env server as move_delta does, and the run lists exec/primitive", async (t) => {
+test("--scripted: push, pull, pick and place run on the env server as move_delta does, and the run lists exec/primitive", async (t) => {
 	const env = await fakeEnv(undefined, VIEW_SETUP, true, "PushCube-v1");
 	t.after(env.close);
 	const off = stubPi({ "env-url": env.url, task: "PushCube-v1" });
@@ -466,7 +466,7 @@ test("--scripted: push and pull run on the env server as move_delta does, and th
 	maniskill(s.pi);
 	await s.emit("session_start");
 	process.exitCode = undefined;
-	assert.ok(s.active().includes("push") && s.active().includes("pull"), s.active().join(","));
+	for (const name of ["push", "pull", "pick", "place"]) assert.ok(s.active().includes(name), s.active().join(","));
 	await s.emit("agent_start");
 	const r = await s.run("push", { point: [0.1, 0, 0.02], direction: [1, 0], distance: 0.1 });
 	const call = env.calls.find((c) => c.method === "env.push");

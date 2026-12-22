@@ -91,6 +91,12 @@
 				"open_gripper": {
 					"approval_mode": "prompt"
 				},
+				"pick": {
+					"approval_mode": "prompt"
+				},
+				"place": {
+					"approval_mode": "prompt"
+				},
 				"pull": {
 					"approval_mode": "prompt"
 				},

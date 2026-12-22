@@ -117,6 +117,24 @@ def test_a_pull_closes_on_the_handle_pulls_and_releases():
     assert np.asarray(f._env.tcp) == pytest.approx([0.0, 0.0, 0.09], abs=0.005)
 
 
+def test_a_pick_closes_at_the_point_and_a_place_opens_at_its_own():
+    f = scripted()
+    r = f.pick([0.05, 0.0, 0.05], hover=0.04)["result"]
+    assert r["status"] == "done" and r["gripper"] == "close", r
+    assert np.asarray(f._env.tcp) == pytest.approx([0.05, 0.0, 0.09], abs=0.005)
+    r = f.place([0.0, 0.0, 0.05], hover=0.04)["result"]
+    assert r["status"] == "done" and r["gripper"] == "open", r
+    assert [leg.get("to", leg["gripper"]) for leg in r["legs"]] == [
+        "above",
+        "release",
+        "open",
+        "lift",
+    ]
+    f._robot = ms.ROBOTS["panda_stick"]
+    with pytest.raises(ValueError, match="no gripper to pick"):
+        f.pick([0.05, 0.0, 0.05])
+
+
 def test_refused_calls_move_nothing():
     f = scripted()
     with pytest.raises(ValueError, match="distance must be more than 0"):
@@ -126,7 +144,7 @@ def test_refused_calls_move_nothing():
     assert f._steps == 0
     pair = scripted()
     pair._robot = ms.ROBOTS["panda_pair"]
-    with pytest.raises(ValueError, match="two arms; push and pull move one"):
+    with pytest.raises(ValueError, match="two arms; the scripted primitives move one"):
         pair.push(**LOW_PUSH)
 
 
