@@ -906,6 +906,9 @@
 			"use": "modules/mm_observe"
 		},
 		{
+			"use": "waypoints/follow_waypoints"
+		},
+		{
 			"use": "modules/mm_act"
 		},
 		{

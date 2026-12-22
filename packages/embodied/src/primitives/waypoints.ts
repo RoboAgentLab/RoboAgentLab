@@ -8,7 +8,8 @@
  * limit (a real arm's per-call translation limit, `checkMove`, with the task's documented limit),
  * the route's total length within `maxPath`, and every waypoint inside the robot's workspace. The
  * robot supplies how one segment moves (`segment`): LIBERO servos to the waypoint, a real Franka
- * sends the segment as one bounded `env.move_delta`.
+ * sends the segment as one bounded `env.move_delta`, Metaworld, ManiSkill and robosuite close in on it with
+ * their env server's moves (`closeIn`).
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -49,6 +50,49 @@ export type WaypointRig = {
 		signal: AbortSignal | undefined,
 	) => Promise<{ reached: boolean; ended?: boolean; error?: string; [k: string]: unknown }>;
 };
+
+/** The longest route a call may take on a robot driven with `closeIn` and a 0.2 m move limit, m. */
+export const MAX_ROUTE_M = 0.6;
+/** `closeIn` counts a waypoint as reached within this distance, m (LIBERO's servo tolerance). */
+export const REACHED_M = 0.012;
+
+/** What `closeIn` drives: where the hand is, and one bounded move by `delta` (m). */
+export type Hand = {
+	at: () => number[];
+	move: (delta: number[]) => Promise<{ error?: string }>;
+	/** The episode ended (the task is solved): no further move runs. */
+	ended: () => boolean;
+	/** The longest move one call takes, m. */
+	maxStep: number;
+	/** The waypoint counts as reached within this distance, m. */
+	tolerance: number;
+};
+
+/**
+ * Bring the hand to `to`: a move at the rest of the way from where it is (at most `maxStep` long), again while it is
+ * short of the waypoint and each move still closes a tenth of the gap or more. A blocked hand is `reached: false`.
+ */
+export async function closeIn(hand: Hand, to: number[]) {
+	const left = () => to.map((v, k) => v - hand.at()[k]);
+	let moves = 0;
+	let error: string | undefined;
+	for (let gap = Math.hypot(...left()); gap > hand.tolerance && !hand.ended(); ) {
+		const scale = Math.min(1, hand.maxStep / gap) * (gap > hand.maxStep ? 1 - 1e-6 : 1);
+		error = (await hand.move(left().map((v) => v * scale))).error;
+		moves++;
+		const now = Math.hypot(...left());
+		if (error || now > 0.9 * gap) break;
+		gap = now;
+	}
+	const dist = Math.hypot(...left());
+	return {
+		reached: dist <= hand.tolerance,
+		...(hand.ended() ? { ended: true } : {}),
+		...(error ? { error } : {}),
+		final_dist_m: round(dist, 4),
+		moves,
+	};
+}
 
 const xyz = Type.Array(Type.Number(), { minItems: 3, maxItems: 3 });
 
@@ -143,8 +187,8 @@ export function followWaypoints(rig: WaypointRig): ToolDef {
 				}
 				results.push({ waypoint: i, target: roundAll(w), ...r });
 				if (r.error) stop = "error";
-				else if (!r.reached) stop = "not_reached";
 				else if (r.ended) stop = "episode_ended";
+				else if (!r.reached) stop = "not_reached";
 				if (r.reached) completed++;
 				if (r.error || !r.reached || r.ended) break;
 				from = w;
