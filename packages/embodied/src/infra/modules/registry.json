@@ -444,7 +444,7 @@
 		{
 			"id": "loop/critic",
 			"state": "partial",
-			"title": "a critic after a failure or before an action"
+			"title": "a critic after a failure (--critic after_failure), after each motion from the views before and after it (--critic after_action) or before an action (--approval reviewed); between episodes not yet"
 		},
 		{
 			"id": "loop/demos",
