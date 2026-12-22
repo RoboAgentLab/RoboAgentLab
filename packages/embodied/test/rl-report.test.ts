@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { type BodyAsset, bodyAssetRecord } from "../src/infra/asset.ts";
+import { articulatedAssetRecord, type BodyAsset, bodyAssetRecord } from "../src/infra/asset.ts";
 import { type EvalReport, reportRecord } from "../src/infra/eval-report.ts";
 import { decide, propose } from "../src/infra/gate.ts";
 import { digestOf, makeArtifact, readArtifact, writeArtifact } from "../src/infra/records.ts";
@@ -352,6 +352,15 @@ test("a job is a job on a scene when it ran PiScene-v0 on the scene's model, jud
 });
 
 const BODY_PARAMS = { version: 1, family: "swimmer", links: [{}, {}, {}], joints: [{}, {}] };
+/** An articulated object's record as gen-asset.mjs stores one (`infra/gen_asset`): an asset that is no body. */
+const articulated = (name: string) => {
+	const spec = { version: 1, name };
+	const check = { version: 1, verdict: "verified" as const, thresholds: {}, readings: {}, not_applicable: [] };
+	return articulatedAssetRecord(
+		{ asset: "articulated", format: 1, name, mount: "standing", links: 2, joints: 1, spec, spec_sha256: digestOf(spec), xml_sha256: "d".repeat(64), compiler: 1, mujoco: "3.3.0", check },
+		{ pipeline: "infra/gen_asset" },
+	); // biome-ignore format: one call
+};
 /** A body's `asset` record as morph.mjs stores one. */
 const bodyOf = (xml = XML, over: Record<string, unknown> = {}) =>
 	bodyAssetRecord(
@@ -410,7 +419,12 @@ test("a job is a job on a body when it ran PiSwimmer-v0 on the body's model, jud
 	for (const more of [["pi_embodied_services.rl.swimmer", "my_envs.swimmer"], ["my_envs.swimmer", "pi_embodied_services.rl.swimmer"]]) // biome-ignore format: one line
 		assert.equal(imported(more), `the job imported ${more.join(", ")}: ${only}`);
 	// An asset whose body does not hold as a body is no environment a job trains on, whatever the job says.
-	for (const no of [{ n: 1 }, { ...body.body, asset: "mesh" }, { ...body.body, xml_sha256: "short" }])
+	for (const no of [
+		{ n: 1 },
+		articulated("cabinet").body,
+		{ ...body.body, asset: "mesh" },
+		{ ...body.body, xml_sha256: "short" },
+	])
 		assert.equal(
 			tie(onBody(), { id: "asset-0", kind: "asset", body: no }),
 			"asset-0 is neither a task, a scene nor a body record",
@@ -467,11 +481,13 @@ test("rl-report.mjs --parent <task or scene>: the report names the environment, 
 	);
 	// A record that is missing, and one of a kind no training is reported for.
 	refused(onTask, "task-0000000000000000", /task-0000000000000000 is not in the store/);
-	refused(
-		onTask,
-		asset.id,
-		/is an asset record that is no body: a training's report evaluates a reward, a checkpoint, the task or scene it trained on, or the body it trained/,
-	);
+	// An asset that is no body, an articulated object of infra/gen_asset among them, is nothing a training evaluates.
+	for (const { id } of [asset, writeArtifact(store, articulated("cabinet")).record])
+		refused(
+			onTask,
+			id,
+			/is an asset record that is no body: a training's report evaluates a reward, a checkpoint, the task or scene it trained on, or the body it trained/,
+		);
 	// A body's job names its body, and no other body.
 	const body = writeArtifact(store, bodyOf()).record;
 	const otherBody = writeArtifact(store, bodyOf("0".repeat(64))).record;

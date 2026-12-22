@@ -550,7 +550,10 @@ test("infra/gen_scene is partial with its provider; Text2MuJoCo claims no run, a
 	const title = registry.find((m) => m.id === "infra/gen_scene")?.title ?? "";
 	assert.equal(state.get("infra/gen_scene"), "partial");
 	assert.match(title, /a JSON spec of primitive bodies, validated, compiled to MJCF and audited in MuJoCo/);
-	assert.match(title, /a model's proposals not yet run, articulated bodies, meshes .* not yet/);
+	assert.match(
+		title,
+		/holding the articulated assets of infra\/gen_asset where a spec places them; a model's proposals not yet run, meshes .* not yet/,
+	);
 	const p = papers.find((x) => x.id === "text2mujoco") as PaperDeclaration;
 	assert.ok(p, "text2mujoco is declared");
 	assert.deepEqual([p.paper.repo, p.paper.license, p.paper.arxiv], ["ShawnJoeng/Text2Mujoco", "MIT", null]);
@@ -1005,5 +1008,60 @@ test("evo/morphology is partial with its provider; RoboMorph claims no run, and 
 		for (const s of [...(x.taxonomy.also ?? []), ...x.reproduce.flatMap((r) => (r.blocked ? [r.blocked] : []))]) {
 			assert.doesNotMatch(s, /\(evo\/morphology\),? is not on the platform/, x.id);
 			assert.doesNotMatch(s, /evo\/morphology[^.;]* (is|are) planned/, x.id);
+		}
+});
+
+test("infra/gen_asset is partial with its provider; SimSure and Artisan claim no run, and no sentence still calls the module absent", () => {
+	const state = new Map(registry.map((m) => [m.id, m.state]));
+	// The title names what makes an asset, and what does not yet.
+	const title = registry.find((m) => m.id === "infra/gen_asset")?.title ?? "";
+	assert.equal(state.get("infra/gen_asset"), "partial");
+	assert.match(
+		title,
+		/links made of primitive shapes and the hinges and slides between them, validated, compiled to MJCF/,
+	);
+	assert.match(title, /a named reason per failed test/);
+	for (const gap of [/a model's proposals not yet run/, /meshes, textures/, /colliders by decomposition/, /text-to-3D or image-to-3D models/, /automatic refinement not yet/])
+		assert.match(title, gap); // biome-ignore format: one list
+	for (const [id, repo, sha, license, arxiv, gaps] of [
+		[
+			"simsure",
+			"sjauhri/simsure",
+			"1f256994",
+			"MIT",
+			"2612.04156",
+			[/its refinement ladder/, /the grasp test/, /a vision-language model writes/],
+		],
+		[
+			"artisan",
+			"physicalvision/artisan",
+			"92b00324",
+			"Apache-2.0",
+			"2610.13947",
+			[/visual realism/, /two or more joints at once/, /stability with the joints open/],
+		],
+	] as const) {
+		// biome-ignore format: a table
+		const p = papers.find((x) => x.id === id) as PaperDeclaration;
+		assert.ok(p, `${id} is declared`);
+		assert.deepEqual([p.paper.repo, p.paper.sha, p.paper.license, p.paper.arxiv], [repo, sha, license, arxiv]);
+		assert.deepEqual([p.taxonomy.role, p.taxonomy.cell], ["infrastructure", "Environment Generation"]);
+		// A catalog entry: a launcher makes the assets and no preset runs, so no number and no level is claimed.
+		assert.deepEqual([p.mode, p.settings, p.reproduce], ["catalog", [], []]);
+		assert.ok(p.compose.infra.includes("infra/gen_asset"));
+		assert.deepEqual(missing(p, registry), []);
+		const said = (start: string) => (p.taxonomy.also ?? []).find((s) => s.startsWith(start)) ?? "";
+		assert.match(said("covered here:"), /\(infra\/gen_asset\), written natively with none of the repository's code/);
+		assert.match(
+			said("differs here:"),
+			/a proposer writes a spec of primitive shapes|the proposer writes a JSON spec/,
+		);
+		for (const gap of [/meshes/, ...gaps]) assert.match(said("not covered here:"), gap);
+		assert.match(said("not covered here:"), /an asset proposed by a model has not been run here/);
+	}
+	for (const x of papers)
+		for (const s of [...(x.taxonomy.also ?? []), ...x.reproduce.flatMap((r) => (r.blocked ? [r.blocked] : []))]) {
+			assert.doesNotMatch(s, /\(infra\/gen_asset\),? (is|are) not on the platform/, x.id);
+			assert.doesNotMatch(s, /infra\/gen_asset[^.;]* (is|are) planned/, x.id);
 		}
 });

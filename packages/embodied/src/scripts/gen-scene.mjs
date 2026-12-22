@@ -12,6 +12,11 @@
  * folder of spec files (--proposals: every `*.json` in it, in name order). The interpreter is --python, else
  * $PI_EMBODIED_RL_PYTHON, else python3; it needs numpy and mujoco.
  *
+ * A spec's `assets` places articulated objects (`infra/gen_asset`): each entry holds the object's `spec`, or names it
+ * by the `record` a store keeps it under (gen-asset.mjs --store prints the id; needs --store) or, in a folder's spec, by
+ * a `file` below the folder. A named one is put into the spec whole before the job sees it, so `proposal.json` and the
+ * record need nothing else; the record of a scene names the asset records it was given as its parents.
+ *
  * A proposer's text reaches MuJoCo only as a validated spec through the compiler. A spec that is refused (here, by
  * the checks that need no interpreter, or by the job's validation) or whose scene fails the audit is in the account
  * with the reason and is never stored.
@@ -36,6 +41,7 @@ import {
 	auditLine,
 	EXIT_REFUSED,
 	extractSpec,
+	inlineAssets,
 	jobReason,
 	MAX_SETTLE_S,
 	MIN_SETTLE_S,
@@ -48,7 +54,7 @@ import {
 	specError,
 	trainArgs,
 } from "../infra/gen-scene.ts";
-import { writeArtifact } from "../infra/records.ts";
+import { readArtifact, writeArtifact } from "../infra/records.ts";
 import { jobAt, jobPython } from "../infra/rl-train.ts";
 
 const USAGE = "usage: gen-scene.mjs <dir> (--model <provider/id> --task <text> [--samples 1] | --proposals <dir>) ...";
@@ -145,6 +151,19 @@ try {
 		}
 		if (proposal !== undefined) sample.error = specError(proposal) ?? null;
 		if (proposal !== undefined && sample.error === null) {
+			// What the spec names of its assets is put in whole; a spec that names none stays the bytes it was.
+			const got = inlineAssets(proposal, {
+				...(files ? { file: (p) => readFileSync(join(resolve(values.proposals), p)) } : {}),
+				...(store ? { record: (id) => readArtifact(store, id) } : {}),
+			});
+			if ("error" in got) sample.error = got.error;
+			else if (got.placed.length) {
+				proposal = Buffer.from(got.text);
+				sample.assets = got.placed;
+				sample.error = specError(proposal) ?? null;
+			}
+		}
+		if (proposal !== undefined && sample.error === null) {
 			writeFileSync(join(here, "proposal.json"), proposal);
 			const out = join(here, "scene");
 			const job = ["-m", "pi_embodied_services.scenes.gen", "--spec", join(here, "proposal.json"), "--out", out];
@@ -171,7 +190,8 @@ try {
 					kept.push(`${a.name} (${a.bodies} ${a.bodies === 1 ? "body" : "bodies"})`);
 					if (store) {
 						const proposer = values.model ? { kind: "model", model: values.model } : { kind: "files", file: files[k] };
-						const stored = writeArtifact(store, sceneRecord(out, read, { proposer, ...(task ? { task } : {}) }));
+						const parents = (sample.assets ?? []).flatMap((p) => ("record" in p ? [p.record] : []));
+						const stored = writeArtifact(store, sceneRecord(out, read, { proposer, ...(task ? { task } : {}) }, parents));
 						sample.record = stored.record.id;
 						console.error(`${stored.existed ? "already stored" : "stored"} ${stored.record.id} in ${store}`);
 					}

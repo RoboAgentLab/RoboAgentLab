@@ -1,0 +1,38 @@
+{
+	"id": "simsure",
+	"paper": {
+		"name": "SimSure",
+		"arxiv": "2612.04156",
+		"repo": "sjauhri/simsure",
+		"sha": "1f256994",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "infrastructure",
+		"cell": "Environment Generation",
+		"also": [
+			"the paper reports the share of 145K assets from eight public datasets that pass its tests before and after its refinement (36% and 80% of all, 7.5% and 74% of the articulated ones); the datasets are not loaded here and the tests and thresholds here are not the paper's, so no number is declared for reproduction",
+			"covered here: its order of work for articulated objects (infra/gen_asset), written natively with none of the repository's code: static tests and then behaviour tests in MuJoCo, each failure with a named reason and its readings, and one verdict of verified, partial or failed that decides what is kept; the tests are of mass and inertia, overlap at rest, settling, staying upright and in place, joints that move with nothing pushing them, a push of each joint to both its ends, and an expected mass and size when the spec states them",
+			"differs here: the paper takes existing meshes and models (URDF, MJCF, USD) and repairs them; here a proposer writes a spec of primitive shapes and a compiler writes the model, so nothing is repaired: a failed test's reason goes into the next proposal's prompt; the thresholds are this platform's own; the expected mass and size come with the spec and not from a vision-language model",
+			"not covered here: its refinement ladder (colliders by decomposition, mass, rest pose, range, direction and friction edits, per-joint welds), meshes and the import of any asset, the priors a vision-language model writes from rendered views, the most stable pose of an object that is given none, the grasp test, the Newton verifier, and the dataset export; an asset proposed by a model has not been run here: the launcher's --model path is tested with a stand-in for pi"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [],
+		"obs": [
+			"obs/sim_state"
+		],
+		"act": [],
+		"exec": [],
+		"loop": [],
+		"mem": [],
+		"infra": [
+			"infra/gen_asset",
+			"infra/diagnose"
+		],
+		"evo": []
+	},
+	"settings": [],
+	"reproduce": []
+}

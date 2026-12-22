@@ -335,7 +335,7 @@ later proposal is told the tasks already admitted. An admitted task is a `task` 
 and `expert` records. It names the environment's `--kwargs` as a composition does, `kwargs` and `assets` (the files
 by digest) each only when there are some, so a task admitted with none is the record, with the id, that the same
 task was before the job took any. A task is generated for an environment that exists: its scene is another module's
-(`infra/gen_scene`, next), and assets (`infra/gen_asset`) are not on the platform.
+(`infra/gen_scene`, next), and so are its articulated objects (`infra/gen_asset`, after it).
 
 `infra/gen_scene` (`src/infra/gen-scene.ts`, the services' `scenes/`) makes MuJoCo scenes from a spec, in
 Text2MuJoCo's order of work: the spec is validated first, the model is written from the spec, and checks in the
@@ -366,8 +366,8 @@ its three edge lengths as `size`, a `sphere` with a `radius`, a `cylinder` or a 
 `mass` or a `density`, a `friction` and an `rgba`. Validation is strict: an unknown key is refused at every level, and
 so are a name that is not lower-case letters, digits and underscores, a duplicate name or key, a number that is not
 finite or is outside its bounds, more than 64 bodies, and a geom that reaches outside the world (rotations counted).
-`version` is 1. `assets` is reserved for meshes, textures and articulated assets and must be empty, so a later
-format can add them without changing what a version 1 spec means.
+`version` is 1. `assets` places articulated objects (`infra/gen_asset`, below) and may be left out; meshes and
+textures are not part of the format.
 
 The compiler (`scenes/compile.py`) takes a validated spec only and writes every element and attribute of the model
 itself, from the spec's numbers and names. No text of the spec is passed through, and the model has no include, mesh,
@@ -428,10 +428,150 @@ becomes a `scene` record: the spec, the two digests, MuJoCo's version and the au
 trained on the scene names it by digest: its `assets.scene.sha256` is the record's `xml_sha256`; the record does not
 hold the model, which the compiler writes again from the record's spec.
 
-The module is `partial`. Articulated bodies, meshes and textures are not covered (`infra/gen_asset`, planned, and
-the reserved `assets` list), nor is a scene reconstructed from views (`infra/real2sim`, planned) or a scene for
+The module is `partial`. Meshes and textures are not covered, nor is a scene reconstructed from views (`infra/real2sim`, planned) or a scene for
 another simulator. The launcher's `--model` path is tested with a stand-in for pi: no layout written by a model was
 generated or audited here.
+
+`infra/gen_asset` (`src/infra/gen-asset.ts`, the services' `scenes/asset_spec.py`, `scenes/asset_check.py`) makes
+articulated objects, such as a cabinet with a hinged door, a drawer in its shell or a box with a lid, and keeps the
+ones whose behaviour a simulator verifies. The order of work is SimSure's: tests at rest and then of the motion, a
+named reason for every failure, one verdict. The sweep that looks for parts that collide on a joint's way is
+Artisan's. Both are written here from their descriptions; none of their code is used.
+
+```bash
+node packages/embodied/src/scripts/gen-asset.mjs <dir> --proposals <dir of spec files> --store <dir>
+node packages/embodied/src/scripts/gen-asset.mjs <dir> --model <provider/id> --task "a cabinet with one door" \
+  --rounds 3 --samples 2 --store <dir>
+```
+
+A spec is one JSON object of links and the joints between them (`scenes/asset_spec.py` is the authority on it):
+
+```json
+{
+	"version": 1, "name": "cabinet", "mount": "standing",
+	"links": [
+		{ "name": "case", "geoms": [
+			{ "type": "box", "size": [0.4, 0.3, 0.02], "pos": [0, 0, 0.01] }, { "type": "box", "size": [0.4, 0.3, 0.02], "pos": [0, 0, 0.49] },
+			{ "type": "box", "size": [0.02, 0.3, 0.46], "pos": [-0.19, 0, 0.25] }, { "type": "box", "size": [0.02, 0.3, 0.46], "pos": [0.19, 0, 0.25] },
+			{ "type": "box", "size": [0.36, 0.02, 0.46], "pos": [0, 0.14, 0.25] }] },
+		{ "name": "door", "geoms": [{ "type": "box", "size": [0.396, 0.015, 0.496], "pos": [0.2, 0, 0], "density": 600 }] }
+	],
+	"joints": [
+		{ "name": "hinge", "parent": "case", "child": "door", "type": "hinge", "axis": [0, 0, 1],
+		  "origin": [-0.2, -0.16, 0.252], "range": [-1.6, 0], "rest": 0, "damping": 0.2, "friction_loss": 0.05 }
+	],
+	"prior": { "mass": [5, 30], "size": [[0.3, 0.2, 0.4], [0.5, 0.4, 0.6]] }
+}
+```
+
+There are 2 to 12 links, each of one to eight of the scene's primitive geoms, and one joint fewer: the links are one
+tree, whose root is the child of no joint. A child's frame has its origin at its joint's `origin`, given in the
+parent's frame. A `hinge` turns the child about the axis (radians, inside -π to π) and a `slide` moves it along the
+axis (metres, inside -2 to 2). `rest` is where the joint is when the object is made and must be inside `range`; it is 0
+when left out, `damping` is 0.1 and `friction_loss` (dry friction, N m or N) is 0. A `standing` object is free, with
+its lowest point on the ground; a `mounted` one has its root fixed to the world. `prior` is what the writer expects of
+the finished object, its mass and its size along each axis at rest, each as a lowest and a highest; a check without a
+prior does not apply. Validation is as strict as a scene's and names the field: an unknown key, a link with two
+parents, a cycle, an axis of no length, an empty range and a rest outside it are each refused with their own sentence.
+
+The compiler is the scene's (`scenes/compile.py`): it writes every element from the spec's numbers and names, the same
+spec gives the same bytes, and a compiled asset is accepted only when it is byte for byte what the compiler writes for
+its spec. Two things differ from MuJoCo's defaults in a model that holds an asset. Contacts between a link and its
+parent count (`filterparent` is off): MuJoCo lets them through unless the parent is fixed to the world, so a standing
+cabinet's door would swing through its case. And joint limits and dry friction are firmer (`solimplimit`,
+`solimpfriction`), because with the defaults a lid that friction holds open sinks slowly and a light part is pushed far
+past its limit.
+
+The checks run in MuJoCo and none stops another, so an asset gets every reason it fails for:
+
+| test | reason | fails when |
+| --- | --- | --- |
+| `loads` | `does_not_load` | MuJoCo refuses the model |
+| `link_mass` | `implausible_mass` | a link weighs under 1 g, or is under 5 or over 25,000 kg/m³ for its geoms' volume |
+| `link_inertia` | `implausible_inertia` | a principal inertia of a link is under 1e-9 kg m² |
+| `no_overlap_at_rest` | `interpenetrates` | two links overlap by more than 1 mm at rest |
+| `state_finite` | `not_finite` | a simulation goes unstable, left alone or pushed |
+| `settles` | `does_not_settle` | left alone for 2 s, something still moves faster than 0.05 m/s or rad/s in the last 0.25 s |
+| `stays_upright` | `topples` | a standing asset leans by more than 0.1 rad |
+| `stays_put` | `slides_away` | a standing asset moves more than 1 cm over the ground |
+| `joints_stay_at_rest` | `opens_by_itself` | a joint leaves its rest by more than 0.05 rad or 5 mm with nothing pushing it |
+| `mass_as_expected` | `mass_outside_prior` | the mass is outside the prior's |
+| `size_as_expected` | `size_outside_prior` | the size at rest is outside the prior's along an axis |
+| `joint_ranges` | `range_too_small` | a joint's whole range is under 0.05 rad or 5 mm |
+| `joints_move` | `falls_short` | a joint pushed for 10 s stays short of an end by more than 5% of its range |
+| `joints_stop_at_limits` | `passes_limit` | the push takes it more than 0.1 rad or 1 cm past the end |
+| `sweep_is_clear` | `collides_on_sweep` | two links overlap by more than 1 mm at a pose of one joint's sweep, the others at rest |
+| `sweep_is_resolved` | `too_close_to_tell` | a pair stays so close over a long way that the sweep cannot tell in bounded time whether it collides |
+
+The push is a hand's: a force at the farthest point the joint moves, 2 N and one and a half times the moved part's
+weight, at most 60 N, that rises within 0.2 s and lets up when the joint would cross its range in under 1 s. It lasts 3
+s, and up to 10 s for a joint that is not at its end by then: 0.5 s longer than it takes to get there, or until nothing
+has moved for 1 s under all the hand gives. MuJoCo's friction is soft: a joint it holds creeps on under a push, to the
+end of a short range in 10 s. In these pushes it does not: a joint that its dry friction can hold stays where it is,
+and MuJoCo's `noslip` solver holds shapes that rub, up to half of their friction. Pulled harder than that they slide as
+they do in a scene. For a joint that stays short of its end the finding says how far it got, or that it gets no
+farther, and lists what acted against the push over the last half second, the greatest first and each with its share of
+the push: the weight the joint moves, its damping, its friction loss, what it takes to speed the part up, and each
+contact by its two geoms. What acted with the push, as a weight does that shuts a lid, is listed apart. Three forces
+are named each way and the rest is summed up. It does not say which of them to change. The thresholds are this
+platform's own choices and nobody's published numbers; every report carries them with the version of the checks. The
+verdict is `failed` when a test down to `joints_stay_at_rest` fails or could not be run, `partial` when only a prior or
+a motion test does (it can stand in a scene, and its joints are no working mechanism), and `verified` otherwise.
+
+Overlap is measured from the shapes and poses alone (`scenes/overlap.py`), for every two geoms of different links and
+every geom against the ground: MuJoCo 3.3.0 lists no contact for a cylinder that shares its centre with another shape,
+nor for many boxes that pierce each other. The depth is the shortest way that parts the two. It is never understated,
+and overstated by at most 0.1 mm for each cylinder of the pair. A sweep starts from 33 poses and looks between them
+wherever a pair could be more than 1.05 mm deep there, given how far the moved part can travel from one pose to the
+next. No geom is thinner than 2 mm, so a part that goes right through another is never taken for clear. The reading is
+the deepest overlap at the poses looked at: a clear sweep can have passed one of up to 1.05 mm between them, and one
+that collides ends where it found that, so the parts may go deeper elsewhere. A sweep that would measure more than 100
+million directions, some seconds of work, ends there, and `too_close_to_tell` names the pair that came the closest. A
+shape is solid: a wheel written as one cylinder on a shaft is an overlap, and its hub has to be built from pieces
+around the shaft or set beside it.
+
+The launcher takes proposals from a folder or from a model through pi, as `gen-scene.mjs` does, and hands each to the
+asset job (`python -m pi_embodied_services.scenes.gen_asset --spec <file> --out <dir>`), run in the proposal's own
+directory. The job writes `asset.json` (the digests, the versions and the whole report) with `asset.xml` when the asset
+is verified and `rejected.xml` when it is not. It has `--timeout` (300) seconds and ends itself after them: most assets
+take one or two, but many shapes deep in each other can take the simulator minutes, and an asset whose job does not
+finish is refused. So is one with more contacts than the checks have memory for (some 1,400). A model is asked for
+`--rounds` (3) rounds of `--samples` (1): each round's prompt carries the last round's proposals (three at most, and a
+spec only up to 8,000 characters) with the reasons they were refused or failed, and the first round with a verified
+asset is the last. `gen.json` lists every proposal as `verified`, `partial`, `failed` or `refused`.
+
+With a store a verified asset becomes an `asset` record (`src/infra/asset.ts`): `asset` is `articulated`, with the spec
+as it was written, its digest, the digest of the model, the compiler's and MuJoCo's versions, and the thresholds and
+readings of its checks, produced by `infra/gen_asset` with the proposer among its params. Nothing else is stored, a
+partial asset neither. The gate reads such a record as any asset that is no robot body.
+
+A scene places assets in its `assets` list, each under a name of its own with a `pos` and an optional `quat`:
+
+```json
+"assets": [
+	{ "name": "cupboard", "pos": [-0.5, -0.3, 0], "record": "asset-0123456789abcdef" },
+	{ "name": "chest", "pos": [0.6, -0.5, 0], "file": "assets/chest.json" }
+]
+```
+
+`record` is an asset of the store `gen-scene.mjs` is given, and `file` a path below the `--proposals` folder (in a
+subfolder, since every `*.json` at its top is a scene); an entry may also hold the asset's `spec` itself, which is
+what the launcher turns the other two into before the scene job sees them. The scene's record therefore holds every
+asset whole, and names the ones from the store as its parents. A scene holds up to 8 assets. In the scene's model
+every name of an asset is behind the name it was placed under (`cupboard/door`), so one asset can be placed twice; at
+rest every geom of it must lie inside the world, and the audit counts its geoms as it does a body's. The audit reports
+where each asset came to rest and where each joint was at the start and at the end. A joint that moved there does not
+fail the scene, and the scene job does not run the asset checks again. `PiScene-v0` loads such a scene with the assets
+as furniture: they can be bumped into, their joints return to rest at a reset, and no task or observation names them.
+A scene without assets compiles to the same bytes as before.
+
+The module is `partial`. Of SimSure's method it has no refinement: SimSure repairs a failed asset (colliders, mass,
+rest pose, range, friction), while here the reasons go to the proposer and nothing changes a spec. Of Artisan's
+checks it has no sweep of two or more joints at once and no test of stability with a joint open, and it does not notice
+a geom that floats apart from the rest of its link. Meshes, textures, colliders by decomposition, visual realism,
+priors from a vision-language model, and objects from text-to-3D or image-to-3D models are not covered. The launcher's
+`--model` path is tested with a stand-in for pi: no asset written by a model was generated or checked here, and no
+policy was trained on opening one.
 
 `infra/curriculum` (`src/infra/curriculum.ts`) teaches a target task in stages, as CurricuLLM and Eurekaverse do. A
 proposer splits the task into stages of rising difficulty, the last being the task itself, and writes each stage's
@@ -1205,7 +1345,7 @@ the proposal's directory (`round-<r>/<k>/`) as their working directory, so the M
 simulation goes unstable is beside the body it is of and nothing is written where the search was started.
 
 With a store, each trained body is an `asset` record (`src/infra/asset.ts` defines the body of every asset record,
-so a later `infra/gen_asset` writes the same kind): `asset` is `body`, with the `family`, the parameters, their
+and `infra/gen_asset` writes the same kind): `asset` is `body`, with the `family`, the parameters, their
 digest, the model's `xml_sha256`, and the compiler's and MuJoCo's versions, produced by `evo/morphology` with the
 proposer among its params. The record is of the body, so the same parameters written with other spacing are the
 same record. Its policy is a `checkpoint` and its evaluation an `eval_report`, both children of the asset. The

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { bodyAssetRecord } from "../src/infra/asset.ts";
+import { articulatedAssetRecord, bodyAssetRecord } from "../src/infra/asset.ts";
 import { buildReport, type Composition, type EvalReport, reportRecord } from "../src/infra/eval-report.ts";
 import {
 	ALLOWED_DIFF,
@@ -957,6 +957,15 @@ test("a task or scene is not kept on a report that names no judge: nothing check
 const BODY_PARAMS = { version: 1, family: "swimmer", links: [{}, {}, {}], joints: [{}, {}] };
 const BODY_A = "a".repeat(64);
 const BODY_B = "b".repeat(64);
+/** An articulated object's record as gen-asset.mjs stores one (`infra/gen_asset`): an asset that is no body. */
+const articulated = (name: string) => {
+	const spec = { version: 1, name };
+	const check = { version: 1, verdict: "verified" as const, thresholds: {}, readings: {}, not_applicable: [] };
+	return articulatedAssetRecord(
+		{ asset: "articulated", format: 1, name, mount: "standing", links: 2, joints: 1, spec, spec_sha256: digestOf(spec), xml_sha256: "d".repeat(64), compiler: 1, mujoco: "3.3.0", check },
+		{ pipeline: "infra/gen_asset" },
+	); // biome-ignore format: one call
+};
 function morphologies() {
 	const dir = mkdtempSync(join(tmpdir(), "gate-"));
 	const body = (xml: string) => {
@@ -1167,30 +1176,45 @@ test("what a morphology revision may change is its alone, and an asset that is n
 	);
 	// An asset that is no body, under a morphology or an environment revision: no clause, no check of its reports.
 	const { dir, a, mesh } = morphologies();
-	for (const kind of ["morphology", "environment"]) {
-		const r = propose(dir, { kind, candidate: mesh, gate: { type: "train_success", episodes: 5, threshold: 0.5 } });
-		assert.equal(
-			decide(dir, r.id, [trained(dir, [mesh], W(8))]).reason,
-			"without a suite (train_success): candidate 80.0%, at least the threshold 50.0%",
-		);
-	}
+	// An articulated object of infra/gen_asset is one like any other: the gate reads no field of it.
+	const [cabinet, chest] = [articulated("cabinet"), articulated("chest")];
+	for (const a of [cabinet, chest]) writeArtifact(dir, a);
+	for (const candidate of [mesh, cabinet.id])
+		for (const kind of ["morphology", "environment"]) {
+			const r = propose(dir, { kind, candidate, gate: { type: "train_success", episodes: 5, threshold: 0.5 } });
+			assert.equal(
+				decide(dir, r.id, [trained(dir, [candidate], W(8))]).reason,
+				"without a suite (train_success): candidate 80.0%, at least the threshold 50.0%",
+			);
+		}
 	// Two assets that are no bodies, one against the other: nothing ties either report to its asset, so their reports
 	// may not differ in assets. The refusal is the one the gate gave before there were bodies, word for word.
 	const mesh2 = makeArtifact("asset", { n: 1 }, { pipeline: "infra/gen_asset" });
 	writeArtifact(dir, mesh2);
-	const meshes = propose(dir, { kind: "morphology", parent: mesh, candidate: mesh2.id, gate: { type: "parent_vs_candidate", episodes: 5, threshold: 0 } }); // biome-ignore format: one line
-	const [pm, cm] = [swum(dir, mesh, BODY_A, W(5)), swum(dir, mesh2.id, BODY_B, W(8))];
-	assert.throws(
-		() => decide(dir, meshes.id, [pm, cm]),
-		new RegExp(
-			`^Error: ${pm} and ${cm} ran under different compositions: assets \\(body\\); a morphology revision may differ in nothing$`,
-		),
-	);
-	assert.equal(readRevision(dir, meshes.id).decision, "pending");
+	for (const [parent, candidate] of [
+		[mesh, mesh2.id],
+		[cabinet.id, chest.id],
+	]) {
+		const pair = propose(dir, { kind: "morphology", parent, candidate, gate: { type: "parent_vs_candidate", episodes: 5, threshold: 0 } }); // biome-ignore format: one line
+		const [pm, cm] = [swum(dir, parent, BODY_A, W(5)), swum(dir, candidate, BODY_B, W(8))];
+		assert.throws(
+			() => decide(dir, pair.id, [pm, cm]),
+			new RegExp(
+				`^Error: ${pm} and ${cm} ran under different compositions: assets \\(body\\); a morphology revision may differ in nothing$`,
+			),
+		);
+		assert.equal(readRevision(dir, pair.id).decision, "pending");
+		// On the same file their reports compare as they always did, and the revision may still allow the field itself.
+		assert.equal(decide(dir, pair.id, [pm, swum(dir, candidate, BODY_A, W(8))]).reason, "without a suite: candidate 80.0% vs parent 50.0%, at least the margin +0.0%"); // biome-ignore format: one line
+		const allowed = propose(dir, { kind: "morphology", parent, candidate, allowed_diff: ["assets"], gate: { type: "parent_vs_candidate", episodes: 5, threshold: 0.1 } }); // biome-ignore format: one line
+		assert.equal(decide(dir, allowed.id, [pm, cm]).decision, "accepted");
+	}
 	// One body and one asset that is no body are no pair of bodies either, whichever is the parent.
 	for (const [parent, candidate, px, cx] of [
 		[a, mesh, BODY_A, BODY_B],
 		[mesh, a, BODY_B, BODY_A],
+		[a, cabinet.id, BODY_A, BODY_B],
+		[cabinet.id, a, BODY_B, BODY_A],
 	]) {
 		const mixed = propose(dir, { kind: "morphology", parent, candidate, gate: { type: "parent_vs_candidate", episodes: 5, threshold: 0 } }); // biome-ignore format: one line
 		assert.throws(
@@ -1198,10 +1222,6 @@ test("what a morphology revision may change is its alone, and an asset that is n
 			/ran under different compositions: assets \(body\); a morphology revision may differ in nothing$/,
 		);
 	}
-	// On the same file their reports compare as they always did, and the revision may still allow the field itself.
-	assert.equal(decide(dir, meshes.id, [pm, swum(dir, mesh2.id, BODY_A, W(8))]).reason, "without a suite: candidate 80.0% vs parent 50.0%, at least the margin +0.0%"); // biome-ignore format: one line
-	const allowed = propose(dir, { kind: "morphology", parent: mesh, candidate: mesh2.id, allowed_diff: ["assets"], gate: { type: "parent_vs_candidate", episodes: 5, threshold: 0.1 } }); // biome-ignore format: one line
-	assert.equal(decide(dir, allowed.id, [pm, cm]).decision, "accepted");
 	// A body is held to its own judge under an environment revision too: the record decides, not the revision's kind.
 	const env = propose(dir, { kind: "environment", candidate: a, gate: { type: "train_success", episodes: 5, threshold: 0.5 } }); // biome-ignore format: one line
 	assert.throws(() => decide(dir, env.id, [trained(dir, [a], W(8))]), /did not run on the body/);
