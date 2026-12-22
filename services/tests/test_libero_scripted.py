@@ -115,6 +115,30 @@ def test_with_ik_a_path_through_an_unreachable_point_is_refused_unmoved():
     assert max(p[2] for p in ik.asked[1:]) == pytest.approx(0.35)
 
 
+def test_a_pick_and_a_place_run_and_the_place_carries_with_the_hand_closed():
+    f = scripted()
+    out = f.pick([0.1, 0.0, 0.05], hover=0.05)
+    assert out["name"] == "pick" and out["status"] == "done", out
+    assert f._eef() == pytest.approx([0.1, 0.0, 0.10], abs=0.006)
+    assert f._gripper_width() < 0.05
+    closed = []
+    real = f.move_delta
+
+    def spy(dxyz, gripper=None, **kw):
+        closed.append((gripper, f._gripper_width() < 0.05))
+        return real(dxyz, gripper, **kw)
+
+    f.move_delta = spy
+    out = f.place([0.0, 0.0, 0.05], hover=0.05)
+    assert out["name"] == "place" and out["status"] == "done", out
+    # Closed on the way (no gripper command), open on the lift.
+    assert closed[0] == (None, True) and closed[-1] == (-1, False), closed
+    assert {g for g, shut in closed if shut} == {None}
+    assert f._gripper_width() > 0.05
+    far = f._rpc["env.pick"]([0.4, 0.0, 0.05], tool_call=True)
+    assert "pick's approach" in far["refused"] and far["steps_used"] == 0
+
+
 def test_the_step_limit_ends_a_push_unsolved_and_nothing_moves_past_it():
     f = scripted(LimitedArm)
     out = f.push(**LOW_PUSH)

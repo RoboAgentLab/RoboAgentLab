@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { ground, MOVE_UNITS } from "../src/modes/units/index.ts";
+import { RESULT_ENTRY } from "../src/robot.ts";
 import metaworld, {
 	EMPTY_WIDTH_M,
 	STEP_M,
@@ -199,6 +200,20 @@ async function fakeMetaworld(perception = false) {
 				: { camera: "agentview", resolution: "low", pixel: [3, 4], world_xyz: [1, 1, 1] };
 		if (c.method === "env.segment")
 			return { found: true, camera: "agentview", world_xyz: [1, 1, 1], mask: [[true]], overlay_png_base64: "AAAA" };
+		if (["env.push", "env.pull", "env.pick", "env.place"].includes(c.method)) {
+			const frame = (success: boolean) => ({ ...obs(), action: f32([0, 0, 0, 1]), success });
+			return {
+				name: c.method.slice(4),
+				status: "solved",
+				legs: [{ to: "lift", gripper: "close", final_dist_m: 0 }],
+				waypoints: { lift: [0, 0.6, 0.15] },
+				gripper: "close",
+				gripper_width: 0.05,
+				steps_used: 2,
+				frames: [frame(false), frame(true)],
+				info: { success: true },
+			};
+		}
 		if (c.method === "env.set_gripper" || c.method === "env.move_delta") {
 			const frame = { ...obs(), action: f32([0, 0, 0, 1]), success: false };
 			return {
@@ -407,6 +422,44 @@ test("segment, back_project and set_gripper run the env server's methods with th
 	assert.deepEqual(env.calls.find((c) => c.method === "env.set_gripper")!.kwargs, { close: true });
 	assert.equal(g.details.result.gripper, "close");
 	assert.equal(g.details.step, 2, "every control step the server ran");
+});
+
+test("--scripted: push, pull, pick and place run on the env server, count its steps and latch its success", async (t) => {
+	const env = await fakeMetaworld();
+	t.after(env.close);
+	const names = ["push", "pull", "pick", "place"];
+	const off = stubPi({ "env-url": env.url, task: "reach-v3" });
+	metaworld(off.pi);
+	await off.emit("session_start");
+	process.exitCode = undefined;
+	assert.ok(!off.active().some((n) => names.includes(n)), off.active().join(","));
+	const s = stubPi({ "env-url": env.url, task: "reach-v3", scripted: true });
+	metaworld(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	assert.deepEqual(
+		names.filter((n) => s.active().includes(n)),
+		names,
+	);
+	await s.emit("agent_start");
+	const r = await s.run("pick", { point: [0, 0.6, 0.05], hover: 0.1 });
+	assert.deepEqual(env.calls.find((c) => c.method === "env.pick")!.kwargs, { point: [0, 0.6, 0.05], hover: 0.1 });
+	assert.deepEqual(r.details.result, {
+		name: "pick",
+		status: "solved",
+		legs: [{ to: "lift", gripper: "close", final_dist_m: 0 }],
+		waypoints: { lift: [0, 0.6, 0.15] },
+		gripper: "close",
+		env_steps: 2,
+	});
+	assert.equal(r.details.step, 2, "every control step the server ran");
+	const again = await s.run("place", { point: [0, 0.6, 0.05] });
+	assert.match(again.details.result.error, /already solved/);
+	assert.ok(!env.calls.some((c) => c.method === "env.place"), "a solved task runs nothing");
+	await s.emit("session_shutdown");
+	const res = s.entries.find((e) => e.type === RESULT_ENTRY)?.data;
+	assert.equal(res.success, true);
+	assert.ok(res.modules.includes("exec/primitive"), res.modules.join(","));
 });
 
 test("--units with --units-verify=true: the lift before the finish check says it is one, a model's own move does not", async (t) => {

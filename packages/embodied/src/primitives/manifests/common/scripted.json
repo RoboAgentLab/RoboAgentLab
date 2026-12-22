@@ -112,6 +112,60 @@
 				"code": "Pull a handle: open, come to `point` from above (or from in front, approach=\"front\"), close on it (grip=False hooks it), pull it `distance` along `direction` (a drawer) or swing it that far round the vertical axis through `hinge` [x, y] (a door), open, back off. The run stops at the task's success, a stop, or a leg that ends short.\n\nReturns:\n    dict with status (done, solved, stalled, stopped), legs and waypoints.\n\nExample:\n    r = pull([0.05, 0.20, 0.12], [-1, 0], 0.12)\n    r = pull([0.40, 0.10, 0.30], [-1, 0], 0.20, hinge=[0.40, 0.35])"
 			},
 			"result": "motion"
+		},
+		{
+			"name": "pick",
+			"provides": ["exec/primitive"],
+			"side": "env",
+			"method": "env.pick",
+			"tier": "low",
+			"mutating": true,
+			"requires": ["scripted"],
+			"params": {
+				"point": {
+					"type": "vec3",
+					"required": true,
+					"description": "Where the fingers close on the object (m, the frame of the robot's poses)"
+				},
+				"hover": {
+					"type": "number",
+					"minimum": 0.02,
+					"maximum": 0.2,
+					"description": "How far above `point` the hand crosses to it and lifts the object after, m (default 0.10)"
+				}
+			},
+			"doc": {
+				"tool": "Pick an object from above in the hand's present orientation: the gripper opens, crosses at `hover` above `point`, comes down to it, closes and lifts. The run stops at the task's success, a stop, or a leg that ends short. status done says the path was run, not that the object is held: check the gripper opening and the views. Returns status (done, solved, stalled, stopped), the legs and the path's waypoints, and the new state.",
+				"code": "Pick an object from above in the hand's present orientation: open, cross at `hover` above `point` (where the fingers close on it), come down, close, lift. The run stops at the task's success, a stop, or a leg that ends short. status done says the path was run, not that the object is held: check the gripper width.\n\nReturns:\n    dict with status (done, solved, stalled, stopped), legs (each to and final_dist_m) and waypoints.\n\nExample:\n    r = pick([0.10, -0.05, 0.03])\n    print(r[\"status\"], r[\"legs\"][-1])"
+			},
+			"result": "motion"
+		},
+		{
+			"name": "place",
+			"provides": ["exec/primitive"],
+			"side": "env",
+			"method": "env.place",
+			"tier": "low",
+			"mutating": true,
+			"requires": ["scripted"],
+			"params": {
+				"point": {
+					"type": "vec3",
+					"required": true,
+					"description": "Where the hand lets go: the height it held the object at above its support (m, the frame of the robot's poses)"
+				},
+				"hover": {
+					"type": "number",
+					"minimum": 0.02,
+					"maximum": 0.2,
+					"description": "How far above `point` the hand crosses to it and lifts after, m (default 0.10)"
+				}
+			},
+			"doc": {
+				"tool": "Place the held object from above: the hand, its gripper as it is, crosses at `hover` above `point`, comes down to it, opens and lifts. The run stops at the task's success, a stop, or a leg that ends short. Returns status (done, solved, stalled, stopped), the legs and the path's waypoints, and the new state.",
+				"code": "Place the held object from above: cross at `hover` above `point` (where the hand lets go) with the gripper as it is, come down, open, lift. The run stops at the task's success, a stop, or a leg that ends short.\n\nReturns:\n    dict with status (done, solved, stalled, stopped), legs (each to and final_dist_m) and waypoints.\n\nExample:\n    r = place([0.20, 0.10, 0.05], hover=0.08)\n    print(r[\"status\"], r[\"waypoints\"][\"release\"])"
+			},
+			"result": "motion"
 		}
 	]
 }

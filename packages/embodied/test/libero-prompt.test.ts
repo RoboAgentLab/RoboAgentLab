@@ -401,11 +401,11 @@ test("--libero-prompt defaults to rpent: the session's system prompt is the fill
 	assert.equal(s.entries.find((e) => e.type === RESULT_ENTRY)?.data.libero_prompt, "rpent");
 });
 
-test("--scripted: push and pull are LIBERO tools run on the env server as move_to is, and the run lists exec/primitive", async (t) => {
+test("--scripted: push, pull, pick and place are LIBERO tools run on the env server as move_to is, and the run lists exec/primitive", async (t) => {
 	const off = await session(t);
 	assert.ok(!off.active().includes("push") && !off.active().includes("pull"), off.active().join(","));
 	const s = await session(t, { scripted: true });
-	assert.ok(s.active().includes("push") && s.active().includes("pull"), s.active().join(","));
+	for (const name of ["push", "pull", "pick", "place"]) assert.ok(s.active().includes(name), s.active().join(","));
 	await s.emit("agent_start");
 	const o = text(await s.run("push", { point: [0.1, 0, 0.9], direction: [1, 0], distance: 0.05 }));
 	assert.deepEqual(s.env.kwargsOf["env.push"], {

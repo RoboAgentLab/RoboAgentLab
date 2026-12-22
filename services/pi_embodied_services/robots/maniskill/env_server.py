@@ -961,7 +961,11 @@ def prepare_robot(spec: RobotSpec, wrist_mount: str) -> None:
 
 
 class ManiskillEnvFacade(
-    MotorMindMixin, CodeRunMixin, MainThreadServeMixin, BaseEnvFacade
+    primitives.ScriptedMotions,
+    MotorMindMixin,
+    CodeRunMixin,
+    MainThreadServeMixin,
+    BaseEnvFacade,
 ):
     """One ManiSkill env (``num_envs=1``); every call runs on the main thread."""
 
@@ -1175,7 +1179,7 @@ class ManiskillEnvFacade(
 
     #: ``--ik`` was given and the arm has an IK model (``main``: env.preview_reach answers).
     _ik = False
-    #: ``--scripted``: env.push and env.pull (utils/primitives.py, the registry's exec/primitive).
+    #: ``--scripted``: push, pull, pick, place (utils/primitives.py, the registry's exec/primitive).
     _scripted_on = False
 
     def _has(self, capability: str) -> bool:
@@ -1223,7 +1227,7 @@ class ManiskillEnvFacade(
     def _code_reply(self, method: str, out: Any) -> Any:
         """What a program receives: of a step's info only the flags, no reward, and no images
         of a motion (they go to the run's video)."""
-        if method in ("env.move_delta", "env.push", "env.pull"):
+        if method in ("env.move_delta", *primitives.SCRIPTED_METHODS):
             self._keep_frames(out["frames"])
             return {
                 **out["result"],
@@ -1266,8 +1270,8 @@ class ManiskillEnvFacade(
             return float(
                 np.linalg.norm(np.asarray(kwargs["delta_xyz"], dtype=np.float64))
             )
-        if method in ("env.push", "env.pull"):
-            # The path the call runs: the travel up, across, the push or pull and the way back.
+        if method in primitives.SCRIPTED_METHODS:
+            # The path the call runs: the travel up, across, the motion and the way back.
             mover = self._mover()
             start = mover.current()
             return primitives.path_length(
@@ -1797,20 +1801,19 @@ class ManiskillEnvFacade(
         obs = frames[-1] if frames else self._pack(self._obs)
         return {"result": result, "frames": frames, "obs": obs, "info": info}
 
-    # ---- scripted push and pull (--scripted; utils/primitives.py) ----
+    # ---- the scripted primitives (--scripted; utils/primitives.py) ----
 
     def enable_scripted(self) -> None:
-        """--scripted: serve env.push and env.pull, in code.api too (``_has``)."""
+        """--scripted: serve push, pull, pick and place, in code.api too (``_has``)."""
         self._scripted_on = True
-        self._rpc["env.push"] = self.push
-        self._rpc["env.pull"] = self.pull
+        self._register_scripted()
 
     def _mover(self) -> primitives.Mover:
         """move_delta (its legs, gripper hold, stop and success latch) and a gripper change in
         place, as utils/primitives.py runs them, on a one-arm robot."""
         if self._robot.arms:
             raise ValueError(
-                f"--robot {self._meta['robot']} has two arms; push and pull move one"
+                f"--robot {self._meta['robot']} has two arms; the scripted primitives move one"
             )
         agent = self._agents[0]
 
@@ -1861,60 +1864,6 @@ class ManiskillEnvFacade(
             "obs": obs,
             "info": dict(self._last_info),
         }
-
-    def push(
-        self,
-        point,
-        direction,
-        distance: float,
-        standoff: float = primitives.PUSH_STANDOFF_M,
-        hover: float = primitives.HOVER_M,
-    ) -> dict:
-        """Push an object along ``direction`` ([dx, dy] or [dx, dy, dz], the TCP's frame):
-        close the gripper (a stick pushes as it is), rise to ``hover`` above the path, come down
-        ``standoff`` behind ``point`` (the contact on the object's near side, at the height to
-        push at), push ``distance`` past it, lift; each leg as move_delta calls. Returns
-        move_delta's answer with the run's ``status`` (done, solved, stalled, stopped),
-        ``legs`` and ``waypoints`` in ``result``."""
-        return self._scripted(
-            "env.push",
-            {
-                "point": point,
-                "direction": direction,
-                "distance": distance,
-                "standoff": standoff,
-                "hover": hover,
-            },
-        )
-
-    def pull(
-        self,
-        point,
-        direction,
-        distance: float,
-        standoff: float = primitives.PULL_STANDOFF_M,
-        hover: float = primitives.HOVER_M,
-        approach: str = "above",
-        hinge=None,
-        grip: bool = True,
-    ) -> dict:
-        """Pull a handle at ``point``: open, come to it from ``standoff`` above (``approach``
-        "above") or in front of it along the pull ("front"), close on it (``grip``; false hooks
-        it), pull ``distance`` along ``direction`` (a drawer) or swing it ``distance`` of arc about
-        the vertical axis through ``hinge`` [x, y] (a door), open, back off. Returns as push."""
-        return self._scripted(
-            "env.pull",
-            {
-                "point": point,
-                "direction": direction,
-                "distance": distance,
-                "standoff": standoff,
-                "hover": hover,
-                "approach": approach,
-                "hinge": hinge,
-                "grip": grip,
-            },
-        )
 
     def vla_observation(
         self, main: str = "agentview", wrist: Optional[str] = None
@@ -2308,7 +2257,7 @@ def main():
     p.add_argument(
         "--scripted",
         action="store_true",
-        help="serve the scripted push and pull (utils/primitives.py)",
+        help="serve the scripted push, pull, pick and place (utils/primitives.py)",
     )
     p.add_argument(
         "--scene",

@@ -12,27 +12,29 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Scripted motion primitives, the registry's ``exec/primitive``: ``push`` and ``pull`` written
-once for every robot that can translate its hand a bounded straight step and command its
-gripper, and ``run_legs``, the runner they share with the planned grasp chain
+"""Scripted motion primitives, the registry's ``exec/primitive``: ``push``, ``pull``, ``pick``
+and ``place`` written once for every robot that can translate its hand a bounded straight step
+and command its gripper, and ``run_legs``, the runner they share with the planned grasp chain
 (utils/grasp_chain.py).
 
 A primitive is a list of legs computed from the call's geometry alone (``push_legs``,
-``pull_legs``): each leg is a straight line to a named world point holding a gripper command,
-or a gripper command in place. A robot runs them through a ``Mover``: ``current()`` (the TCP's
-position in the frame the robot's poses are given in), ``move(delta, gripper)`` (one bounded
-translation holding "open" or "close", or None on a robot without a gripper; its result's
-``error`` or ``cancelled`` ends the run), ``gripper(command)`` (None on a robot without one),
-``stop()`` and ``solved()``. The robot's own move keeps its limits, its reach and workspace
-checks, its stop between control steps and its success latch: nothing here steps a simulator.
+``pull_legs``, ``pick_legs``, ``place_legs``): each leg is a straight line to a named world
+point holding a gripper command, or a gripper command in place. A robot runs them through a
+``Mover``: ``current()`` (the TCP's position in the frame the robot's poses are given in),
+``move(delta, gripper)`` (one bounded translation holding "open" or "close", or None: the
+gripper as it is; its result's ``error`` or ``cancelled`` ends the run), ``gripper(command)``
+(None on a robot without one), ``stop()`` and ``solved()``. The robot's own move keeps its
+limits, its reach and workspace checks, its stop between control steps and its success latch:
+nothing here steps a simulator.
 
 A leg is cut into the fewest moves of at most ``max_step``, and each move aims at the leg's
 point from where the hand is, so a move a real arm cuts short (its step budget, slow tracking near
 the workspace's edge) is made up by the next one; a leg still more than ``tol_m`` short after its
-planned moves gets up to ``CORRECTIONS`` more. The run ends at the first leg that stays more than
-``tol_m`` short of its point, a move that errors or is refused, a stop, or the task's success flag
-(checked before every leg and after every move). ``status``: ``done`` (every leg ran),
-``solved``, ``stopped`` or ``stalled``.
+planned moves gets up to ``CORRECTIONS`` more, and on a robot that asks for more (``corrections``)
+further ones for as long as each closes a tenth of the gap or more (a blocked hand gets none).
+The run ends at the first leg that stays more than ``tol_m`` short of its point, a move that
+errors or is refused, a stop, or the task's success flag (checked before every leg and after
+every move). ``status``: ``done`` (every leg ran), ``solved``, ``stopped`` or ``stalled``.
 """
 
 from __future__ import annotations
@@ -44,6 +46,8 @@ from typing import Any
 
 import numpy as np
 
+#: The env servers' methods with ``--scripted``.
+SCRIPTED_METHODS = ("env.push", "env.pull", "env.pick", "env.place")
 #: A leg counts as reached within this distance, m.
 TOL_M = 0.01
 #: The moves a leg may add after its planned ones while it is more than ``tol_m`` short.
@@ -54,6 +58,8 @@ MAX_DISTANCE_M = 0.30
 MAX_STANDOFF_M = 0.15
 #: The largest hover (how far above its path the hand travels between legs), m.
 MAX_HOVER_M = 0.20
+#: The smallest hover of a pick or a place: lower, the hand would cross into what it reaches for, m.
+MIN_CLEAR_M = 0.02
 #: The largest swing of a door in one call, rad (120 deg).
 MAX_SWING_RAD = 2.0 * math.pi / 3.0
 #: A door's arc is followed in straight chords of at most this angle, rad (10 deg).
@@ -92,6 +98,7 @@ class Mover:
     solved: Callable[[], bool]
     max_step: float
     tol_m: float = TOL_M
+    corrections: int = CORRECTIONS
 
 
 def _vec3(name: str, value: Any) -> np.ndarray:
@@ -286,6 +293,38 @@ def pull_legs(
     return legs
 
 
+def _down(point: Any, hover: float) -> tuple[np.ndarray, np.ndarray]:
+    """The point a pick or a place comes down to and the one ``hover`` above it."""
+    p = _vec3("point", point)
+    return p, p + UP * _metres("hover", hover, MIN_CLEAR_M, MAX_HOVER_M)
+
+
+def pick_legs(start: Any, point: Any, *, hover: float = HOVER_M) -> list[Leg]:
+    """A pick from above in the hand's orientation: open, rise to the travel height, cross to
+    ``hover`` above ``point`` (where the fingers close on the object), descend, close, lift
+    ``hover``. ``done`` says the hand made the path, not that it holds the object."""
+    p, above = _down(point, hover)
+    return [
+        Leg("open", None, "open"),
+        *_approach(start, above, "open"),
+        _point("grasp", p, "open"),
+        Leg("close", None, "close"),
+        _point("lift", above, "close"),
+    ]
+
+
+def place_legs(start: Any, point: Any, *, hover: float = HOVER_M) -> list[Leg]:
+    """A place from above: rise to the travel height with the gripper as it is, cross to
+    ``hover`` above ``point`` (where the hand lets go), descend, open, lift ``hover``."""
+    p, above = _down(point, hover)
+    return [
+        *_approach(start, above, None),
+        _point("release", p, None),
+        Leg("open", None, "open"),
+        _point("lift", above, "open"),
+    ]
+
+
 def split(start: Any, target: Any, step: float) -> list[np.ndarray]:
     """A straight leg as equal deltas of at most ``step`` metres."""
     d = np.asarray(target, dtype=np.float64) - np.asarray(start, dtype=np.float64)
@@ -358,11 +397,15 @@ def run_legs(
         target = np.asarray(leg.to, dtype=np.float64)
         error = None
         planned = len(split(mover.current(), target, mover.max_step))
-        for n in range(planned + CORRECTIONS):
+        before = math.inf
+        for n in range(planned + mover.corrections):
             here = np.asarray(mover.current(), dtype=np.float64)
             left = float(np.linalg.norm(target - here))
             if left < 1e-6 or (n >= planned and left <= mover.tol_m):
                 break
+            if n >= planned + CORRECTIONS and left > 0.9 * before:
+                break
+            before = left
             try:
                 error = absorb(
                     mover.move(split(here, target, mover.max_step)[0], leg.gripper)
@@ -416,9 +459,15 @@ def run(name: str, legs: Sequence[Leg], mover: Mover) -> dict:
 def legs_for(
     method: str, start: Any, kwargs: dict, *, gripper: bool = True
 ) -> list[Leg]:
-    """The legs an ``env.push`` / ``env.pull`` call with ``kwargs`` runs from ``start`` (the
+    """The legs a ``SCRIPTED_METHODS`` call with ``kwargs`` runs from ``start`` (the
     robots' methods and their code-mode travel caps build them the same way); ``gripper`` false
     on a robot without one."""
+    if method in ("env.pick", "env.place"):
+        name = method.removeprefix("env.")
+        if not gripper:
+            raise ValueError(f"this robot has no gripper to {name} with")
+        legs = pick_legs if name == "pick" else place_legs
+        return legs(start, kwargs.get("point"), hover=kwargs.get("hover", HOVER_M))
     common = {
         "standoff": kwargs.get(
             "standoff", PUSH_STANDOFF_M if method == "env.push" else PULL_STANDOFF_M
@@ -452,6 +501,73 @@ def path_length(start: Any, legs: Sequence[Leg]) -> float:
     return total
 
 
+class ScriptedMotions:
+    """The scripted primitives as an env server's methods (``SCRIPTED_METHODS``, registered with
+    its ``--scripted``). The server gives ``_scripted(method, kwargs)``, which runs the call's
+    legs on its ``Mover`` and answers as its other motions do, with the run's ``status`` (done,
+    solved, stalled, stopped), ``legs`` and ``waypoints``."""
+
+    def _scripted(self, method: str, kwargs: dict) -> dict:
+        raise NotImplementedError
+
+    def push(
+        self,
+        point,
+        direction,
+        distance: float,
+        standoff: float = PUSH_STANDOFF_M,
+        hover: float = HOVER_M,
+    ) -> dict:
+        """Push an object along ``direction`` ([dx, dy] or [dx, dy, dz]); see ``push_legs``."""
+        return self._scripted(
+            "env.push",
+            {
+                "point": point,
+                "direction": direction,
+                "distance": distance,
+                "standoff": standoff,
+                "hover": hover,
+            },
+        )
+
+    def pull(
+        self,
+        point,
+        direction,
+        distance: float,
+        standoff: float = PULL_STANDOFF_M,
+        hover: float = HOVER_M,
+        approach: str = "above",
+        hinge=None,
+        grip: bool = True,
+    ) -> dict:
+        """Pull a handle at ``point`` (a drawer, or a door round ``hinge``); see ``pull_legs``."""
+        return self._scripted(
+            "env.pull",
+            {
+                "point": point,
+                "direction": direction,
+                "distance": distance,
+                "standoff": standoff,
+                "hover": hover,
+                "approach": approach,
+                "hinge": hinge,
+                "grip": grip,
+            },
+        )
+
+    def pick(self, point, hover: float = HOVER_M) -> dict:
+        """Close on an object at ``point`` from above and lift it; see ``pick_legs``."""
+        return self._scripted("env.pick", {"point": point, "hover": hover})
+
+    def place(self, point, hover: float = HOVER_M) -> dict:
+        """Let go of what the hand holds at ``point`` from above; see ``place_legs``."""
+        return self._scripted("env.place", {"point": point, "hover": hover})
+
+    def _register_scripted(self) -> None:
+        self._rpc.update({m: getattr(self, m[4:]) for m in SCRIPTED_METHODS})
+
+
 __all__ = [
     "ARC_STEP_RAD",
     "CORRECTIONS",
@@ -460,16 +576,21 @@ __all__ = [
     "MAX_HOVER_M",
     "MAX_STANDOFF_M",
     "MAX_SWING_RAD",
+    "MIN_CLEAR_M",
     "MIN_RADIUS_M",
     "Mover",
+    "SCRIPTED_METHODS",
     "SHORT",
     "STEP_LIMIT",
+    "ScriptedMotions",
     "TOL_M",
     "HOVER_M",
     "PULL_STANDOFF_M",
     "PUSH_STANDOFF_M",
     "legs_for",
     "path_length",
+    "pick_legs",
+    "place_legs",
     "pull_legs",
     "push_legs",
     "run",
