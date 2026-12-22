@@ -269,3 +269,34 @@ def test_a_recorded_motion_returns_every_control_step_with_the_composite_action(
     assert len(out["info"]["frames"]) == 1, "the video keeps its own rate"
     assert f._record is None
     assert "steps" not in f.set_gripper("open", arm="robot1", steps=2)["info"]
+
+
+@pytest.mark.parametrize("task", ["Lift", "Restack", "TwoArmLift", "Wipe"])
+def test_the_real_simulator_repeats_itself_after_a_restore(task):
+    """What ``rehearse`` rests on: after a snapshot is put back, the same actions give the same
+    robot states and MuJoCo state, bit for bit, whatever ran in between."""
+    pytest.importorskip("robosuite")
+    f = RobosuiteEnvFacade(task=task, seed=3, camera_size=64)
+    f._render = lambda camera, size, depth=False: np.zeros((2, 2, 3), np.uint8)
+    f.reset()
+    actions = np.random.default_rng(1).uniform(-1, 1, (50, f._env.action_dim))
+
+    def roll(rows) -> list:
+        out = []
+        for a in rows:
+            f._step(a)
+            data = f._env.sim.data
+            state = f._robot_state()
+            out.append(
+                [np.asarray(v).tobytes() for v in state.values() if v is not None]
+                + [x.tobytes() for x in (data.qpos, data.qvel, data.body_xpos)]
+            )
+        return out
+
+    roll(actions[:15])
+    saved = f._snapshot()
+    first = roll(actions[15:])
+    f._restore(saved)
+    roll(-actions[15:35])  # another branch
+    f._restore(saved)
+    assert roll(actions[15:]) == first

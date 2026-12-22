@@ -459,7 +459,7 @@
 		{
 			"id": "loop/search",
 			"state": "partial",
-			"title": "ensemble or sample-and-score per decision, with a verbalised or classifier scorer; code mode's rehearsal of a program in the simulator, which is then put back (--code-rehearse, Metaworld only; episode-level search not yet)"
+			"title": "ensemble or sample-and-score per decision, with a verbalised or classifier scorer; code mode's rehearsal of a program in the simulator, which is then put back (--code-rehearse, on Metaworld and robosuite; episode-level search not yet)"
 		},
 		{
 			"id": "loop/monitor",

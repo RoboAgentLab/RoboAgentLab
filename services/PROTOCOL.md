@@ -403,7 +403,7 @@ the server found unused, or the one `PI_EMBODIED_CODE_UID` names, which the oper
 programs alone); an opt-out answers `{"isolated": false, "error": null, "unisolated":
 "<NAME>=<value, trimmed and lowercased>: programs run as this server's uid <uid>"}`. pi records the
 answer in the episode's result as `code_isolated` (a server that can rehearse a program, `code.run`'s
-`rehearse`, adds `"rehearse": true` to either answer; Metaworld's does): true only with the sandbox uid named (a server
+`rehearse`, adds `"rehearse": true` to either answer; Metaworld's and robosuite's do): true only with the sandbox uid named (a server
 before that answered `isolated` true whenever it refused nothing), false, or null when the server
 does not say. A caller on another host may be waived: the server decides it per call, from the
 connection's peer address (loopback, or an address one of the server host's interfaces holds, is
