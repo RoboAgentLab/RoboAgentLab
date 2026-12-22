@@ -170,7 +170,7 @@ test("a library record that leaves its directory, names _internal/, or lacks its
 	assert.throws(() => checkoutLibrary(store, stored({ n: 1 }, "memory")), /its body has no files/);
 	const report = makeArtifact("eval_report", { n: 1 }, { pipeline: "test" });
 	writeArtifact(store, report);
-	assert.throws(() => checkoutLibrary(store, report.id), /is not a library record \(memory or skill\)/);
+	assert.throws(() => checkoutLibrary(store, report.id), /is not a library record \(memory or skill or harness\)/);
 	// Bytes missing or damaged: nothing is left behind.
 	const missing = stored({ files: { "a.md": h } });
 	assert.throws(() => checkoutLibrary(store, missing), /the bytes of a\.md \([0-9a-f]{64}\) are not in/);

@@ -141,6 +141,64 @@ export const CELL_FLAGS: ReadonlySet<string> = new Set([
 	"episode",
 ]);
 
+/**
+ * The flags that say what an episode is, how it is judged or when it ends: the environment and its rig, the task's
+ * wording, the success rule, the episode's length, whether it may be tried again. They are experiment parameters like any
+ * other (recorded, compared), but they belong to the evaluation and not to what is evaluated: a harness (./harness.ts)
+ * may not declare one, or it could loosen what it is judged by. test/harness.test.ts goes through every flag the platform
+ * registers, so a new one has to be sorted.
+ */
+export const EVALUATION_FLAGS: ReadonlySet<string> = new Set([
+	// What serves the episode: the environment, its files, the rig and its arm, cameras and profile.
+	"backend",
+	"gym-backend",
+	"gym-import",
+	"gym-kwargs",
+	"gym-embodiment",
+	"ros-profile",
+	"robot-config",
+	"cameras",
+	"arm",
+	"assets",
+	"scene-dataset-config",
+	"grasping-mode",
+	"libero-type",
+	"libero-config",
+	"libero-settle-ticks",
+	// What is asked for.
+	"gym-instruction",
+	"instruction-type",
+	"ros-goal",
+	"target",
+	"ft-task",
+	// How it is judged, and whether the planner is told.
+	"gym-success",
+	"success-rule",
+	"ros-tolerance",
+	"subtask",
+	"humanclaw-metrics",
+	"humanclaw-collision-feedback",
+	// When it ends, and whether it starts again.
+	"gym-max-steps",
+	"libero-max-steps",
+	"max-episode-steps",
+	"nav-max-steps",
+	"ros-max-steps",
+	"humanclaw-max-steps",
+	"vla-alone-steps",
+	"ft-max-steps",
+	"ft-ignore-done",
+	"mm-budget-s",
+	"mm-max-replans",
+	"explore",
+	"explore-sessions",
+	"explore-attempts-per-session",
+	"mm-home",
+	// Which HumanCLAW rollout it is, and the folder its files go to.
+	"rollout",
+	"humanclaw-output",
+]);
+
 /** pi's own flags the eval scripts pass: not experiment parameters, never recorded. */
 export const PI_FLAGS: ReadonlySet<string> = new Set([
 	"model",
@@ -210,6 +268,8 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	listen: { introduced: "", default: "" },
 	// Nor does a run with --preferences: a result written before the flag read no user's preferences.
 	preferences: { introduced: "", default: "" },
+	// Nor does a run with --harness: a result written before the flag read no harness folder.
+	harness: { introduced: "", default: "" },
 };
 
 const tracked = new WeakMap<object, Tracked>();

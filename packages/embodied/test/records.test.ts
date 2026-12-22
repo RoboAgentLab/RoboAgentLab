@@ -134,8 +134,9 @@ test("an eval dir's report: verdicts, totals, the composition without the cell's
 		demos: null,
 		// A result row names no kwarg's file.
 		assets: {},
-		// No result here ran with --preferences.
+		// No result here ran with --preferences or --harness.
 		preferences: null,
+		harness: null,
 		code: ["abc123", "def456+dirty"],
 	});
 	// A report stored before `assets` existed lacks the field: it ran with no kwarg file, and compares so.
@@ -163,6 +164,23 @@ test("an eval dir's report: verdicts, totals, the composition without the cell's
 	assert.deepEqual(compositionDiff(unaware, read), { preferences: ['null -> "p0"'] });
 	assert.deepEqual(compositionDiff(read, { ...read, preferences: "p1" }), { preferences: ['"p0" -> "p1"'] });
 	assert.deepEqual(compositionDiff(read, { ...read }), {});
+	// `harness` is read the same way, and the path --harness names is not among the flags: the same folder elsewhere
+	// compares equal, and a result written before the flag existed as one that ran without it.
+	const { harness: ___, ...oldest } = r.composition;
+	assert.deepEqual(compositionDiff(oldest as unknown as Composition, r.composition), {});
+	const ran = (path: string | undefined, digest?: string) => {
+		const { params, context_version } = result() as Record<string, Record<string, unknown>>;
+		const row = result({
+			params: path === undefined ? params : { ...params, harness: path },
+			context_version: digest === undefined ? context_version : { ...context_version, harness_digest: digest },
+		});
+		return buildReport(evalDir({ libero_spatial_t0_s0: row }), suite("libero")).composition;
+	};
+	assert.deepEqual(compositionDiff(ran(undefined), ran("")), {});
+	assert.deepEqual([ran("/a", "h0").harness, ran("/a", "h0").params], ["h0", ran(undefined).params]);
+	assert.deepEqual(compositionDiff(ran("/a", "h0"), ran("/b", "h0")), {});
+	assert.deepEqual(compositionDiff(ran("/a", "h0"), ran("/a", "h1")), { harness: ['"h0" -> "h1"'] });
+	assert.deepEqual(compositionDiff(ran(undefined), ran("/a", "h0")), { harness: ['null -> "h0"'] });
 	// A kwarg may bear a name every object inherits: a side without it has no such file, not Object's own member.
 	for (const name of ["constructor", "toString", "__proto__"]) {
 		const named: Composition = { ...r.composition, assets: JSON.parse(`{"${name}": "${"a".repeat(64)}"}`) };

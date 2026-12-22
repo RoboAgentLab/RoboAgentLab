@@ -26,6 +26,9 @@
  *                         ../infra/preferences.ts: the canonical JSON of the file's user and entries; a
  *                         remember_preference call later in the session does not change it). The field is there only
  *                         with --preferences, so a run without the flag records what it did before the field existed
+ *   harness_digest        the digest of the harness folder the session's start read (--harness, ../infra/harness.ts), as
+ *                         its `harness` record would have it. There only with --harness, and a field of its own rather
+ *                         than a template, for the reasons given above
  *   code_api_digest       the primitive registry's digest (../primitives/registry.ts), or null
  *   git_commit            `git rev-parse HEAD` of the package's checkout, "unknown" outside one
  *   git_dirty             whether that checkout has uncommitted changes to tracked files (null outside one)

@@ -147,17 +147,21 @@ actions were held to (`limits`: the gym bridge's `--gym-limits`, the ROS 2 bridg
 robot profile file the env server ran (`profile`: the ROS 2 bridge's `--ros-profile`, which `params` names only by its
 name or path), and by kwarg name and digest the files a job's environment was made with (`assets`: the `--kwargs` of
 the RL and MPC jobs that named a file, below; empty for an eval dir, whose result rows name no such file), and by
-digest the user's preferences the prompt showed (`preferences`: `--preferences`, below; null without the flag). Without
-`--ros-limits` the actions were held to the profile's own limits, and `limits` is null:
+digest the user's preferences the prompt showed (`preferences`: `--preferences`, below; null without the flag), and by
+digest the harness the runs read (`harness`: `--harness`, below; null without the flag; the folder's path is left out of
+`params`, so one harness at two paths compares equal).
+Without `--ros-limits` the actions were held to the profile's own limits, and `limits` is null:
 `profile` names that file already, so an edited profile differs in `profile` alone, and a switch to or from a
 `--ros-limits` file differs in `limits`. A dir whose episodes differ in any of these is refused, as the eval scripts'
 own summaries refuse it; an episode that left no result row (the robot refused to start) is an invalid episode
 outside the composition. The code versions are listed. `--parent` names the record the episodes ran with (a memory
-library, a program library, a checkpoint). Results written before `demos` existed, and the reports built from them,
+library, a program library, a harness, a checkpoint).
+Results written before `demos` existed, and the reports built from them,
 do not compose with later ones: every later result records the `demos-file` flag in its `params`, and theirs lack it.
 A report written before `assets` existed lacks the field and compares as one with no assets, which is what it ran
 with, so it still composes with a later report that names none, and not with one that names a file. A report written
-before `preferences` existed lacks that field and compares as null: its runs read no user's preferences.
+before `preferences` existed lacks that field and compares as null: its runs read no user's preferences. So does one
+written before `harness` existed.
 
 `infra/diagnose` (`src/infra/diagnose.ts`) turns the same dir into a `diagnosis`: every episode that did not
 succeed, with the cause its own records show.
@@ -1128,7 +1132,8 @@ The result's `demos` is `{kind, source, k, examples, shown}` (`fixed` or `retrie
 examples the source holds; the ids the section shows), with the store's `dir`, `store_episodes` and `retrieved`, or
 the file's `file`, `sha256` and, when retrieving, `retrieved`. The file's digest is also
 `context_version.demos_digest`, which the eval report compares as the composition's `demos`: only a `harness` revision
-may change it. A store is not versioned and records no digest, so runs that are to be compared read a frozen file. A
+may change it (between two harness folders, only when the flags they declare differ).
+A store is not versioned and records no digest, so runs that are to be compared read a frozen file. A
 paper's examples are passed by path, with `source` naming the paper, its commit and its licence; none from a
 repository without a licence is committed here. Code mode's docstring examples belong to its tiers (`low` keeps them,
 `low-noexamples` drops them), not to this module. Recorded demonstrations with frames are not part of this.
@@ -1153,13 +1158,14 @@ node packages/embodied/src/scripts/gate.mjs current --kind memory --store <dir>
 Every gate but `held_out` may name no suite; its reports are then of episodes run without one (a robot without a
 suite file, or the candidate's own training episodes). A report counts as evidence for the one record of the revision
 it names among its parents; for a `memory` or `skill` revision, only when it also ran with that record's library (its
-composition names the record's digest). A report with an invalid episode or fewer scored episodes than the gate's
+composition names the record's digest), and for a harness folder (Harnesses, below) only when its runs read that folder.
+A report with an invalid episode or fewer scored episodes than the gate's
 `episodes` decides nothing, and neither do reports of parent and candidate that differ in episodes or composition.
 Only what the revision's kind changes may differ: the memory library and the user's preferences the runs read
 (`preferences`) for `memory`; the program library for `skill`;
 the model for `weights`; the code, flags, modules, prompts, code-mode API, limits file, in-context examples (`demos`)
-and robot profile for `harness`; the robot profile for `environment`; nothing for the others, unless the revision
-names the field (`--allow`). With
+and robot profile for `harness` (less between two harness folders, below); the robot profile for `environment`; nothing
+for the others, unless the revision names the field (`--allow`). With
 `--regressions-suite` the candidate must also not score below its parent there. A decision is stored with its reason
 and evidence and is final (`decide` exits 0 accepted, 2 rejected, 1 when the evidence cannot decide). `current` gives
 the record a run of that kind reads: the accepted candidates followed from the parent (where two were accepted on one
@@ -1438,6 +1444,110 @@ corpus, not `dirs.memory`. A program library is checked out the same way and nam
 (`PI_EMBODIED_DIRS_FLASH_PLANS`). `digest <dir>` prints what a run on a directory records, and `diff <dir> <id>`
 how a directory differs from a record.
 
+### Harnesses
+
+`evo/harness` has its first provider: a harness as a folder that a run reads, that the store keeps as a record, and that
+the gate retains on reports whose runs read it. A harness here is a section of the planner's prompt and the platform
+flags it needs. The module is `partial`: nothing proposes a harness yet (a person, or another program, edits the
+folder), and a harness holds no code, tool or workflow graph.
+
+```json
+{ "flags": { "max-turns": 100, "units": "both", "progress": true } }
+```
+
+That is `harness.json`. Beside it stands `prompt.md`, the section, which a harness without one leaves out
+(`src/infra/harness.ts`). A flag's value is a string without white space, a number, `true` or `false`; the section is
+UTF-8 text and not blank. The folder holds these two files only, and `harness.json` that one key only, so whatever is in
+the record's digest is something a run reads. No flags and no section is a harness too: the root, which stands for
+the runs made without one. Like a demos file, a harness is never read under `~/.pi`.
+
+Not every flag is a harness's to choose, and a folder that declares another is refused, each flag with its reason. A
+harness could loosen what it is judged by, so the flags that pick the episode (`CELL_FLAGS` in `src/infra/params.ts`:
+the task, the seed) and those that say what an episode is, how it is judged or when it ends (`EVALUATION_FLAGS`:
+`--gym-success`, `--libero-max-steps`) belong to the evaluation. `--privileged` and `--nav-scene-graph` give the planner
+the simulator's answers, and `--code-oracle` runs no model. The operator sets `--approval` and its options, `--listen`
+(a person's words in the episode), `--operator`, `--gumi-operator`, `--code-real`, and how far and where a real arm may
+move: in one call (`--max-move`, `--workspace-xy`), in one program (`--code-max-move`), and by a limits file
+(`--gym-limits`, `--ros-limits`), which can take the place of a robot profile's own limits. pi's own flags (the model,
+the thinking level) are the run's. `--tier` and `--preset` stand for other flags, so those are declared
+(`src/scripts/tier-flags.mjs` prints them).
+
+What a machine runs, and where, is the deployment's: an address or a port (`--xpolicy`, `--lerobot-url`,
+`--viser-port`), what it starts beside a run and on which GPU (`--serve-models`, `--viser`, `--lerobot-device`), a
+checkout it has (`--xpolicylab`), and how many model calls it makes at once (`--max-api-concurrency`). So is the file or
+folder where it keeps what its runs write (`--policy-store`, `--object-memory-dir`). A file or folder that a run reads
+as its input may be declared (`--demos-file`, `--demos-dir`), and the harness's record holds its path, not its contents.
+A secret (`--ft-api-key`) may not be, as a harness is stored and recorded as written.
+
+The platform's budgets (`--max-turns`, `--time-limit`, `--max-tool-calls`, `--max-tokens`, `--max-cost`) may be
+declared, and the gate's reason names each one that changed. A budget of one mode that ends its episode
+(`--mm-budget-s`, `--ft-max-steps`) is the evaluation's. A new flag has to be sorted: `test/harness.test.ts` goes
+through every flag that `src/` registers, and fails for one that is neither refused nor in its list of those a harness
+may declare.
+
+```bash
+export PI_EMBODIED_DIRS_RECORDS=<dir>     # the record store; without one eval-report.mjs prints its report and stores none
+S=packages/embodied/src/scripts
+node $S/library.mjs snapshot h0 --kind harness                   # the root: h0/harness.json is {"flags": {}}
+node $S/library.mjs checkout <root> --to work                    # then edit work/harness.json and work/prompt.md
+node $S/library.mjs snapshot work --kind harness --parent <root> --pipeline evo/harness     # the candidate
+P=$(node $S/harness-flags.mjs "$(node $S/library.mjs checkout <root>)") &&
+  C=$(node $S/harness-flags.mjs "$(node $S/library.mjs checkout <candidate>)") &&
+  $S/eval-parallel.sh -j 2 --variant parent="$P" --variant candidate="$C" <robot> <out> <selection> ...
+node $S/eval-report.mjs <out>/parent --parent <root>
+node $S/eval-report.mjs <out>/candidate --parent <candidate>
+node $S/gate.mjs propose --kind harness --parent <root> --candidate <candidate> --gate parent_vs_candidate \
+  --episodes 10 --threshold 0.5
+node $S/gate.mjs decide <revision> --evidence <report> --evidence <report>
+node $S/library.mjs checkout <root> --current                    # the harness kept last
+```
+
+`harness-flags.mjs <folder>` prints the pi arguments of a run with that harness on one line: `--harness=<folder>`, then
+each declared flag as `--<flag>=<value>`. A flag declared `false` prints nothing, because pi turns a switch on whatever
+value it is given; one that takes a string and is not off by default (`--units-verify`) is declared off as the string
+`"false"`, which is printed. The line goes into a variable first: written inside `--variant`, a failure of the script is
+lost and that variant runs without its harness. The folder's absolute path may hold no white space, where
+`eval-parallel.sh` splits a variant's arguments.
+
+`--harness <folder>` (`src/capabilities/harness.ts`) adds `prompt.md` to the system prompt as written, after the robot's
+own prompt and before the examples of `--demos` and the user's preferences. The robot checks the declared flags and never
+sets them: the command line gives them, where the eval scripts and `params-match.mjs` read a run's configuration and the
+modes that refuse a flag judge it. It refuses to start when the folder is no harness; when the robot lacks a declared
+flag, or the run has another value of one (what a tier, a preset or the planner's provider gives an unnamed flag counts;
+the message has both values); and when the harness has a section that no model would read, in the runs that refuse
+`--preferences`. A switch that is on by default (`--gym-render`) can therefore not be declared off, as no argument turns
+it off. The start's read of the folder is what the session shows and records, whatever is written there since: the
+result has `harness` `{dir, digest, flags}`, and `context_version.harness_digest` is the digest of the folder's record. A
+kept result whose folder has been edited since is another configuration to the eval scripts (`params-match.mjs`).
+
+The gate ties both sides to their folders. In a `harness` revision, a report of a harness folder counts only when its
+composition's `harness` is that record's digest, on the regressions suite as well. So the root has to be run with
+`--harness` too: a baseline run without the flag is no evidence for it. When parent and candidate are both folders,
+their reports may differ in `harness` and, if the two declare the same flags, in nothing else. If the declared flags
+differ, `params` may differ in exactly those, and so may the fields that a declared flag moves: `modules`, `prompts`,
+`code_api`, `demos`, `aux_models`, `memory`, `skills`, `preferences` and `planner`. Another flag, another version of the
+code, another model, robot profile or limits file is refused unless the revision names the field. The reason ends with
+what was compared, as in `without a suite: candidate 100.0% vs parent 0.0%, at least the margin +50.0%; the candidate
+changes the prompt, --max-turns 0 (not declared) -> 100; the reports differ in params, harness`. Where the runs on the
+regressions suite had another value of a flag their folder does not declare, the reason has both and names that suite
+for the second. A `harness` record that is no such folder (one written by hand, without a `harness.json`) is read as
+before, a difference in the code included.
+
+The limits. The gate compares two success rates and tests no significance: on few episodes a difference can be noise,
+and a section can raise the rate by gaming the robot's success rule. The record holds the path of a file a flag names (a
+demos file), not its contents. When the declared flags differ, the fields that hold such files' digests may differ as
+well, so a file edited in place between the two runs is not refused, and shows only among the fields the reason lists.
+SERA (`papers/sera.json`) is declared as a catalog entry: the controller that proposes its interventions, its paired
+verification and the interventions that are code are not here.
+
+What was run here: the flow above, but proposed with `--episodes 5`, on the gym bridge's `CartPole-v1`, seeds 0 to 4
+(five episodes a side), with `--gym-max-steps 60 --gym-success 'return>=40'`, to see the pieces work together and not to
+compare harnesses. The planner was no model but a stand-in, a small local server that answers as one: it pushes the cart
+to the side the pole leans to when the candidate's sentence is in the system prompt, and always to the right without it.
+The candidate declared that sentence and `max-turns: 100`. The root's five episodes failed, the candidate's five
+succeeded, and the gate accepted it. The robot refused to start the candidate without its flags, and the gate refused
+the root's episodes reported as the candidate's and a candidate run with a `--keep-images` it does not declare.
+
 ## User preferences
 
 `mem/preferences` has its first provider: a preference store read into the prompt, and a tool that adds to it. The
@@ -1637,7 +1747,9 @@ whatever was found (runs recorded before `--demos-file` list only `mem/episodes`
 they differ in modules from later `--demos` runs and are not pooled with them); and what every observation of the run
 carried (`RobotSpec.observes`: nav_sim's `obs/lidar:depth_scan` under `--nav-scan`, LIBERO's and robosuite's `obs/tactile:mujoco_contact` under
 `--touch`), whatever tools or code tier the run
-exposed. `cellOf` gives the observation tier and action level the list amounts to. A run that failed to start records
+exposed. A run with `--harness` lists no module for it: `evo/harness` retains a harness, and a run that reads one evolves
+nothing (its result has `harness`, Harnesses above).
+`cellOf` gives the observation tier and action level the list amounts to. A run that failed to start records
 none.
 
 An exposed entry is the one behind what ran, not one that shares its name. An activated tool's is the entry it was

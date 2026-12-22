@@ -61,26 +61,31 @@ function listenUnread(pi: ExtensionAPI, provider?: string): string | undefined {
 }
 
 /**
- * Why --preferences cannot run here although it names a user: the user's preferences are a section of the prompt the
- * platform builds, and here no model would read it. MotorMind mode plays its mission from its own prompt,
- * --vla-alone and --code-oracle run the episode without a planner, and the planners above build their requests
- * themselves or answer from a recording. The same runs refuse --listen. `provider` is the session's model's.
+ * Why a section `--<flag>` adds to the prompt the platform builds (`what` it holds) cannot run here: no model would read
+ * it. MotorMind mode plays its mission from its own prompt, --vla-alone and --code-oracle run the episode without a
+ * planner, and the planners above build their requests themselves or answer from a recording. The same runs refuse
+ * --listen. `provider` is the session's model's.
  */
-export function preferencesUnread(pi: ExtensionAPI, provider?: string): string | undefined {
-	if (String(pi.getFlag("preferences") ?? "").trim() === "") return undefined;
+export function sectionUnread(pi: ExtensionAPI, flag: string, what: string, provider?: string): string | undefined {
 	if (pi.getFlag("mm") === "true" || pi.getFlag("mm") === true)
-		return "--preferences cannot run in MotorMind mode (the mission is played from its own prompt: no model would read the user's preferences); drop it";
+		return `--${flag} cannot run in MotorMind mode (the mission is played from its own prompt: no model would read ${what}); drop it`;
 	if (String(pi.getFlag("vla-alone") ?? "").trim())
-		return "--preferences cannot run with --vla-alone (the VLA runs alone: no planner reads the user's preferences); drop one";
+		return `--${flag} cannot run with --vla-alone (the VLA runs alone: no planner reads ${what}); drop one`;
 	if (String(pi.getFlag("code-oracle") ?? "").trim())
-		return "--preferences cannot run with --code-oracle (the reference program runs without a planner: nothing reads the user's preferences); drop one";
+		return `--${flag} cannot run with --code-oracle (the reference program runs without a planner: nothing reads ${what}); drop one`;
 	const why =
 		provider !== undefined && Object.hasOwn(PLANNERS_WITHOUT_OPERATOR_LINES, provider)
 			? PLANNERS_WITHOUT_OPERATOR_LINES[provider]
 			: undefined;
 	if (why)
-		return `--preferences cannot run with a ${provider}/ model (${why}: its requests do not carry the prompt's preferences section); drop --preferences`;
+		return `--${flag} cannot run with a ${provider}/ model (${why}: its requests do not carry the prompt's ${flag} section); drop --${flag}`;
 	return undefined;
+}
+
+/** Why --preferences cannot run here although it names a user: the user's preferences are such a section. */
+export function preferencesUnread(pi: ExtensionAPI, provider?: string): string | undefined {
+	if (String(pi.getFlag("preferences") ?? "").trim() === "") return undefined;
+	return sectionUnread(pi, "preferences", "the user's preferences", provider);
 }
 
 /**

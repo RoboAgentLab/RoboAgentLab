@@ -4,9 +4,9 @@
  *
  * The eval dir an eval script wrote (its cells' result.json) as one `eval_report` record (src/infra/eval-report.ts),
  * printed as JSON. With a record store (--store, else $PI_EMBODIED_DIRS_RECORDS) it is also stored there and its id
- * goes to stderr. `--parent` names the record the episodes ran with (a memory snapshot, a skill, a checkpoint): the
- * revision gate (gate.mjs) takes a report as evidence for that record only. Exit 1 when the dir mixes compositions,
- * ran another robot than the suite's, or holds no result.
+ * goes to stderr. `--parent` names the record the episodes ran with (a memory snapshot, a skill, a harness, a
+ * checkpoint): the revision gate (gate.mjs) takes a report as evidence for that record only. Exit 1 when the dir mixes
+ * compositions, ran another robot than the suite's, or holds no result.
  */
 import { parseArgs } from "node:util";
 import { buildReport, reportRecord } from "../infra/eval-report.ts";

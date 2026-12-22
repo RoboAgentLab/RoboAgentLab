@@ -17,6 +17,7 @@ import { demos } from "./capabilities/demos.ts";
 import { explore } from "./capabilities/explore.ts";
 import { type FlashHook, flash } from "./capabilities/flash/index.ts";
 import { type FlywheelSpec, flywheel } from "./capabilities/flywheel.ts";
+import { harness } from "./capabilities/harness.ts";
 import { type MemoryOptions, memory } from "./capabilities/memory/index.ts";
 import { objectMemory } from "./capabilities/objects.ts";
 import { approval, operator } from "./capabilities/operator.ts";
@@ -1047,6 +1048,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				cacheBreakpointsError(pi) ??
 				mem?.configError() ??
 				tr.configError() ??
+				ha.configError(ctx.model?.provider) ??
 				un?.configError() ??
 				co?.configError() ??
 				mm?.configError(ctx) ??
@@ -1488,8 +1490,9 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			memory_digest: mem?.digest() ?? null,
 			flash_plans_digest: fl?.plansDigest() ?? null,
 			demos_digest: dm.digest(),
-			// Only with --preferences: a run without it keeps the record it had before the field existed.
+			// Only with --preferences or --harness: a run without the flag keeps the record it had before its field existed.
 			...(pf.on() ? { preferences_digest: pf.digest() } : {}),
+			...(ha.on() ? { harness_digest: ha.digest() } : {}),
 			code_api_digest: api?.digest ?? null,
 			git_commit: gitCommit(),
 			git_dirty: gitDirty(),
@@ -1546,6 +1549,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...cr.result(),
 						...lis.result(),
 						...pf.result(),
+						...ha.result(),
 						tool_calls: toolCalls,
 						planner_tokens: { ...tokens },
 						max_tool_calls: Number(pi.getFlag("max-tool-calls")) || 0,
@@ -1653,6 +1657,9 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	});
 	pi.on("session_shutdown", stop);
 
+	// --harness: a harness's prompt after the robot's, and the check that the run has the flags it declares
+	// (./capabilities/harness.ts). Mounted before the sections below, so theirs follow it.
+	const ha = harness(pi);
 	// --demos, --demos-file: in-context examples appended to the robot's prompt (./capabilities/demos.ts).
 	const dm = demos(pi, { robot: name, task: () => task });
 	// --preferences, --preferences-write: a user's stored preferences as a section after the robot's prompt, and the

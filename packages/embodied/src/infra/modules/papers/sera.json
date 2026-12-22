@@ -1,0 +1,54 @@
+{
+	"id": "sera",
+	"paper": {
+		"name": "SERA",
+		"arxiv": "2610.29560",
+		"repo": "StevenKKXS/SERA",
+		"sha": "80fcd8f7",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "evolver",
+		"cell": "Execution Workflows",
+		"also": [
+			"O1/A1 as an actor: each round a VLM planner reads the front and wrist frames, judges the last skill, rewrites a text account of its progress and picks one of 122 frozen instruction templates, whose points it grounds in pixels; a fixed pi0.5 that takes grounded subgoals runs it as one action chunk",
+			"its README reports 51.38% on RoboMME (16 tasks, 50 test episodes each) with the evolved harness against 44.38% without, and does not name the planner model; RoboMME is no env here, and the bundles its evolution selected are not released, so no number is declared for reproduction",
+			"covered here: a harness as a versioned record (evo/harness), written natively with none of the repository's code: a section of the planner's prompt, as its prompt lessons are, and the platform flags it needs, in one folder that a run reads with --harness; a candidate is kept by the revision gate when its success rate over the same episodes beats its parent's by a margin, on reports whose runs read each of the two",
+			"differs here: its verifier compares paired episodes and lets none regress, on a development panel and then on a disjoint one; the gate compares two success rates, and with a regressions suite the candidate's rate there may not fall below its parent's",
+			"not covered here: RoboMME, the retrieval over the 122 templates, the controller that diagnoses failed rollouts and proposes the next intervention (no harness is proposed here yet: a person edits the folder), and the interventions that are code in the loop (transition gates, event ledgers, criterion, retrieval and reinforcement overlays, the action canonicaliser)"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [],
+		"obs": [
+			"obs/rgb"
+		],
+		"act": [
+			"act/subgoal"
+		],
+		"exec": [
+			"exec/vla"
+		],
+		"loop": [
+			"loop/react",
+			"loop/critic"
+		],
+		"mem": [
+			"mem/progress",
+			"mem/lessons"
+		],
+		"infra": [
+			"infra/eval",
+			"infra/diagnose"
+		],
+		"evo": [
+			{
+				"module": "evo/harness",
+				"gate": "parent_vs_candidate"
+			}
+		]
+	},
+	"settings": [],
+	"reproduce": []
+}
