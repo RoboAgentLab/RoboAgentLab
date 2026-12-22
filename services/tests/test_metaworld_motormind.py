@@ -126,6 +126,7 @@ def facade(goal=(1.0, 1.0, 1.0), **mm) -> mw.MetaworldEnvFacade:
     frame = np.zeros((4, 4, 3), dtype=np.uint8)
     f._render = lambda camera, h, w, depth=False: frame
     f.ground_truth_poses = lambda names=None: {"poses": {}}
+    f._settle_poses = lambda: None  # its model is a namespace, not MuJoCo's
 
     def shots(cameras, size, depth):
         # A camera 1.5 m above the table looking straight down, the wrist on the hand.

@@ -713,6 +713,7 @@ class MetaworldEnvFacade(
         s = self._seed if seed is None else int(seed)
         seed_all(self._env, s)
         obs, info = self._env.reset()
+        self._settle_poses()
         self._obs = np.asarray(obs, dtype=np.float64)
         self._info = self._flat(info)
         self._success_once = False
@@ -722,6 +723,19 @@ class MetaworldEnvFacade(
         self._episode_start = self._steps
         self._mm_new_episode()
         return self._pack(), self._info
+
+    def _settle_poses(self) -> None:
+        """Recompute the world poses after a reset. Metaworld places the drawer, the window and
+        the faucet by editing the model once its last simulator step ran, so until the next step
+        the renders and the ground truth would show them where they were before (up to 0.17 m
+        off). Poses only: no step runs, and the episode's dynamics stay as they are. The 39-D
+        ``obs`` of the reset is Metaworld's own and keeps the old positions."""
+        if self._env.model is None:
+            return
+        import mujoco
+
+        mujoco.mj_kinematics(self._env.model, self._env.data)
+        mujoco.mj_camlight(self._env.model, self._env.data)
 
     def step(self, action):
         rew, term, trunc, info = self._step(action)

@@ -441,3 +441,36 @@ def test_the_real_simulator_repeats_itself_after_a_restore(task):
     roll(-actions[30:60])  # another branch
     f._restore(saved)
     assert roll(actions[30:]) == first
+
+
+@pytest.mark.parametrize("task", ["drawer-open-v3", "window-open-v3", "faucet-open-v3"])
+def test_the_real_reset_shows_the_scene_where_the_episode_has_it(task):
+    """The poses the first views and the ground truth are made from are those of the first step,
+    and recomputing them leaves the episode as Metaworld's reset alone starts it."""
+    pytest.importorskip("metaworld.env_dict")
+
+    def start(settle: bool):
+        f = mw.MetaworldEnvFacade(task=task, seed=1)
+        f._render = lambda camera, h, w, depth=False: np.zeros((4, 4, 3), np.uint8)
+        if not settle:
+            f._settle_poses = lambda: None
+        f.reset()
+        poses = f.ground_truth_poses()["poses"]
+        seen = []
+        for a in np.random.default_rng(1).uniform(-1, 1, (40, 4)):
+            f._step(a)
+            seen.append(f._env.data.qpos.tobytes() + f._obs.tobytes())
+            if len(seen) == 1:
+                after = f.ground_truth_poses()["poses"]
+        moved = max(
+            np.linalg.norm(np.subtract(poses[k]["pos"], after[k]["pos"])) for k in poses
+        )
+        return moved, seen
+
+    moved, seen = start(True)
+    assert moved < 0.005
+    stale, alone = start(False)
+    assert stale > 0.03, (
+        "Metaworld refreshes the poses itself now: _settle_poses can go"
+    )
+    assert seen == alone
