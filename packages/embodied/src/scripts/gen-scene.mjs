@@ -18,7 +18,9 @@
  *
  * <dir> must not hold a gen.json yet; per proposal it gets `<k>/` with `prompt.md` and `reply.md` (a model's),
  * `proposal.json` (the spec handed to the job) and the job's directory `<k>/scene/` (`scene.json`, `spec.json`, and
- * `scene.xml` or, failed, `rejected.xml`). gen.json is printed at the end (--text: one line per proposal). For each
+ * `scene.xml` or, failed, `rejected.xml`). The job runs with `<k>/` as its working directory, so MuJoCo's
+ * MUJOCO_LOG.TXT of an audit that went unstable is beside the proposal and nothing is written where this was started.
+ * gen.json is printed at the end (--text: one line per proposal). For each
  * scene that passed, the command that trains a policy on it (rl-train.mjs on PiScene-v0, with --python when this
  * line named one) goes to stderr and into gen.json. With a record store (--store, else $PI_EMBODIED_DIRS_RECORDS)
  * each is stored as a `scene` record. Exit 1 on a usage error, a proposer or a job that does not answer, or no scene
@@ -47,7 +49,7 @@ import {
 	trainArgs,
 } from "../infra/gen-scene.ts";
 import { writeArtifact } from "../infra/records.ts";
-import { jobEnv, jobPython } from "../infra/rl-train.ts";
+import { jobAt, jobPython } from "../infra/rl-train.ts";
 
 const USAGE = "usage: gen-scene.mjs <dir> (--model <provider/id> --task <text> [--samples 1] | --proposals <dir>) ...";
 const PROPOSE_MS = 10 * 60_000;
@@ -96,7 +98,8 @@ try {
 		files = readdirSync(from).filter((f) => f.endsWith(".json") && statSync(join(from, f)).isFile()).sort(); // biome-ignore format: one chain
 		if (!files.length) throw new Error(`--proposals ${values.proposals} holds no .json spec file`);
 	}
-	const python = jobPython(values.python);
+	// The scene job runs in its proposal's directory, so the interpreter and its import path may not be relative to this one.
+	const { python, env } = jobAt(jobPython(values.python));
 	// Only an interpreter named on this line goes into the training command; one from the environment or the default
 	// is what rl-train.mjs resolves by itself.
 	const named = values.python?.trim() || undefined;
@@ -146,7 +149,9 @@ try {
 			const out = join(here, "scene");
 			const job = ["-m", "pi_embodied_services.scenes.gen", "--spec", join(here, "proposal.json"), "--out", out];
 			for (const o of ["settle", "penetration"]) if (values[o] !== undefined) job.push(`--${o}`, values[o]);
-			const ran = spawnSync(python, job, { env: jobEnv(), encoding: "utf8", maxBuffer: 16 << 20 });
+			// In the proposal's directory: the audit steps physics, and MuJoCo logs an unstable simulation into the working
+			// directory (MUJOCO_LOG.TXT). That belongs with the scene it is of, not where this was started. The paths are absolute.
+			const ran = spawnSync(python, job, { cwd: here, env, encoding: "utf8", maxBuffer: 16 << 20 });
 			if (ran.error) throw new Error(`${python}: ${ran.error.message}`);
 			if (ran.status === EXIT_REFUSED) sample.error = jobReason(ran.stderr);
 			// Any other failure is the job's, not the spec's (no MuJoCo, a directory it cannot write): no later one would run.

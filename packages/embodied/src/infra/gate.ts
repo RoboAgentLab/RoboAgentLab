@@ -29,6 +29,17 @@
  * One flow is left as it was: `parent_vs_candidate`, which compares the candidate with its parent on the same episodes
  * of a suite (a robot profile edited under an environment revision) and claims nothing about a policy trained on it.
  *
+ * `evo/morphology`: a `morphology` revision's candidate is a body, an `asset` record of one (./asset.ts). It is decided
+ * on reports of policies trained on a body (./morphology.ts, or rl-report.mjs --parent <asset>), either way a job on
+ * the body's environment judged by that environment's own success flag (the body moved forward by at least the job's
+ * `min_dx`). Without a parent the gate is `train_success` as for a scene, and the reason names the judge. Against a
+ * parent body it is `parent_vs_candidate`: the two reports ran the same job, each on its own body, so the compositions
+ * may differ in `assets` and nothing else. That difference is allowed only between two bodies whose reports each hold
+ * their own body's model (BODY_DIFF), not by the revision's kind: ALLOWED_DIFF for `morphology` is empty. In both, a
+ * report whose `assets.body` is not its body's `xml_sha256`, or that names another judge or none, decides nothing. Success is a threshold on a continuous fitness, so this shows
+ * that a policy got the body to move that far, not that the body is a good one. An asset that is no body is read as
+ * every other candidate is.
+ *
  * A report evaluated the record its `parents` name (eval-report.mjs --parent); for a memory or skill revision it must
  * also have run with that record's library (./libraries.ts: its composition names the record's digest, which the run
  * recorded at its start). A report with an invalid episode,
@@ -40,6 +51,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isBodyAsset } from "./asset.ts";
 import { COMPARED, compositionDiff, type EvalReport, reportRate } from "./eval-report.ts";
 import { GATES } from "./modules/index.ts";
 import { canonical, hasArtifact, type Kind, kindOfId, readArtifact } from "./records.ts";
@@ -90,8 +102,16 @@ export const ALLOWED_DIFF: Record<RevisionKind, string[]> = {
 	dataset: [],
 	reward: [],
 	tool: [],
+	// Nothing by the kind alone: two bodies differ in `assets`, and that is allowed where both were checked (BODY_DIFF).
 	morphology: [],
 };
+/**
+ * What the reports of a parent body and a candidate body may differ in besides: the body is a file the job's
+ * environment was given, so the two trainings differ in its digest. It is allowed only when both records are bodies
+ * and each report passed `ownBody`, which is what ties a report's assets to its record. Two assets that are no bodies
+ * have no such tie, and their reports must agree in `assets` as every other candidate's do.
+ */
+export const BODY_DIFF: readonly string[] = ["assets"];
 const FIELDS: readonly string[] = [...COMPARED, "code"];
 
 /** The composition field that names, by digest, the library a run read: for a revision of a library. */
@@ -342,11 +362,39 @@ function ownJudge(store: string, r: Revision, x: Report, compared: boolean): str
 	return `judged by ${what} (${want}): it shows the ${kind} can be solved, not that it is a good one`;
 }
 
+/**
+ * The report of a body (`evo/morphology`: an `asset` record that is one) is of a policy trained on that body, as a
+ * clause of the decision's reason; null for a record that is no body, which is read as it always was. The report's
+ * composition must hold the body's own model (`assets.body` is its `xml_sha256`) and name the environment's success
+ * flag as its judge: that is a report rl-report.ts wrote after checking the job's account against the body. Unlike a
+ * scene's, this holds under `parent_vs_candidate` too: two bodies are compared by policies trained on each, never by
+ * episodes a stored report took on trust.
+ */
+function ownBody(store: string, x: Report, role: string): string | null {
+	if (kindOfId(x.evaluated) !== "asset") return null;
+	const body = readArtifact(store, x.evaluated).body;
+	if (!isBodyAsset(body)) return null;
+	const at = `${x.id} (the ${role})`;
+	const got: unknown = x.report.composition.assets?.body;
+	if (got !== body.xml_sha256)
+		throw new Error(
+			`${at} did not run on the body ${x.evaluated}: its assets.body is ${typeof got === "string" ? got.slice(0, 12) : "not there"}, the body's model is ${body.xml_sha256.slice(0, 12)}`,
+		);
+	const judge = x.report.composition.params?.judge;
+	if (judge !== "env")
+		throw new Error(
+			`${at} ${typeof judge === "string" ? `was judged by ${judge}, not by` : "names no judge: a body is decided on a report judged by"} the environment's own success flag (env), which rl-report.mjs --parent ${x.evaluated} writes once the job's account is that body's`,
+		);
+	const kwargs = x.report.composition.params?.kwargs as { min_dx?: unknown } | undefined;
+	const far = typeof kwargs?.min_dx === "number" ? `${kwargs.min_dx} m` : "the environment's default distance";
+	return `judged by the environment's own success flag (env): it shows a trained policy moved the body forward by at least ${far}, not that it is a good body`;
+}
+
 /** Parent and candidate reports of one suite: the same episodes, and the same composition but for what may differ. */
-function comparable(r: Revision, p: Report, c: Report) {
+function comparable(r: Revision, p: Report, c: Report, also: readonly string[] = []) {
 	const ids = (x: Report) => canonical(x.report.episodes.map((e) => e.id).sort());
 	if (ids(p) !== ids(c)) throw new Error(`${p.id} and ${c.id} ran different episodes`);
-	const allowed = new Set([...ALLOWED_DIFF[r.kind], ...r.allowed_diff]);
+	const allowed = new Set([...ALLOWED_DIFF[r.kind], ...also, ...r.allowed_diff]);
 	const diff = Object.entries(compositionDiff(p.report.composition, c.report.composition, FIELDS)).filter(
 		([f]) => !allowed.has(f),
 	);
@@ -384,13 +432,17 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 			};
 			const cand = pick(r.candidate, g.suite, "candidate");
 			used.push(cand.id);
-			const judged = ownJudge(store, r, cand, g.type === "parent_vs_candidate");
+			const judge = ownJudge(store, r, cand, g.type === "parent_vs_candidate");
+			const body = ownBody(store, cand, "candidate");
+			const judged = judge ?? body;
 			const cr = reportRate(cand.report) as number;
 			const on = g.suite ?? "without a suite";
 			if (g.type === "parent_vs_candidate") {
 				const par = pick(r.parent as string, g.suite, "parent");
 				used.push(par.id);
-				comparable(r, par, cand);
+				// Both reports were checked against their own bodies, or the difference in assets is not allowed.
+				const bodies = ownBody(store, par, "parent") !== null && body !== null;
+				comparable(r, par, cand, bodies ? BODY_DIFF : []);
 				const pr = reportRate(par.report) as number;
 				accepted = cr - pr >= t - 1e-12;
 				reasons.push(

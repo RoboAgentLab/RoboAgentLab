@@ -1,0 +1,48 @@
+{
+	"id": "robomorph",
+	"paper": {
+		"name": "RoboMorph",
+		"arxiv": "2407.08626",
+		"repo": "kevinxqiu/robomorph",
+		"sha": "a0056b19",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "evolver",
+		"cell": "Robot Morphology",
+		"also": [
+			"the paper reports its fitness in figures only (its best designs against Robogrammar's on three terrains) and about 200 A100 GPU hours per evolution seed; its four terrains are no suite here, so no number is declared for reproduction",
+			"covered here: its loop (evo/morphology), written natively with none of the repository's code: a proposer gives a body, the platform compiles it to MJCF, a policy is trained on it, the body is scored by how far the trained policy moves it, and the best few bodies so far (mem/archive, the paper's top 3) are the next prompt's examples with their scores; a body is retained by the revision gate, on its own report or against a parent body's",
+			"differs here: the paper's model writes a design in a Robogrammar-style grammar (a structural graph and a component graph) for modular legged robots; here a proposal is the numbers of one family, a planar swimmer of 3 to 6 links (each link's length and radius, each joint's range and gear) inside declared bounds, so the search changes a body's proportions and never its structure, and no text of a proposer's reaches the simulator; the policy is trained by a numpy PPO on one CPU environment for a budget the operator sets, not by Brax SAC on 4096 parallel environments for a million steps; the fitness is the mean forward displacement of the evaluation episodes, and the gate reads it through a threshold (the share of episodes that moved at least a set distance)",
+			"not covered here: the grammar and its compiler, bodies with legs, wheels or branches, the four terrains (flat, ridged, beams, frozen lake), GPU-parallel training with a population timeout, the diversity score, and co-design of the controller's structure; a body proposed by a model has not been run here: the launcher's --model path is tested with a stand-in for pi"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [],
+		"obs": [
+			"obs/sim_state"
+		],
+		"act": [],
+		"exec": [
+			"exec/rl_train"
+		],
+		"loop": [
+			"loop/demos"
+		],
+		"mem": [
+			"mem/archive"
+		],
+		"infra": [
+			"infra/train"
+		],
+		"evo": [
+			{
+				"module": "evo/morphology",
+				"gate": "parent_vs_candidate"
+			}
+		]
+	},
+	"settings": [],
+	"reproduce": []
+}

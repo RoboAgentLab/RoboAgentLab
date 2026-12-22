@@ -949,3 +949,115 @@ def test_the_training_job_makes_its_environments_with_the_kwargs_and_records_the
         capsys.readouterr().err
         == "rl.describe: --kwargs must be a JSON object of keyword arguments, not [1]\n"
     )
+
+
+#: How many evaluation episodes the environments ``paid`` made have started, by what they pay.
+JUDGED: dict[str, int] = {}
+
+
+def paid(pay: str = "fine", bounded: bool = True):
+    """An environment of four-step episodes that pays what ``pay`` says: 1 (``fine``), a NaN from
+    the first step (``nan``), 1 for an observation that is none (``blind``), or a NaN only in the
+    episodes an evaluation runs (``late``: those are reset with seeds from a million on)."""
+    import gymnasium
+
+    class Paid(gymnasium.Env):
+        def __init__(self):
+            self.observation_space = gymnasium.spaces.Box(-1, 1, (2,), np.float32)
+            edge = 1.0 if bounded else np.inf
+            self.action_space = gymnasium.spaces.Box(-edge, edge, (1,), np.float32)
+            self.t, self.judged = 0, False
+            self.rng = np.random.default_rng(0)
+
+        def reset(self, *, seed=None, options=None):
+            self.t = 0
+            self.judged = seed is not None and seed >= 1_000_000
+            JUDGED[pay] = JUDGED.get(pay, 0) + self.judged
+            return self.rng.uniform(-1, 1, 2).astype(np.float32), {}
+
+        def step(self, action):
+            self.t += 1
+            reward = float("nan") if pay == "nan" or (pay == "late" and self.judged) else 1.0  # fmt: skip
+            obs = self.rng.uniform(-1, 1, 2).astype(np.float32)
+            if pay == "blind":
+                obs[1] = np.nan
+            return obs, reward, False, self.t == 4, {}
+
+    return Paid()
+
+
+def test_a_training_that_is_not_finite_fails_with_what_was_not_and_writes_nothing(
+    tmp_path, capsys
+):
+    gymnasium = pytest.importorskip("gymnasium")
+    from pi_embodied_services.rl import train
+
+    if "Paid-v0" not in gymnasium.registry:
+        # The checker gymnasium wraps a new environment in warns of a NaN reward; the job must see it.
+        gymnasium.register(id="Paid-v0", entry_point=paid, disable_env_checker=True)
+    tiny = ["--steps", "64", "--rollout", "32", "--epochs", "2", "--minibatch", "16", "--hidden", "4", "--eval-episodes", "2"]  # fmt: skip
+
+    def job(name, *args):
+        out = tmp_path / name
+        code = train.main(["--env", "Paid-v0", "--out", str(out), *tiny, *args])
+        return code, out, capsys.readouterr()
+
+    def failed(name, why, *args):
+        code, out, said = job(name, *args)
+        assert code == 1 and said.out == "" and not out.exists(), name
+        last = said.err.splitlines()[-1]
+        assert last == f"rl.train: the training is not finite ({why} holds a NaN or an infinity): no policy is written", name  # fmt: skip
+        # What was printed on the way is strict JSON too: no line of progress holds a NaN.
+        for line in said.err.splitlines()[:-1]:
+            json.loads(line, parse_constant=lambda c: pytest.fail(f"{name}: {line}"))
+        return said.err.splitlines()[:-1]
+
+    # A reward that is no number shows in the curve at the first update, and the job stops there.
+    assert failed("nan", "the curve's mean_return after 32 steps", "--kwargs", '{"pay": "nan"}') == []  # fmt: skip
+    # An observation that is none leaves the curve finite and the networks NaN: found at the end.
+    assert len(failed("blind", "the policy's pi_W1", "--kwargs", '{"pay": "blind"}')) == 2  # fmt: skip
+    # Such a policy is not evaluated: the job ends on what the training left, not on what an
+    # environment makes of commands that are no numbers.
+    assert JUDGED["blind"] == 0
+    # A policy that is sound, and an evaluation that is not.
+    assert len(failed("late", "the evaluation's mean_task_return", "--kwargs", '{"pay": "late"}')) == 2  # fmt: skip
+    assert JUDGED["late"] == 2
+    # A hyperparameter the account could not state as JSON is refused before anything runs.
+    code, out, said = job("rate", "--lr", "inf")
+    assert code == 1 and not out.exists()
+    assert said.err == "rl.train: --lr must be a finite number, not inf\n"
+
+    # A training whose numbers are all finite is what it always was: exit 0, the path as the last
+    # line, a line of progress per update, and an account written as json.dumps writes it.
+    for name, args in (("fine", []), ("free", ["--kwargs", '{"bounded": false}'])):
+        code, out, said = job(name, *args)
+        assert code == 0, said.err
+        assert said.out == f"{out / 'train.json'}\n"
+        text = (out / "train.json").read_text()
+        body = json.loads(text, parse_constant=lambda c: pytest.fail(c))
+        assert text == json.dumps(body, indent=2) + "\n"
+        assert list(body) == ["env", "kwargs", "assets", "imports", "gymnasium", "spaces", "reward_sha256", "trainer", "config", "seed", "curve", "evaluation", "policy"]  # fmt: skip
+        assert said.err.splitlines() == [json.dumps(p) for p in body["curve"]]
+        assert [p["steps"] for p in body["curve"]] == [32, 64]
+        assert body["evaluation"]["task_returns"] == [4.0, 4.0]
+        assert sorted(p.name for p in out.iterdir()) == ["policy.npz", "train.json"]
+    # The bounds of an action space without any are the environment's, not a result that failed.
+    free = np.load(tmp_path / "free" / "policy.npz")
+    assert np.all(np.isinf(free["low"])) and np.all(np.isinf(free["high"]))
+
+
+def test_not_finite_names_the_first_number_of_a_training_that_is_none():
+    policy = {"pi_W1": np.zeros((2, 2)), "obs_var": np.ones(2), "low": np.array([-np.inf]), "high": np.array([np.inf])}  # fmt: skip
+    curve = [{"steps": 8, "episodes": 0, "mean_return": None, "mean_task_return": None}, {"steps": 16, "episodes": 2, "mean_return": 1.0, "mean_task_return": 1.0}]  # fmt: skip
+    evaluation = {"episodes": 2, "mean_task_return": 1.0, "success_rate": None, "task_returns": [1.0, 1.0], "lengths": [4, 4], "successes": [None, True]}  # fmt: skip
+    assert ppo.not_finite(policy, curve, evaluation) is None
+    assert ppo.not_finite({}, [], {}) is None
+    for bad in (np.nan, np.inf, -np.inf):
+        assert ppo.not_finite({**policy, "obs_var": np.array([1.0, bad])}, curve, evaluation) == "the policy's obs_var"  # fmt: skip
+        assert ppo.not_finite(policy, [curve[0], {**curve[1], "mean_task_return": float(bad)}], evaluation) == "the curve's mean_task_return after 16 steps"  # fmt: skip
+        assert ppo.not_finite(policy, curve, {**evaluation, "task_returns": [1.0, float(bad)]}) == "the evaluation's task_returns"  # fmt: skip
+        assert ppo.not_finite(policy, curve, {**evaluation, "mean_task_return": float(bad)}) == "the evaluation's mean_task_return"  # fmt: skip
+    # The policy first, then the curve, then the evaluation.
+    nan = float("nan")
+    assert ppo.not_finite({"vf_b1": np.array([nan])}, [{"steps": 1, "mean_return": nan}], {"mean_length": nan}) == "the policy's vf_b1"  # fmt: skip
+    assert ppo.not_finite({}, [{"steps": 1, "mean_return": nan}], {"mean_length": nan}) == "the curve's mean_return after 1 steps"  # fmt: skip

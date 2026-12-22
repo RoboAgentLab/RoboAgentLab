@@ -6,9 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { reportRecord } from "../src/infra/eval-report.ts";
+import { type BodyAsset, bodyAssetRecord } from "../src/infra/asset.ts";
+import { type EvalReport, reportRecord } from "../src/infra/eval-report.ts";
 import { decide, propose } from "../src/infra/gate.ts";
-import { makeArtifact, readArtifact, writeArtifact } from "../src/infra/records.ts";
+import { digestOf, makeArtifact, readArtifact, writeArtifact } from "../src/infra/records.ts";
 import { environmentTie, rlReport, verdictsOf } from "../src/infra/rl-report.ts";
 import { checkpointRecord, rewardRecord, type Training } from "../src/infra/rl-train.ts";
 
@@ -346,7 +347,78 @@ test("a job is a job on a scene when it ran PiScene-v0 on the scene's model, jud
 	assert.equal(imported(["pi_embodied_services.scenes.env", "pi_embodied_services.scenes.env"]), `the job imported pi_embodied_services.scenes.env, pi_embodied_services.scenes.env: ${only}`); // biome-ignore format: one line
 	assert.equal(
 		environmentTie(training(PROGRAM_A, [true]), { id: "asset-0", kind: "asset", body: {} }),
-		"asset-0 is neither a task nor a scene record",
+		"asset-0 is neither a task, a scene nor a body record",
+	);
+});
+
+const BODY_PARAMS = { version: 1, family: "swimmer", links: [{}, {}, {}], joints: [{}, {}] };
+/** A body's `asset` record as morph.mjs stores one. */
+const bodyOf = (xml = XML, over: Record<string, unknown> = {}) =>
+	bodyAssetRecord(
+		{
+			asset: "body",
+			family: "swimmer",
+			format: 1,
+			params: BODY_PARAMS,
+			params_sha256: digestOf(BODY_PARAMS),
+			xml_sha256: xml,
+			compiler: 1,
+			mujoco: "3.3.0",
+			...over,
+		} as BodyAsset,
+		{ pipeline: "evo/morphology" },
+	);
+const onBody = (sha256 = XML, name = "body") => ({
+	env: "PiSwimmer-v0",
+	imports: ["pi_embodied_services.rl.swimmer"],
+	kwargs: { min_dx: 0.5 },
+	assets: { [name]: { file: "/runs/round-0/0/body/body.xml", sha256 } },
+});
+
+test("a job is a job on a body when it ran PiSwimmer-v0 on the body's model, judged by the environment", () => {
+	const body = bodyOf();
+	const tie = (over: Record<string, unknown>, rec: { id: string; kind: string; body: unknown } = body) =>
+		environmentTie(training(PROGRAM_A, [true, true, true, false], over), rec);
+	assert.equal(tie(onBody()), undefined);
+	// The threshold is the environment's, not the body's: with another, or with the default.
+	assert.equal(tie({ ...onBody(), kwargs: { min_dx: 2 } }), undefined);
+	assert.equal(tie({ ...onBody(), kwargs: {} }), undefined);
+	assert.equal(
+		tie({ ...onBody(), env: "Swimmer-v5" }),
+		"the job ran on Swimmer-v5: a body is trained in PiSwimmer-v0",
+	);
+	// A scene's job is not a body's, though its file's bytes were the same.
+	assert.equal(tie(onScene()), "the job ran on PiScene-v0: a body is trained in PiSwimmer-v0");
+	const model = "the job's body file is not the body's model (assets.body.sha256 is not its xml_sha256)";
+	assert.equal(tie(onBody("0".repeat(64))), model);
+	// The model under another kwarg is not what the environment loaded, and a job with no file loaded none.
+	assert.equal(tie(onBody(XML, "scene")), model);
+	assert.equal(tie({ env: "PiSwimmer-v0", imports: onBody().imports }), model);
+	assert.equal(tie({ ...onBody(), assets: {} }), model);
+	assert.equal(
+		tie({ ...onBody(), ...judged() }),
+		"the job was judged by a checker: a body's judge is PiSwimmer-v0's own success flag",
+	);
+	// The platform's module is the job's one import, or another module's environment may have run under the name.
+	const only = "PiSwimmer-v0 is the platform's only when pi_embodied_services.rl.swimmer is its one import (--import)";
+	const imported = (imports: unknown) => tie({ ...onBody(), imports });
+	assert.equal(imported(["my_envs.swimmer"]), `the job imported my_envs.swimmer: ${only}`);
+	assert.equal(imported([]), `the job imported nothing: ${only}`);
+	assert.equal(imported(undefined), `the job imported nothing: ${only}`);
+	// The scene environment's module registers another id: it is not the body's import.
+	assert.equal(imported(onScene().imports), `the job imported pi_embodied_services.scenes.env: ${only}`);
+	for (const more of [["pi_embodied_services.rl.swimmer", "my_envs.swimmer"], ["my_envs.swimmer", "pi_embodied_services.rl.swimmer"]]) // biome-ignore format: one line
+		assert.equal(imported(more), `the job imported ${more.join(", ")}: ${only}`);
+	// An asset whose body does not hold as a body is no environment a job trains on, whatever the job says.
+	for (const no of [{ n: 1 }, { ...body.body, asset: "mesh" }, { ...body.body, xml_sha256: "short" }])
+		assert.equal(
+			tie(onBody(), { id: "asset-0", kind: "asset", body: no }),
+			"asset-0 is neither a task, a scene nor a body record",
+		);
+	// The record's kind decides what the job is held to, not the job: a body's job is no scene's.
+	assert.equal(
+		environmentTie(training(PROGRAM_A, [true], onBody()), sceneOf()),
+		"the job ran on PiSwimmer-v0: a scene is trained on in PiScene-v0",
 	);
 });
 
@@ -398,13 +470,31 @@ test("rl-report.mjs --parent <task or scene>: the report names the environment, 
 	refused(
 		onTask,
 		asset.id,
-		/is a asset record: a training's report evaluates a reward, a checkpoint, or the task or scene/,
+		/is an asset record that is no body: a training's report evaluates a reward, a checkpoint, the task or scene it trained on, or the body it trained/,
 	);
-	// Nothing but the two accepted reports was stored.
+	// A body's job names its body, and no other body.
+	const body = writeArtifact(store, bodyOf()).record;
+	const otherBody = writeArtifact(store, bodyOf("0".repeat(64))).record;
+	const onBodyJob = jobDir(d, "body", training(PROGRAM_A, [true, false, false, true], onBody()), PROGRAM_A);
+	const rb = run(onBodyJob, "--parent", body.id, "--store", store, "--text");
+	assert.equal(rb.status, 0, rb.stderr);
+	assert.match(rb.stdout, new RegExp(`: 2/4 \\(0\\.500\\) judged by env, evaluating ${body.id}\n$`));
+	const stored = readArtifact<EvalReport>(store, rb.stdout.split(":")[0]);
+	assert.deepEqual(stored.parents, [body.id]);
+	assert.deepEqual(stored.body.composition.assets, { body: XML });
+	assert.deepEqual((stored.body.composition.params as any).kwargs, { min_dx: 0.5 });
+	refused(onBodyJob, otherBody.id, /is not the body .* trained: the job's body file is not the body's model/);
+	refused(
+		onSceneJob,
+		body.id,
+		/is not the body .* trained: the job ran on PiScene-v0: a body is trained in PiSwimmer-v0/,
+	);
+	refused(onBodyJob, scene.id, /is not the scene .* trained on: the job ran on PiSwimmer-v0/);
+	// Nothing but the three accepted reports was stored.
 	assert.equal(
 		spawnSync("ls", [join(store, "eval_report")], { encoding: "utf8" })
 			.stdout.trim()
 			.split("\n").length,
-		2,
+		3,
 	);
 });

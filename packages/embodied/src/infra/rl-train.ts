@@ -39,6 +39,14 @@ export type Evaluation = {
 	lengths?: number[];
 	/** The environment's success flag per episode; null for an episode that reported none. */
 	successes?: (boolean | null)[];
+	/**
+	 * How far each evaluation episode moved the body forward, in metres, and the mean: only from an environment whose
+	 * every episode reports it (`PiSwimmer-v0`, `evo/morphology`).
+	 */
+	x_displacements?: number[];
+	mean_x_displacement?: number;
+	/** How many of those episodes ended unstable: each reports 0 m, which is no measurement. */
+	unstable_episodes?: number;
 };
 export type CurvePoint = {
 	steps: number;
@@ -78,6 +86,22 @@ export const jobPython = (given?: string): string =>
 export function jobEnv(): NodeJS.ProcessEnv {
 	const services = fileURLToPath(new URL("../../../../services/", import.meta.url));
 	return { ...process.env, PYTHONPATH: [services, process.env.PYTHONPATH].filter(Boolean).join(":") };
+}
+
+/**
+ * The interpreter and environment of a job that is run in a directory of its own (spawn's `cwd`) instead of where the
+ * operator stood. MuJoCo writes MUJOCO_LOG.TXT into the working directory when a simulation goes unstable, and a
+ * launcher that runs many jobs must not leave that in the directory it was started from. What was relative to that
+ * directory is made absolute here, since the job would read it against its own: an interpreter named by a path (a
+ * bare command name is looked up on PATH as before), and every entry of an inherited PYTHONPATH. The job's own
+ * arguments are the launcher's to make absolute.
+ */
+export function jobAt(python: string): { python: string; env: NodeJS.ProcessEnv } {
+	const env = jobEnv();
+	return {
+		python: python.includes("/") ? resolve(python) : python,
+		env: { ...env, PYTHONPATH: (env.PYTHONPATH ?? "").split(":").filter(Boolean).map((e) => resolve(e)).join(":") },
+	}; // biome-ignore format: one object
 }
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
