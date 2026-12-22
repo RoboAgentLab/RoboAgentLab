@@ -49,6 +49,8 @@ export const GRAPH_TOOL = "view_scene_graph";
 export const SCAN_TOOL = "view_scan";
 /** The module of `--nav-scan`, which view_scan's manifest entry provides and every observation's `state.scan` carries. */
 export const SCAN_MODULE = "obs/lidar:depth_scan";
+/** The tool of `--nav-back-project`: where a pixel of the current image is, from the depth frame. */
+export const PROJECT_TOOL = "back_project";
 /** The simulators' env modules, by the backend the env server reports. */
 const ENV_MODULES: Record<string, string> = { ai2thor: "env/ai2-thor" };
 
@@ -74,6 +76,8 @@ type Meta = {
 	scene_graph?: boolean;
 	/** The env server reads a range scan from each depth frame (`--scan`). */
 	scan?: boolean;
+	/** The env server says where a pixel is (`--back-project`). */
+	back_project?: boolean;
 };
 /** One observation (the gym bridge's packet): the numbers, the episode's flags, the camera image. */
 type Packet = {
@@ -190,6 +194,12 @@ export default function navSim(pi: ExtensionAPI) {
 		description:
 			"Read a planar range scan from each depth frame, over the camera's field of view only (not 360 degrees): view_scan gives the ranges, every observation the summary as state.scan",
 	});
+	pi.registerFlag("nav-back-project", {
+		type: "boolean",
+		default: false,
+		description:
+			"Add back_project: where a pixel of the current image is, in the pose's metres, from the depth frame",
+	});
 	pi.registerFlag("env-url", {
 		type: "string",
 		description: "Attach to a running env server instead of starting one",
@@ -202,6 +212,7 @@ export default function navSim(pi: ExtensionAPI) {
 	const mapOn = () => pi.getFlag("nav-map") === true;
 	const graphOn = () => pi.getFlag("nav-scene-graph") === true;
 	const scanOn = () => pi.getFlag("nav-scan") === true;
+	const projectOn = () => pi.getFlag("nav-back-project") === true;
 
 	const robot = defineRobot(pi, {
 		name: "nav_sim",
@@ -210,8 +221,12 @@ export default function navSim(pi: ExtensionAPI) {
 		// `nav_map`: the map tools and primitives, under --nav-map.
 		// `scene_graph`: the graph of seen objects, under --nav-scene-graph.
 		// `lidar`: the range scan of the depth frames, under --nav-scan.
+		// `back_project`: a pixel's place, under --nav-back-project.
 		capabilities: (c) =>
-			(c === "nav_map" && mapOn()) || (c === "scene_graph" && graphOn()) || (c === "lidar" && scanOn()),
+			(c === "nav_map" && mapOn()) ||
+			(c === "scene_graph" && graphOn()) ||
+			(c === "lidar" && scanOn()) ||
+			(c === "back_project" && projectOn()),
 		// The simulator under the navigation contract, as the env server reports it.
 		envModules: () => (meta && ENV_MODULES[meta.backend] ? [ENV_MODULES[meta.backend]] : []),
 		// The scan's summary rides in every observation under --nav-scan, whether or not view_scan is a tool or a
@@ -306,6 +321,7 @@ export default function navSim(pi: ExtensionAPI) {
 			nav_map: mapOn(),
 			nav_scene_graph: graphOn(),
 			nav_scan: scanOn(),
+			nav_back_project: projectOn(),
 		}),
 		status: () => ({ language: meta.instruction, step: packet.env_steps, solved: packet.success }),
 		finish: {
@@ -403,6 +419,12 @@ export default function navSim(pi: ExtensionAPI) {
 		return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
 	});
 
+	// Nor does reading where a pixel is.
+	robot.tool(PROJECT_TOOL, "", Type.Object({}), async (params: Json, signal) => {
+		const details = { back_project: rounded(await env.call<Json>("env.back_project", params, 60_000, [], signal)) };
+		return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
+	});
+
 	// The map moves nothing, so it is there after the episode's end too.
 	robot.tool("view_map", "", Type.Object({}), async (_params: Json, signal) => {
 		const { image, ...numbers } = await env.call<FloorMap>("env.nav_map", {}, 60_000, [], signal);
@@ -444,6 +466,7 @@ export default function navSim(pi: ExtensionAPI) {
 					...(mapOn() ? ["--map"] : []),
 					...(graphOn() ? ["--scene-graph"] : []),
 					...(scanOn() ? ["--scan"] : []),
+					...(projectOn() ? ["--back-project"] : []),
 				],
 				cwd: services,
 				env: { ...process.env, PYTHONPATH: services },
@@ -465,18 +488,21 @@ export default function navSim(pi: ExtensionAPI) {
 				(meta.scene_graph ? "with its scene graph" : "without a scene graph (--nav-scene-graph asks for one)"),
 			(meta.scan ?? false) !== scanOn() &&
 				(meta.scan ? "with its range scan" : "without a range scan (--nav-scan asks for one)"),
+			(meta.back_project ?? false) !== projectOn() &&
+				(meta.back_project ? "with back_project" : "without back_project (--nav-back-project asks for it)"),
 		].filter(Boolean);
 		if (differs.length) throw new Error(`the env server runs ${differs.join(", ")}, not what the flags ask for`);
 		const [p] = await env.call<[Packet, unknown]>("env.reset", {}, 300_000);
 		packet = p;
 		await record();
-		// The map, graph and scan tools sit before finish; a run without their flags has none (their manifest entries
-		// require nav_map, scene_graph and lidar).
+		// The map, graph, scan and pixel tools sit before finish; a run without their flags has none (their manifest entries
+		// require nav_map, scene_graph, lidar and back_project).
 		return [
 			...TOOLS.slice(0, -1),
 			...(mapOn() ? MAP_TOOLS : []),
 			...(graphOn() ? [GRAPH_TOOL] : []),
 			...(scanOn() ? [SCAN_TOOL] : []),
+			...(projectOn() ? [PROJECT_TOOL] : []),
 			"finish",
 		];
 	}

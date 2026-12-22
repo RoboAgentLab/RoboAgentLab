@@ -4955,6 +4955,51 @@
 				}
 			},
 			{
+				"name": "back_project",
+				"description": "Where a pixel (row, col; row 0 = top) of the current image is, from the depth: right and ahead in the pose's metres, height above the floor, and distance_m over the floor from you. Region mode: row_range + col_range (+ optional height_min/height_max, e.g. to leave out the floor) gives the median of what that window shows. It moves nothing.",
+				"parameters": {
+					"type": "object",
+					"properties": {
+						"row": {
+							"type": "integer",
+							"description": "Pixel row (0 = top)",
+							"minimum": 0
+						},
+						"col": {
+							"type": "integer",
+							"description": "Pixel column",
+							"minimum": 0
+						},
+						"row_range": {
+							"type": "array",
+							"items": {
+								"type": "integer"
+							},
+							"minItems": 2,
+							"maxItems": 2,
+							"description": "Region mode: [first, last) rows"
+						},
+						"col_range": {
+							"type": "array",
+							"items": {
+								"type": "integer"
+							},
+							"minItems": 2,
+							"maxItems": 2,
+							"description": "Region mode: [first, last) columns"
+						},
+						"height_min": {
+							"type": "number",
+							"description": "Region mode: keep what is at least this many metres above the floor"
+						},
+						"height_max": {
+							"type": "number",
+							"description": "Region mode: keep what is at most this many metres above the floor"
+						}
+					}
+				}
+			},
+			{
 				"name": "view_map",
 				"description": "The floor map of the episode so far, built from what the camera has seen: a picture from above with the start heading up (free floor white, obstacles black, unseen grey, your trail blue, you red with a line along your heading, the start ringed, frontiers green, a darker line every metre), and its numbers: your cell, the map's extent, and the frontiers (free floor next to unseen space, largest first) as points you can give `go_to`. It moves nothing.",
 				"parameters": {

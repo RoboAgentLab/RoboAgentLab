@@ -405,6 +405,7 @@ test("nav_sim/eval.sh never keeps a result written before a navigation flag exis
 		["--nav-map", "nav_map"],
 		["--nav-scene-graph", "nav_scene_graph"],
 		["--nav-scan", "nav_scan"],
+		["--nav-back-project", "nav_back_project"],
 	]) {
 		const [a, b] = rerun("nav_sim", positional, [], [flag], older);
 		assert.equal(a.status, 0, a.stdout + a.stderr);
@@ -436,7 +437,7 @@ test("nav_sim/eval.sh never keeps a result of the other task, and refuses boolea
 	assert.equal(older.status, 0, older.stdout + older.stderr);
 	const [, other] = rerun("nav_sim", positional, [], ["--task=pointnav"]);
 	assert.equal(other.status, 1, "pointnav after a result without a task");
-	for (const flag of ["--nav-map", "--nav-scene-graph", "--nav-scan"]) {
+	for (const flag of ["--nav-map", "--nav-scene-graph", "--nav-scan", "--nav-back-project"]) {
 		// pi would turn these on (or swallow the word): they stop before any cell runs.
 		for (const args of [[`${flag}=false`], [`${flag}=0`], [flag, "false"], [flag, "objectnav"]]) {
 			const r = run("nav_sim", positional, "FloorPlan_Train1_1_s0", args);

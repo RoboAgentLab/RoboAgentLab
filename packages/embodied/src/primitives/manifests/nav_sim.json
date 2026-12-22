@@ -211,6 +211,71 @@
 			"result": "read"
 		},
 		{
+			"name": "back_project",
+			"side": "env",
+			"method": "env.back_project",
+			"tier": "low",
+			"requires": [
+				"back_project"
+			],
+			"provides": [
+				"obs/back_project"
+			],
+			"params": {
+				"row": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Pixel row (0 = top)"
+				},
+				"col": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Pixel column"
+				},
+				"row_range": {
+					"type": "array",
+					"items": "integer",
+					"minItems": 2,
+					"maxItems": 2,
+					"description": "Region mode: [first, last) rows"
+				},
+				"col_range": {
+					"type": "array",
+					"items": "integer",
+					"minItems": 2,
+					"maxItems": 2,
+					"description": "Region mode: [first, last) columns"
+				},
+				"height_min": {
+					"type": "number",
+					"description": "Region mode: keep what is at least this many metres above the floor"
+				},
+				"height_max": {
+					"type": "number",
+					"description": "Region mode: keep what is at most this many metres above the floor"
+				},
+				"pixels": {
+					"type": "array",
+					"items": {
+						"type": "array",
+						"items": "integer",
+						"minItems": 2,
+						"maxItems": 2
+					},
+					"maxItems": 4096,
+					"description": "Instead of row/col: [[row, col], ...]; returns a list of [right, ahead, height] (None where no depth)",
+					"modes": [
+						"code"
+					]
+				}
+			},
+			"doc": {
+				"tool": "Where a pixel (row, col; row 0 = top) of the current image is, from the depth: right and ahead in the pose's metres, height above the floor, and distance_m over the floor from you. Region mode: row_range + col_range (+ optional height_min/height_max, e.g. to leave out the floor) gives the median of what that window shows. It moves nothing.",
+				"code": "Where pixel (row, col) of the current image is, from the depth: {pixel, right, ahead, height, distance_m} (error where the depth is missing), right and ahead in the pose's metres, height above the floor. Region mode: row_range + col_range (+ height_min / height_max) returns the median of what the window shows. pixels=[[row, col], ...] returns a list of [right, ahead, height].\n\nExample:\n    p = back_project(row_range=[120, 160], col_range=[180, 230], height_min=0.1)\n    print(p.get(\"error\") or (p[\"right\"], p[\"ahead\"], p[\"distance_m\"]))"
+			},
+			"result": "read"
+		},
+		{
 			"name": "render_camera",
 			"side": "code",
 			"method": "env.render_camera",

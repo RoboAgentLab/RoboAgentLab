@@ -743,6 +743,9 @@ def test_the_command_line_names_the_episode_and_the_gpu(monkeypatch):
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     ns.main(["--cuda-device", "2", "--target", "Mug"])
     assert seen["gpu"] == 2 and seen["target"] == "Mug"
+    assert seen["back_project"] is False
+    ns.main(["--back-project"])
+    assert seen["back_project"] is True
     ns.main([])
     assert seen["gpu"] is None and seen["task"] == "objectnav"
 
