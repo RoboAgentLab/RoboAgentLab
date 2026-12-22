@@ -157,6 +157,8 @@ export const EVALUATION_FLAGS: ReadonlySet<string> = new Set([
 	"gym-embodiment",
 	"ros-profile",
 	"robot-config",
+	// The manipulation robot's rig: which hand or gripper, with its scene, the episode starts on.
+	"gui",
 	"cameras",
 	"arm",
 	"assets",
