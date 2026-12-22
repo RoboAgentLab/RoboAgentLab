@@ -2070,10 +2070,22 @@ which is retired, so a run here would be the protocol with another model and not
 is the accuracy over objects or the mean over scenarios was not read from its code. Its declaration is a catalog
 entry and declares no number.
 
+`src/scripts/preferences-learn.mjs` (`src/infra/preferences-learn.ts`) does the first half of that for the store: a model
+summarises a user's example placements, with the benchmark's first prompt, into one line.
+
+```bash
+node packages/embodied/src/scripts/preferences-learn.mjs examples.json --user ana --model <provider/id>           # prints it
+node packages/embodied/src/scripts/preferences-learn.mjs examples.json --user ana --model <provider/id> --write   # and adds it
+```
+
+`examples.json` is `{"room"?, "receptacles": [...], "seen": [{"object", "receptacle"}]}`. The entry has the source
+`model`. A rule over the store's 200 characters is refused and not cut, since half a rule can say the opposite of the
+whole. Nothing checks that the rule fits the examples: without `--write` it is printed for a person to read first. Only a
+stand-in for `pi` has answered it here.
+
 Not covered: who a user is. The user is whatever name the operator passes, and nothing checks that the person at the
 robot is that user or may read that file, so the store is for a deployment whose operators are trusted with all of
-it. Summarising examples or a session into the store is not here either: the planner stores single sentences, and
-the benchmark's summary is scored and not kept. Nor is tidying up with a real robot, TidyBot's detector, classifier
+it. Summarising a session into the store is not here either, and the benchmark's summary is scored and not kept. Nor is tidying up with a real robot, TidyBot's detector, classifier
 and primitives, or its baselines.
 
 ## The check
