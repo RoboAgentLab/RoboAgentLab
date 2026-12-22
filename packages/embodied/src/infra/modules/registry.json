@@ -609,7 +609,7 @@
 		{
 			"id": "evo/skill",
 			"state": "partial",
-			"title": "retains a program or skill (a harness folder's tool whose first parameter is `robot`: one Python function that calls the robot's primitives by name through the program's own budget, limits and log, listed under SKILLS in the prompt of a code-mode run and kept by the gate as a tool is; a model that writes a skill from an episode that worked, skills that call each other, real robots and skill documents a planner reads not yet)"
+			"title": "retains a program or skill (a harness folder's tool whose first parameter is `robot`: one Python function that calls the robot's primitives by name through the program's own budget, limits and log, listed under SKILLS in the prompt of a code-mode run and kept by the gate as a tool is; propose-skill.mjs has a model write one from the programs of the episodes that succeeded; test cases beside a skill, skills that call each other, real robots and skill documents a planner reads not yet)"
 		},
 		{
 			"id": "evo/weights",

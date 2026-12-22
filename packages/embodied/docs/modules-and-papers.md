@@ -1877,8 +1877,44 @@ parent's `stack_on` lets go 6 cm beside the green cube, the candidate's is the o
 candidate 5 of 5, and the gate accepted the candidate, its reason ending in `the candidate's tools: stack_on (5 calls in
 5 of 5 scored episodes)`.
 
-Not covered: a model that writes a skill from an episode that worked, skills that call each other or a tool, a skill
-as a tool of the planner outside code mode, real robots, and the documents (`SKILL.md`) that RoboSkill and others keep.
+Not covered: test cases beside a skill, skills that call each other or a tool, a skill as a tool of the planner outside
+code mode, real robots, and the documents (`SKILL.md`) that RoboSkill and others keep.
+
+### Proposing a skill
+
+`propose-skill.mjs` (`src/infra/propose-skill.ts`) has a model write a skill from the episodes that succeeded.
+
+```bash
+node $S/propose-skill.mjs <out>/parent --harness <the parent's folder> --out <dir> --model <provider/id> [--samples 3]
+```
+
+The eval dir must hold code-mode runs with `--harness <that folder>`, unchanged since. The proposer gets up to 6
+succeeded episodes, one of each task in turn: the request and the task, and the last 6 programs that ran to their end,
+each in full with its primitive calls, their arguments and errors, and its `RESULT`. A program over 8 KiB is left out
+and counted, never cut. It also gets the source of the tools the harness has. It gets no images. This text goes to the
+model's provider.
+
+The reply is a reading, a name and one Python file of at most 8 KiB. The services check its form as they check any
+tool's (`utils/tool_check.py`, with `--python`, else `$PI_EMBODIED_PYTHON`, else `python3`; it needs numpy), and nothing
+of it runs here. It is refused, with the reason, when the check refuses it, when it takes no `robot`, and when it calls
+a primitive that no program shown called without an error: no episode tells how that one behaves. A primitive of the
+privileged tier can be among those, and a skill that calls one starts only in runs with `--privileged`.
+
+A candidate (`<dir>/<k>/harness/`) is the parent with the skill in `tools/`, in place of the tool of that name if there
+is one. Every other file has the parent's bytes, so the gate takes it as a `tool` revision. `propose.json` has each
+reading, a model's words and no measurement. With a record store the parent, the eval report and the candidates are
+records, a candidate's parents being the harness and the report, and `library.mjs checkout` and `gate.mjs propose --kind
+tool` go on from there. `--replies <dir>` reads `<k>.md` in place of a model.
+
+Nothing is adopted here. The proposer has seen which episodes succeeded, so compare the candidate with its parent on
+other seeds.
+
+What was run here: robosuite's `Stack` with `--code=true --code-api=low --scripted --privileged`, on a stand-in for the
+planner and the proposer. Its planner writes one fixed program, which aims beside the green cube when the red one is on
+its right, and calls `stack_on` where the prompt lists it; its proposer returns a fixed skill once the prompt shows
+programs that called `pick` and `place`. The parent solved 2 of seeds 0 to 4, and the skill was proposed from those two.
+On seeds 5 to 9 the parent solved 1 of 5 and the candidate 5 of 5, and the gate accepted it. It shows that the pieces
+work together; no language model has written a skill here yet.
 
 ## Value maps
 

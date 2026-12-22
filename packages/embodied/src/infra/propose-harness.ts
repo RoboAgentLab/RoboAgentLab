@@ -44,7 +44,7 @@ export const SYSTEM_PROMPT = [
 export type Call = { said: string | null; tool: string; input: string; error: boolean; result: string | null };
 export type Excerpt = { task: string | null; language: string | null; calls: Call[]; earlier: number };
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)} ... (cut)` : s);
+export const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)} ... (cut)` : s);
 /** A result's text cut in the middle: how an episode ended often stands last. */
 const clipMiddle = (s: string, n: number) =>
 	s.length > n ? `${s.slice(0, Math.ceil(n / 2))} ... (cut) ... ${s.slice(-Math.floor(n / 2))}` : s;
@@ -55,10 +55,10 @@ function languageOf(text: string): string | null {
 }
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
-type Block = { type?: unknown; text?: unknown; id?: unknown; name?: unknown; arguments?: unknown };
-type Message = { role?: unknown; content?: unknown; toolCallId?: unknown; isError?: unknown };
+export type Block = { type?: unknown; text?: unknown; id?: unknown; name?: unknown; arguments?: unknown };
+export type Message = { role?: unknown; content?: unknown; toolCallId?: unknown; isError?: unknown };
 
-const textOf = (content: unknown): string =>
+export const textOf = (content: unknown): string =>
 	typeof content === "string"
 		? content
 		: Array.isArray(content)
@@ -178,7 +178,7 @@ export function proposePrompt(out: string, d: Diagnosis, parent: Harness): { pro
 }
 
 /** The one `<name>...</name>` part of a reply, or why there is none. */
-function part(reply: string, name: string): { text: string } | { error: string } {
+export function part(reply: string, name: string): { text: string } | { error: string } {
 	const [open, close] = [`<${name}>`, `</${name}>`];
 	const count = (tag: string) => reply.split(tag).length - 1;
 	if (count(open) !== 1 || count(close) !== 1)
@@ -200,19 +200,27 @@ export function parseReply(reply: string, parent: Harness): { reading: string; s
 	return { reading: reading.text, section: `${section.text}\n` };
 }
 
-/** Writes the parent with `section` in place of its own as folder `dir`, and reads it back as a run would. */
-export function writeCandidate(dir: string, parent: Harness, section: string): HarnessFolder {
+/** Writes a harness as folder `dir`, and reads it back as a run would. `json` are harness.json's own bytes, else they are written anew. */
+export function writeHarness(
+	dir: string,
+	h: Pick<Harness, "flags" | "prompt" | "tools">,
+	json: string | Buffer = `${JSON.stringify({ flags: h.flags }, null, 2)}\n`,
+): HarnessFolder {
 	mkdirSync(dirname(dir), { recursive: true });
 	mkdirSync(dir); // a folder that is there already is refused: its files would be in the candidate
-	writeFileSync(join(dir, "harness.json"), `${JSON.stringify({ flags: parent.flags }, null, 2)}\n`);
-	writeFileSync(join(dir, "prompt.md"), section);
-	if (parent.tools.length) mkdirSync(join(dir, "tools"));
-	for (const t of parent.tools) writeFileSync(join(dir, "tools", `${t.name}.py`), t.source);
+	writeFileSync(join(dir, "harness.json"), json);
+	if (h.prompt !== null) writeFileSync(join(dir, "prompt.md"), h.prompt);
+	if (h.tools.length) mkdirSync(join(dir, "tools"));
+	for (const t of h.tools) writeFileSync(join(dir, "tools", `${t.name}.py`), t.source);
 	const made = readHarness(dir);
 	for (const [i, t] of made.tools.entries())
-		if (t.sha256 !== parent.tools[i].sha256) throw new Error(`${dir}: tools/${t.name}.py is not the parent's`);
+		if (t.sha256 !== h.tools[i].sha256) throw new Error(`${dir}: tools/${t.name}.py is not the text it was given`);
 	return made;
 }
+
+/** The parent with `section` in place of its own, as folder `dir`. */
+export const writeCandidate = (dir: string, parent: Harness, section: string): HarnessFolder =>
+	writeHarness(dir, { ...parent, prompt: section });
 
 /**
  * Throws unless every result of the eval dir that a robot wrote is of a run that read `parent`: failures under another

@@ -1063,7 +1063,8 @@ test("evo/skill is partial with its provider: a harness's tool that takes the ro
 	const module = registry.find((m) => m.id === "evo/skill");
 	assert.equal(module?.state, "partial");
 	assert.match(module?.title ?? "", /a harness folder's tool whose first parameter is `robot`/);
-	for (const gap of [/a model that writes a skill from an episode that worked/, /skills that call each other/, /real robots/, /skill documents/])
+	assert.match(module?.title ?? "", /propose-skill\.mjs has a model write one from the programs of the episodes that succeeded/);
+	for (const gap of [/test cases beside a skill/, /skills that call each other/, /real robots/, /skill documents/])
 		assert.match(module?.title ?? "", gap);
 	assert.match(module?.title ?? "", / not yet\)$/);
 }); // biome-ignore format: long lines
