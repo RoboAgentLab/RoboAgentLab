@@ -19,10 +19,11 @@
  * query's; the same task instance (every task field equal, the seed included) is always left out, since its solution is
  * the answer. `renderDemos` writes the retrieved episodes as a prompt section (`--demos`, ../capabilities/demos.ts).
  *
- * A demos file (`--demos-file`) holds fixed in-context examples, `{source, examples: [{id?, task, text}]}`: a paper's
- * few-shot block, or episodes frozen from a store (freezeEpisodes), each with what renderDemos shows of it. It is read
- * whole (readDemoFile, by its digest), retrieved from by the same TF-IDF (retrieveExamples) and written as a section by
- * renderExamples. Like a store, it is never under `~/.pi`.
+ * A demos file (`--demos-file`) holds fixed in-context examples, `{source, examples: [{id?, task, text, frames?}]}`
+ * (`frames`: pictures of the demonstration, ./demo-frames.ts): a paper's few-shot block, or episodes frozen from a
+ * store (freezeEpisodes), each with what renderDemos shows of it. It is read whole (readDemoFile, by its digest),
+ * retrieved from by the same TF-IDF (retrieveExamples) and written as a section by renderExamples. Like a store, it is
+ * never under `~/.pi`.
  *
  *   node src/scripts/episodes.mjs add <store> <session dir or file>...
  *   node src/scripts/episodes.mjs search <store> --robot libero --task '{"suite":"libero_10","task":"3"}' [--k 3]
@@ -31,7 +32,16 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
+import {
+	type Frame,
+	type FrameRef,
+	frameBytes,
+	framesFromSession,
+	MAX_FRAMES,
+	MAX_TOTAL_BYTES,
+	readFrames,
+} from "./demo-frames.ts";
 import { refuseUnderPi } from "./real-path.ts";
 import { canonical } from "./records.ts";
 
@@ -72,6 +82,18 @@ type Entry = {
 
 const sha256 = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 
+/** The branch that led to `end`: from the root to it. */
+function branchTo(entries: Entry[], end: Entry): Entry[] {
+	const byId = new Map(entries.filter((e) => e.id).map((e) => [e.id as string, e]));
+	const branch: Entry[] = [];
+	const seen = new Set<string>();
+	for (let e: Entry | undefined = end; e?.id && !seen.has(e.id); e = e.parentId ? byId.get(e.parentId) : undefined) {
+		seen.add(e.id);
+		branch.push(e);
+	}
+	return branch.reverse();
+}
+
 /** The episode a session file records, or why it is not one. */
 export function episodeFromSession(text: string, file: string): { episode: Episode } | { skip: string } {
 	const entries: Entry[] = [];
@@ -94,15 +116,7 @@ export function episodeFromSession(text: string, file: string): { episode: Episo
 	if (typeof r.robot !== "string" || !r.robot) return { skip: "the result names no robot" };
 	const planner = typeof r.planner === "string" ? r.planner : "model";
 	if (!(MODEL_PLANNERS as readonly string[]).includes(planner)) return { skip: `planned by ${planner}, not a model` };
-	// The branch that led to the result: from it back to the root.
-	const byId = new Map(entries.filter((e) => e.id).map((e) => [e.id as string, e]));
-	const branch: Entry[] = [];
-	const seen = new Set<string>();
-	for (let e: Entry | undefined = res; e?.id && !seen.has(e.id); e = e.parentId ? byId.get(e.parentId) : undefined) {
-		seen.add(e.id);
-		branch.push(e);
-	}
-	branch.reverse();
+	const branch = branchTo(entries, res);
 	const taskEntry = branch
 		.filter((e) => e.type === "custom" && e.customType === "robot_task" && e.data?.robot === r.robot)
 		.at(-1);
@@ -319,11 +333,16 @@ export const MAX_SECTION = 12_000;
 /** A prompt section, and the ids of what it shows, in order. */
 export type Section = { text: string; shown: string[] };
 
-/** `head` and the blocks that fit in MAX_SECTION characters, in order: the first that does not fit ends it. */
-function capped(head: string, blocks: { id: string; text: string }[]): Section {
-	const kept: { id: string; text: string }[] = [];
+/**
+ * `head` and the blocks that fit in MAX_SECTION characters, MAX_FRAMES pictures and MAX_TOTAL_BYTES of them, in order:
+ * the first that does not fit ends it.
+ */
+function capped(head: string, blocks: { id: string; text: string; frames?: Frame[] }[]): Section {
+	const kept: typeof blocks = [];
 	for (const b of blocks) {
 		if (head.length + [...kept, b].map((x) => x.text).join("\n\n").length + 2 > MAX_SECTION) break;
+		const frames = [...kept, b].flatMap((x) => x.frames ?? []);
+		if (frames.length > MAX_FRAMES || frameBytes(frames) > MAX_TOTAL_BYTES) break;
 		kept.push(b);
 	}
 	if (!kept.length) return { text: "", shown: [] };
@@ -358,21 +377,23 @@ export function renderDemos(found: Retrieved[]): Section {
 	);
 }
 
-/** A demos file's example: its id, task fields and the text the prompt shows. */
-export type DemoExample = { id: string; task: Record<string, string>; text: string };
+/** A demos file's example: its id, task fields, the text the prompt shows and the pictures sent beside it. */
+export type DemoExample = { id: string; task: Record<string, string>; text: string; frames: Frame[] };
 /** A demos file (`--demos-file`): where its examples come from, and the examples in order. */
 export type DemoFile = { source: string; examples: DemoExample[] };
 /** How a section's examples were chosen: all of a file, in order, or by task. */
 export type DemoKind = "fixed" | "retrieved";
 
 /** Says what a demos file holds, for the errors that refuse one. */
-const SHAPE = '{"source": "<where the examples come from>", "examples": [{"id"?, "task": {...}, "text": "..."}]}';
+const SHAPE =
+	'{"source": "<where the examples come from>", "examples": [{"id"?, "task": {...}, "text": "...", "frames"?: [...]}]}';
 
 /**
  * The demos file at `path` and the SHA-256 of its bytes. It holds JSON `{source, examples: [{id?, task, text}]}`:
  * `source` says where the examples come from (a paper's prompt file and its licence, an episode store), each example's
  * `task` is its task fields as a robot names them (`{"task": "CartPole-v1", "seed": "0"}`, values strings or numbers)
- * and `text` what the prompt shows of it. An example without an id is `#<n>`, its place in the file; ids are unique.
+ * and `text` what the prompt shows of it; `frames` names its pictures, which are read too (./demo-frames.ts readFrames).
+ * An example without an id is `#<n>`, its place in the file; ids are unique.
  * Refused under ~/.pi as a store is (./real-path.ts), before it is read; throws, naming the file, when it is not a
  * readable file or does not hold that shape.
  */
@@ -407,7 +428,7 @@ export function readDemoFile(path: string): { demos: DemoFile; sha256: string } 
 	const ids = new Set<string>();
 	const examples = o.examples.map((x: unknown, i): DemoExample => {
 		const at = `example ${i + 1}`;
-		const e = x as { id?: unknown; task?: unknown; text?: unknown };
+		const e = x as { id?: unknown; task?: unknown; text?: unknown; frames?: unknown };
 		if (!e || typeof e !== "object" || Array.isArray(e)) throw bad(`${at} is not {"id"?, "task", "text"}`);
 		const id = e.id ?? `#${i + 1}`;
 		if (typeof id !== "string" || !id.trim()) throw bad(`${at}: id must be a non-empty string`);
@@ -423,7 +444,16 @@ export function readDemoFile(path: string): { demos: DemoFile; sha256: string } 
 		)
 			throw bad(`${at}: task must be an object of task fields, each a string or a number`);
 		if (typeof e.text !== "string" || !e.text.trim()) throw bad(`${at}: text must be a non-empty string`);
-		return { id, task: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, String(v)])), text: e.text };
+		let frames: Frame[];
+		try {
+			frames = readFrames(dirname(abs), e.frames);
+		} catch (err) {
+			throw bad(`${at}: ${(err as Error).message}`);
+		}
+		// It would never be shown.
+		if (frameBytes(frames) > MAX_TOTAL_BYTES)
+			throw bad(`${at}: its pictures hold more than the ${MAX_TOTAL_BYTES} bytes a prompt shows`);
+		return { id, task: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, String(v)])), text: e.text, frames };
 	});
 	return { demos: { source: o.source, examples }, sha256: sha256(bytes) };
 }
@@ -441,7 +471,7 @@ export function retrieveExamples(examples: DemoExample[], task: Record<string, s
 
 /**
  * The prompt section for a demos file's examples, in the order given, at most MAX_SECTION characters (later examples
- * dropped first), its head saying whether they are the file's (`fixed`) or retrieved by task.
+ * dropped first; the pictures are bounded too, capped), its head saying whether they are the file's (`fixed`) or retrieved by task.
  */
 export function renderExamples(examples: DemoExample[], kind: DemoKind): Section {
 	const head = [
@@ -453,26 +483,90 @@ export function renderExamples(examples: DemoExample[], kind: DemoKind): Section
 	].join("\n");
 	return capped(
 		head,
-		examples.map((x, i) => ({ id: x.id, text: `## Example ${i + 1}: ${fields(x.task)}\n${x.text.trimEnd()}` })),
+		examples.map((x, i) => ({
+			id: x.id,
+			text: [
+				`## Example ${i + 1}: ${fields(x.task)}`,
+				x.text.trimEnd(),
+				...(x.frames.length
+					? [
+							`(${x.frames.length} picture${x.frames.length > 1 ? "s" : ""} of this example: see the first message of the conversation.)`,
+						]
+					: []),
+			].join("\n"),
+			frames: x.frames,
+		})),
 	);
 }
 
 /** Which episodes freezeEpisodes writes: those named, in that order, or the k --demos would retrieve for a task. */
 export type FreezePick = { ids: string[] } | { task: Record<string, string>; k: number };
 
+/** A demos file as it is written: its examples' pictures by reference. */
+export type FrozenFile = { source: string; examples: (Omit<DemoExample, "frames"> & { frames?: FrameRef[] })[] };
+
+/** Each episode's pictures from its session file, named as files of `folder`; by the episode's id. */
+function framesOf(episodes: Episode[], { n, sessions }: { n: number; sessions: string[] }, folder: string) {
+	const wanted = new Set(episodes.map((e) => e.source.sha256));
+	const found = new Map<string, string>();
+	for (const file of sessions) {
+		const bytes = readFileSync(file);
+		const digest = sha256(bytes);
+		if (wanted.has(digest)) found.set(digest, bytes.toString("utf8"));
+	}
+	const out = new Map<string, { ref: FrameRef; bytes: Buffer }[]>();
+	for (const e of episodes) {
+		const text = found.get(e.source.sha256);
+		if (text === undefined)
+			throw new Error(`demos: the session of episode ${e.id} (${e.source.file}) is not among those given`);
+		const entries: Entry[] = text
+			.split("\n")
+			.filter((l) => l.trim())
+			.map((l) => JSON.parse(l));
+		const end = entries.find((x) => x.type === "custom" && x.customType === "robot_result") as Entry;
+		const messages = branchTo(entries, end).flatMap((x) => (x.type === "message" ? [x.message] : []));
+		const taken = framesFromSession(messages, n, e.calls.length);
+		if (!taken.length) throw new Error(`demos: the session of episode ${e.id} holds no picture`);
+		if (taken.length > MAX_FRAMES)
+			throw new Error(`demos: ${taken.length} pictures of episode ${e.id}; a prompt shows at most ${MAX_FRAMES}`);
+		if (taken.reduce((s, t) => s + t.bytes.length, 0) > MAX_TOTAL_BYTES)
+			throw new Error(`demos: the pictures of episode ${e.id} hold more than ${MAX_TOTAL_BYTES} bytes`);
+		out.set(
+			e.id,
+			taken.map((t, i) => ({
+				ref: {
+					file: `${folder}/${e.id}-${String(i + 1).padStart(2, "0")}.${t.extension}`,
+					sha256: sha256(t.bytes),
+					caption: t.caption,
+				},
+				bytes: t.bytes,
+			})),
+		);
+	}
+	return out;
+}
+
 /**
  * Write episodes of `robot` from `store` as a demos file at `out` (`episodes.mjs freeze`), so that runs given the file
  * see the same examples, named by the file's digest, however the store changes. Each example is the episode's id, its
  * task fields and as text its verdict and what renderDemos shows below the episode's heading (the calls in order, the
  * count left out, the summary). `out` is never under ~/.pi and never rewritten. Returns the file and its digest.
+ *
+ * With `pictures`, each example also gets the pictures of `n` of its tool results, evenly spaced, from its session file:
+ * the one among `sessions` whose digest is the episode's source. They are written to `<out without .json>-frames/`,
+ * which must not exist yet. An episode whose session is not there, or shows no picture, is an error: a file that says
+ * less than was asked for would go unnoticed.
  */
 export function freezeEpisodes(
 	store: string,
 	robot: string,
 	pick: FreezePick,
 	out: string,
-): { demos: DemoFile; sha256: string } {
+	pictures?: { n: number; sessions: string[] },
+): { demos: FrozenFile; sha256: string } {
 	const abs = refuseUnderPi(out, "demos: an examples file");
+	const exists = () =>
+		new Error(`demos: ${out} exists; a frozen file is never rewritten, since runs name it by its digest`);
 	const all = readEpisodes(store, robot);
 	let chosen: Episode[];
 	if ("ids" in pick) {
@@ -487,7 +581,14 @@ export function freezeEpisodes(
 		if (!chosen.length)
 			throw new Error(`demos: no successful episode of ${robot} in ${store} is like ${canonical(pick.task)}`);
 	}
-	const demos: DemoFile = {
+	const folder = `${abs.replace(/\.json$/, "")}-frames`;
+	const taken = pictures ? framesOf(chosen, pictures, basename(folder)) : undefined;
+	if (taken) {
+		// Nothing is written beside a file that is there already.
+		if (existsSync(abs)) throw exists();
+		if (existsSync(folder)) throw new Error(`demos: ${folder} exists; the pictures go to a new folder`);
+	}
+	const demos: FrozenFile = {
 		source: `${chosen.length} episodes of ${robot} frozen from an episode store (episodes.mjs freeze)`,
 		examples: chosen.map((e) => {
 			const v = verdict(e);
@@ -495,15 +596,20 @@ export function freezeEpisodes(
 				id: e.id,
 				task: e.task,
 				text: [`${v[0].toUpperCase()}${v.slice(1)}:`, ...episodeLines(e)].join("\n"),
+				...(taken ? { frames: taken.get(e.id)?.map((f) => f.ref) } : {}),
 			};
 		}),
 	};
 	const text = `${JSON.stringify(demos, null, 2)}\n`;
+	if (taken) {
+		mkdirSync(folder);
+		for (const { ref, bytes } of [...taken.values()].flat())
+			writeFileSync(join(folder, basename(ref.file)), bytes, { flag: "wx" });
+	}
 	try {
 		writeFileSync(abs, text, { flag: "wx" });
 	} catch (e) {
-		if ((e as NodeJS.ErrnoException).code === "EEXIST")
-			throw new Error(`demos: ${out} exists; a frozen file is never rewritten, since runs name it by its digest`);
+		if ((e as NodeJS.ErrnoException).code === "EEXIST") throw exists();
 		throw e;
 	}
 	return { demos, sha256: sha256(text) };
