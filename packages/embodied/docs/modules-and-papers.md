@@ -1203,6 +1203,21 @@ alike and before any model is asked, when one is among the ensemble's candidates
 only the default of either) or among sample-and-score's candidates, chat scorer and base model, which answers the
 requests that are no turn.
 
+`loop/critic` (`src/planner/critic.ts`) reads a robot call's outcome with a second model (`--aux-model`, else the
+deployment's `aux.verify`, else the session's). `--critic after_failure` diagnoses a call that failed, at most 5 per
+episode. `--critic after_action` does that too, and judges every call that moves the robot and reported no failure, as
+the works that compare the pictures before and after each action do: a grasp that closed on nothing is no error to the
+robot. The model gets the call, its result and the camera views from before and after it, and answers WORKED, FAILED or
+UNCLEAR. Only FAILED reaches the planner, appended to the call's result with the reason and marked as a model's reading;
+nothing is refused or retried on it. A call whose result carries no full set of views, or that comes after a motion
+which returned none (the last views are then out of date), is not judged (a robot that declares no camera views refuses
+the mode at start), a scene reset never is, and at most 40 calls are per episode. In code mode one call is a whole
+program, judged as one step. The planner waits for each judgement, up to 90 s. The result has `critic_judged`,
+`critic_verdicts` `{worked, failed, unclear}` and `critic_unseen` (motions without views on both sides) beside
+`critic_calls` (the diagnoses), `critic_errors` and `critic_cost_usd`, and each reply is a `robot_critic` entry of the
+session. How often the verdicts are right depends on the model and is not measured here. A review before a motion is
+`--approval reviewed`.
+
 `mem/episodes` and `mem/retrieval` (`src/infra/episodes.ts`) keep finished episodes and retrieve them by task, as the
 works that show a planner its own earlier solutions do (retrieved in-context examples):
 
@@ -2062,9 +2077,10 @@ Franka; the backend is the one the service names, `pyroki` or `curobo`, also rec
 every robot run with `--ik`); `act/subgoal` and
 `exec/vla` when a VLA skill is among the tools; the planner kind when it is a loop feature (`loop/finetuned`,
 `loop/replay`, `loop/human`, `loop/search:ensemble`, `loop/search:sample_and_score`, `loop/roles`); `loop/critic`
-with `--critic after_failure` (a model's diagnosis is appended to a failed robot call's result: one that ended in an
+with `--critic after_failure` or `after_action` (a model's diagnosis is appended to a failed robot call's result: one that ended in an
 error, or whose details report an error or
-`ok: false`; a `success` field is the task's on most robots and is read only by a robot that declares `failedCall`);
+`ok: false`; a `success` field is the task's on most robots and is read only by a robot that declares `failedCall`; `after_action` also judges each motion that reported no failure,
+below);
 `loop/monitor` with `--mm-monitor` in MotorMind mode, whether or not it stopped anything (while a subgoal runs, a vision
 model looks at the frames its actions leave behind, and its `stop` ends the attempt between two segments; an action
 renders its pictures once, at its end, so a look that runs during an action judges the frame taken before it, never the

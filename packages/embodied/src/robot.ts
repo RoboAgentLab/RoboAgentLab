@@ -986,11 +986,13 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		},
 		ownCheck: () => (un?.mode() ? "--units" : mm?.on() ? "--mm" : undefined),
 	});
-	// --critic after_failure: a model's diagnosis is appended to a failed robot call's result (./planner/critic.ts).
+	// --critic: a model's diagnosis is appended to a failed robot call's result, and with after_action to a motion that
+	// it judges did not work (./planner/critic.ts).
 	const cr = critic(pi, {
 		views: () => (typeof spec.vdm === "function" ? spec.vdm() : spec.vdm),
 		tools: () => [...robotTools, "reset", "request_scene_reset"],
 		failedCall: spec.failedCall,
+		moves: (t) => moves(t),
 		task: () =>
 			spec.status?.().language ||
 			Object.entries(task)

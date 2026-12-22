@@ -10,7 +10,11 @@ import {
 	criticPrompt,
 	failed,
 	HEADER,
+	JUDGED_HEADER,
+	judgePrompt,
 	MAX_CRITIQUES,
+	MAX_JUDGED,
+	readVerdict,
 	TIMEOUT_S,
 } from "../src/planner/critic.ts";
 
@@ -76,7 +80,8 @@ function setup(flagValues: Record<string, unknown>, replies: Reply[] = [], over:
 	for (const name of ["aux-model", "deployment"]) pi.registerFlag(name, { type: "string", default: "" } as never);
 	const c = critic(pi, {
 		views: () => ({ views: 2 }),
-		tools: () => ["pick", "reset"],
+		tools: () => ["pick", "look", "reset"],
+		moves: (t) => t !== "look",
 		task: () => "put the bowl in the drawer",
 		...over,
 	});
@@ -143,10 +148,13 @@ test("without --critic nothing is hooked, asked or recorded; an unknown mode is 
 	assert.deepEqual(f.c.result(), {});
 	assert.equal(f.c.configError(), undefined);
 	assert.equal(setup({ critic: "after_failure" }).c.configError(), undefined);
-	assert.match(setup({ critic: "always" }).c.configError() ?? "", /^--critic always: must be one of after_failure$/);
+	assert.match(
+		setup({ critic: "always" }).c.configError() ?? "",
+		/^--critic always: must be one of after_failure, after_action$/,
+	);
 	assert.match(
 		setup({ critic: "before_action" }).c.configError() ?? "",
-		/must be one of after_failure \(a review before each motion is --approval reviewed\)/,
+		/must be one of after_failure, after_action \(a review before each motion is --approval reviewed\)/,
 	);
 	const off = setup({ critic: "before_action" });
 	await off.emit("session_start");
@@ -298,4 +306,136 @@ test("a run with the critic lists loop/critic among its modules", () => {
 	};
 	assert.ok(runModules({ ...facts, critic: true }).includes("loop/critic"));
 	assert.ok(!runModules(facts).includes("loop/critic"));
+});
+
+const VIEWS = [
+	[img("a1"), img("w1")],
+	[img("a2"), img("w2")],
+	[img("a3"), img("w3")],
+];
+
+test("after_action judges each motion that reported no failure from the views before and after it, and tells the planner only of a FAILED one", async () => {
+	const f = setup({ critic: "after_action" }, [
+		"FAILED\nThe fingers are empty; the bowl has not moved.",
+		"WORKED",
+		"unclear.",
+		"FAILED",
+		"The bowl was lifted.",
+		new Error("busy"),
+	]);
+	assert.equal(f.c.configError(), undefined);
+	await f.emit("session_start");
+	const pick = (i: number) => f.result({ input: { object: "bowl" }, content: [txt("done"), ...VIEWS[i]] });
+	// A look is not judged; its views are the ones before the next motion.
+	assert.equal(await f.result({ toolName: "look", content: [txt("seen"), ...VIEWS[0]] }), undefined);
+	assert.equal(f.asked.length, 0);
+	const out = await pick(1);
+	assert.deepEqual(out?.content.at(-1), txt(`${JUDGED_HEADER}\nThe fingers are empty; the bowl has not moved.`));
+	assert.deepEqual(out?.content.slice(0, -1), [txt("done"), ...VIEWS[1]]);
+	assert.deepEqual(f.asked[0].images, ["a1", "w1", "a2", "w2"]);
+	assert.deepEqual(f.asked[0].texts, [
+		"TASK: put the bowl in the drawer",
+		'CALL: pick({"object":"bowl"})',
+		"RESULT: done",
+		"The first 2 image(s) are the camera views before the call, the next 2 the same views after it.",
+	]);
+	assert.match(f.asked[0].system, /the whole task need not be done.*WORKED, FAILED or UNCLEAR/);
+	// The views after one motion are those before the next.
+	assert.equal(await pick(2), undefined);
+	assert.deepEqual(f.asked[1].images, ["a2", "w2", "a3", "w3"]);
+	assert.equal(await pick(0), undefined);
+	assert.deepEqual((await pick(1))?.content.at(-1), txt(JUDGED_HEADER));
+	// A reply without a verdict, and a call that fails, add nothing and are counted.
+	assert.equal(await pick(1), undefined);
+	assert.equal(await pick(1), undefined);
+	assert.deepEqual(f.c.result(), {
+		critic: "after_action",
+		critic_calls: 0,
+		critic_judged: 6,
+		critic_verdicts: { worked: 1, failed: 2, unclear: 1 },
+		critic_unseen: 0,
+		critic_errors: 2,
+		critic_cost_usd: 2.5,
+	});
+	assert.deepEqual(
+		f.entries.map((e) => [e.customType, e.data.kind, e.data.verdict]),
+		[
+			[CRITIC_ENTRY, "judgement", "failed"],
+			[CRITIC_ENTRY, "judgement", "worked"],
+			[CRITIC_ENTRY, "judgement", "unclear"],
+			[CRITIC_ENTRY, "judgement", "failed"],
+			[CRITIC_ENTRY, "judgement", null],
+			[CRITIC_ENTRY, "judgement", undefined],
+		],
+	);
+	// A new session starts its counts, and has no views from the one before.
+	await f.emit("session_start");
+	assert.equal(await pick(1), undefined);
+	assert.deepEqual([f.c.result().critic_judged, f.c.result().critic_unseen], [0, 1]);
+	assert.deepEqual(f.c.result().critic_verdicts, { worked: 0, failed: 0, unclear: 0 });
+});
+
+test("after_action does not judge a reset or a motion without views on both sides, and diagnoses a failed call as after_failure does", async () => {
+	const f = setup({ critic: "after_action" }, ["the drawer is shut", "WORKED"]);
+	await f.emit("session_start");
+	assert.equal(await f.result({ content: [txt("no views at all")] }), undefined);
+	assert.equal(await f.result({ content: [txt("no views yet"), ...VIEWS[0]] }), undefined);
+	assert.equal(await f.result({ content: [txt("a crop"), img("crop")] }), undefined);
+	assert.equal(await f.result({ content: [txt("text only")] }), undefined);
+	assert.equal(await f.result({ toolName: "reset", content: [txt("reset"), ...VIEWS[1]] }), undefined);
+	assert.equal(await f.result({ toolName: "other", content: [txt("x"), ...VIEWS[1]] }), undefined);
+	assert.equal(f.asked.length, 0);
+	const out = await f.result({ isError: true, content: [txt("collision")] });
+	assert.deepEqual(out?.content.at(-1), txt(`${HEADER}\nthe drawer is shut`));
+	assert.deepEqual(f.asked[0].images, ["a2", "w2"]);
+	assert.ok(!("verdict" in f.entries[0].data) && !("kind" in f.entries[0].data));
+	// The failed call returned no views either: a look brings them up to date for the next motion, and a text-only one
+	// (or a crop) after it does not undo that.
+	await f.result({ toolName: "look", content: VIEWS[1] });
+	await f.result({ toolName: "look", content: [img("crop")] });
+	await f.result({ content: [txt("done"), ...VIEWS[2]] });
+	assert.deepEqual(f.asked[1].images, ["a2", "w2", "a3", "w3"]);
+	const r = f.c.result();
+	assert.deepEqual([r.critic_calls, r.critic_judged, r.critic_unseen], [1, 1, 4]);
+	// A motion that returns no views leaves the last ones out of date: the next is not judged against them, a look is
+	// what brings them up to date.
+	const g = setup({ critic: "after_action" }, ["WORKED"]);
+	await g.emit("session_start");
+	await g.result({ toolName: "look", content: VIEWS[0] });
+	await g.result({ content: [txt("moved")] });
+	await g.result({ toolName: "look", content: [txt("text")] });
+	await g.result({ content: VIEWS[1] });
+	assert.deepEqual([g.asked.length, g.c.result().critic_unseen], [0, 2]);
+	await g.result({ isError: true, content: [txt("collision")] });
+	await g.result({ toolName: "look", content: VIEWS[2] });
+	await g.result({ content: VIEWS[0] });
+	assert.deepEqual(g.asked.at(-1)?.images, ["a3", "w3", "a1", "w1"]);
+	// after_failure judges no motion and has no such counts.
+	const plain = setup({ critic: "after_failure" });
+	await plain.emit("session_start");
+	for (const v of VIEWS) await plain.result({ content: [txt("done"), ...v] });
+	assert.equal(plain.asked.length, 0);
+	assert.ok(!("critic_judged" in plain.c.result()));
+});
+
+test("after_action has its own bound, and a robot without camera views refuses it", async () => {
+	const f = setup({ critic: "after_action" }, [...Array(MAX_JUDGED).fill("WORKED"), "look closer", "never asked"]);
+	await f.emit("session_start");
+	await f.result({ toolName: "look", content: VIEWS[0] });
+	for (let i = 0; i <= MAX_JUDGED; i++) await f.result({ content: VIEWS[1] });
+	assert.equal(f.asked.length, MAX_JUDGED);
+	assert.equal(f.c.result().critic_judged, MAX_JUDGED);
+	assert.ok(await f.result({ isError: true }), "a failure is still diagnosed");
+	const blind = setup({ critic: "after_action" }, [], { views: () => undefined });
+	assert.match(blind.c.configError() ?? "", /^--critic after_action compares the camera views .* declares none$/);
+	assert.equal(setup({ critic: "after_failure" }, [], { views: () => undefined }).c.configError(), undefined);
+});
+
+test("a verdict is the reply's first word, whatever marks it wears; anything else is none", () => {
+	assert.deepEqual(readVerdict("**FAILED**: empty hand"), { verdict: "failed", note: "empty hand" });
+	assert.deepEqual(readVerdict(" Verdict: Worked"), { verdict: "worked", note: "" });
+	assert.deepEqual(readVerdict("UNCLEAR - hidden"), { verdict: "unclear", note: "hidden" });
+	for (const no of ["", "It FAILED", "failedly", "not worked", "The step WORKED"])
+		assert.equal(readVerdict(no), undefined, no);
+	assert.equal((judgePrompt("t", "pick", undefined, "", 1).content[2] as { text: string }).text, "RESULT: (no text)");
 });
