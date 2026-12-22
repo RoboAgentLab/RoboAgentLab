@@ -1,0 +1,45 @@
+{
+	"id": "voxposer",
+	"paper": {
+		"name": "VoxPoser",
+		"arxiv": "2307.05973",
+		"repo": "huangwl18/VoxPoser",
+		"sha": "e3a4c9e5",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O3/A3",
+		"also": [
+			"Code Synthesis; O3 as released (object point clouds from RLBench's segmentation masks), O2 in the paper's real setup (OWL-ViT, then SAM, then XMem), which is not in the repository",
+			"the paper reports 88.0% success on five real-world tasks (70.0% with disturbances) and 64.0% to 77.5% on its own simulated block world; neither benchmark is in the repository, which holds an RLBench demo and no evaluation harness, so no number is declared for reproduction",
+			"covered here: the value map and its planner as one helper of code mode, written natively with none of the repository's code (obs/voxel_map, --code-value-map): a program builds a voxel grid over a box, marks where the end effector should go, keeps away from points it perceived, and gets waypoints of the cheapest path, which it follows with the robot's own primitives",
+			"not covered here: the language-model programs that write the maps (planner, composer and the map-writing LMPs with their prompts): here a program a planner or a person wrote calls value_map; the rotation, velocity and gripper maps; the greedy planner with smoothing, in place of which a shortest path over the grid is used; the random-shooting MPC and its push model for moving an object; RLBench, which is no environment here; and replanning at 5 Hz"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [],
+		"obs": [
+			"obs/rgbd",
+			"obs/gt_poses",
+			"obs/voxel_map"
+		],
+		"act": [
+			"act/code"
+		],
+		"exec": [
+			"exec/mpc",
+			"exec/planner"
+		],
+		"loop": [
+			"loop/hierarchy",
+			"loop/demos"
+		],
+		"mem": [],
+		"infra": [],
+		"evo": []
+	},
+	"settings": [],
+	"reproduce": []
+}

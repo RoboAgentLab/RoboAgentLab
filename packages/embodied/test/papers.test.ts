@@ -1014,6 +1014,26 @@ test("every module a run can record is in the registry, and the cell is the high
 	assert.deepEqual(cellOf(["obs/telepathy", "act/units"], registry), { o: null, a: "A1" });
 });
 
+test("obs/voxel_map is partial with its provider; VoxPoser is in the catalog with what of it is here", () => {
+	const module = registry.find((m) => m.id === "obs/voxel_map");
+	assert.equal(module?.state, "partial");
+	assert.match(module?.title ?? "", /^a value map over a voxel grid: value_map in a code-mode program \(--code-value-map\)/);
+	for (const gap of [/rotation, velocity and gripper maps/, /a model that writes the maps/, /a map outside code mode/])
+		assert.match(module?.title ?? "", gap);
+	assert.match(module?.title ?? "", /, not yet\)$/);
+	const p = papers.find((x) => x.id === "voxposer") as PaperDeclaration;
+	// No setting and no number: its benchmarks are not in its repository, and RLBench is no environment here.
+	assert.equal(p.mode, "catalog");
+	assert.deepEqual([p.settings, p.reproduce, p.compose.env], [[], [], []]);
+	assert.ok(p.compose.obs.includes("obs/voxel_map"));
+	const said = (part: RegExp) => (p.taxonomy.also ?? []).find((s) => part.test(s)) ?? "";
+	assert.match(said(/^covered here: /), /\(obs\/voxel_map, --code-value-map\)/);
+	assert.match(said(/^covered here: /), /written natively with none of the repository's code/);
+	for (const gap of [/the language-model programs that write the maps/, /the rotation, velocity and gripper maps/, /random-shooting MPC/, /RLBench, which is no environment here/])
+		assert.match(said(/^not covered here: /), gap);
+	assert.match(said(/no number is declared for reproduction/), /neither benchmark is in the repository/);
+}); // biome-ignore format: long lines
+
 test("evo/tool is partial with its provider; Mibot-RUA says what of its kept tools is here", () => {
 	const module = registry.find((m) => m.id === "evo/tool");
 	assert.equal(module?.state, "partial");

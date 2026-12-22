@@ -102,6 +102,32 @@ test("explicit planner options override protocol defaults and repeated scalar fl
 	assert.equal(values[3], "timeout=+max_calls=+max_move=+helpers=false+oracle");
 });
 
+test("--code-value-map is keyed as pi runs it, apart from --code-helpers, and a run without it keeps its key", () => {
+	for (const args of [
+		["--code-value-map"],
+		["--code-value-map=true"],
+		["--code-value-map", "--model", "m/x"],
+		["--code-value-map", "@task.md"],
+	]) {
+		// biome-ignore format: one line
+		const result = parse(args);
+		assert.equal(result.status, 0, `${args.join(" ")}: ${result.stderr}`);
+		assert.equal(
+			JSON.parse(result.stdout)[3],
+			"timeout=+max_calls=+max_move=+helpers=false+value_map",
+			args.join(" "),
+		);
+	}
+	const key = (args: string[]) => JSON.parse(parse(args).stdout)[3];
+	assert.equal(key(["--code-value-map", "--code-helpers"]), "timeout=+max_calls=+max_move=+helpers=true+value_map");
+	assert.equal(key(["--code-helpers"]), "timeout=+max_calls=+max_move=+helpers=true");
+	assert.equal(key(["--code-value-map", "--code-oracle", "x.py"]), "timeout=+max_calls=+max_move=+helpers=false+value_map+oracle"); // biome-ignore format: one line
+	const swallowed = parse(["--code-value-map", "yes"]);
+	assert.equal(swallowed.status, 2);
+	assert.match(swallowed.stderr, /--code-value-map takes no value: pi would inject value_map and swallow 'yes'/);
+	assert.match(parse(["--code-value-map=false"]).stderr, /omit --code-value-map for a run without it/);
+});
+
 test("--code-helpers is keyed as pi runs it: on in every accepted spelling", () => {
 	for (const args of [
 		["--code-helpers"],
@@ -131,6 +157,7 @@ test("boolean values that pi would interpret differently are rejected before run
 		"ask-image",
 		"preferences-write",
 		"code-helpers",
+		"code-value-map",
 	]) {
 		for (const args of [[`--${flag}=false`], [`--${flag}`, "false"]]) {
 			const result = parse(args);

@@ -31,6 +31,11 @@ PRIMITIVES ({{tier}} tier):
 HELPERS (pure numpy; they compute, they do not move the robot):
 {{helpers}}
 [/helpers]
+[value_map]
+
+VALUE MAP (a voxel grid you fill from what you perceived, then plan through; it computes, it does not move the robot):
+{{value_map}}
+[/value_map]
 [tools]
 
 TOOLS (this harness's own functions, called like the primitives; they compute, they do not move the robot):

@@ -106,6 +106,7 @@ import numpy as np
 from pi_embodied_services.components import code_api as registry
 from pi_embodied_services.utils import tool_check
 from pi_embodied_services.utils.rpc.deadline import call_deadline
+from pi_embodied_services.utils.voxel_map import value_map
 
 #: ``code.api`` / ``code.run`` tiers: CaP-X's S2 (perception + high-level primitives), S3
 #: (low-level moves only) and S4 (S3 with the docstrings' examples stripped). S1 is any tier
@@ -582,7 +583,22 @@ HELPERS: dict[str, Callable[..., Any]] = {
 }
 
 
-def describe_helpers() -> list[dict]:
+#: ``obs/voxel_map`` (--code-value-map): the value map a program composes and plans through
+#: (``utils/voxel_map.py``). A group of its own, so --code-helpers stays CaP-X's nine.
+VALUE_MAP_HELPERS: dict[str, Callable[..., Any]] = {"value_map": value_map}
+
+#: The helper groups ``code.helpers`` describes, and every helper a child may be given.
+HELPER_GROUPS = {"capx": HELPERS, "value_map": VALUE_MAP_HELPERS}
+ALL_HELPERS = {**HELPERS, **VALUE_MAP_HELPERS}
+
+
+def describe_helpers(group: str = "capx") -> list[dict]:
+    """``code.helpers``: the helpers of ``group`` (``capx``, the default: --code-helpers' nine;
+    ``value_map``: --code-value-map's one)."""
+    if group not in HELPER_GROUPS:
+        raise ValueError(
+            f"unknown helper group {group!r}; one of {', '.join(HELPER_GROUPS)}"
+        )
     return [
         {
             "name": name,
@@ -590,14 +606,14 @@ def describe_helpers() -> list[dict]:
             "doc": inspect.getdoc(fn) or "",
             "kind": "helper",
         }
-        for name, fn in HELPERS.items()
+        for name, fn in HELPER_GROUPS[group].items()
     ]
 
 
 def reserved_names(primitives) -> frozenset[str]:
     """The names no tool of a harness may have (``utils/tool_check.py``), besides Python's own: the globals
     every program has, the helpers, and ``primitives``, the names of a robot's primitives of every tier."""
-    return frozenset({"np", "math", "RESULT", *HELPERS, *primitives})
+    return frozenset({"np", "math", "RESULT", *ALL_HELPERS, *primitives})
 
 
 def _load_tool(name: str, source: str) -> Callable[..., Any]:
@@ -1038,7 +1054,7 @@ def _child_main(
     for name in names:
         g[name] = _stub(conn, name)
     for name in helpers:
-        g[name] = HELPERS[name]
+        g[name] = ALL_HELPERS[name]
     out, err = io.StringIO(), io.StringIO()
     tb: str | None = None
     counts: dict[str, int] = {tool["name"]: 0 for tool in tools or []}
@@ -1369,9 +1385,11 @@ class CodeRunner:
         helpers: bool = False,
         privileged: bool = False,
         tools: list[dict] | None = None,
+        value_map: bool = False,
     ) -> dict:
         """Run ``code`` in a fresh subprocess; see the module docstring for the limits.
 
+        ``value_map`` binds :data:`VALUE_MAP_HELPERS` as ``helpers`` binds CaP-X's nine.
         ``tools`` are a harness's (``[{name, source, sha256}]``, see :meth:`tools`): checked again
         here, before anything starts, and bound in the program's globals beside the primitives.
 
@@ -1403,7 +1421,10 @@ class CodeRunner:
             )
         allowed = self.primitives(tier, privileged)
         names = [p.name for p in allowed]
-        helper_names = list(HELPERS) if helpers else []
+        helper_names = [
+            *(HELPERS if helpers else ()),
+            *(VALUE_MAP_HELPERS if value_map else ()),
+        ]
         started = time.monotonic()
         state = _Run(
             max_calls=int(max_calls),
