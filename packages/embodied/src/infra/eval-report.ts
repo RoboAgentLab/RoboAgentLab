@@ -16,7 +16,10 @@
  * (`assets`: the `--kwargs` of the RL and MPC jobs that named a file, ./env-kwargs.ts; an eval dir's result rows name
  * none, so its report's `assets` is empty), and the user's preferences the prompt showed, by digest (`preferences`:
  * `context_version.preferences_digest` of a run with --preferences, null without the flag; a report written before
- * the field existed lacks it and compares as null, which is what its runs read: none). Without --ros-limits the limits are the profile's own and the result's
+ * the field existed lacks it and compares as null, which is what its runs read: none), and the harness folder the run
+ * read, by digest (`harness`: `context_version.harness_digest` of a run with --harness, null without the flag and in a
+ * report written before the field existed; the folder's path is left out of `params`, so the same harness at another
+ * path compares equal). Without --ros-limits the limits are the profile's own and the result's
  * `limits.sha256` is its `profile_sha256`: then `limits` is null, as `profile` names that file already, so an edit of
  * the profile differs in `profile` alone, and a switch to or from a --ros-limits file differs in `limits`. An exploring
  * run's library changes as it merges what it learnt, so its report names no memory library. Results written before
@@ -72,6 +75,11 @@ export type Composition = {
 	 * user's file); null without --preferences.
 	 */
 	preferences: string | null;
+	/**
+	 * The harness folder the run read, by digest (`context_version.harness_digest`, ./harness.ts); null without
+	 * --harness.
+	 */
+	harness: string | null;
 	/** The code versions the episodes ran (`<commit>` or `<commit>+dirty`), sorted; listed, not compared. */
 	code: string[];
 };
@@ -94,6 +102,7 @@ export const COMPARED = [
 	"demos",
 	"assets",
 	"preferences",
+	"harness",
 ] as const;
 
 /**
@@ -173,13 +182,17 @@ export function readResults(out: string): { id: string; result: Record<string, u
 	return found;
 }
 
-/** The experiment flags of a result without the cell's own, pi's and the deployment's. */
+/**
+ * The experiment flags of a result without the cell's own, pi's and the deployment's, and without --harness: its value
+ * is a path, and the folder's digest is compared in its place. A result written before the flag existed has the same
+ * `params` as a later one without it.
+ */
 function experimentParams(r: Record<string, unknown>): Record<string, unknown> | null {
 	const p = r.params;
 	if (!p || typeof p !== "object") return null;
 	return Object.fromEntries(
 		Object.entries(p as Record<string, unknown>).filter(
-			([k]) => !CELL_FLAGS.has(k) && !PI_FLAGS.has(k) && !DEPLOYMENT.has(k),
+			([k]) => k !== "harness" && !CELL_FLAGS.has(k) && !PI_FLAGS.has(k) && !DEPLOYMENT.has(k),
 		),
 	);
 }
@@ -211,6 +224,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		// No result row names a kwarg's file: the gym bridge's kwargs are flags, in `params`.
 		assets: {},
 		preferences: str(cv.preferences_digest),
+		harness: str(cv.harness_digest),
 		code: [commit ? `${commit}${cv.git_dirty === true ? "+dirty" : ""}` : "unknown"],
 	};
 }

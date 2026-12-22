@@ -12,6 +12,8 @@ import {
 	BODY_DIFF,
 	current,
 	decide,
+	HARNESS_DIFF,
+	HARNESS_FLAG_DIFF,
 	judge,
 	listRevisions,
 	markUsed,
@@ -19,8 +21,17 @@ import {
 	propose,
 	readRevision,
 } from "../src/infra/gate.ts";
+import { snapshotLibrary } from "../src/infra/libraries.ts";
 import { loadSuites, type Suite } from "../src/infra/modules/suites.ts";
-import { digestOf, type Kind, kindOfId, makeArtifact, readArtifact, writeArtifact } from "../src/infra/records.ts";
+import {
+	type Artifact,
+	digestOf,
+	type Kind,
+	kindOfId,
+	makeArtifact,
+	readArtifact,
+	writeArtifact,
+} from "../src/infra/records.ts";
 import { rlReport } from "../src/infra/rl-report.ts";
 import type { Training } from "../src/infra/rl-train.ts";
 import { evalDir, result } from "./helpers/results.ts";
@@ -1229,4 +1240,321 @@ test("what a morphology revision may change is its alone, and an asset that is n
 		decide(dir, env.id, [swum(dir, a, BODY_A, W(8))]).reason ?? "",
 		/; judged by the environment's own success flag/,
 	);
+});
+
+/** A harness folder (its flags, and its prompt when it has one) as a record of `dir`, made from `parent` when given. */
+function folder(dir: string, flags: Record<string, unknown>, prompt?: string, parent?: Artifact) {
+	const at = mkdtempSync(join(tmpdir(), "gate-harness-"));
+	writeFileSync(join(at, "harness.json"), JSON.stringify({ flags }));
+	if (prompt !== undefined) writeFileSync(join(at, "prompt.md"), prompt);
+	return snapshotLibrary(dir, "harness", at, { parents: parent ? [parent.id] : [] }).record;
+}
+
+/**
+ * What the runs with harness `h` recorded, for `report`: its digest and its path, `params` over the flags every run here
+ * has (--max-turns 30, --keep-images 1), `cv` in the context version, and whatever else of the row.
+ */
+function ranOn(h: Artifact | undefined, o: object = {}) {
+	const { params, cv, ...row } = o as { params?: object; cv?: object };
+	const was = result() as { params: object; context_version: object };
+	return {
+		params: { ...was.params, harness: h ? `/checkouts/${h.id}` : "", ...params },
+		context_version: { ...was.context_version, ...(h ? { harness_digest: h.digest } : {}), ...cv },
+		...row,
+	};
+}
+
+const PAIR = { type: "parent_vs_candidate", suite: "libero", episodes: 2, threshold: 0.5 };
+
+test("a harness folder is kept on the reports of runs that read it, and the reason names what it changes", () => {
+	const { dir } = store("harness", 0);
+	const root = folder(dir, {});
+	const next = folder(dir, { "max-turns": 100 }, "Push the cart toward the lean.\n", root);
+	const r = propose(dir, { kind: "harness", parent: root.id, candidate: next.id, gate: PAIR });
+	const parent = report(dir, [root.id], [false, true], { over: ranOn(root) });
+	const cand = report(dir, [next.id], [true, true], { over: ranOn(next, { params: { "max-turns": "100" } }) });
+	// A report whose runs read no harness, or the other record's, decides nothing, for either side.
+	const refused = (evidence: string[], why: RegExp) => {
+		assert.throws(() => decide(dir, r.id, evidence), why);
+		assert.equal(readRevision(dir, r.id).decision, "pending");
+	};
+	const ran = (id: string, role: string, got: string, h: Artifact) =>
+		new RegExp(
+			`^Error: ${id} \\(the ${role}\\) ran with ${got}, not ${h.id}'s ${h.digest}: run it with the flags harness-flags\\.mjs prints for a checkout of ${h.id}$`,
+		);
+	const bare = report(dir, [next.id], [true, true], { over: ranOn(undefined, { params: { "max-turns": "100" } }) });
+	refused([parent, bare], ran(bare, "candidate", "no harness", next));
+	const swapped = report(dir, [next.id], [true, true], { over: ranOn(root) });
+	refused([parent, swapped], ran(swapped, "candidate", `harness ${root.digest}`, next));
+	const baseline = report(dir, [root.id], [false, true]);
+	refused([baseline, cand], ran(baseline, "parent", "no harness", root));
+	const other = report(dir, [root.id], [false, true], { over: ranOn(next) });
+	refused([other, cand], ran(other, "parent", `harness ${next.digest}`, root));
+	// The parent's report offered for the candidate evaluated the parent: there is none of the candidate.
+	refused([parent], /the evidence holds no report of the candidate/);
+	const d = decide(dir, r.id, [parent, cand]);
+	assert.deepEqual([d.decision, d.evidence], ["accepted", [cand, parent]]);
+	assert.equal(
+		d.reason,
+		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; the candidate changes the prompt, --max-turns 30 (not declared) -> 100; the reports differ in params, harness",
+	);
+	assert.equal(current(dir, "harness", root.id).head, next.id);
+	// The same reports under a higher margin: rejected, with the same account of the change.
+	const more = propose(dir, { kind: "harness", parent: root.id, candidate: next.id, gate: { ...PAIR, threshold: 0.75 } }); // biome-ignore format: one line
+	const no = decide(dir, more.id, [parent, cand]);
+	assert.equal(no.decision, "rejected");
+	assert.match(no.reason ?? "", /less than the margin \+75\.0%; the candidate changes the prompt, --max-turns 30/);
+});
+
+test("two harness folders' reports may differ in what the folders declare, and in nothing else", () => {
+	const { dir } = store("harness", 0);
+	const root = folder(dir, { "max-turns": 30 });
+	const prompt = folder(dir, { "max-turns": "30" }, "Look twice.\n", root);
+	const flags = folder(dir, { "max-turns": 30, "aux-model": "openai/x", verify: true }, undefined, root);
+	let n = 0;
+	/** Decides `to` against the root on reports that differ in `row`: a revision of its own each time (its feedback). */
+	const decided = (to: Artifact, row: object, allowed_diff: string[] = []) => {
+		const feedback = [`run-${n++}`];
+		const r = propose(dir, {
+			kind: "harness",
+			parent: root.id,
+			candidate: to.id,
+			gate: PAIR,
+			allowed_diff,
+			feedback,
+		});
+		return () =>
+			decide(dir, r.id, [
+				report(dir, [root.id], [false, true], { over: ranOn(root) }),
+				report(dir, [to.id], [true, true], { over: ranOn(to, row) }),
+			]);
+	};
+	const declared = { "aux-model": "openai/x", verify: true };
+	// What each compared field a declared flag can move looks like in a result row.
+	const moved: Record<string, [object, string]> = {
+		modules: [{ modules: ["act/tools", "env/libero", "loop/verifier", "mem/history"] }, "\\+loop/verifier"],
+		prompts: [{ cv: { templates: { "closed-loop.md": "d90" } } }, "closed-loop\\.md"],
+		code_api: [{ code_api_digest: "c1" }, 'null -> "c1"'],
+		demos: [{ cv: { demos_digest: "d1" } }, 'null -> "d1"'],
+		aux_models: [{ aux_models: { vdm: null, verify: "openai/x", attach: null } }, "verify"],
+		memory: [{ cv: { memory_digest: "m1" } }, 'null -> "m1"'],
+		skills: [{ cv: { flash_plans_digest: "s1" } }, 'null -> "s1"'],
+		preferences: [{ cv: { preferences_digest: "p1" } }, 'null -> "p1"'],
+		planner: [{ planner: "roles" }, '"model" -> "roles"'],
+	};
+	assert.deepEqual([HARNESS_DIFF, [...HARNESS_FLAG_DIFF].sort()], [["harness"], Object.keys(moved).sort()]);
+	for (const [field, [row, what]] of Object.entries(moved)) {
+		// The two folders declare the same flags ("30" and 30 are one value): only the prompt changed.
+		assert.throws(
+			decided(prompt, row),
+			new RegExp(
+				`ran under different compositions: ${field} \\(${what}\\); a harness revision of two folders that declare the same flags may differ in harness$`,
+			),
+		);
+		assert.equal(decided(prompt, row, [field])().decision, "accepted", field);
+		// Another flag declared may be what moved the field, and the reason names it.
+		const d = decided(flags, { params: declared, ...row })();
+		assert.equal(d.decision, "accepted", field);
+		assert.match(
+			d.reason ?? "",
+			new RegExp(`; the reports differ in (?=.*\\bparams\\b)(?=.*\\b${field}\\b).*harness$`),
+		);
+	}
+	// A prompt alone.
+	assert.equal(
+		decided(prompt, {})().reason,
+		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; the candidate changes the prompt; the reports differ in harness",
+	);
+	// Of the flags, those declared differently and no other, whether the folders' flags differ or not.
+	assert.throws(
+		decided(prompt, { params: { "keep-images": "2" } }),
+		/: params \(keep-images\); a harness revision of two folders that declare the same flags may differ in harness$/,
+	);
+	assert.throws(
+		decided(flags, { params: { ...declared, "keep-images": "2" } }),
+		/: params \(keep-images\); a harness revision of these two folders may differ in harness, modules, .*, planner, params \(aux-model, verify\)$/,
+	);
+	assert.equal(decided(flags, { params: { ...declared, "keep-images": "2" } }, ["params"])().decision, "accepted");
+	// A revision that allows every flag names no flags in what it may differ in.
+	assert.throws(
+		decided(flags, { params: declared, model: "selfhost/other" }, ["params"]),
+		/: model \(.*\); a harness revision of these two folders may differ in harness, modules, .*, planner, params$/,
+	);
+	// A flag one side records as null and the other not at all has no name in the difference, and is refused as it was.
+	assert.throws(
+		decided(prompt, { params: { "memory-profile": null } }),
+		/ran under different compositions: params; a harness revision of two folders/,
+	);
+	// A field no declared flag moves: the code's version, the robot profile, the operator's limits file, the model.
+	for (const [field, row] of [
+		["code", { cv: { git_commit: "fff" } }],
+		["profile", { profile_sha256: "2".repeat(64) }],
+		["limits", { limits: { mode: "refuse", sha256: "3".repeat(64) } }],
+		["model", { model: "selfhost/other" }],
+	] as const)
+		for (const [to, params] of [
+			[prompt, {}],
+			[flags, declared],
+		] as const) {
+			assert.throws(decided(to, { params, ...row }), new RegExp(`ran under different compositions: ${field} \\(`));
+			assert.equal(decided(to, { params, ...row }, [field])().decision, "accepted", field);
+		}
+	// A flag the candidate no longer declares: the run had its default, which its report says.
+	const fewer = folder(dir, {}, undefined, root);
+	assert.match(
+		decided(fewer, { params: { "max-turns": "0" } })().reason ?? "",
+		/; the candidate changes --max-turns 30 -> 0 \(not declared\); the reports differ in params, harness$/,
+	);
+	// A record of the same flags and prompt in other bytes changes nothing a run reads.
+	const same = folder(dir, { "max-turns": "30" }, undefined, root);
+	assert.match(
+		decided(same, {})().reason ?? "",
+		/; the candidate changes nothing a run reads; the reports differ in harness$/,
+	);
+});
+
+test("a harness revision's regressions pair is held to the folders too", () => {
+	const { dir } = store("harness", 0);
+	const root = folder(dir, {});
+	const next = folder(dir, { "keep-images": 4, "demos-file": "" }, "Look twice.\n", root);
+	const [was, now] = [ranOn(root), ranOn(next, { params: { "keep-images": "4", "demos-file": "" } })];
+	const pro = (of: Artifact, ok: boolean[], row: object) =>
+		report(dir, [of.id], ok, { suite: "libero-pro", over: { suite: "libero_spatial_swap", ...row } });
+	const revision = (threshold: number, type = "parent_vs_candidate") =>
+		propose(dir, { kind: "harness", parent: root.id, candidate: next.id, gate: { ...PAIR, type, threshold, regressions_suite: "libero-pro" } }).id; // biome-ignore format: one line
+	const main = [
+		report(dir, [root.id], [false, true], { over: was }),
+		report(dir, [next.id], [true, true], { over: now }),
+	];
+	const kept = [pro(root, [true, false], was), pro(next, [true, true], now)];
+	const why =
+		'the candidate changes the prompt, --demos-file not declared -> "", --keep-images 1 (not declared) -> 4; the reports differ in params, harness';
+	const d = decide(dir, revision(0.5), [...main, ...kept]);
+	assert.deepEqual([d.decision, d.evidence.length], ["accepted", 4]);
+	assert.equal(
+		d.reason,
+		`libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; libero-pro (regressions): candidate 100.0% vs parent 50.0%, no regression; ${why}`,
+	);
+	// A regression rejects it.
+	const worse = [pro(root, [true, true], was), pro(next, [true, false], now)];
+	assert.equal(decide(dir, revision(0.25), [...main, ...worse]).decision, "rejected");
+	// The regressions reports are of runs that read the two folders as well, and differ in what the folders declare.
+	const r = revision(0.4);
+	assert.throws(
+		() => decide(dir, r, [...main, pro(root, [true, false], ranOn(undefined)), kept[1]]),
+		/\(the parent\) ran with no harness, not harness-/,
+	);
+	assert.throws(
+		() => decide(dir, r, [...main, kept[0], pro(next, [true, true], was)]),
+		new RegExp(`\\(the candidate\\) ran with harness ${root.digest}, not ${next.id}'s ${next.digest}`),
+	);
+	const more = ranOn(next, { params: { "keep-images": "4", "demos-file": "", "max-turns": "60" } });
+	assert.throws(
+		() => decide(dir, r, [...main, kept[0], pro(next, [true, true], more)]),
+		/: params \(max-turns\); a harness revision of these two folders may differ in harness/,
+	);
+	assert.equal(readRevision(dir, r).decision, "pending");
+	// Under a threshold gate the regressions pair is the one compared.
+	const t = decide(dir, revision(0.5, "train_success"), [main[1], ...kept]);
+	assert.equal(
+		t.reason,
+		`libero (train_success): candidate 100.0%, at least the threshold 50.0%; libero-pro (regressions): candidate 100.0% vs parent 50.0%, no regression; ${why}`,
+	);
+	// Without it no pair is: the values are the declared ones.
+	const alone = propose(dir, { kind: "harness", parent: root.id, candidate: next.id, gate: { ...PAIR, type: "train_success" } }); // biome-ignore format: one line
+	assert.match(
+		decide(dir, alone.id, [main[1]]).reason ?? "",
+		/ 50\.0%; the candidate changes the prompt, --demos-file not declared -> "", --keep-images not declared -> 4$/,
+	);
+});
+
+test("the reason has both values of a flag a folder does not declare where the regressions suite ran with another", () => {
+	const { dir } = store("harness", 0);
+	const none = folder(dir, {});
+	const four = folder(dir, { "keep-images": 4 }, undefined, none);
+	/** A report of `h` whose runs had this --keep-images (undefined: their results do not say), on libero or on libero-pro. */
+	const ran = (h: Artifact, keep: string | undefined, pro = false) =>
+		report(dir, [h.id], [true, true], {
+			...(pro ? { suite: "libero-pro" } : {}),
+			over: { ...ranOn(h, { params: { "keep-images": keep } }), ...(pro ? { suite: "libero_spatial_swap" } : {}) },
+		});
+	const changes = (parent: Artifact, candidate: Artifact, evidence: string[], type = "parent_vs_candidate") => {
+		const gate = { ...PAIR, type, threshold: 0, regressions_suite: "libero-pro" };
+		const r = propose(dir, { kind: "harness", parent: parent.id, candidate: candidate.id, gate, feedback: evidence });
+		const d = decide(dir, r.id, evidence);
+		assert.equal(d.decision, "accepted");
+		return /; the candidate changes (.*); the reports differ in params, harness$/.exec(d.reason ?? "")?.[1];
+	};
+	const kept = [ran(four, "4"), ran(four, "4", true)];
+	// The two parents ran with different values, which neither folder declares for them.
+	assert.equal(
+		changes(none, four, [...kept, ran(none, "1"), ran(none, "2", true)]),
+		"--keep-images 1 (not declared, 2 on the regressions suite libero-pro) -> 4",
+	);
+	// The same value on both suites is said once.
+	assert.equal(
+		changes(none, four, [...kept, ran(none, "2"), ran(none, "2", true)]),
+		"--keep-images 2 (not declared) -> 4",
+	);
+	// A candidate that declares the flag no more, whose own runs had two values.
+	const other = [ran(none, "1"), ran(none, "2", true)];
+	const back = "--keep-images 4 -> 1 (not declared, 2 on the regressions suite libero-pro)";
+	assert.equal(changes(four, none, [...kept, ...other]), back);
+	// Results that do not say, on one suite or the other.
+	assert.equal(
+		changes(none, four, [...kept, ran(none, "1"), ran(none, undefined, true)]),
+		"--keep-images 1 (not declared, unrecorded on the regressions suite libero-pro) -> 4",
+	);
+	assert.equal(
+		changes(none, four, [...kept, ran(none, undefined), ran(none, "2", true)]),
+		"--keep-images not declared (2 on the regressions suite libero-pro) -> 4",
+	);
+	// Under a threshold gate the parent ran the regressions suite alone, and the candidate both.
+	assert.equal(changes(four, none, [kept[1], ...other], "train_success"), back);
+	assert.equal(changes(none, four, [...kept, other[1]], "train_success"), "--keep-images 2 (not declared) -> 4");
+});
+
+test("a harness record that is no folder reads as before, and is not compared with one", () => {
+	const { dir, ids } = store("harness", 2);
+	const next = folder(dir, { "max-turns": 100 });
+	const cand = report(dir, [next.id], [true, true], { over: ranOn(next, { params: { "max-turns": "100" } }) });
+	const parent = report(dir, [ids[0]], [false, true], { over: ranOn(undefined) });
+	const mixed = (allowed_diff: string[] = []) =>
+		propose(dir, { kind: "harness", parent: ids[0], candidate: next.id, gate: PAIR, allowed_diff }).id;
+	assert.throws(
+		() => decide(dir, mixed(), [parent, cand]),
+		new RegExp(
+			`ran under different compositions: harness \\(null -> "${next.digest}"\\); a harness revision may differ in code, params, modules, prompts, code_api, limits, demos, profile$`,
+		),
+	);
+	// The other way round, and with the field allowed: the reason is the one such records always had.
+	const back = propose(dir, { kind: "harness", parent: next.id, candidate: ids[1], gate: { ...PAIR, threshold: -1 } });
+	assert.throws(
+		() => decide(dir, back.id, [cand, report(dir, [ids[1]], [true, true], { over: ranOn(undefined) })]),
+		/ran under different compositions: harness \(".*" -> null\); a harness revision may differ in code/,
+	);
+	assert.equal(
+		decide(dir, mixed(["harness"]), [parent, cand]).reason,
+		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%",
+	);
+	// The folder's own report still has to be of runs that read it.
+	const alone = propose(dir, { kind: "harness", candidate: next.id, gate: { ...PAIR, type: "train_success" } });
+	const bare = report(dir, [next.id], [true, true], { over: ranOn(undefined) });
+	assert.throws(() => decide(dir, alone.id, [bare]), /\(the candidate\) ran with no harness, not harness-/);
+	assert.equal(
+		decide(dir, alone.id, [cand]).reason,
+		"libero (train_success): candidate 100.0%, at least the threshold 50.0%",
+	);
+	// A tool revision's candidates are harness records too, and are read as they were: nothing ties their reports.
+	const tool = propose(dir, { kind: "tool", candidate: next.id, gate: { ...PAIR, type: "train_success" } });
+	assert.equal(decide(dir, tool.id, [bare]).decision, "accepted");
+	// A record whose files are not all in the store cannot be read, so nothing is decided on it.
+	const gone = makeArtifact("harness", { files: { "harness.json": "0".repeat(64) } }, { pipeline: "test" });
+	writeArtifact(dir, gone);
+	const lost = propose(dir, { kind: "harness", candidate: gone.id, gate: { ...PAIR, type: "train_success" } });
+	assert.throws(
+		() => decide(dir, lost.id, [report(dir, [gone.id], [true, true])]),
+		/the bytes of harness\.json \(0{64}\) are not in/,
+	);
+	assert.equal(readRevision(dir, lost.id).decision, "pending");
 });

@@ -170,6 +170,7 @@ export function jobReport(
 		limits,
 		demos: null,
 		preferences: null,
+		harness: null,
 		code: [],
 	};
 	const episodes: Episode[] = verdicts.map((v, e) => ({

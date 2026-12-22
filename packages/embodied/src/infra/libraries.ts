@@ -1,14 +1,15 @@
 /**
- * Library records: a memory library (`memory`: the cross-episode notes a run reads, `mem/lessons`) or a program library
- * (`skill`: the plans Flash replays from `dirs.flash_plans`, `mem/skills`) as a record of its files (./records.ts), so
- * that the revision gate (./gate.ts) compares two versions and a run reads the one it accepted.
+ * Library records: a memory library (`memory`: the cross-episode notes a run reads, `mem/lessons`), a program library
+ * (`skill`: the plans Flash replays from `dirs.flash_plans`, `mem/skills`) or a harness (`harness`: a prompt section and
+ * the flags it needs, `evo/harness`, ./harness.ts) as a record of its files (./records.ts), so that the revision gate
+ * (./gate.ts) compares two versions and a run reads the one it accepted.
  *
  * A library record's body is `{files: {"<path>": "<sha256>"}}`: every regular file under the library's directory, by
  * its `/`-separated path there, less what is no library content (a memory library's `_internal/`: the explorer's
  * inboxes, merge archives and conflicts, which the memory sync leaves alone too). The record's `digest` is then the
- * library's digest, which a run records at its start (`context_version.memory_digest`, `flash_plans_digest`) and the
- * eval report carries in its composition (`memory`, `skills`). Each file's bytes are kept once, by their digest, in the
- * store's `blobs/`.
+ * library's digest, which a run records at its start (`context_version.memory_digest`, `flash_plans_digest`,
+ * `harness_digest`) and the eval report carries in its composition (`memory`, `skills`, `harness`). Each file's bytes are
+ * kept once, by their digest, in the store's `blobs/`.
  *
  * A library holds files only: a snapshot refuses a symbolic link or any other entry, and the digest of a library that
  * has one names it, so that no record matches a run that read it.
@@ -35,12 +36,12 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { type Artifact, digestOf, kindOfId, makeArtifact, readArtifact, writeArtifact } from "./records.ts";
 
-export const LIBRARY_KINDS = ["memory", "skill"] as const;
+export const LIBRARY_KINDS = ["memory", "skill", "harness"] as const;
 export type LibraryKind = (typeof LIBRARY_KINDS)[number];
 export type Library = { files: Record<string, string> };
 
 /** The top-level names of a library that are no content of it. */
-export const NOT_CONTENT: Record<LibraryKind, readonly string[]> = { memory: ["_internal"], skill: [] };
+export const NOT_CONTENT: Record<LibraryKind, readonly string[]> = { memory: ["_internal"], skill: [], harness: [] };
 
 const HEX = /^[0-9a-f]{64}$/;
 const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
@@ -105,6 +106,15 @@ function putBlob(store: string, hash: string, bytes: Buffer) {
 	} finally {
 		rmSync(tmp, { force: true });
 	}
+}
+
+/** The bytes of a record's file `rel` from `<store>/blobs/`, by the digest the record gives and checked against it. */
+export function readBlob(store: string, rel: string, hash: string): Buffer {
+	const blob = join(store, "blobs", hash);
+	if (!existsSync(blob)) throw new Error(`the bytes of ${rel} (${hash}) are not in ${join(store, "blobs")}`);
+	const bytes = readFileSync(blob);
+	if (sha256(bytes) !== hash) throw new Error(`${blob} does not hold the bytes its name says`);
+	return bytes;
 }
 
 /**
@@ -208,10 +218,7 @@ export function checkoutLibrary(store: string, id: string, to?: string): { dir: 
 	const tmp = mkdtempSync(join(dirname(target), ".checkout-"));
 	try {
 		for (const [rel, hash] of Object.entries(record.body.files)) {
-			const blob = join(store, "blobs", hash);
-			if (!existsSync(blob)) throw new Error(`the bytes of ${rel} (${hash}) are not in ${join(store, "blobs")}`);
-			const bytes = readFileSync(blob);
-			if (sha256(bytes) !== hash) throw new Error(`${blob} does not hold the bytes its name says`);
+			const bytes = readBlob(store, rel, hash);
 			const path = join(tmp, ...rel.split("/"));
 			mkdirSync(dirname(path), { recursive: true });
 			writeFileSync(path, bytes, { flag: "wx", mode: to ? 0o644 : 0o444 });

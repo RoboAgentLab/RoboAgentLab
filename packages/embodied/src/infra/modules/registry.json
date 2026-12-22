@@ -618,8 +618,8 @@
 		},
 		{
 			"id": "evo/harness",
-			"state": "planned",
-			"title": "retains a harness change"
+			"state": "partial",
+			"title": "retains a harness change (a section of the planner's prompt and the platform flags it needs, one folder recorded by digest, read by a run with --harness and kept by the gate on reports whose runs read it; a proposer of candidates, and changes of code, tools or workflow graphs, not yet)"
 		},
 		{
 			"id": "evo/environment",

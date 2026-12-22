@@ -1,25 +1,28 @@
 #!/usr/bin/env node
 /**
- * library.mjs: memory and program libraries as records (src/infra/libraries.ts).
+ * library.mjs: memory and program libraries, and harnesses, as records (src/infra/libraries.ts).
  *
- *   library.mjs snapshot <dir> --kind memory|skill [--parent <record id>]... [--pipeline <name>] [--store <dir>]
+ *   library.mjs snapshot <dir> --kind memory|skill|harness [--parent <record id>]... [--pipeline <name>] [--store <dir>]
  *       Record the library under <dir> (its files' bytes go into the store's blobs/) and print the record. --parent
  *       names the library record it was made from: a candidate of the revision gate (gate.mjs propose) names its parent.
+ *       A harness folder is read as a run would read it first (src/infra/harness.ts), and one no run could is refused.
  *   library.mjs checkout <id> [--current] [--to <dir>] [--store <dir>]
  *       Write record <id>'s files out and print the directory: the store's shared, read-only checkouts/<id>/, or with
  *       --to a new writable directory (a working copy to explore in). With --current, <id> is the root and the library
  *       checked out is the one its accepted revisions lead to (gate.mjs current).
- *   library.mjs digest <dir> --kind memory|skill
- *       The digest a run records for the library under <dir> (context_version.memory_digest, flash_plans_digest).
+ *   library.mjs digest <dir> --kind memory|skill|harness
+ *       The digest a run records for the library under <dir> (context_version.memory_digest, flash_plans_digest,
+ *       harness_digest).
  *   library.mjs diff <dir> <id> [--store <dir>]
  *       How the library under <dir> differs from record <id>: exit 0 when it does not, 2 when it does.
  *
  * The store is --store, else $PI_EMBODIED_DIRS_RECORDS. A run reads a checked-out memory library through dirs.memory
- * (PI_EMBODIED_DIRS_MEMORY) with --memory-profile local, and a program library through dirs.flash_plans. Exit 1 on an
- * error.
+ * (PI_EMBODIED_DIRS_MEMORY) with --memory-profile local, a program library through dirs.flash_plans, and a harness with
+ * the flags harness-flags.mjs prints for it. Exit 1 on an error.
  */
 import { parseArgs } from "node:util";
 import { current } from "../infra/gate.ts";
+import { readHarness } from "../infra/harness.ts";
 import {
 	checkoutLibrary,
 	isLibraryKind,
@@ -32,9 +35,9 @@ import {
 import { kindOfId, storeDir } from "../infra/records.ts";
 
 const USAGE = [
-	"usage: library.mjs snapshot <dir> --kind memory|skill [--parent <id>]... [--pipeline <name>] [--store <dir>]",
+	"usage: library.mjs snapshot <dir> --kind memory|skill|harness [--parent <id>]... [--pipeline <name>] [--store <dir>]",
 	"       library.mjs checkout <id> [--current] [--to <dir>] [--store <dir>]",
-	"       library.mjs digest <dir> --kind memory|skill",
+	"       library.mjs digest <dir> --kind memory|skill|harness",
 	"       library.mjs diff <dir> <id> [--store <dir>]",
 ].join("\n");
 
@@ -61,6 +64,7 @@ try {
 	if (command === "snapshot") {
 		want(1);
 		const store = storeDir(values.store);
+		if (kind() === "harness") readHarness(args[0]);
 		const { record, existed } = snapshotLibrary(store, kind(), args[0], {
 			pipeline: values.pipeline,
 			parents: values.parent ?? [],

@@ -40,6 +40,16 @@
  * that a policy got the body to move that far, not that the body is a good one. An asset that is no body is read as
  * every other candidate is.
  *
+ * `evo/harness`: a `harness` record is a folder (./harness.ts: a prompt section and the flags it needs), and a report of
+ * one, the regressions pair's too, is of runs that read it: its composition names the record's digest (`harness`). What
+ * two folders' reports may differ in is what the folders say, not ALLOWED_DIFF's list: `harness`, and where they declare
+ * different flags, of `params` those flags and the fields such a flag can move (HARNESS_DIFF, HARNESS_FLAG_DIFF). Another
+ * flag, or another version of the code, is a difference the candidate did not declare. The reason names what changed
+ * (the prompt, each flag with both values, and for one a folder does not declare the regressions suite's value too
+ * where that was another) and the fields the reports differ in. A `harness` record written by hand, without a
+ * harness.json, is read as it was before there were such folders, and its reports do not compare with a folder's. The
+ * gate compares two success rates and makes no statistical test: on few episodes their difference may be chance.
+ *
  * A report evaluated the record its `parents` name (eval-report.mjs --parent); for a memory or skill revision it must
  * also have run with that record's library (./libraries.ts: its composition names the record's digest, which the run
  * recorded at its start). A report with an invalid episode,
@@ -53,6 +63,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { join } from "node:path";
 import { isBodyAsset } from "./asset.ts";
 import { COMPARED, compositionDiff, type EvalReport, reportRate } from "./eval-report.ts";
+import { changedFlags, type Harness, readHarnessRecord } from "./harness.ts";
 import { GATES } from "./modules/index.ts";
 import { canonical, hasArtifact, type Kind, kindOfId, readArtifact } from "./records.ts";
 
@@ -95,7 +106,8 @@ export const ALLOWED_DIFF: Record<RevisionKind, string[]> = {
 	skill: ["skills"],
 	weights: ["model"],
 	// A limits file is the harness's configuration, as its path among the flags is; so are the in-context examples, and
-	// the speed caps a robot profile holds (the ROS 2 bridge's --ros-profile).
+	// the speed caps a robot profile holds (the ROS 2 bridge's --ros-profile). Two harness folders say themselves what
+	// they change, and may differ in no more than that: HARNESS_DIFF.
 	harness: ["code", "params", "modules", "prompts", "code_api", "limits", "demos", "profile"],
 	// A robot profile also holds the topics, the workspace box and the rate the robot runs in.
 	environment: ["profile"],
@@ -112,6 +124,27 @@ export const ALLOWED_DIFF: Record<RevisionKind, string[]> = {
  * have no such tie, and their reports must agree in `assets` as every other candidate's do.
  */
 export const BODY_DIFF: readonly string[] = ["assets"];
+/**
+ * What the reports of two harness folders may differ in, in place of ALLOWED_DIFF.harness: the folder's digest, which
+ * is all that a changed prompt moves.
+ */
+export const HARNESS_DIFF: readonly string[] = ["harness"];
+/**
+ * What they may differ in besides when the folders declare different flags: the fields such a flag can move, and of
+ * `params` those flags alone. Not `code`, which no flag moves, and not the two whose flags are no harness's to declare
+ * (./harness.ts): `profile`, the robot an episode runs on, and `limits`, the file an operator holds the actions to.
+ */
+export const HARNESS_FLAG_DIFF: readonly string[] = [
+	"modules",
+	"prompts",
+	"code_api",
+	"demos",
+	"aux_models",
+	"memory",
+	"skills",
+	"preferences",
+	"planner",
+];
 const FIELDS: readonly string[] = [...COMPARED, "code"];
 
 /** The composition field that names, by digest, the library a run read: for a revision of a library. */
@@ -390,18 +423,87 @@ function ownBody(store: string, x: Report, role: string): string | null {
 	return `judged by the environment's own success flag (env): it shows a trained policy moved the body forward by at least ${far}, not that it is a good body`;
 }
 
-/** Parent and candidate reports of one suite: the same episodes, and the same composition but for what may differ. */
-function comparable(r: Revision, p: Report, c: Report, also: readonly string[] = []) {
+/**
+ * A report of a harness folder (`evo/harness`) is of runs that read it: its composition names the record's digest, which
+ * the run recorded at its start. Nothing is asked of a report whose record is no folder (`h` is null).
+ */
+function ownHarness(x: Report, role: string, h: Harness | null) {
+	const got = x.report.composition.harness ?? null;
+	if (h && got !== h.digest)
+		throw new Error(
+			`${x.id} (the ${role}) ran with ${got ? `harness ${got}` : "no harness"}, not ${x.evaluated}'s ${h.digest}: run it with the flags harness-flags.mjs prints for a checkout of ${x.evaluated}`,
+		);
+}
+
+/**
+ * What the reports of a parent and a candidate may differ in: composition fields, and of `params` the flags named.
+ * `of` says whose terms they are when they are not the revision kind's (a clause of a refusal).
+ */
+type Terms = { fields: readonly string[]; flags: readonly string[]; of: string };
+
+/** The terms of two harness folders, which replace the kind's: see HARNESS_DIFF. */
+function harnessTerms(parent: Harness, candidate: Harness): Terms {
+	const flags = changedFlags(parent, candidate);
+	return flags.length
+		? { fields: [...HARNESS_DIFF, ...HARNESS_FLAG_DIFF], flags, of: " of these two folders" }
+		: { fields: HARNESS_DIFF, flags, of: " of two folders that declare the same flags" };
+}
+
+/**
+ * What a harness revision of two folders changes, as a clause of its decision's reason: the prompt, and each flag they do
+ * not declare alike with its value on both sides (one a folder does not declare: what its report, if any, ran with). Only
+ * the reports of one suite are compared with each other, so a side may have run the regressions suite with another value
+ * of a flag it does not declare: the reason then has both, and names the suite of the second.
+ */
+function harnessChange(
+	[parent, candidate]: [Harness, Harness],
+	flags: readonly string[],
+	reports?: [Report, Report],
+	regressions?: { suite: string; reports: [Report, Report] },
+): string {
+	const value = (h: Harness, f: string, side: 0 | 1) => {
+		if (Object.hasOwn(h.flags, f)) return String(h.flags[f]) || '""';
+		const ran = (of?: [Report, Report]) => {
+			const v = of?.[side].report.composition.params?.[f] ?? null;
+			return v === null ? null : String(v) || '""';
+		};
+		const [first, second] = [ran(reports), ran(regressions?.reports)];
+		const other =
+			regressions && second !== first
+				? `${second ?? "unrecorded"} on the regressions suite ${regressions.suite}`
+				: "";
+		if (first === null) return `not declared${other && ` (${other})`}`;
+		return `${first} (not declared${other && `, ${other}`})`;
+	};
+	const what = [
+		...(parent.prompt === candidate.prompt ? [] : ["the prompt"]),
+		...flags.map((f) => `--${f} ${value(parent, f, 0)} -> ${value(candidate, f, 1)}`),
+	];
+	return `the candidate changes ${what.join(", ") || "nothing a run reads"}`;
+}
+
+/**
+ * Parent and candidate reports of one suite: the same episodes, and the same composition but for what `terms` let
+ * differ, which the revision's `allowed_diff` widens. Gives the fields that do differ.
+ */
+function comparable(r: Revision, p: Report, c: Report, terms: Terms): string[] {
 	const ids = (x: Report) => canonical(x.report.episodes.map((e) => e.id).sort());
 	if (ids(p) !== ids(c)) throw new Error(`${p.id} and ${c.id} ran different episodes`);
-	const allowed = new Set([...ALLOWED_DIFF[r.kind], ...also, ...r.allowed_diff]);
-	const diff = Object.entries(compositionDiff(p.report.composition, c.report.composition, FIELDS)).filter(
-		([f]) => !allowed.has(f),
-	);
-	if (diff.length)
+	const allowed = new Set([...terms.fields, ...r.allowed_diff]);
+	const differ = Object.entries(compositionDiff(p.report.composition, c.report.composition, FIELDS));
+	const refused = differ.flatMap(([f, what]) => {
+		if (allowed.has(f)) return [];
+		const rest = f === "params" ? what.filter((flag) => !terms.flags.includes(flag)) : what;
+		if (what.length && !rest.length) return [];
+		return [`${f}${rest.length ? ` (${rest.join(", ")})` : ""}`];
+	});
+	if (refused.length) {
+		const flags = terms.flags.length && !allowed.has("params") ? [`params (${terms.flags.join(", ")})`] : [];
 		throw new Error(
-			`${p.id} and ${c.id} ran under different compositions: ${diff.map(([f, w]) => `${f}${w.length ? ` (${w.join(", ")})` : ""}`).join("; ")}; ${/^[aeiou]/.test(r.kind) ? "an" : "a"} ${r.kind} revision may differ in ${[...allowed].join(", ") || "nothing"}`,
+			`${p.id} and ${c.id} ran under different compositions: ${refused.join("; ")}; ${/^[aeiou]/.test(r.kind) ? "an" : "a"} ${r.kind} revision${terms.of} may differ in ${[...allowed, ...flags].join(", ") || "nothing"}`,
 		);
+	}
+	return differ.map(([f]) => f);
 }
 
 const pct = (v: number) => `${(100 * v).toFixed(1)}%`;
@@ -425,11 +527,23 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 			const reports = evidenceOf(store, r, evidence);
 			const n = g.episodes as number;
 			const t = g.threshold as number;
+			const folder = (record: string | null) =>
+				r.kind === "harness" && record !== null ? readHarnessRecord(store, record) : null;
+			const [from, to] = [folder(r.parent), folder(r.candidate)];
+			const terms: Terms = from && to ? harnessTerms(from, to) : { fields: ALLOWED_DIFF[r.kind], flags: [], of: "" };
 			const pick = (record: string, suite: string | null, role: string) => {
 				const x = reportOf(reports, record, suite, n, role);
 				ranWith(store, r, x, role);
+				ownHarness(x, role, record === r.candidate ? to : from);
 				return x;
 			};
+			/**
+			 * The first pair compared, the regressions suite's, and the fields the reports of any pair differ in: what a
+			 * harness's reason names.
+			 */
+			let pair: [Report, Report] | undefined;
+			let regressions: { suite: string; reports: [Report, Report] } | undefined;
+			const differ = new Set<string>();
 			const cand = pick(r.candidate, g.suite, "candidate");
 			used.push(cand.id);
 			const judge = ownJudge(store, r, cand, g.type === "parent_vs_candidate");
@@ -442,7 +556,9 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 				used.push(par.id);
 				// Both reports were checked against their own bodies, or the difference in assets is not allowed.
 				const bodies = ownBody(store, par, "parent") !== null && body !== null;
-				comparable(r, par, cand, bodies ? BODY_DIFF : []);
+				pair = [par, cand];
+				const may = bodies ? { ...terms, fields: [...terms.fields, ...BODY_DIFF] } : terms;
+				for (const f of comparable(r, par, cand, may)) differ.add(f);
 				const pr = reportRate(par.report) as number;
 				accepted = cr - pr >= t - 1e-12;
 				reasons.push(
@@ -459,13 +575,20 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 				const par = pick(r.parent as string, g.regressions_suite, "parent");
 				const cnd = pick(r.candidate, g.regressions_suite, "candidate");
 				used.push(par.id, cnd.id);
-				comparable(r, par, cnd);
+				pair ??= [par, cnd];
+				regressions = { suite: g.regressions_suite, reports: [par, cnd] };
+				for (const f of comparable(r, par, cnd, terms)) differ.add(f);
 				const [pr, cr2] = [reportRate(par.report) as number, reportRate(cnd.report) as number];
 				const held = cr2 >= pr - 1e-12;
 				reasons.push(
 					`${g.regressions_suite} (regressions): candidate ${pct(cr2)} vs parent ${pct(pr)}, ${held ? "no regression" : "a regression"}`,
 				);
 				accepted &&= held;
+			}
+			if (from && to) {
+				// Under a threshold gate the pair is the regressions suite's; the candidate has its report on the gate's too.
+				reasons.push(harnessChange([from, to], terms.flags, pair && [pair[0], cand], regressions));
+				if (pair) reasons.push(`the reports differ in ${[...differ].join(", ") || "nothing"}`);
 			}
 		}
 		const done: Revision = {

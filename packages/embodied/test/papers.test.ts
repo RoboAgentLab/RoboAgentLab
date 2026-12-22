@@ -967,6 +967,46 @@ test("every module a run can record is in the registry, and the cell is the high
 	assert.deepEqual(cellOf(["obs/telepathy", "act/units"], registry), { o: null, a: "A1" });
 });
 
+test("evo/harness is partial with its provider; SERA claims no run, and its declaration says what is not here", () => {
+	const module = registry.find((m) => m.id === "evo/harness");
+	assert.equal(module?.state, "partial");
+	// The title names what retains a harness, and what does not yet.
+	assert.match(module?.title ?? "", /a section of the planner's prompt and the platform flags it needs, one folder recorded by digest/); // biome-ignore format: one line
+	assert.match(module?.title ?? "", /read by a run with --harness and kept by the gate on reports whose runs read it/);
+	assert.match(
+		module?.title ?? "",
+		/a proposer of candidates, and changes of code, tools or workflow graphs, not yet/,
+	);
+	const p = papers.find((x) => x.id === "sera") as PaperDeclaration;
+	assert.ok(p, "sera is declared");
+	assert.deepEqual(
+		[p.paper.repo, p.paper.sha, p.paper.license, p.paper.arxiv],
+		["StevenKKXS/SERA", "80fcd8f7", "Apache-2.0", "2610.29560"],
+	);
+	assert.deepEqual([p.taxonomy.role, p.taxonomy.cell], ["evolver", "Execution Workflows"]);
+	// A catalog entry: its benchmark is no env here and the harnesses it kept are not released, so no setting runs it
+	// and no number is declared.
+	assert.deepEqual([p.mode, p.settings, p.reproduce], ["catalog", [], []]);
+	assert.deepEqual(p.compose.env, []);
+	assert.deepEqual(p.compose.evo, [{ module: "evo/harness", gate: "parent_vs_candidate" }]);
+	assert.deepEqual(missing(p, registry), []);
+	const said = (part: RegExp) => (p.taxonomy.also ?? []).find((s) => part.test(s)) ?? "";
+	assert.match(said(/RoboMME is no env here/), /51\.38% .* against 44\.38%.*no number is declared for reproduction$/);
+	assert.match(said(/^covered here: /), /\(evo\/harness\), written natively with none of the repository's code/);
+	assert.match(
+		said(/^differs here: /),
+		/compares paired episodes and lets none regress.*the gate compares two success rates/,
+	);
+	for (const gap of [/RoboMME/, /no harness is proposed here yet: a person edits the folder/, /interventions that are code in the loop/]) // biome-ignore format: one line
+		assert.match(said(/^not covered here: /), gap);
+	// No declaration says the module is not on the platform, or planned.
+	for (const x of papers)
+		for (const s of [...(x.taxonomy.also ?? []), ...x.reproduce.flatMap((r) => (r.blocked ? [r.blocked] : []))]) {
+			assert.doesNotMatch(s, /\(evo\/harness\),? is not on the platform/, x.id);
+			assert.doesNotMatch(s, /evo\/harness[^.;]* (is|are) planned/, x.id);
+		}
+});
+
 test("evo/morphology is partial with its provider; RoboMorph claims no run, and no sentence still calls the module absent", () => {
 	const state = new Map(registry.map((m) => [m.id, m.state]));
 	// The title names what retains a body, and what does not yet.
