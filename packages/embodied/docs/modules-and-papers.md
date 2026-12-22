@@ -2129,7 +2129,7 @@ an exposed manifest entry requires (an activated tool, or a code primitive of th
 entry `provides` (every robot's back-projection tools provide `obs/back_project`, RoboTwin's cuRobo motions
 `exec/planner:curobo`, RoboCasa's `check_success` and `get_task_progress` `obs/success_query` and its
 `get_success_criteria_text` `obs/env_source`, the shared SAM 3 `detect` `obs/detector:sam3`, the shared Molmo `point`
-and `molmo_point` `obs/pointing:molmo`, the scripted `push`, `pull`, `pick` and `place` of `--scripted` (LIBERO, ManiSkill, Metaworld)
+and `molmo_point` `obs/pointing:molmo`, the scripted `push`, `pull`, `pick` and `place` of `--scripted` (LIBERO, ManiSkill, Metaworld, robosuite)
 `exec/primitive`, the `follow_waypoints` of `--waypoints` (LIBERO, Franka, Metaworld, ManiSkill, robosuite) `act/waypoint`,
 nav_sim's `view_scene_graph` `obs/gt_scene_graph` and `mem/map` and its `view_scan`
 `obs/lidar:depth_scan`, LIBERO's and robosuite's `touch_state` `obs/tactile:mujoco_contact` (its privileged twin, which

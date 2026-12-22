@@ -12,6 +12,7 @@ import { cellOf } from "../src/infra/modules/run.ts";
 import { ground, MOVE_UNITS, UNITS_EVENT, type UnitsHandle } from "../src/modes/units/index.ts";
 import { NON_MOTION } from "../src/planner/closed-loop.ts";
 import { TOUCH_MODULE, TOUCH_TOOL } from "../src/primitives/touch.ts";
+import { RESULT_ENTRY } from "../src/robot.ts";
 import robosuite, {
 	ARMS,
 	arms,
@@ -1061,4 +1062,91 @@ test("--touch: the pure code prompt explains state.touch at every tier, the raw 
 	assert.match(both, /every state's `touch` sums up what robot0's fingers feel/);
 	assert.match(both, /summed over the pad's contacts.*not tared: it includes the gripper's own weight, about 5 N/);
 	assert.doesNotMatch(both, /STATE:|the `state` every result returns has `touch`/);
+});
+
+test("--scripted: push, pull, pick and place run on the env server, latch its success and are recorded; the server is started with it", async (t) => {
+	const names = ["push", "pull", "pick", "place"];
+	const report = {
+		name: "pick",
+		status: "solved",
+		legs: [{ to: "lift", gripper: "close", final_dist_m: 0 }],
+		waypoints: { lift: [0, 0, 0.93] },
+	};
+	const env = await fakeRobosuite("Lift", (c) =>
+		names.includes(c.method.slice(4))
+			? {
+					obs: {
+						agentview: rgb(),
+						wrist: rgb(),
+						robot0_eef_pos: f32([0, 0, 0.93]),
+						robot0_eef_quat: f32([1, 0, 0, 0]),
+						robot0_gripper_width: 0.04,
+						robot0_gripper_command: "close",
+						success: true,
+						success_step: 40,
+						env_steps: 40,
+					},
+					info: { ...report, steps_used: 40, success: true, frames: [rgb()] },
+				}
+			: undefined,
+	);
+	t.after(env.close);
+	const off = simPi({ "env-url": env.url, task: "Lift" });
+	robosuite(off.pi);
+	assert.deepEqual(await quietStart(off), []);
+	assert.ok(!off.active().some((n) => names.includes(n)), off.active().join(","));
+	const s = simPi({ "env-url": env.url, task: "Lift", scripted: true });
+	robosuite(s.pi);
+	assert.deepEqual(await quietStart(s), []);
+	assert.deepEqual(
+		names.filter((n) => s.active().includes(n)),
+		names,
+	);
+	await s.emit("agent_start");
+	const r = await s.run("pick", { point: [0, 0, 0.83], hover: 0.1 });
+	assert.deepEqual(env.calls.find((c) => c.method === "env.pick")!.kwargs, { point: [0, 0, 0.83], hover: 0.1 });
+	assert.deepEqual(r.details.result, { ...report, steps_used: 40, success: true });
+	assert.deepEqual([r.details.step, r.details.success, r.details.success_step], [40, true, 40]);
+	assert.equal(r.details.state.robot0_gripper_command, "close");
+	const again = await s.run("place", { point: [0, 0, 0.83] });
+	assert.match(again.details.result.error, /already solved/);
+	assert.ok(!env.calls.some((c) => c.method === "env.place"), "a solved task runs nothing");
+	await s.emit("session_shutdown");
+	process.exitCode = undefined;
+	const res = s.entries.find((e: { type: string }) => e.type === RESULT_ENTRY)?.data as any;
+	assert.equal(res.success, true);
+	assert.ok(res.modules.includes("exec/primitive"), res.modules.join(","));
+
+	// Two arms and the sponge are refused before any server is asked.
+	for (const task of ["TwoArmLift", "Wipe"]) {
+		const other = await fakeRobosuite(task);
+		t.after(other.close);
+		const p = simPi({ "env-url": other.url, task, scripted: true });
+		robosuite(p.pi);
+		assert.match(
+			(await quietStart(p)).join("|"),
+			new RegExp(`--scripted needs a one-arm task with a gripper; ${task}`),
+		);
+		assert.deepEqual([p.active(), other.calls], [[], []]);
+	}
+
+	const dir = mkdtempSync(join(tmpdir(), "scripted-py-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const py = join(dir, "python");
+	writeFileSync(py, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${dir}/argv"\nexit 3\n`);
+	chmodSync(py, 0o755);
+	const saved = process.env.PI_EMBODIED_PYTHON;
+	t.after(() => {
+		if (saved === undefined) delete process.env.PI_EMBODIED_PYTHON;
+		else process.env.PI_EMBODIED_PYTHON = saved;
+	});
+	process.env.PI_EMBODIED_PYTHON = py;
+	for (const scripted of [true, false]) {
+		const p = simPi({ task: "Lift", scripted });
+		robosuite(p.pi);
+		await quietStart(p);
+		const argv = readFileSync(join(dir, "argv"), "utf8").trimEnd().split("\n");
+		assert.equal(argv.includes("--scripted"), scripted, argv.join(" "));
+		rmSync(join(dir, "argv"));
+	}
 });
