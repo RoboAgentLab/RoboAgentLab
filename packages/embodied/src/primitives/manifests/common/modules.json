@@ -94,6 +94,15 @@
 			}
 		},
 		{
+			"name": "rehearse_code",
+			"side": "ts",
+			"tier": "low",
+			"module": "code",
+			"doc": {
+				"tool": "Code mode's rehearsal (modes/code, --code-rehearse): a program runs in the simulator, which is then put back."
+			}
+		},
+		{
 			"name": "xpolicy_act",
 			"side": "ts",
 			"tier": "low",

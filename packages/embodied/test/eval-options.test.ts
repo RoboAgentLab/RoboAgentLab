@@ -122,6 +122,8 @@ test("--code-value-map is keyed as pi runs it, apart from --code-helpers, and a 
 	assert.equal(key(["--code-value-map", "--code-helpers"]), "timeout=+max_calls=+max_move=+helpers=true+value_map");
 	assert.equal(key(["--code-helpers"]), "timeout=+max_calls=+max_move=+helpers=true");
 	assert.equal(key(["--code-value-map", "--code-oracle", "x.py"]), "timeout=+max_calls=+max_move=+helpers=false+value_map+oracle"); // biome-ignore format: one line
+	assert.equal(key(["--code-rehearse", "4"]), "timeout=+max_calls=+max_move=+helpers=false+rehearse=4");
+	assert.equal(key(["--code-value-map", "--code-rehearse=4", "--code-oracle", "a.py,b.py"]), "timeout=+max_calls=+max_move=+helpers=false+value_map+rehearse=4+oracle"); // biome-ignore format: one line
 	const swallowed = parse(["--code-value-map", "yes"]);
 	assert.equal(swallowed.status, 2);
 	assert.match(swallowed.stderr, /--code-value-map takes no value: pi would inject value_map and swallow 'yes'/);

@@ -448,6 +448,9 @@
 			"use": "modules/run_code"
 		},
 		{
+			"use": "modules/rehearse_code"
+		},
+		{
 			"use": "modules/mm_observe"
 		},
 		{

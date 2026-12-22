@@ -608,6 +608,10 @@ test("infra/real2sim is partial with its provider; SIMPACT claims no run, and St
 	assert.match(said("measured on the repository's own push capture"), /3 and 5 mm .* as cylinders .* no ground truth/);
 	for (const gap of [/meshes and textures/, /the detector and the segmenter/, /a rope/, /plans a vision-language model proposes/])
 		assert.match(said("not covered here:"), gap); // biome-ignore format: one list
+	assert.match(
+		said("near it:"),
+		/--code-rehearse \(loop\/search\) .* in the episode's own simulator, .* not in a scene rebuilt/,
+	);
 	const stagecraft = papers.find((x) => x.id === "stagecraft") as PaperDeclaration;
 	assert.match(stagecraft.reproduce[0].blocked ?? "", /infra\/real2sim makes MuJoCo scenes .* no Isaac scene/);
 	assert.deepEqual(missing(stagecraft, registry), []);
@@ -1012,6 +1016,14 @@ test("every module a run can record is in the registry, and the cell is the high
 	assert.deepEqual(cellOf(runModules(facts({ units: true, unitsPlugins: ["plan"] })), registry), { o: "O1", a: "A1" });
 	assert.deepEqual(cellOf(runModules(facts({ motormind: true, keepImages: 0 })), registry), { o: null, a: null });
 	assert.deepEqual(cellOf(["obs/telepathy", "act/units"], registry), { o: null, a: "A1" });
+});
+
+test("loop/search is partial: its title names the rehearsal, where it runs and what is missing; a run that rehearsed lists it", () => {
+	const search = registry.find((m) => m.id === "loop/search");
+	assert.equal(search?.state, "partial");
+	assert.match(search?.title ?? "", /\(--code-rehearse, Metaworld only; episode-level search not yet\)$/);
+	const listed = (rehearsed?: boolean) => runModules(facts({ rehearsed })).filter((m) => m.startsWith("loop/search"));
+	assert.deepEqual([listed(true), listed(false), listed()], [["loop/search:rehearse"], [], []]);
 });
 
 test("obs/voxel_map is partial with its provider; VoxPoser is in the catalog with what of it is here", () => {

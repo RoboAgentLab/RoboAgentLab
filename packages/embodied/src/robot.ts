@@ -1618,6 +1618,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				demos: dm.use(),
 				critic: cr.on(),
 				monitor: mp?.monitoring() === true,
+				rehearsed: co?.rehearsed() === true,
 				skills: only.on(),
 				listen: lis.mode(),
 				preferences: pf.on(),

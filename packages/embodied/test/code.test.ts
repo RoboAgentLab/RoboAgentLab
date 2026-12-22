@@ -10,8 +10,10 @@ import {
 	type Helper,
 	ORACLE_MAX_CALLS,
 	ORACLE_TIMEOUT_S,
+	oracleRefs,
 	oracleTierHint,
 	type RunResult,
+	rehearsals,
 	renderHelpers,
 	renderPrimitives,
 } from "../src/modes/code/index.ts";
@@ -987,4 +989,147 @@ test("--code-value-map with a server from before the value map does not start, a
 	// Any other failure is the server's own and is passed on as it is.
 	await refused("connection reset", /connection reset/);
 	await assert.rejects(refused("connection reset", old));
+});
+
+/** The preflight of a server that can put its simulator back. */
+const REHEARSES = { isolated: true, error: null, uid: 61000, rehearse: true };
+
+/** `n` reference programs on disk, for --code-oracle. */
+function programs(...bodies: string[]): string[] {
+	const dir = mkdtempSync(join(tmpdir(), "oracle-"));
+	return bodies.map((body, i) => {
+		const path = join(dir, `p${i + 1}.py`);
+		writeFileSync(path, body);
+		return path;
+	});
+}
+
+test("--code-rehearse adds rehearse_code, whose program is put back: nothing of it is absorbed, and the episode has so many", async () => {
+	const f = await toyRobot(
+		{ code: true, "code-rehearse": "2" },
+		{
+			preflight: REHEARSES,
+			answer: (k) => ({ stdout: "hi", n_calls: 3, steps: 12, success: k.code === "good", ...(k.rehearse ? { rehearsed: true } : {}) }), // biome-ignore format: one line
+		},
+	);
+	assert.ok(f.active().includes("run_code") && f.active().includes("rehearse_code"));
+	const prompt = (await f.emit("before_agent_start")).systemPrompt as string;
+	assert.match(prompt, /\nREHEARSAL: `rehearse_code`[^\n]*You have 2 per episode/);
+	assert.doesNotMatch(prompt, /\[\/?rehearse\]/);
+	const one = await f.run("rehearse_code", { code: "good" });
+	assert.equal(f.observed.length, 0, "the robot's own account of the episode does not move");
+	assert.equal(one.content.length, 1, "no images: nothing changed");
+	assert.match(one.content[0].text, /^rehearse_code: \{[\s\S]*"steps": 12,\s*"success": true[\s\S]*Nothing moved: [^\n]* 1 rehearsal left\.$/); // biome-ignore format: one line
+	assert.equal(one.details.status, "ran");
+	assert.equal(one.details.rehearsal.success, true);
+	assert.equal("run" in one.details, false);
+	await f.run("rehearse_code", { code: "bad" });
+	const sent = f.env.calls.filter((c) => c.method === "code.run");
+	assert.deepEqual(sent.map((c) => c.kwargs.rehearse), [true, true]); // biome-ignore format: one line
+	const third = await f.run("rehearse_code", { code: "good" });
+	assert.match(third.content[0].text, /the episode's 2 rehearsals are used; run_code runs a program/);
+	assert.equal(f.env.calls.filter((c) => c.method === "code.run").length, 2, "refused before it is sent");
+	await f.run("run_code", { code: "good" });
+	assert.equal("rehearse" in (f.env.calls.at(-1)?.kwargs ?? {}), false);
+	assert.equal(f.observed.length, 1);
+	const r = await result(f);
+	assert.deepEqual(r.code_rehearse, { limit: 2, used: 2, steps: 24, solved: 1 });
+	assert.ok((r.modules as string[]).includes("loop/search:rehearse"));
+	assert.equal((r.code_budget as Record<string, unknown>).rehearse, 2);
+	assert.equal(r.code_budget_flags, "timeout=+max_calls=+max_move=+helpers=false+rehearse=2");
+	// A new episode has its rehearsals again.
+	await f.emit("session_start");
+	await f.run("rehearse_code", { code: "bad" });
+	assert.equal(f.env.calls.filter((c) => c.kwargs.rehearse === true).length, 3);
+	// Without the flag: no tool, no section, no field.
+	const off = await toyRobot({ code: true }, { preflight: REHEARSES });
+	assert.ok(!off.active().includes("rehearse_code") && !off.tools.has("rehearse_code"));
+	assert.doesNotMatch((await off.emit("before_agent_start")).systemPrompt as string, /REHEARSAL|rehearse/);
+	const plain = await result(off);
+	assert.equal("code_rehearse" in plain, false);
+	assert.equal(plain.code_budget_flags, "timeout=+max_calls=+max_move=+helpers=false");
+});
+
+test("a rehearsal the server did not put back is absorbed as the run it was, and says so", async () => {
+	for (const [answer, why] of [
+		[{ rehearsed: true, restored: false, error: "stuck" }, /could not put the simulator back[^;]*; stuck/],
+		[{}, /ran the program without rehearsing it/],
+	] as const) {
+		const f = await toyRobot({ code: true, "code-rehearse": "3" }, { preflight: REHEARSES, answer: () => answer });
+		const out = await f.run("rehearse_code", { code: "pass" });
+		assert.equal(f.observed.length, 1);
+		assert.equal(out.details.status, "error");
+		assert.match(out.details.run.error, why);
+		assert.match(out.content[0].text, /^rehearse_code: /);
+		const r = await result(f);
+		assert.deepEqual(r.code_rehearse, { limit: 3, used: 0, steps: 0, solved: 0 });
+		assert.ok(!(r.modules as string[]).includes("loop/search:rehearse"), "allowed, never done");
+	}
+});
+
+test("--code-rehearse is a count for a simulator's code mode, on a server that can put it back", async () => {
+	assert.deepEqual(["", " 3 ", "64", "0", "65", "-1", "1.5", "x"].map(rehearsals), [0, 3, 64, undefined, undefined, undefined, undefined, undefined]); // biome-ignore format: one line
+	for (const [flags, o, why] of [
+		[{ code: true, "code-rehearse": "0" }, {}, /whole number from 1 to 64, got "0"/],
+		[{ "code-rehearse": "2" }, {}, /it needs --code/],
+		[{ code: true, "code-rehearse": "2", "code-real": true, operator: true }, { real: true }, /for simulators/],
+		[{ code: true, "code-rehearse": "2" }, {}, /needs an env server that can put its simulator back/],
+	] as const) {
+		const f = await toyRobot(flags, { ...o, hasUI: false });
+		assert.ok(!f.active().includes("rehearse_code"), JSON.stringify(flags));
+		assert.match(String((await result(f)).error), why);
+	}
+});
+
+test("several --code-oracle programs are rehearsed in turn, up to the first that solves the task, which is the one run", async () => {
+	const three = programs("A = 1\n", "A = 2\n", "A = 3\n");
+	const flags = { code: true, "code-rehearse": "3", "code-oracle": three.join(",") };
+	const episode = async (answer: (k: Record<string, unknown>) => Partial<RunResult>, over = {}) => {
+		const f = await toyRobot({ ...flags, ...over }, { preflight: REHEARSES, answer });
+		const handled = await f.emit("input", { text: "go" });
+		assert.deepEqual(handled, { action: "handled" });
+		const sent = f.env.calls.filter((c) => c.method === "code.run");
+		return {
+			f,
+			sent: sent.map((c) => [String(c.kwargs.code).trim(), c.kwargs.rehearse === true]),
+			r: await result(f),
+		};
+	};
+	const back = (k: Record<string, unknown>) => (k.rehearse ? { rehearsed: true } : {});
+	const picked = await episode((k) => ({ steps: 5, success: !String(k.code).includes("1"), ...back(k) }));
+	assert.deepEqual(picked.sent, [["A = 1", true], ["A = 2", true], ["A = 2", false]]); // biome-ignore format: one line
+	assert.equal(picked.r.code_oracle, "p2.py");
+	assert.deepEqual(
+		(picked.r.code_oracle_candidates as Record<string, unknown>[]).map((c) => [c.file, c.success, c.steps]),
+		[["p1.py", false, 5], ["p2.py", true, 5]],
+	); // biome-ignore format: one line
+	assert.equal(picked.f.observed.length, 1);
+	// A program that solved it on the way and then failed is not taken.
+	const failed = await episode((k) => ({ success: true, status: String(k.code).includes("1") ? "error" : "ran", ...back(k) })); // biome-ignore format: one line
+	assert.equal(failed.r.code_oracle, "p2.py");
+	// None solves it: the first runs, as it would have alone.
+	const none = await episode((k) => ({ success: false, ...back(k) }));
+	assert.equal(none.r.code_oracle, "p1.py");
+	assert.deepEqual(none.sent.at(-1), ["A = 1", false]);
+	// A rehearsal that was not put back ends the choosing: nothing else is sent to a scene that moved.
+	const broken = await episode(() => ({ success: true }));
+	assert.deepEqual(broken.sent, [["A = 1", true]]);
+	assert.match(
+		String(broken.f.entries.find((e) => e.type === "code_oracle")?.data.error),
+		/the rehearsal of p1\.py did not happen .*no program was chosen/,
+	);
+	// Refused at the start: too few rehearsals, and the same program twice.
+	for (const [over, why] of [
+		[{ "code-rehearse": "2" }, /names 3 programs: [^,]*, which needs --code-rehearse 3 or more/],
+		[{ "code-rehearse": undefined }, /names 3 programs/],
+		[{ "code-oracle": `${three[0]}, ${three[0]}` }, /names the program p1\.py twice/],
+	] as const) {
+		const f = await toyRobot({ ...flags, ...over }, { preflight: REHEARSES, hasUI: false });
+		assert.match(String((await result(f)).error), why);
+	}
+	// A path that holds a comma is one file.
+	const odd = join(mkdtempSync(join(tmpdir(), "oracle-")), "a,b.py");
+	writeFileSync(odd, "A = 1\n");
+	assert.deepEqual(oracleRefs(odd), [odd]);
+	assert.deepEqual(oracleRefs(" a , b,"), ["a", "b"]);
 });

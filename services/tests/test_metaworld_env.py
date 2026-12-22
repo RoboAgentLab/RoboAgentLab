@@ -407,3 +407,37 @@ def test_camera_meta_is_opencv_from_mujocos_fovy_and_frame():
         np.asarray(m["extrinsic_cam2world"])[:3, :3].tolist()
         == np.diag([-1.0, 1.0, -1.0]).tolist()
     )
+
+
+@pytest.mark.parametrize("task", ["push-v3", "hammer-v3", "drawer-open-v3"])
+def test_the_real_simulator_repeats_itself_after_a_restore(task):
+    """What ``rehearse`` rests on: after a snapshot is put back, the same actions give the same
+    observations, rewards, metrics and MuJoCo state, bit for bit, whatever ran in between."""
+    pytest.importorskip("metaworld.env_dict")
+    f = mw.MetaworldEnvFacade(task=task, seed=3)
+    f._render = lambda camera, h, w, depth=False: np.zeros((4, 4, 3), np.uint8)
+    f.reset()
+    actions = np.random.default_rng(1).uniform(-1, 1, (90, 4))
+    actions[:, 2] -= 0.4  # down, to where things are touched
+
+    def roll(rows) -> list:
+        out = []
+        for a in rows:
+            rew, term, _, info = f._step(a)
+            data = f._env.data
+            out.append(
+                (rew, term, dict(info), f._steps)
+                + tuple(x.tobytes() for x in (f._obs, data.qpos, data.qvel, data.xpos))
+            )
+        return out
+
+    roll(actions[:30])
+    saved = f._snapshot()
+    pack = {k: v.copy() for k, v in f._pack().items() if hasattr(v, "copy")}
+    first = roll(actions[30:])
+    f._restore(saved)
+    now = f._pack()
+    assert all(np.array_equal(now[k], v) for k, v in pack.items())
+    roll(-actions[30:60])  # another branch
+    f._restore(saved)
+    assert roll(actions[30:]) == first

@@ -1212,8 +1212,14 @@ class CodeRunner:
         on_abandon: Callable[[str], None] | None = None,
         on_released: Callable[[str], None] | None = None,
         peer: Callable[[], str | None] | None = None,
+        snapshot: Callable[[], Any] | None = None,
+        restore: Callable[[Any], None] | None = None,
     ) -> None:
         self._primitives = list(primitives)
+        # A simulator's facade that can put its episode back (utils/sim_snapshot.py) gives both:
+        # ``run``'s ``rehearse`` needs them, and ``preflight`` says whether they are there.
+        self._snapshot = snapshot
+        self._restore = restore
         #: The running call's peer address as the transport saw it (the facade's ``active_peer``;
         #: None: unknown, which counts as local). Read per call by :meth:`remote_waiver`.
         self._peer = peer
@@ -1350,7 +1356,20 @@ class CodeRunner:
         (:func:`code_isolation_error`); ``unisolated`` names the operator's opt-out a program runs
         under without it (:func:`unisolated_allowed`) and the uid it then runs as, ``waived`` why a
         refusal does not apply to this caller (:meth:`remote_waiver`). ``remote`` is what older pi
-        said about itself; it is ignored -- the server decides from the call's peer address."""
+        said about itself; it is ignored -- the server decides from the call's peer address.
+        Only a server that can rehearse a program (:meth:`run`'s ``rehearse``) adds
+        ``rehearse`` true."""
+        out = self._preflight()
+        if self.can_rehearse:
+            out["rehearse"] = True
+        return out
+
+    @property
+    def can_rehearse(self) -> bool:
+        """Whether the facade gave both halves of a snapshot."""
+        return self._snapshot is not None and self._restore is not None
+
+    def _preflight(self) -> dict:
         uid = sandbox_uid()
         if uid is not None:
             return {"isolated": True, "error": None, "uid": uid}
@@ -1376,6 +1395,53 @@ class CodeRunner:
             kill_tree(proc.pid, uid)
 
     def run(
+        self,
+        code: str,
+        timeout_s: float = DEFAULT_TIMEOUT_S,
+        tier: str = "high",
+        max_calls: int = DEFAULT_MAX_CALLS,
+        max_move_m: float | None = None,
+        helpers: bool = False,
+        privileged: bool = False,
+        tools: list[dict] | None = None,
+        value_map: bool = False,
+        rehearse: bool = False,
+    ) -> dict:
+        """Run ``code`` (:meth:`_run`), or with ``rehearse`` run it and put the simulator back.
+
+        A rehearsal is the same run in the same simulator, between the facade's ``snapshot``
+        and ``restore``: the result is what the program did and where the episode would then
+        be (``finish``'s fields, without the video frames), and the episode is where it was.
+        It adds ``rehearsed`` true. A server without a snapshot refuses it before anything
+        runs. One thing is not put back: a primitive that outlived the run on its server
+        thread (``abandoned``) is still stepping, so the state is left as it is and the result
+        says ``restored`` false; that server refuses every later call anyway.
+        """
+        if rehearse is not True and rehearse is not False:
+            raise ValueError("rehearse must be true or false")
+        args = (code, timeout_s, tier, max_calls, max_move_m, helpers, privileged)
+        if not rehearse:
+            return self._run(*args, tools=tools, value_map=value_map)
+        if not self.can_rehearse:
+            raise ValueError(
+                "rehearse: this env server cannot put its simulator back where it was "
+                "(it has no snapshot), so a program can only be run"
+            )
+        token = self._snapshot()
+        restored = False
+        try:
+            result = self._run(*args, tools=tools, value_map=value_map)
+        finally:
+            if self.wedged is None:
+                self._restore(token)
+                restored = True
+        result.pop("frames", None)
+        result["rehearsed"] = True
+        if not restored:
+            result["restored"] = False
+        return result
+
+    def _run(
         self,
         code: str,
         timeout_s: float = DEFAULT_TIMEOUT_S,
@@ -1844,6 +1910,8 @@ class CodeRunMixin:
         reply: Callable[[str, Any], Any] | None = None,
         begin: Callable[[], None] | None = None,
         finish: Callable[[], dict] | None = None,
+        snapshot: Callable[[], Any] | None = None,
+        restore: Callable[[Any], None] | None = None,
     ) -> CodeRunner:
         from pi_embodied_services.utils.rpc.main_thread_serve import (
             MainThreadServeMixin,
@@ -1864,6 +1932,8 @@ class CodeRunMixin:
             on_released=self._release_abandoned,
             # The call's peer address (the transport's): a caller on another host may be waived.
             peer=lambda: getattr(self, "active_peer", None),
+            snapshot=snapshot,
+            restore=restore,
         )
         self._rpc["code.run"] = self._code.run
         self._rpc["code.preflight"] = self._code.preflight
@@ -1901,6 +1971,8 @@ class CodeRunMixin:
         reply: Callable[[str, Any], Any] | None = None,
         begin: Callable[[], None] | None = None,
         finish: Callable[[], dict] | None = None,
+        snapshot: Callable[[], Any] | None = None,
+        restore: Callable[[Any], None] | None = None,
     ) -> None:
         """Serve ``code.api`` and ``code.run`` from the robot's primitive manifest
         (components/manifest.py). The whitelist, ``code.api`` and the startup self-check are
@@ -1916,6 +1988,8 @@ class CodeRunMixin:
                 reply=reply,
                 begin=begin,
                 finish=finish,
+                snapshot=snapshot,
+                restore=restore,
             ),
         )
         self._manifest_done = False

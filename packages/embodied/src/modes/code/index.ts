@@ -135,6 +135,29 @@ export const DEFAULT_MAX_MOVE_M = 3;
 export const ORACLE_MAX_CALLS = 1000;
 export const ORACLE_MAX_MOVE_M = 50;
 export const ORACLE_TIMEOUT_S = 600;
+/** The most rehearsals `--code-rehearse` may allow an episode. */
+export const MAX_REHEARSALS = 64;
+
+/** `--code-rehearse` as a count: 0 when not given, undefined when it is no whole number from 1 to MAX_REHEARSALS. */
+export function rehearsals(flag: string): number | undefined {
+	const v = flag.trim();
+	if (!v) return 0;
+	if (!/^\d+$/.test(v)) return undefined;
+	const n = Number(v);
+	return n >= 1 && n <= MAX_REHEARSALS ? n : undefined;
+}
+
+/**
+ * `--code-oracle` as its files: one, or several separated by commas (candidates, with `--code-rehearse`). A file
+ * whose own path holds a comma is that one file.
+ */
+export const oracleRefs = (flag: string): string[] =>
+	existsSync(flag)
+		? [flag]
+		: flag
+				.split(",")
+				.map((r) => r.trim())
+				.filter(Boolean);
 
 /** A `--code-oracle` program: its file, header fields (`# key: value`) and the code that runs (prelude first). */
 export type Oracle = { name: string; path: string; header: Record<string, string>; code: string; sha256: string };
@@ -182,6 +205,9 @@ export type CodeSpec = {
 	/** Default of --code-timeout and of a program's timeout_s, s (primitives that take minutes, e.g. BEHAVIOR's). */
 	timeoutS?: number;
 };
+
+/** The tool that rehearses a program (`--code-rehearse`). */
+export const REHEARSE_TOOL = "rehearse_code";
 
 const TEMPLATE = template(new URL("./SYSTEM.md", import.meta.url)).replace(/^<!--[\s\S]*?-->\n/, "");
 const text = (s: string) => ({ type: "text" as const, text: s });
@@ -297,6 +323,11 @@ export function code(
 		description:
 			"Code mode: inject value_map, a voxel value map the program fills and plans a path through (pure computation)",
 	});
+	pi.registerFlag("code-rehearse", {
+		type: "string",
+		default: "",
+		description: `Code mode (simulators whose server can put its state back): how many programs an episode may rehearse (rehearse_code: the program runs in the simulator, which is then put back where it was; at most ${MAX_REHEARSALS}). With several --code-oracle files, they are rehearsed in turn and the first that solves the task is run`,
+	});
 	pi.registerFlag("code-real", {
 		type: "boolean",
 		default: false,
@@ -333,6 +364,8 @@ export function code(
 	const helpersOn = () => pi.getFlag("code-helpers") === true;
 	const valueMapOn = () => pi.getFlag("code-value-map") === true;
 	const oracleRef = () => String(pi.getFlag("code-oracle") ?? "").trim();
+	/** How many programs the episode may rehearse (0: none; an unreadable flag is refused by configError). */
+	const rehearseLimit = () => rehearsals(rawFlag("code-rehearse")) ?? 0;
 	const oracleDir = () => fileURLToPath(new URL(`../../robots/${base.robot ?? "_"}/oracle/`, import.meta.url));
 	const instruction = () =>
 		spec.instruction?.() ||
@@ -359,34 +392,50 @@ export function code(
 		uncounted = 0;
 	};
 	let registered = "";
+	/** Whether the server can rehearse a program, as its preflight said. */
+	let canRehearse = false;
+	/** The episode's rehearsals: how many ran, the simulator steps they took, how many ended with the task solved. */
+	let rehearsed = { used: 0, steps: 0, solved: 0 };
+	/** With several --code-oracle files: what each one's rehearsal gave, and the one that was run. */
+	let candidates: Json[] = [];
 
 	function registerTool() {
 		const names = primitives.map((p) => p.name);
 		const description = `Execute a Python program on the robot (code mode, ${tier()} tier). It may call the primitives ${names.join(", ")}${helpersOn() ? " and the numpy helpers" : ""}${valueMapOn() ? " and value_map" : ""}${harnessTools.length ? ` and the harness's tools ${harnessTools.map((t) => t.name).join(", ")}` : ""}; assign RESULT to report a value. Returns stdout, stderr, the traceback, RESULT, the primitive call log and the new camera images and state. Limits: ${timeoutCap()} s, ${maxCalls()} primitive calls, ${maxMove()} m of translation per call.`;
-		if (description === registered) return;
-		registered = description;
-		tool(
-			"run_code",
-			description,
-			Type.Object({
-				code: Type.String({ description: "The Python program" }),
-				timeout_s: Type.Optional(
-					Type.Number({
-						minimum: 1,
-						description: `Wall-clock timeout, s (default ${Math.min(defaultTimeout, timeoutCap())}, at most ${timeoutCap()})`,
-					}),
-				),
-			}),
-			runCode,
-		);
+		const key = `${description}|${rehearseLimit()}`;
+		if (key === registered) return;
+		registered = key;
+		const parameters = Type.Object({
+			code: Type.String({ description: "The Python program" }),
+			timeout_s: Type.Optional(
+				Type.Number({
+					minimum: 1,
+					description: `Wall-clock timeout, s (default ${Math.min(defaultTimeout, timeoutCap())}, at most ${timeoutCap()})`,
+				}),
+			),
+		});
+		tool("run_code", description, parameters, (params, signal, ctx) => runCode(params, signal, ctx));
+		if (rehearseLimit() > 0)
+			tool(
+				REHEARSE_TOOL,
+				`Rehearse a Python program: it runs in the simulator exactly as run_code would run it, with the same primitives and limits, and the simulator is then put back where it was, so nothing has moved. Returns the program's stdout, RESULT and call log, the steps it took and whether the task was solved at its end, and no images. At most ${rehearseLimit()} per episode.`,
+				parameters,
+				(params, signal, ctx) => runCode(params, signal, ctx, true),
+			);
 	}
 
 	async function runCode(
 		params: { code: string; timeout_s?: number },
 		signal: AbortSignal | undefined,
 		ctx: ExtensionContext,
+		rehearse = false,
 	): Promise<Result> {
-		const refused = spec.refuse?.();
+		const name = rehearse ? REHEARSE_TOOL : "run_code";
+		const refused =
+			spec.refuse?.() ??
+			(rehearse && rehearsed.used >= rehearseLimit()
+				? `${REHEARSE_TOOL}: the episode's ${rehearseLimit()} rehearsal${rehearseLimit() === 1 ? " is" : "s are"} used; run_code runs a program`
+				: undefined);
 		if (refused) return { content: [text(refused)], details: { status: "error", error: refused } };
 		const cap = timeoutCap();
 		const timeout_s = Math.min(params.timeout_s ?? Math.min(defaultTimeout, cap), cap);
@@ -404,7 +453,7 @@ export function code(
 		// out: the run's result carries the steps it took and any success before the stop, which
 		// an abandoned call would lose. A call still queued behind another one is never sent.
 		const rpc = spec.rpc();
-		if (signal?.aborted) return { content: [text("run_code: aborted before it ran")], details: { status: "error" } };
+		if (signal?.aborted) return { content: [text(`${name}: aborted before it ran`)], details: { status: "error" } };
 		let sent = false;
 		const unsent = new AbortController();
 		const onAbort = () => {
@@ -427,6 +476,8 @@ export function code(
 					...(valueMapOn() ? { value_map: true } : {}),
 					// Only with a harness that has some: every other run sends what it always did.
 					...(harnessTools.length ? { tools: harnessTools } : {}),
+					// Only for a rehearsal: a server that cannot put its simulator back refuses the keyword.
+					...(rehearse ? { rehearse: true } : {}),
 				},
 				(timeout_s + 60) * 1000,
 				[],
@@ -437,19 +488,10 @@ export function code(
 			);
 		} catch (err) {
 			if (!sent && unsent.signal.aborted)
-				return { content: [text("run_code: aborted before it ran")], details: { status: "error" } };
+				return { content: [text(`${name}: aborted before it ran`)], details: { status: "error" } };
 			throw err;
 		} finally {
 			signal?.removeEventListener("abort", onAbort);
-		}
-		// After an abort the run's effects are absorbed, but the robot's observation (camera
-		// images) is not fetched: its calls would fail on the aborted signal.
-		let observed: Result;
-		try {
-			observed = await spec.observe(r, signal);
-		} catch (err) {
-			if (!signal?.aborted) throw err;
-			observed = { content: [text("aborted: the latest images were not fetched")], details: {} };
 		}
 		if (harnessTools.length) {
 			// The child's own word, which the server passed on only for the tools it sent.
@@ -472,11 +514,53 @@ export function code(
 			...(r.tools && typeof r.tools === "object" ? { tools: r.tools } : {}),
 			ms: r.ms,
 		};
+		// A rehearsal the server says it put back: nothing of it is absorbed (no step, no success, no frame), and
+		// the robot is not observed, since it is where the last result left it. Anything else the server answered
+		// is a run that happened, and is absorbed below as one.
+		if (rehearse && r.rehearsed === true && r.restored !== false) {
+			const steps = Number(r.steps) || 0;
+			rehearsed = {
+				used: rehearsed.used + 1,
+				steps: rehearsed.steps + steps,
+				solved: rehearsed.solved + (r.success === true ? 1 : 0),
+			};
+			const outcome: Json = {
+				...report,
+				steps,
+				...(typeof r.success === "boolean" ? { success: r.success } : {}),
+				...(r.info && typeof r.info === "object" ? { info: r.info } : {}),
+			};
+			const left = rehearseLimit() - rehearsed.used;
+			return {
+				content: [
+					text(
+						`${REHEARSE_TOOL}: ${JSON.stringify(outcome, null, 1)}\nNothing moved: the simulator is back where it was before this program. ${left} rehearsal${left === 1 ? "" : "s"} left.`,
+					),
+				],
+				details: { status: r.status, rehearsal: outcome },
+			};
+		}
+		// After an abort the run's effects are absorbed, but the robot's observation (camera
+		// images) is not fetched: its calls would fail on the aborted signal.
+		let observed: Result;
+		try {
+			observed = await spec.observe(r, signal);
+		} catch (err) {
+			if (!signal?.aborted) throw err;
+			observed = { content: [text("aborted: the latest images were not fetched")], details: {} };
+		}
+		// The server did not put a rehearsal back: the program ran on the episode itself, and the result says so.
+		const stuck = rehearse
+			? r.restored === false
+				? `${REHEARSE_TOOL}: the server could not put the simulator back (a primitive is still running): this was a run, and the episode goes on from where it ended`
+				: `${REHEARSE_TOOL}: the server ran the program without rehearsing it: this was a run, and the episode goes on from where it ended`
+			: undefined;
+		if (stuck) report.error = report.error ? `${stuck}; ${String(report.error)}` : stuck;
 		const details = (observed.details ?? {}) as Json;
 		return {
 			...observed,
-			content: [text(`run_code: ${JSON.stringify(report, null, 1)}`), ...observed.content],
-			details: { ...details, status: r.status, run: report },
+			content: [text(`${name}: ${JSON.stringify(report, null, 1)}`), ...observed.content],
+			details: { ...details, status: stuck ? "error" : r.status, run: report },
 		};
 	}
 
@@ -497,6 +581,9 @@ export function code(
 		oracleRun = undefined;
 		preflighted = false;
 		isolated = null;
+		canRehearse = false;
+		rehearsed = { used: 0, steps: 0, solved: 0 };
+		candidates = [];
 		resetToolCalls();
 	});
 
@@ -510,9 +597,9 @@ export function code(
 	 */
 	async function preflight(client: Pick<RpcClient, "call">): Promise<void> {
 		if (!mode() || preflighted) return;
-		let pre: { error?: string | null; isolated?: unknown; uid?: unknown };
+		let pre: { error?: string | null; isolated?: unknown; uid?: unknown; rehearse?: unknown };
 		try {
-			pre = await client.call<{ error?: string | null; isolated?: unknown; uid?: unknown }>(
+			pre = await client.call<{ error?: string | null; isolated?: unknown; uid?: unknown; rehearse?: unknown }>(
 				"code.preflight",
 				{},
 				30_000,
@@ -526,17 +613,57 @@ export function code(
 		if (pre.error) throw new Error(pre.error);
 		// True only with the sandbox uid named: a server before this answered isolated true whenever it refused nothing.
 		isolated = pre.isolated === false ? false : pre.isolated === true && typeof pre.uid === "number" ? true : null;
+		canRehearse = pre.rehearse === true;
 		preflighted = true;
 	}
 	// --code-oracle: the first prompt runs the reference program once, as run_code would; the model is never asked.
 	pi.on("input", async (_event, ctx) => {
 		if (!oracleRef() || !mode() || !(base.ready?.() ?? false)) return undefined;
 		if (oracleRun) return { action: "handled" as const };
-		const o = loadOracle(oracleRef(), oracleDir());
+		const all = oracleRefs(oracleRef()).map((ref) => loadOracle(ref, oracleDir()));
+		let o = all[0];
 		oracleRun = o;
+		if (all.length > 1) {
+			// Several candidates: they are rehearsed in the order given up to the first whose rehearsal ends with the
+			// task solved, which is the one that runs; when none does, the first runs, as it would have alone.
+			candidates = [];
+			for (const c of all) {
+				const d = ((await runCode({ code: c.code, timeout_s: timeoutCap() }, undefined, ctx, true)).details ??
+					{}) as Json;
+				const re = d.rehearsal as Json | undefined;
+				candidates.push({
+					file: c.name,
+					sha256: c.sha256,
+					// No rehearsal in the answer: the program ran on the episode, or was refused; either ends the choosing.
+					rehearsed: re !== undefined,
+					status: (re?.status ?? d.status ?? "error") as string,
+					...(re ? { success: re.success === true, steps: re.steps } : {}),
+					...(re?.error || d.error ? { error: String(re?.error ?? d.error).slice(0, 500) } : {}),
+				});
+				if (!re || (re.status === "ran" && re.success === true)) break;
+			}
+			const broken = candidates.find((c) => c.rehearsed !== true);
+			if (broken) {
+				const why = `--code-oracle: the rehearsal of ${String(broken.file)} did not happen (${String(broken.error ?? broken.status)}); no program was chosen`;
+				pi.appendEntry(ORACLE_ENTRY, { candidates, chosen: null, error: why });
+				base.oracleRan?.();
+				if (ctx.hasUI) ctx.ui.notify(why, "warning");
+				else console.error(`[code-oracle] ${why}`);
+				return { action: "handled" as const };
+			}
+			const first = candidates.findIndex((c) => c.status === "ran" && c.success === true);
+			o = all[Math.max(first, 0)];
+			oracleRun = o;
+		}
 		const r = await runCode({ code: o.code, timeout_s: timeoutCap() }, undefined, ctx);
 		const details = (r.details ?? {}) as Json;
-		const entry = { file: o.name, sha256: o.sha256, header: o.header, run: details.run ?? null };
+		const entry = {
+			file: o.name,
+			sha256: o.sha256,
+			header: o.header,
+			run: details.run ?? null,
+			...(all.length > 1 ? { candidates, chosen: o.name } : {}),
+		};
 		pi.appendEntry(ORACLE_ENTRY, entry);
 		// pi writes no session file for a session without an assistant message: the run's full report
 		// (stdout, traceback, the primitive log) is kept next to where the session would be.
@@ -562,19 +689,37 @@ export function code(
 		if (!oracleRef()) return undefined;
 		if (mode() !== "pure") return "--code-oracle runs a program instead of the model: it needs --code=true";
 		if (spec.real) return "--code-oracle is for simulators; a real robot runs no unattended program";
-		let o: Oracle;
-		try {
-			o = loadOracle(oracleRef(), oracleDir());
-		} catch (err) {
-			return err instanceof Error ? err.message : String(err);
+		const refs = oracleRefs(oracleRef());
+		if (refs.length > 1 && rehearseLimit() < refs.length)
+			return `--code-oracle names ${refs.length} programs: one of them is chosen by rehearsing each, which needs --code-rehearse ${refs.length} or more`;
+		const seen = new Set<string>();
+		for (const ref of refs) {
+			let o: Oracle;
+			try {
+				o = loadOracle(ref, oracleDir());
+			} catch (err) {
+				return err instanceof Error ? err.message : String(err);
+			}
+			if (seen.has(o.sha256)) return `--code-oracle names the program ${o.name} twice`;
+			seen.add(o.sha256);
+			const want = o.header.tier;
+			if (want && want !== tier())
+				return `--code-oracle ${o.name} is written for the ${want} tier, this episode runs ${tier()} (${oracleTierHint(want, base.privileged())})`;
+			const fields = task();
+			for (const [k, v] of Object.entries(fields))
+				if (o.header[k] !== undefined && o.header[k] !== v)
+					return `--code-oracle ${o.name} is written for ${k} ${o.header[k]}, this episode runs ${k} ${v}`;
 		}
-		const want = o.header.tier;
-		if (want && want !== tier())
-			return `--code-oracle ${o.name} is written for the ${want} tier, this episode runs ${tier()} (${oracleTierHint(want, base.privileged())})`;
-		const fields = task();
-		for (const [k, v] of Object.entries(fields))
-			if (o.header[k] !== undefined && o.header[k] !== v)
-				return `--code-oracle ${o.name} is written for ${k} ${o.header[k]}, this episode runs ${k} ${v}`;
+		return undefined;
+	}
+	/** Why --code-rehearse cannot be honoured (its value, the mode, a real robot), else undefined. */
+	function rehearseError(): string | undefined {
+		const raw = rawFlag("code-rehearse");
+		if (!raw) return undefined;
+		if (rehearsals(raw) === undefined)
+			return `--code-rehearse must be a whole number from 1 to ${MAX_REHEARSALS}, got "${raw}"`;
+		if (!mode()) return "--code-rehearse rehearses a program of code mode: it needs --code";
+		if (spec.real) return "--code-rehearse is for simulators: a real robot has no copy of itself to rehearse in";
 		return undefined;
 	}
 
@@ -583,7 +728,9 @@ export function code(
 		/** Why the robot must not start with these flags, else undefined. */
 		configError: (): string | undefined => {
 			if (!mode())
-				return oracleRef() ? "--code-oracle runs a program instead of the model: it needs --code=true" : undefined;
+				return oracleRef()
+					? "--code-oracle runs a program instead of the model: it needs --code=true"
+					: rehearseError();
 			if (base.unitsOn()) return "--code and --units are mutually exclusive: pick one mode";
 			const t = explicitApi();
 			if (t && !(TIERS as readonly string[]).includes(t))
@@ -594,7 +741,7 @@ export function code(
 				return `--code-api=${t}: this robot has no ${baseTier}-tier code primitives; its tiers are ${have.join(", ") || "none"} (omit --code-api for ${have[0] ?? "none"})`;
 			if (spec.real && !(pi.getFlag("code-real") === true && pi.getFlag("operator") === true))
 				return "code mode on a real robot needs both --code-real and --operator (every program is then confirmed by the operator)";
-			return oracleError();
+			return rehearseError() ?? oracleError();
 		},
 		/** The env server's `code.preflight`, once per session; a real robot calls it before it confirms or resets. */
 		preflight,
@@ -624,6 +771,10 @@ export function code(
 				);
 			// Unless the robot asked before its reset and operator confirmation (a real robot does).
 			await preflight(client as RpcClient);
+			if (rehearseLimit() > 0 && !canRehearse)
+				throw new Error(
+					"--code-rehearse needs an env server that can put its simulator back where it was (its code.preflight says rehearse): this robot's server cannot, or it is older than this checkout",
+				);
 			helpers = helpersOn() ? await client.call<Helper[]>("code.helpers", {}, 30_000) : [];
 			valueMap = [];
 			if (valueMapOn()) {
@@ -656,10 +807,12 @@ export function code(
 				}
 			}
 			registerTool();
-			return ["run_code"];
+			return rehearseLimit() > 0 ? ["run_code", REHEARSE_TOOL] : ["run_code"];
 		},
-		/** The code-mode tool (pure mode adds finish). */
-		tools: () => (mode() ? ["run_code"] : []),
+		/** Whether the episode rehearsed a program. */
+		rehearsed: () => rehearsed.used > 0,
+		/** The code-mode tools (pure mode adds finish). */
+		tools: () => (mode() ? (rehearseLimit() > 0 ? ["run_code", REHEARSE_TOOL] : ["run_code"]) : []),
 		/** The manifest entries of the primitives this session's programs may call (its tier's, fetched at `start`). */
 		entries: (): ManifestEntry[] => (mode() ? entries : []),
 		/** Pure mode: the whole prompt. Both mode: the section appended to the robot's prompt. */
@@ -670,6 +823,7 @@ export function code(
 			p = section(p, "helpers", helpersOn());
 			p = section(p, "value_map", valueMapOn());
 			p = section(p, "tools", toolDocs.length > 0);
+			p = section(p, "rehearse", rehearseLimit() > 0);
 			// Both mode keeps the robot's prompt, which says this itself: there the notes would be a second copy.
 			const notes = m === "pure" ? (spec.notes?.().trim() ?? "") : "";
 			p = section(p, "notes", notes !== "");
@@ -691,6 +845,7 @@ export function code(
 				helpers: renderHelpers(helpers),
 				value_map: renderHelpers(valueMap),
 				tools: renderTools(toolDocs),
+				rehearse: String(rehearseLimit()),
 				notes,
 			};
 			return p.replace(/\{\{(\w+)\}\}/g, (match, k: string) => vars[k] ?? match).trim();
@@ -710,14 +865,20 @@ export function code(
 							max_move_m: maxMove(),
 							helpers: helpersOn(),
 							...(valueMapOn() ? { value_map: true } : {}),
+							...(rehearseLimit() > 0 ? { rehearse: rehearseLimit() } : {}),
 						},
-						code_budget_flags: `timeout=${rawFlag("code-timeout")}+max_calls=${rawFlag("code-max-calls")}+max_move=${rawFlag("code-max-move")}+helpers=${helpersOn()}${valueMapOn() ? "+value_map" : ""}${oracleOn() ? "+oracle" : ""}`,
+						code_budget_flags: `timeout=${rawFlag("code-timeout")}+max_calls=${rawFlag("code-max-calls")}+max_move=${rawFlag("code-max-move")}+helpers=${helpersOn()}${valueMapOn() ? "+value_map" : ""}${rehearseLimit() > 0 ? `+rehearse=${rawFlag("code-rehearse")}` : ""}${oracleOn() ? "+oracle" : ""}`,
 						// Whether the programs ran under a uid of their own, as the server's preflight said (null: it did not say).
 						code_isolated: isolated,
 						// The digest of the tier the programs ran with (robot.ts's code_api_digest is the episode's whole registry).
 						...(api ? { code_tier_digest: api.digest } : {}),
 						// A reference program ran, not the model: never comparable with a planner's run.
 						...(oracleRun ? { code_oracle: oracleRun.name, code_oracle_sha256: oracleRun.sha256 } : {}),
+						// Several reference programs: what each one's rehearsal gave; code_oracle is the one that ran.
+						...(candidates.length ? { code_oracle_candidates: candidates } : {}),
+						// Only with --code-rehearse: the rehearsals that ran, the simulator steps they took (none of them
+						// the episode's) and how many ended with the task solved.
+						...(rehearseLimit() > 0 ? { code_rehearse: { limit: rehearseLimit(), ...rehearsed } } : {}),
 						// Only with a harness that has tools: how often the programs called each (their own word, a lower
 						// bound), and how many programs were killed before they gave it.
 						...(harnessTools.length

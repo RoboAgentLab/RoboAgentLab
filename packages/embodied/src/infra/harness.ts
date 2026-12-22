@@ -69,6 +69,8 @@ const REFUSED: Readonly<Record<string, string>> = {
 	preset: EXPANDS,
 	privileged: ANSWERS,
 	"nav-scene-graph": ANSWERS,
+	// A rehearsal says whether a program solves the task, from the simulator the episode runs in, before it is run.
+	"code-rehearse": ANSWERS,
 	"code-oracle": "it runs a reference program in place of the model",
 	// Who confirms a motion, whose words the planner hears, who judges a real episode, which model stands in for a person
 	// at the controls, and how far and where a real arm may go: in one call, in one program, and by a limits file, which
