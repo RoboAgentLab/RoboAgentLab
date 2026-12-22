@@ -1279,6 +1279,44 @@ def test_tools_are_checked_before_anything_starts():
     assert begun == [] and toy.calls == [] and not r.active
 
 
+TWICE = _tool(
+    "twice",
+    'def twice(robot, d, n=2):\n    """Move by d, n times."""\n    return [robot.move(d) for _ in range(n)][-1]\n',
+)
+
+
+def test_a_skill_calls_the_primitives_it_names_with_the_programs_budget_and_log():
+    toy = Toy()
+    r = runner(toy)
+    assert [(d["kind"], d["uses"], d["signature"]) for d in r.tools([TWICE])] == [
+        ("skill", ["move"], "twice(d, n=2)")
+    ]
+    # The program's own names are not the skill's: it still reaches the robot.
+    out = r.run("move = None\ntwice([0.1, 0, 0])\n", tools=[TWICE, SCALE], tier="low")
+    assert out["status"] == "ran", out["error"]
+    assert toy.pos.tolist() == [0.2, 0, 0] and out["n_calls"] == 2
+    assert [c["name"] for c in out["calls"]] == ["move", "move"]
+    assert out["tools"] == {"twice": 1, "scale": 0}
+    out = r.run("twice([0.1, 0, 0], n=9)\n", tools=[TWICE], tier="low", max_calls=3)
+    assert out["status"] == "error" and out["limit"] == "max_calls"
+    assert toy.pos[0] == pytest.approx(0.5)
+
+
+def test_a_skill_that_calls_what_the_run_has_not_is_refused_before_anything_starts():
+    toy = Toy()
+    r = runner(toy)
+    fly = _tool("up", 'def up(robot):\n    """Up."""\n    robot.fly()\n')
+    with pytest.raises(
+        ValueError, match="skill `up` calls fly, which this robot has in no tier"
+    ):
+        r.tools([fly])
+    peek = _tool("peek", 'def peek(robot):\n    """Peek."""\n    robot.cheat()\n')
+    assert r.tools([peek])[0]["uses"] == ["cheat"]
+    with pytest.raises(ValueError, match="calls cheat, which this run's low tier"):
+        r.run("RESULT = 1\n", tools=[peek], tier="low")
+    assert toy.calls == [] and not r.active
+
+
 def test_a_killed_program_has_no_counts():
     out = runner(Toy()).run(
         "scale([1])\nwhile True:\n    pass\n", timeout_s=0.5, tools=[SCALE]

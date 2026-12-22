@@ -1059,12 +1059,21 @@ test("obs/voxel_map is partial with its provider; VoxPoser is in the catalog wit
 	assert.match(said(/no number is declared for reproduction/), /neither benchmark is in the repository/);
 }); // biome-ignore format: long lines
 
+test("evo/skill is partial with its provider: a harness's tool that takes the robot", () => {
+	const module = registry.find((m) => m.id === "evo/skill");
+	assert.equal(module?.state, "partial");
+	assert.match(module?.title ?? "", /a harness folder's tool whose first parameter is `robot`/);
+	for (const gap of [/a model that writes a skill from an episode that worked/, /skills that call each other/, /real robots/, /skill documents/])
+		assert.match(module?.title ?? "", gap);
+	assert.match(module?.title ?? "", / not yet\)$/);
+}); // biome-ignore format: long lines
+
 test("evo/tool is partial with its provider; Mibot-RUA says what of its kept tools is here", () => {
 	const module = registry.find((m) => m.id === "evo/tool");
 	assert.equal(module?.state, "partial");
 	assert.match(module?.title ?? "", /a harness folder's tools\/<name>\.py: one Python function each, which a program of code mode calls/);
 	assert.match(module?.title ?? "", /kept by the gate on reports whose runs read the folder and called a tool the candidate adds or changes/);
-	for (const gap of [/a model that proposes tools/, /test cases of a tool/, /tools that call primitives or each other/, /real robots/, /runs without code mode/])
+	for (const gap of [/a model that proposes tools/, /test cases of a tool/, /tools that call each other \(one that calls primitives is a skill, evo\/skill's\)/, /real robots/, /runs without code mode/])
 		assert.match(module?.title ?? "", gap);
 	assert.match(module?.title ?? "", / not yet\)$/);
 	const p = papers.find((x) => x.id === "mibot-rua") as PaperDeclaration;

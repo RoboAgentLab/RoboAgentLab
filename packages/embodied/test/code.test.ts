@@ -16,6 +16,7 @@ import {
 	rehearsals,
 	renderHelpers,
 	renderPrimitives,
+	type ToolDoc,
 } from "../src/modes/code/index.ts";
 import type { UnitsSpec } from "../src/modes/units/index.ts";
 import { codeApiReply } from "./helpers/code-api.ts";
@@ -95,7 +96,7 @@ function fakeEnv(
 	const calls: { method: string; kwargs: Record<string, unknown>; signal?: AbortSignal }[] = [];
 	let interrupts = 0;
 	/** While set, `code.run` waits in the client's queue (behind another call) until it resolves. */
-	const queue: { hold?: Promise<void>; preflight?: Record<string, unknown> | Error; tools?: Error; helpers?: Error } = {}; // biome-ignore format: one line
+	const queue: { hold?: Promise<void>; preflight?: Record<string, unknown> | Error; tools?: Error; helpers?: Error; docs?: ToolDoc[] } = {}; // biome-ignore format: one line
 	const rpc = {
 		interrupt: async () => {
 			interrupts++;
@@ -129,7 +130,7 @@ function fakeEnv(
 				if (queue.tools) throw queue.tools;
 				// As services/.../utils/tool_check.py describes a harness's tools.
 				const sent = kwargs.tools as { name: string; sha256: string }[];
-				return sent.map(({ name, sha256 }) => ({ name, signature: `${name}(v, k=2)`, doc: `Doc of ${name}.\nMore.`, sha256, kind: "tool" })) as T; // biome-ignore format: one line
+				return (queue.docs ?? []).concat(sent.filter((s) => !queue.docs?.some((d) => d.name === s.name)).map(({ name, sha256 }) => ({ name, signature: `${name}(v, k=2)`, doc: `Doc of ${name}.\nMore.`, sha256 })) as ToolDoc[]) as T; // biome-ignore format: one line
 			}
 			if (method === "code.run")
 				return {
@@ -182,6 +183,8 @@ async function toyRobot(
 		preflight?: Record<string, unknown> | Error;
 		/** The env's `code.tools` is rejected with this. */
 		tools?: Error;
+		/** The env's own descriptions of these tools, in place of the plain ones. */
+		docs?: ToolDoc[];
 		/** The env's `code.helpers` is rejected with this. */
 		helpers?: Error;
 		/** The fixture manifest (default toy: high and low tiers). */
@@ -195,6 +198,7 @@ async function toyRobot(
 	if (o.preflight) env.queue.preflight = o.preflight;
 	if (o.tools) env.queue.tools = o.tools;
 	if (o.helpers) env.queue.helpers = o.helpers;
+	if (o.docs) env.queue.docs = o.docs;
 	const observed: RunResult[] = [];
 	defineRobot(f.pi, {
 		name: "toy",
@@ -893,6 +897,42 @@ test("a harness's tools are described at the start, shown in the prompt, sent wi
 	// Only the tools that were sent are counted, and a program that was killed before it reported is one uncounted.
 	assert.deepEqual(r.code_tools, { names: ["aim", "zed"], calls: { aim: 3, zed: 3 }, uncounted: 1 });
 	assert.deepEqual(r.harness.tools, tools.map(({ name, sha256 }) => ({ name, sha256 }))); // biome-ignore format: one line
+});
+
+test("a skill is shown apart from the tools with the primitives it calls, and refused where the run lacks one", async () => {
+	const FETCH = 'def fetch(robot, p):\n    """Go to p."""\n    robot.move_to(p)\n';
+	const dir = toolHarness({ aim: AIM, fetch: FETCH });
+	const doc = (uses?: string[]) => ({ name: "fetch", signature: uses ? "fetch(p)" : "fetch(robot, p)", doc: "Go to p.", sha256: sent("fetch", FETCH).sha256, ...(uses ? { uses } : {}) }); // biome-ignore format: one line
+	const f = await toyRobot(
+		{ code: true, harness: dir },
+		{ docs: [doc(["move_to"])], answer: () => ({ tools: { aim: 0, fetch: 2 } }) },
+	);
+	const prompt = (await f.emit("before_agent_start")).systemPrompt as string;
+	assert.match(prompt, /\n\nTOOLS \([^\n]*\):\ndef aim\(v, k=2\):\n {4}Doc of aim\.\n {4}More\.\n\nSKILLS \(this harness's own programs[^\n]*\):\ndef fetch\(p\):\n {4}Go to p\.\n {4}Calls move_to\.\n/); // biome-ignore format: one line
+	assert.doesNotMatch(prompt, /\[\/?\w+\]/, "no section markers left");
+	await f.run("run_code", { code: "fetch([0, 0, 1])" });
+	assert.deepEqual((await result(f)).code_tools, {
+		names: ["aim", "fetch"],
+		skills: ["fetch"],
+		calls: { aim: 0, fetch: 2 },
+		uncounted: 0,
+	});
+	// Alone it leaves no empty TOOLS section.
+	const only = await toyRobot({ code: true, harness: toolHarness({ fetch: FETCH }) }, { docs: [doc(["move_to"])] });
+	const alone = (await only.emit("before_agent_start")).systemPrompt as string;
+	assert.match(alone, /\nSKILLS \(/);
+	assert.doesNotMatch(alone, /\nTOOLS \(/);
+	for (const [docs, why] of [
+		[
+			doc(["move_to", "pick"]),
+			/skill fetch calls pick, which the high primitives of this run do not have \(they are /,
+		],
+		[doc(), /skill fetch takes the robot's primitives, which this env server does not give a tool: start the server/],
+	] as const) {
+		const r = await toyRobot({ code: true, harness: dir }, { docs: [docs], hasUI: false });
+		assert.ok(!r.active().includes("run_code"));
+		assert.match(String((r.entries.find((e) => e.type === RESULT_ENTRY)?.data ?? (await result(r))).error), why);
+	}
 });
 
 test("a run without tools makes the calls it always made, with or without a harness", async () => {

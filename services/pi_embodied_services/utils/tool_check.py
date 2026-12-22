@@ -3,6 +3,13 @@
 A tool is one Python function that a code-mode program calls by the file's name, beside the robot's
 primitives. It computes: it gets no primitive, no helper and no other tool, only ``np`` and ``math``.
 
+A skill (``evo/skill``) is a tool whose public function's first parameter is :data:`ROBOT`
+(``def stack(robot, a, b)``). The program calls it without that argument (``stack(a, b)``) and it gets
+the primitives it names, as ``robot.<primitive>``: the stubs the program itself calls, with the run's
+budget, limits and log. So that its text says which, ``robot`` is used in no other way than
+``robot.<name>(...)`` and as the first argument of a function of the file whose first parameter is ``robot``
+too (:func:`_robot_uses`).
+
 :func:`check` reads a tool's text with ``ast.parse`` and never runs it. What it accepts:
 
 * at the top level a docstring, imports, constants and functions, nothing else, so loading a tool
@@ -51,6 +58,8 @@ MAX_TOOLS = 32
 MAX_BYTES = 64 * 1024
 NAME = re.compile(r"[a-z][a-z0-9_]*")
 _DUNDER = re.compile(r"__.*__")
+#: The first parameter that makes a tool a skill: the primitives of the robot, by attribute.
+ROBOT = "robot"
 #: Python's own names, which a tool's would hide from the program that calls it.
 PYTHON_NAMES = (
     frozenset(dir(builtins)) | frozenset(keyword.kwlist) | frozenset(keyword.softkwlist)
@@ -114,8 +123,67 @@ def _def_error(fn: ast.FunctionDef) -> str | None:
     return None
 
 
+def _takes_robot(fn: ast.FunctionDef) -> bool:
+    first = [*fn.args.posonlyargs, *fn.args.args][:1]
+    return bool(first) and first[0].arg == ROBOT
+
+
+def _robot_uses(what: str, tree: ast.Module) -> list[str]:
+    """The primitives a skill calls, sorted; a ToolError when its text does not tell them all."""
+    takes = {
+        f.name: f
+        for f in tree.body
+        if isinstance(f, ast.FunctionDef) and _takes_robot(f)
+    }
+    for f in takes.values():
+        if len(f.args.defaults) == len(f.args.posonlyargs) + len(f.args.args):
+            raise ToolError(
+                f"{what}: `{f.name}` gives `{ROBOT}` a default value: the platform passes it"
+            )
+    firsts = {id([*f.args.posonlyargs, *f.args.args][0]) for f in takes.values()}
+    uses: set[str] = set()
+    told: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        if (
+            isinstance(f, ast.Attribute)
+            and isinstance(f.value, ast.Name)
+            and f.value.id == ROBOT
+        ):
+            uses.add(f.attr)
+            told.add(id(f.value))
+        elif (
+            isinstance(f, ast.Name)
+            and f.id in takes
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+        ):
+            told.add(id(node.args[0]))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg):
+            stray = node.arg == ROBOT and id(node) not in firsts
+        else:
+            stray = (
+                isinstance(node, ast.Name) and node.id == ROBOT and id(node) not in told
+            )
+        if stray:
+            raise ToolError(
+                f"{what}: line {node.lineno} uses `{ROBOT}` in another way than `{ROBOT}.<primitive>(...)`, or as "
+                "the first argument of a function of the file whose first parameter it is: a skill's text says which primitives "
+                "it calls"
+            )
+    if not uses:
+        raise ToolError(
+            f"{what} takes `{ROBOT}` and calls no primitive of it: leave the parameter out"
+        )
+    return sorted(uses)
+
+
 def check(name: str, source: str, reserved: Iterable[str] = ()) -> dict:
     """``{name, signature, doc, sha256}`` of tool ``name`` with text ``source``; a ToolError says why it is none.
+    A skill's has ``uses`` too, the primitives it calls, and its signature is what a program calls: no ``robot``.
     ``reserved`` are the names it may not have, besides Python's own. Nothing of ``source`` runs."""
     if not isinstance(name, str) or not NAME.fullmatch(name):
         raise ToolError(f"a tool's name is [a-z][a-z0-9_]*, not {str(name)[:60]!r}")
@@ -219,12 +287,16 @@ def _checked(name: str, what: str, source: str, tree: ast.Module) -> dict:
         raise ToolError(
             f"{what}: its docstring is {len(doc)} characters: at most {MAX_DOC}"
         )
+    uses = _robot_uses(what, tree) if _takes_robot(fn) else None
+    if uses is not None:
+        (fn.args.posonlyargs or fn.args.args).pop(0)
     returns = f" -> {ast.unparse(fn.returns)}" if fn.returns is not None else ""
     return {
         "name": name,
         "signature": f"{name}({ast.unparse(fn.args)}){returns}",
         "doc": doc,
         "sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        **({} if uses is None else {"uses": uses}),
     }
 
 
