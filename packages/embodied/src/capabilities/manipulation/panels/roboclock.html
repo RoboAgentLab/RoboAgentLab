@@ -1,0 +1,153 @@
+<!-- RoboClock teleop for the local OXS dual-arm bridge. Source and MIT notice in /credits. -->
+<style>
+body main{min-height:100dvh;box-sizing:border-box;grid-template-columns:minmax(0,3fr) minmax(290px,1fr)}
+.cams{grid-template-rows:minmax(0,2fr) minmax(0,1fr);height:calc(100dvh - 24px);min-height:450px;position:sticky;top:12px}
+.cam.aux{grid-column:1/-1}
+#keys tr[hidden]{display:none}
+.cam img{height:100%;object-fit:contain}.cam span{background:#000b;padding:1px 6px;border-radius:4px}
+#conn{color:var(--dim)}#episode{overflow-wrap:anywhere}
+#keys kbd{margin-right:3px;cursor:pointer;display:inline-block;min-width:12px;text-align:center;user-select:none}
+#keys kbd:hover,#keys kbd.on{outline:1px solid var(--accent);color:var(--accent)}
+#keys kbd[aria-disabled=true]{opacity:.4;cursor:default;outline:0;color:inherit}
+#keys td{padding-block:3px}.held{display:block;overflow-wrap:anywhere}
+dialog{background:var(--panel);color:var(--fg);border:1px solid #555;border-radius:8px}
+dialog::backdrop{background:#0009}dialog form{text-align:right}
+@media(max-width:800px){body main{grid-template-columns:1fr}.cams{position:relative;top:0;height:65dvh;min-height:310px}}
+</style>
+<dialog id="confirm"><p>Restart this episode with the same seed?</p><form method="dialog">
+ <button value="cancel">Cancel</button> <button class="primary" value="restart">Restart</button>
+</form></dialog>
+<script>
+(()=>{
+ const $=name=>document.getElementById(name);
+ /*CLOCK_CONTROLS*/
+ const keys=document.querySelector('aside table:last-child');keys.id='keys';
+ const axes={
+  KeyW:[0,1,'MV_FWD'],KeyS:[0,-1,'MV_BACK'],KeyA:[1,1,'MV_LEFT'],KeyD:[1,-1,'MV_RIGHT'],
+  KeyR:[2,1,'MV_UP'],KeyF:[2,-1,'MV_DOWN'],KeyQ:[5,1,'ROTATE_CW'],KeyE:[5,-1,'ROTATE_CCW'],
+  KeyI:[4,1],KeyK:[4,-1],KeyJ:[3,-1],KeyL:[3,1]
+ };
+ const bindings=new Map(),names=new Map();
+ const toCode=k=>k==='Shift'?'ShiftLeft':/^\d$/.test(k)?'Digit'+k:/^[A-Z]$/.test(k)?'Key'+k:k;
+ for(const row of [...keys.rows]){
+  const codes=[...row.querySelectorAll('kbd')].map(k=>toCode(k.textContent));
+  const command=COMMANDS[codes[0]]?.command;
+   if(!['arm','gripper'].includes(command)&&!MOTION.has(codes[0])&&codes[0]!=='Backspace'){row.remove();continue}
+  for(const cap of row.querySelectorAll('kbd')){
+   const code=toCode(cap.textContent);
+   cap.setAttribute('role','button');cap.tabIndex=0;
+   bindings.set(code,cap);
+   names.set(code,row.cells[1].textContent);
+   cap.onclick=()=>act(code);
+   cap.onkeydown=e=>{
+    if(e.code==='Enter'){e.preventDefault();e.stopPropagation();if(!e.repeat)act(code)}
+   };
+  }
+ }
+ $('time').previousElementSibling.textContent='step';
+ $('speed').previousElementSibling.textContent='increment';
+ $('achieved').closest('tr').remove();
+ $('result').previousElementSibling.textContent='native result';
+ $('cam-head').previousElementSibling.textContent='main';
+ const confirm=$('confirm');
+ let selected='',fine=false,heldShift=false,active=false;
+ const fineMotion=()=>fine||heldShift;
+ const opening=side=>RAL.frame.arms[side].opening>=0.5;
+ function render(){
+  const f=RAL.frame;
+  $('arm').textContent=selected;
+  $('speed').textContent=f.controls.rotation?(fineMotion()?'5 mm · 3°':'20 mm · 10°'):(fineMotion()?'5 mm':'20 mm');
+  for(const [code,el] of bindings){
+   const gesture=COMMANDS[code],axis=axes[code];
+   const blocked=code==='Backspace'?RAL.packet.attached:
+    (gesture?.command==='gripper'&&!f.controls.grip)||
+    (axis&&axis[0]>=3&&(!f.controls.rotation||(selected==='both'&&!axis[2])))||f.ended;
+   el.setAttribute('aria-disabled',String(!!blocked));
+   el.classList.toggle('on',gesture?.value===selected||(code==='ShiftLeft'&&fineMotion()));
+   if(gesture?.command==='arm'||code==='ShiftLeft')el.setAttribute('aria-pressed',String(el.classList.contains('on')));
+  }
+ }
+ function reset(){
+  if(!active&&!confirm.open&&!RAL.packet.attached){confirm.returnValue='';confirm.showModal()}
+ }
+ confirm.addEventListener('close',()=>{if(confirm.returnValue==='restart')RAL.reset()});
+ $('restart').onclick=reset;
+ async function act(code){
+  if(!selected||confirm.open||active||RAL.busy)return;
+  const cap=bindings.get(code);
+  if(!cap||cap.getAttribute('aria-disabled')==='true')return;
+  if(code==='Backspace'){reset();return}
+  if(code==='ShiftLeft'){fine=!fine;render();return}
+  const c=COMMANDS[code];
+  if(c?.command==='arm'){selected=c.value;render();return}
+  const side=selected==='both'?'left':selected;
+  const mm=fineMotion()?5:20,degrees=fineMotion()?3:10;
+  let action;
+  if(c?.command==='gripper'){
+   if(selected==='both'){
+    const toggle=s=>opening(s)?'GRASP':'RELEASE';
+    action={type:'gumi',left:toggle('left'),right:toggle('right'),arm:side};
+   }else action={type:'grip',opening:opening(side)?0:1,arm:side};
+  }else if(MOTION.has(code)&&axes[code]){
+   const [i,sign,unit]=axes[code];
+   if(selected==='both')action={type:'gumi',left:unit,right:unit,arm:side,mm,degrees};
+   else{
+    const delta=[0,0,0];
+    delta[i%3]=sign*(i<3?mm:degrees);
+    action={type:'jog',arm:side,[i<3?'mm':'deg']:delta};
+   }
+  }
+  if(!action)return;
+  active=true;cap.classList.add('on');
+  $('held').textContent=selected+' · '+cap.textContent+' · '+names.get(code);
+  try{await RAL.move(action)}catch(e){RAL.error(e)}
+  finally{active=false;cap.classList.remove('on')}
+ }
+ addEventListener('keydown',e=>{
+  if(e.altKey||e.ctrlKey||e.metaKey||!selected||confirm.open)return;
+  const code=e.code;
+  if(!bindings.has(code)&&code!=='ShiftRight')return;
+  e.preventDefault();
+  if(code==='ShiftLeft'||code==='ShiftRight'){heldShift=true;render();return}
+  if(!e.repeat||axes[code])act(code);
+ });
+ addEventListener('keyup',e=>{
+  if(e.key==='Shift'&&selected){heldShift=e.shiftKey;render()}
+ });
+ addEventListener('blur',()=>{heldShift=false;if(selected)render();$('focus').textContent='Click a camera to focus the keyboard.'});
+ addEventListener('focus',()=>{$('focus').textContent=''});
+ RAL.observe((f,packet)=>{
+  const {state,goal,attached}=packet;
+  if(!selected){
+   selected=packet.side;
+   if(selected==='arm'){
+    for(const [code,cap] of bindings){
+     const command=COMMANDS[code]?.command;
+     if(command==='arm'||(command==='gripper'&&!f.controls.grip)||(axes[code]?.[0]>=3&&!f.controls.rotation)){
+      cap.closest('tr').hidden=true;
+      bindings.delete(code);
+     }
+    }
+    $('gripper').previousElementSibling.textContent='gripper';
+    const aux=camera(f.images.wrist?'wrist':'detail');
+    aux.parentElement.classList.add('aux');
+   }
+  }
+  $('conn').textContent='OXS · step control';
+  $('state').className='state '+(f.ended?'finished':'running');
+  $('state').textContent=f.ended?'finished':'running';
+  $('episode').textContent=state.profile.task+' · seed '+state.seed;
+  $('time').textContent=f.step;
+  $('gripper').textContent=f.controls.grip?Object.entries(f.arms).map(([s,a])=>(s==='arm'?'':s+' ')+Math.round(100*a.opening)+'%').join(' · '):'locked';
+  $('result').textContent=f.success===true?'success':f.ended?'ended':'—';
+  $('instruction').textContent=goal||state.profile.label;
+  $('restart').hidden=attached;
+  RAL.show('cam-head',f.rgb);
+  if(f.arms.arm)RAL.show(f.images.wrist?'cam-wrist':'cam-detail',f.images.wrist||f.images.detail);
+  for(const side of ['left','right']){
+   if(f.images[side])RAL.show(camera(side+'_wrist').id,f.images[side]);
+  }
+  render();
+ });
+})();
+</script>

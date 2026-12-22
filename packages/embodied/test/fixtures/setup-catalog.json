@@ -773,6 +773,42 @@
 			}
 		},
 		{
+			"id": "manipulation",
+			"label": "Manipulation GUIs",
+			"kind": "sim",
+			"cells": [
+				{
+					"cell": "O1/A2",
+					"flags": "",
+					"settings": []
+				},
+				{
+					"cell": "O3/A2",
+					"flags": "--privileged",
+					"settings": []
+				}
+			],
+			"mounts": {
+				"units": false,
+				"code": false,
+				"code_tiers": [],
+				"vdm": false,
+				"ground_truth": true,
+				"memory": false,
+				"motormind": false,
+				"xpolicy": false,
+				"flash": false,
+				"vla_skills": [],
+				"vla_adapters": []
+			},
+			"vla_alone": {
+				"mounted": false
+			},
+			"fine_tuned_units_adapter": null,
+			"example_task_flags": "--task panda --seed 2",
+			"eval": null
+		},
+		{
 			"id": "gym-bridge",
 			"label": "Gym bridge",
 			"kind": "sim",

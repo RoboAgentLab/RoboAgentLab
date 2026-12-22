@@ -1,0 +1,51 @@
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111215;color:#c5c8cf;font:14px 'SF Mono',Menlo,monospace;height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+header{display:flex;align-items:center;gap:9px;height:42px;background:#27282b;font:600 13px system-ui;justify-content:center}
+main{max-height:100%;min-height:0;position:relative}
+canvas{position:absolute;inset:0;display:block;width:100%;height:100%;cursor:crosshair;touch-action:none}
+button{color:inherit;padding:9px 12px;background:transparent;font:inherit;border:0;cursor:pointer;border-radius:4px}
+button:disabled{opacity:.4;cursor:default}button:enabled:hover{background:#303033}button[aria-pressed=true]{color:white;background:#224aac}
+footer,nav{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap}footer{padding:8px 14px;background:#17181c}
+#enter{background:#e8ebf1;color:#101118}output{font-size:12px;color:#b4c4dc}
+</style>
+<header>TidyBot · <span id="name"></span></header>
+<main><canvas id="scene" aria-label="Waypoint editor"></canvas></main>
+<footer><nav><button data-mode="move">0. Move</button><button data-mode="pick-place">1. Pick and place</button><button data-mode="drop">2. Pick and drop</button></nav>
+<button id="cancel">Esc · Clear</button><button id="enter">Enter · Send</button><output></output></footer>
+<script>
+(()=>{
+ let pts=[],mode='move';
+ const cv=document.querySelector('canvas'),out=document.querySelector('output'),stage=Strokes.stroke(cv,()=>pts,'#2357ff');
+ const select=i=>{const b=document.querySelectorAll('nav button')[i];if(b&&!b.disabled&&!Strokes.running){mode=b.dataset.mode;document.querySelectorAll('nav button').forEach(el=>el.setAttribute('aria-pressed',el===b));update()}};
+ const update=()=>{out.textContent=pts.length+' waypoints';stage.draw()};
+ function clear(){Strokes.cancel();pts=[];update()}
+ cv.onpointerdown=e=>{const p=stage.xy(e);if(p&&!Strokes.running&&pts.length<14){pts.push(p);update()}};
+ const run=async()=>{
+  if(!pts.length||Strokes.running||RAL.busy)return;
+  try{
+   const modeNow=mode;
+   if(mode!=='move'&&pts.length<2)throw Error('请依次选择抓取点和放置点');
+   const positions=await Strokes.project(pts,modeNow==='move'?Strokes.moveOffset():-.018,modeNow==='move'?null:.032);
+   await Strokes.execute(Strokes.plan(positions,modeNow),(i,n)=>{out.textContent=i+' / '+n});
+   clear()
+  }catch(e){out.textContent=e.message;RAL.error(e)}
+ };
+ document.querySelectorAll('nav button').forEach((el,i)=>el.onclick=()=>select(i));
+ document.getElementById('cancel').onclick=clear;document.getElementById('enter').onclick=run;
+ window.addEventListener('keydown',e=>{
+  if(e.repeat||e.ctrlKey||e.altKey||e.metaKey)return;
+  if(e.key==='Enter'){e.preventDefault();run()}
+  if(e.key==='Escape')clear();
+  if(['0','1','2'].includes(e.key))select(Number(e.key))
+ });
+ select(0);
+ RAL.observe((frame,{state})=>{
+  stage.update(frame.rgb);document.getElementById('name').textContent=state.profile.task;
+  for(const button of document.querySelectorAll('nav button')){
+   button.disabled=button.dataset.mode!=='move'&&!frame.controls.grip;
+   button.title=button.disabled?'夹爪锁定，仅支持移动':''
+  }
+  document.getElementById('enter').disabled=frame.ended
+ });
+})();
+</script>

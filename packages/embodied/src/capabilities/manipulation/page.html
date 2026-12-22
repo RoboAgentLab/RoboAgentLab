@@ -1,0 +1,638 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoboAgentLab · Manipulation</title>
+<style>
+:root{color-scheme:light;--ink:#142036;--muted:#64758e;--hair:#dce3ee;--blue:#214fb9;--wash:#f4f7fc}
+*{box-sizing:border-box}
+body{font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:0;color:var(--ink);height:100dvh;display:flex;flex-direction:column;background:var(--wash)}
+header,footer,.row,.buttons{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{padding:10px 18px;background:white;border-bottom:1px solid var(--hair);z-index:2}
+strong{font-size:16px;letter-spacing:-.45px;white-space:nowrap}
+.brand{display:flex;align-items:center;gap:8px;min-height:36px;cursor:pointer;text-decoration:none;color:var(--ink)}
+.brand small{font-size:12px;color:var(--blue);margin-left:1px}.brand:hover{color:var(--blue)}.brand:focus-visible{outline:2px solid var(--blue);outline-offset:2px;border-radius:5px}
+.motif{display:grid;grid-template-columns:repeat(2,8px);grid-template-rows:repeat(2,8px);gap:2px;transform:rotate(-13deg)}
+.motif i{background:#214fb9;border-radius:2px}.motif i:last-child{background:#57baa7;border-radius:50%}
+select,button,input,.launch{font:inherit;font-size:13px;color:inherit;background:white;border:1px solid #d3ddea;border-radius:9px;line-height:1.2;padding:9px 11px;cursor:pointer;transition:box-shadow .15s,border-color .15s}
+select{max-width:clamp(215px,23vw,370px);padding-block:8px}
+button:hover,select:hover,.launch:hover{border-color:var(--blue);color:var(--blue)}
+button:disabled,input:disabled,select:disabled{cursor:default;opacity:.45}
+button.primary{background:var(--blue);color:white;border-color:var(--blue)}
+input[type=number]{width:67px;font-feature-settings:'tnum'}
+header label{color:var(--muted);font-size:12px;display:flex;gap:6px;align-items:center}
+header label>*{color:var(--ink);font-weight:540}
+#panel{max-width:210px}
+.buttons{margin-left:auto;gap:6px}
+main{min-height:0;flex:1;position:relative}
+iframe{display:block;border:0;width:100%;height:100%;background:#fff}
+#loading{position:absolute;inset:0;display:grid;place-items:center;background:#f6f8fded;color:var(--ink);padding:20px;text-align:center;z-index:3}
+#loading p{margin:0;max-width:720px;overflow-wrap:anywhere}
+#loading span{display:block;background:linear-gradient(90deg,#ccd9f4,#194ab6,#ccd9f4);background-size:200% 100%;height:3px;width:200px;margin:0 auto 20px;animation:shift 1.4s linear infinite}
+@keyframes shift{to{background-position:-200% 0}}
+[hidden]{display:none!important}
+footer{background:white;border-top:1px solid var(--hair);padding:7px 17px;color:var(--muted);font-size:12px;gap:14px;line-height:1.35}
+output{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);white-space:nowrap}
+#feedback{flex:1;text-align:right;overflow-wrap:anywhere}
+#feedback.error,#loading.error{color:#aa2939}
+a{color:var(--blue);text-decoration:none}
+#dot{background:#259474;width:7px;height:7px;border-radius:50%;display:inline-block}
+body.busy #dot{background:#eaa022}
+#alert{position:fixed;top:62px;left:50%;transform:translateX(-50%);background:#792039;border-radius:12px;max-width:80vw;color:white;padding:10px 18px;z-index:10;box-shadow:0 6px 22px #44001a2b}
+#guide{font-size:12px;color:var(--muted)}
+#history{width:min(94vw,482px);padding:22px;border:1px solid var(--hair);border-radius:18px;color:var(--ink);box-shadow:0 22px 60px #1a34532e}
+#history::backdrop{background:#0c1c3f60;backdrop-filter:blur(3px)}
+#history .row{justify-content:space-between}
+#history select,#history input[type=file]{width:100%;max-width:none;margin:10px 0 0;padding:12px}
+#history p{white-space:pre-line;margin:16px 0;font-size:13px;line-height:1.7;color:var(--muted);overflow-wrap:anywhere}
+#history #trackError{color:#b12244}
+#history footer{padding:16px 0 0;justify-content:flex-end}
+#history #pauseAt{margin:0;padding:9px 12px}
+#takeover{color:#1646a5;background:#f0f6ff;border-color:#bfd0f2;font-variant-numeric:tabular-nums}
+body.playing iframe{pointer-events:none}
+body.playing .buttons>button:not(.track),body.playing #seed{display:none}
+body.playing .buttons>label{display:none}
+@media(min-width:1201px) and (max-width:1350px){header{gap:8px}header label{gap:4px}.brand strong{display:none}}
+#switcher{border:1px solid var(--hair);border-radius:20px;padding:22px;color:var(--ink);max-width:min(96vw,1580px);width:max-content;max-height:90vh;box-shadow:0 22px 60px #1a34532e}
+#switcher::backdrop{background:#0c1c3f60;backdrop-filter:blur(3px)}
+h2{margin:0 0 4px;letter-spacing:-.65px}
+#switcher .row{justify-content:space-between}
+#matrix{margin-top:16px}
+#switcher{width:min(1480px,96vw)}
+#wrist{padding:3px 8px;font-size:12px;color:#184daa}#wrist[hidden]{display:none}
+@media(max-width:1200px){.brand strong,#guide{display:none}header{gap:6px;padding:7px 8px}header label{font-size:0;gap:0}.buttons{gap:4px}footer{gap:8px}footer output:last-of-type{display:none}}
+body.playing #guide{display:inline;max-width:min(335px,35vw);overflow-wrap:anywhere;color:#1646a5;font-variant-numeric:tabular-nums}
+@media(max-width:940px){body.playing footer{flex-wrap:wrap}body.playing #guide{flex-basis:95%;max-width:none}}
+@media(min-width:711px) and (max-width:1350px){header :is(button,select,input){padding-inline:7px}#panel{max-width:16vw}#profile{max-width:21vw}}
+@media(min-width:711px) and (max-width:1050px){header :is(button,select,input){padding-inline:5px;font-size:12px}#panel{max-width:15vw}#profile{max-width:19vw}#seed{width:52px}}
+@media(max-width:710px){header{flex-wrap:wrap}#panel,select{max-width:42vw}.buttons{margin:0}#seed{width:52px}footer{font-size:10px}#feedback{flex-basis:100%;text-align:left}#alert{top:96px}}
+</style>
+<!--RAL_MATRIX-->
+</head>
+<body>
+<header>
+<a class="brand" href="/gallery" title="返回界面图谱" aria-label="RoboAgentLab 图谱"><span class="motif"><i></i><i></i><i></i><i></i></span><strong>RoboAgentLab</strong><small>图谱</small></a>
+<label>GUI<select id="panel" aria-label="GUI"></select></label>
+<label>环境<select id="profile" aria-label="仿真环境"></select></label>
+<label id="sides" hidden>操作臂<select id="side" aria-label="操作臂"><option value="left">左臂</option><option value="right">右臂</option></select></label>
+<div class="buttons">
+<label>Seed<input id="seed" type="number" value="2" min="0" max="2147483647" aria-label="Seed"></label>
+<button id="reset" title="按当前种子重新启动仿真">重置</button>
+<button id="replay" hidden title="复跑样例或本机操作记录">复跑</button>
+<button id="pause" class="track" hidden>暂停</button>
+<button id="nextAction" class="track" hidden>下一步</button>
+<button id="takeover" class="track" hidden>接手</button>
+<button id="trace" disabled title="保存本次操作的输入和前后状态">导出记录</button>
+<button id="select">组合矩阵</button>
+<div id="promptBar" role="group" aria-label="Skydive 提示词">
+ <button id="quickPrompt" disabled title="复制当前任务和界面的 Skydive 提示词"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></svg><span aria-live="polite">复制 Prompt</span></button>
+ <button id="briefButton" disabled aria-haspopup="dialog" aria-label="预览和编辑 Skydive 提示词" title="预览和编辑 Skydive 提示词"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="m4 6 4 4 4-4"/></svg></button>
+</div>
+</div>
+</header>
+<main><iframe title="机器人操作界面" sandbox="allow-scripts allow-downloads"></iframe><div id="loading" role="status"><div><span></span><p>正在读取本机环境</p><button id="retry" hidden>重试</button></div></div></main>
+<footer><span id="dot"></span><span id="native"></span><output id="step"></output><output id="xyz"></output><output id="gap"></output><button id="wrist" title="在 ACT 原生 20° 和辅助广角 65° 之间切换" hidden>腕部 65°</button><span id="guide"></span><span id="feedback" role="status"></span><a id="origin" target="_blank" rel="noreferrer">原项目 ↗</a><a target="_blank" href="/credits">License</a></footer>
+<!--RAL_BRIEF-->
+<div id="alert" role="alert" hidden></div>
+<dialog id="history" aria-labelledby="replayHeading">
+ <div class="row"><h2 id="replayHeading">复跑操作</h2><button id="cancel">返回</button></div>
+ <select id="sample" aria-label="操作记录">
+  <option value="file">导入自己的 JSON 记录…</option>
+ </select>
+ <input hidden type="file" accept=".json,application/json" id="upload" aria-label="上传本机操作记录">
+ <p id="trackInfo"></p>
+ <select id="pauseAt" aria-label="暂停位置" hidden></select>
+ <p id="trackError" role="alert" hidden></p>
+ <footer><span style="margin-right:auto">将重置当前回合</span><button class="primary" id="runTrack" disabled>重置并复跑</button></footer>
+</dialog>
+<dialog id="switcher"><div class="row"><div><h2>GUI × 仿真任务</h2><span id="count"></span></div><button id="back">返回</button></div><div id="matrix"></div></dialog>
+<script>
+const $=s=>document.querySelector(s);
+let profiles=[],panels=[],state,channel,trace=[],busy=false,opening=false,timer,attached=false;
+const profile=()=>profiles.find(p=>p.id===$('#profile').value);
+const panel=()=>panels.find(p=>p.id===$('#panel').value);
+const currentSide=()=>state?.frame.arms.arm?'arm':$('#side').value;
+const cloud=()=>['via','arc'].includes(panel().id);
+const param=new URLSearchParams(location.search);
+try{
+ const from=new URLSearchParams(location.hash.slice(1)).get('from');
+ if(from||param.get('trial')==='1')sessionStorage.setItem('ral-gallery',from||'');
+ const filters=sessionStorage.getItem('ral-gallery');
+ if(filters)$('.brand').href='/gallery#'+new URLSearchParams(filters);
+}catch{}
+let wide=param.get('wrist')!=='20';
+const usesWrist=()=>profile()?.driver==='act'&&!['tidy','moss','urai'].includes(panel()?.id);
+const summary=()=>({profile:state.profile.id,task:state.profile.task,seed:state.seed,gui:panel().id,...(state.frame.arms.left?{side:currentSide(),wrist:wide?65:20}:{})});
+function saveTrace(){
+ try{sessionStorage.setItem('ral-ops',JSON.stringify({id:state.id,operations:trace}))}catch{}
+}
+function restoreTrace(){
+ try{const item=JSON.parse(sessionStorage.getItem('ral-ops'));trace=item?.id===state.id?item.operations:[]}catch{trace=[]}
+}
+function feedback(text,error=false){
+ $('#feedback').textContent=text;
+ $('#feedback').classList.toggle('error',error);
+ clearTimeout(timer);
+ $('#alert').hidden=!error;
+ if(error){$('#alert').textContent=text;timer=setTimeout(()=>$('#alert').hidden=true,5000)}
+}
+async function request(payload){
+ if(['observe','action'].includes(payload.op)&&usesWrist())payload.wide_wrist=wide;
+ const response=await fetch(payload.trace?'/control?replay=1':'/control',{method:'POST',headers:{'Content-Type':'application/json','X-RAL':'sim'},body:JSON.stringify(payload)});
+ const data=await response.json();
+ if(!response.ok)throw new Error(data.error);
+ return data
+}
+function lock(value){
+ busy=value;
+ document.body.classList.toggle('busy',value);
+ for(const el of document.querySelectorAll('header button,header select,header input'))el.disabled=value;
+ $('#trace').disabled=value||!trace.length;
+ $('#wrist').disabled=value;
+ disableBrief(value||!state||!$('#loading').hidden);
+ if(attached)for(const id of ['#reset','#seed','#profile'])$(id).disabled=true;
+}
+function onState(){
+ const f=state.frame;
+ const budget=f.budget;
+ $('#step').textContent='STEP '+f.step+(budget?' / '+budget.limit:'')+(budget?.adaptive?' · '+(budget.extra?'练习 +'+budget.extra:'自动续步'):'');
+ $('#step').title=budget?.adaptive?'原生预算 '+budget.native+' 步，按需延长到 '+budget.limit+' 步。超过原生预算的结果单独记录。':'';
+ $('#native').textContent=[state.profile.work,f.engine].join(' · ');
+ $('#xyz').textContent='XYZ '+f.arms[currentSide()].xyz.map(x=>(1000*x).toFixed(1)).join(' / ')+' mm';
+ const item=panel();
+ document.title=item.name+' · '+state.profile.work+' / '+state.profile.label+' · RoboAgentLab';
+ $('#gap').textContent=f.controls.grip?'夹爪 '+(f.arms[currentSide()].opening*100).toFixed(1)+'%':'夹爪锁定';
+ const single=!f.arms.left;
+ $('#guide').textContent=['insp','strands'].includes(item.id)&&!f.controls.joints?'末端目标 · XYZ (mm)':
+  single&&item.id==='bigym'?'单臂摇杆与点动':single&&item.id==='roboclock'?'单臂键盘遥操作':
+  item.id==='touch'&&f.arms.arm?.peakPads?'指尖接触 · 动作峰值':item.control;
+ $('#origin').hidden=!item.repo;
+ $('#origin').href=item.repo?'https://github.com/'+item.repo:'';
+ const result=f.success===true?(budget?.extra&&!budget.successWithinLimit?'练习成功（已续步）':'原生判定成功'):'';
+ feedback([f.message,f.ended?'回合结束':'',result].filter(Boolean).join(' · '));
+ const separate=Object.keys(f.arms).length>1&&!['gumi','ui','bigym','roboclock'].includes(item.id);
+ $('#sides').hidden=!separate;
+ $('#wrist').hidden=!usesWrist();
+ $('#wrist').textContent='腕部 '+f.wristFov+'°';
+ const locationParams=new URLSearchParams(summary());
+ if(!attached&&param.get('budget')==='native')locationParams.set('budget','native');
+ history.replaceState(null,'','/?'+locationParams);
+}
+function updateMenus(){
+ const conf=profile();
+ for(const opt of $('#panel').options){
+  const item=panels.find(p=>p.id===opt.value);
+  opt.disabled=!conf.panels.includes(opt.value);
+  const suffix=['insp','strands'].includes(opt.value)&&conf.nativeJoints===false?' · XYZ':'';
+  if(opt.text!==item.name+suffix)opt.text=item.name+suffix;
+ }
+ for(const opt of $('#profile').options){
+  const option=profiles.find(p=>p.id===opt.value);
+  opt.disabled=!option.installed||!option.panels.includes($('#panel').value);
+ }
+}
+function loading(text,error=false){
+ $('#loading').hidden=!text;
+ $('#loading p').textContent=text;
+ $('#loading').classList.toggle('error',error);
+ $('#loading span').hidden=error;
+ $('#retry').hidden=!error;
+ if(text)disableBrief(true);
+}
+function packet(){
+ const last=playing&&trace.at(-1),side=currentSide(),gui=panel().id;
+ const applied=last&&last.gui===gui&&last.version===state.version&&last.action.arm===side?last.action:undefined;
+ const next=playing?.[trace.length];
+ const spot=comparing&&paused&&next?.gesture&&next.gui===gui&&next.from===state.frame.step&&
+   (gui==='tidy'||gui==='butler')&&next.action.type==='waypoint'?next.action.xyz:undefined;
+ return {state,side,panel:gui,goal:promptGoal(profile(),state.frame),attached,applied,panelState:applied?last.panelState:undefined,spot}
+}
+async function showPanel(){
+ if((cloud()&&!state.frame.depth)||(usesWrist()&&state.frame.wristFov!==(wide?65:20)))state=await request({op:'observe',cloud:cloud(),id:state.id});
+ onState();
+ const dual=!!state.frame.arms.left;
+ const iframe=$('iframe');
+ channel?.close();
+ const mc=new MessageChannel();
+ channel=mc.port1;
+ const active=channel;
+ const startupError=message=>{
+  if(!opening||channel!==active)return;
+  active.close();channel=undefined;
+  loading(message,true);
+  if(playing)finishTrack('复跑中止',true);
+  else{opening=false;lock(false)}
+ };
+ active.onmessage=async({data})=>{
+  if(active!==channel)return;
+  if(data.startupError){startupError(data.startupError);return}
+  if(data.ready){loading('');opening=false;if(playing){playNext();return}lock(false);iframe.focus();return}
+  if(data.error){feedback(data.error,true);return}
+  if(busy||data.version!==state.version){active.postMessage({...packet(),error:'上一条操作尚未完成，请重新操作'});return}
+  if(data.reset){if(attached){feedback('请用 /robot-task 重置此回合',true);return}await loadPanel(true);return}
+  if(data.sensor){
+   lock(true);
+   try{
+    const result=await request({id:state.id,op:'observe',version:state.version,sensor:data.sensor});
+    active.postMessage({...packet(),sensor:result.frame.sensor});
+   }catch(e){active.postMessage({...packet(),error:e.message})}
+   finally{lock(false)}
+   return;
+  }
+  if(!data.action)return;
+  if(state.frame.ended&&data.action.type!=='view'){
+   const error='回合已结束，无法继续下发动作。';
+   feedback(error,true);active.postMessage({...packet(),error});return
+  }
+  lock(true);
+  const prev=state.frame;
+  try{
+   state=await request({id:state.id,op:'action',version:state.version,action:data.action,cloud:cloud()});
+   if(['bigym','roboclock'].includes(panel().id)&&['left','right'].includes(data.action.arm))$('#side').value=data.action.arm;
+   recordAction(data.action,prev,data.panelState);onState();measureTrial(prev);active.postMessage(packet());
+  }catch(e){
+   feedback(e.message,true);
+   try{state=await request({id:state.id,op:'observe',cloud:cloud()});onState();feedback(e.message,true)}
+   catch{loading('会话已更换或过期。请刷新或重置。',true)}
+   active.postMessage({...packet(),error:e.message});
+  }finally{lock(false)}
+ };
+ iframe.onload=()=>{if(active===channel)iframe.contentWindow.postMessage(packet(),'*',[mc.port2])};
+ iframe.src='/panel?id='+panel().id+'&dual='+(dual?1:0);
+ setTimeout(()=>startupError('界面未能载入，请切换或重置。'),15000);
+}
+async function loadPanel(restart=false){
+ if(busy)return;
+ reference=undefined;
+ if(!profile()?.installed||!panel()||!profile().panels.includes(panel().id)){matrix();return}
+ if(!$('#seed').reportValidity()){if(state)$('#seed').value=state.seed;else $('#seed').value='2';return}
+ updateMenus();
+ lock(true);opening=true;
+ loading(profile().work+' · '+profile().label+'　/　'+panel().name);
+ channel?.close();
+ channel=undefined;
+ try{
+  if(attached){
+    state=await request({op:'current'});restoreTrace();
+  }else if(restart||state?.profile?.id!==profile().id){
+   if(!restart&&!state){
+    const previous=await request({op:'current'}).catch(()=>null);
+    if(previous?.profile?.id===profile().id&&previous.seed===Number($('#seed').value)&&
+       !(previous.frame.budget?.adaptive&&param.get('budget')==='native')){state=previous;restoreTrace()}
+   }
+   if(restart||!state||state.profile.id!==profile().id){
+    const next=await request({op:'start',profile:profile().id,seed:Number($('#seed').value),id:state?.id,replace:true,budget:param.get('budget')==='native'?'native':'adaptive'});
+    trace=[];state=next;saveTrace();$('#side').value=param.get('side')==='right'?'right':'left';
+   }
+  }
+  await showPanel();
+ }catch(e){loading(e.message,true);opening=false;lock(false)}
+}
+function matrix(){
+ $('#count').textContent=panels.length+' 套界面 · '+groupTasks(profiles).size+' 个项目';
+ combinationIndex($('#matrix'),panels,profiles,(gui,env)=>{
+   const b=document.createElement('button');
+   b.textContent=env.installed?'↗':'–';b.disabled=!env.installed;
+   b.classList.toggle('selected',!!state&&panel().id===gui.id&&state.profile.id===env.id);
+   b.title=gui.name+' · '+env.task+(!env.installed?' · 未安装':'');b.setAttribute('aria-label',b.title);
+   b.onclick=()=>{$('#profile').value=env.id;$('#panel').value=gui.id;$('#switcher').close();loadPanel()};
+   return b
+ },null,env=>{
+   const b=document.createElement('button');
+   b.onclick=()=>{$('#switcher').close();chooseExample(env.comparison,env)};
+   return b
+ });
+ $('#switcher').showModal()
+}
+$('#wrist').onclick=async()=>{
+ if(busy||!usesWrist())return;
+ lock(true);wide=!wide;
+ try{
+  state=await request({op:'observe',cloud:cloud(),id:state.id});
+  onState();channel.postMessage(packet())
+ }catch(e){wide=!wide;feedback(e.message,true)}
+ finally{lock(false)}
+};
+$('#back').onclick=()=>$('#switcher').close();
+$('#switcher').onclose=()=>{if(!state&&!opening&&!busy&&!$('#history').open&&location.hash==='#matrix')location.href='/gallery'};
+$('#select').onclick=matrix;
+$('#reset').onclick=()=>{if($('#seed').reportValidity())loadPanel(true)};
+$('#retry').onclick=()=>location.reload();
+setupBrief(()=>[profile(),panel(),state.frame,currentSide()]);
+$('#side').onchange=$('#panel').onchange=()=>loadPanel();
+$('#profile').onchange=()=>loadPanel(true);
+$('#trace').onclick=()=>{
+ const blob=new Blob([JSON.stringify({id:state.id,profile:state.profile,seed:state.seed,budget:state.frame.budget?.adaptive?'adaptive':'native',time:state.frame.budget,operations:trace},null,2)],{type:"application/json"});
+ const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download='ral-'+profile().id+'-'+state.id.slice(0,8)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2500);
+};
+// A replay feeds the recorded actions back through the same Pi connection.
+// The frame shown by each panel is freshly rendered by the live simulator.
+let candidate,reading=0,playing,stopping=false,examples=[];
+let comparing=false,reference;
+let paused=false,resume;
+function setPaused(value){
+ paused=value;
+ $('#pause').textContent=paused?'继续':'暂停';
+ $('#nextAction').hidden=!paused;
+ $('#nextAction').disabled=!resume;
+ if(!value)resume?.()
+}
+function controlPlayback(){
+ for(const key of ['#takeover','#pause','#nextAction']){
+  $(key).hidden=!playing;
+  $(key).disabled=false
+ }
+ resume=undefined;
+ setPaused(false)
+}
+$('#pause').onclick=()=>setPaused(!paused);
+$('#nextAction').onclick=()=>resume?.();
+// Keep the original panel visible while the operator steps through the trace.
+function motion(a){
+ const vector=(v,f=1)=>(Array.isArray(v)?v:[v]).map(x=>Number((x*f).toFixed(1))).join(' / ');
+ const arm=a.arm==='left'?'左臂 ':a.arm==='right'?'右臂 ':'';
+ const grip=a.opening===undefined?'':'夹爪 '+Math.round(100*a.opening)+'%';
+ const withGrip=s=>arm+[s,grip].filter(Boolean).join(' · ');
+ switch(a.type){
+  case 'waypoint':return withGrip('目标 XYZ '+vector(a.xyz,1000)+' mm');
+  case 'jog':return withGrip([a.mm&&'ΔXYZ '+vector(a.mm)+' mm',a.deg&&'ΔR '+vector(a.deg)+'°'].filter(Boolean).join(' · '));
+  case 'joints':return withGrip('关节 '+vector(a.radians,180/Math.PI)+'°');
+  case 'grip':return withGrip('');
+  case 'skill':return arm+[a.name,a.object].filter(Boolean).join(' ');
+  case 'gumi':{
+   const keys=Array.isArray(a.units)?a.units.join(' → '):a.units;
+   return a.command||a.unit||keys||[a.left&&'L '+a.left,a.right&&'R '+a.right].filter(Boolean).join('　')
+  }
+  case 'pixel':return withGrip('选点 '+vector(a.uv,100)+'%');
+  case 'line':return withGrip(vector(a.start,100)+'% → '+vector(a.end,100)+'%');
+  default:return a.type
+ }
+}
+// A paused comparison can become a manual trial. Compare just the first
+// submitted motion against the saved pose for that exact seed and step.
+function measureTrial(prev){
+ const trial=reference;
+ reference=undefined;
+ if(!trial||trial.id!==state.id||trial.op.gui!==panel().id||trial.op.from!==prev.step)return;
+ const actual=state.frame.arms;
+ let mm=0,grip=0,degrees=0;
+ for(const [side,s] of Object.entries(trial.op.after)){
+  const arm=actual[side];
+  mm=Math.max(mm,1000*Math.hypot(...s.xyz.map((v,i)=>arm.xyz[i]-v)));
+  degrees=Math.max(degrees,...s.q.map((v,i)=>Math.abs(arm.q[i]-v)*180/Math.PI));
+  grip=Math.max(grip,100*Math.abs(arm.opening-s.opening))
+ }
+ const diffs=['末端 '+mm.toFixed(1)+' mm','关节 '+degrees.toFixed(2)+'°'];
+ if(state.frame.controls.grip)diffs.push('夹爪 '+grip.toFixed(1)+'%');
+ feedback(['与样例最大偏差',...diffs,$('#feedback').textContent].filter(Boolean).join(' · '))
+}
+function awaitNext(){
+ if(!paused||stopping)return;
+ const op=playing[trace.length];
+ $('#guide').textContent='下一步 · '+motion(op.action);
+ if(comparing&&op.gesture)feedback(op.gesture);
+ $('#nextAction').disabled=false;
+ return new Promise(resolve=>{
+  resume=()=>{resume=undefined;$('#nextAction').disabled=true;resolve()}
+ })
+}
+async function readTrack(stopAt){
+ const ticket=++reading;
+ candidate=null;
+ const stops=$('#pauseAt');
+ stops.replaceChildren(new Option('连续复跑','-1'));
+ stops.hidden=true;
+ $('#runTrack').disabled=true;
+ $('#trackInfo').textContent='';
+ $('#trackError').hidden=true;
+ const name=$('#sample').value;
+ $('#upload').hidden=name!=='file';
+ try{
+  let track;
+  if(name==='file'){
+   const file=$('#upload').files[0];
+   if(!file)return;
+   if(file.size>8_000_000)throw new Error('记录较大，请用 replay.ts 复跑。');
+   track=JSON.parse(await file.text());
+  }else{
+   const r=await fetch('/example?name='+encodeURIComponent(name));
+   if(!r.ok)throw new Error('无法读取样例');
+   track=await r.json();
+  }
+  if(ticket!==reading)return;
+  const env=profiles.find(p=>p.id===track?.profile?.id&&p.task===track.profile.task);
+  const ops=track?.operations;
+  if(!env||!Array.isArray(ops)||!ops.length||!Number.isInteger(track.seed)||track.seed<0||track.seed>2147483647)
+   throw new Error('请选择从重置开始的 RoboAgentLab 操作记录。');
+  if(!env.installed)throw new Error('尚未安装 '+env.work);
+  let end=0;
+  for(const [i,x] of ops.entries()){
+   if(x?.version!==i+1||x.from!==end||x.task!==env.task||x.profile!==env.id||x.seed!==track.seed||!env.panels.includes(x.gui)||!x.action||!x.before||!x.after||!Number.isSafeInteger(x.to)||x.to<end)
+     throw new Error('第 '+(i+1)+' 条记录不完整或顺序有误。');
+   end=x.to;
+  }
+  const sequence=[...new Set(ops.map(x=>panels.find(p=>p.id===x.gui)?.name))];
+  $('#trackInfo').textContent=sequence.join(' → ')+'\n'+env.work+' · '+env.task+' · Seed '+track.seed+' · '+ops.length+' 条操作 · '+end+' 步'+(env.comparison===name?'\n同一回合依次切换界面。暂停后可逐步查看或接手。':'');
+  const seen=new Set();
+  for(const [index,op] of ops.entries()){
+   const first=!seen.has(op.gui);
+   if(!first&&(name==='file'||env.comparison===name))continue;
+   seen.add(op.gui);
+   const label=panels.find(p=>p.id===op.gui).name;
+   const side=op.action.arm==='right'?' · 右臂':op.action.arm==='left'?' · 左臂':'';
+   stops.add(new Option((index===0?'首步前暂停':'第 '+(index+1)+' 条操作前暂停')+' · '+label+side,String(index)));
+   if((first&&op.gui===stopAt)||String(index+1)===stopAt)stops.value=String(index);
+  }
+  stops.hidden=false;
+  candidate=track;
+  $('#runTrack').disabled=false
+ }catch(e){
+  if(ticket!==reading)return;
+  $('#trackError').hidden=false;
+  $('#trackError').textContent=e instanceof SyntaxError?'无法读取这个 JSON 文件。':e.message
+ }
+}
+function chooseExample(id,env=profile(),stopAt){
+ const menu=$('#sample');
+ menu.querySelector('[data-compare]')?.remove();
+ if(env?.comparison&&env.installed){
+  const opt=new Option('逐个试用 · '+env.label+' · '+env.panels.length+' 套界面',env.comparison);
+  opt.dataset.compare='true';
+  menu.add(opt,0)
+ }
+ const samePanel=examples.filter(item=>item.guis.includes(panel()?.id)&&profiles.find(p=>p.id===item.profile)?.installed);
+ menu.value=id||samePanel.find(item=>item.profile===env?.id)?.id||env?.comparison||'file';
+ $('#upload').value='';
+ $('#history').showModal();
+ readTrack(stopAt)
+}
+$('#replay').onclick=()=>chooseExample();
+$('#history').onclose=()=>{if(!state&&!playing&&!busy)location.replace('/gallery')};
+$('#cancel').onclick=()=>$('#history').close();
+$('#sample').onchange=$('#upload').onchange=()=>readTrack();
+function finishTrack(message,failed=false){
+ const next=playing?.[trace.length];
+ reference=!failed&&comparing&&paused&&stopping&&next?.gesture&&next.gui===panel().id&&next.from===state.frame.step?{id:state.id,op:next}:undefined;
+ comparing=false;
+ playing=undefined;
+ stopping=false;
+ document.body.classList.remove('playing');
+ $('iframe').inert=false;
+ controlPlayback();
+ opening=false;
+ lock(false);
+ $('#guide').textContent=panel().control;
+ if(reference)feedback('手动复测 · '+reference.op.gesture);
+ else if(failed)feedback(message,true);
+ else feedback([message,$('#feedback').textContent].filter(Boolean).join(' · '));
+}
+function pickTrackPanel(op){
+ $('#panel').value=op.gui;
+ $('#side').value=op.side==='right'?'right':'left';
+ wide=op.wrist===65;
+ updateMenus();
+}
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function replayOne(op){
+ const prev=state.frame;
+ state=await request({op:'play',id:state.id,version:state.version,gui:op.gui});
+ recordAction(op.action,prev,op.panelState);
+}
+async function playNext(){
+ try{
+  await pause(540);
+  while(playing){
+   if(stopping){finishTrack('已交回手动控制');return}
+   const op=playing[trace.length];
+   if(!op){finishTrack('复跑一致 · '+trace.length+' 条操作');return}
+   if(op.gui!==panel().id||(op.side&&currentSide()!==op.side)||(op.wrist&&wide!==(op.wrist===65))){
+    pickTrackPanel(op);
+    opening=true;
+    loading(panel().name);
+    await showPanel();
+    return;
+   }
+   $('#takeover').textContent=trace.length+' / '+playing.length+'　接手';
+   await awaitNext();
+   if(stopping){finishTrack('已交回手动控制');return}
+   $('#nextAction').disabled=true;
+   $('#takeover').textContent=(trace.length+1)+' / '+playing.length+'　接手';
+   await replayOne(op);
+   onState();channel.postMessage(packet());
+   $('#guide').textContent=motion(op.action);
+   await pause(620);
+  }
+ }catch(e){
+  try{state=await request({id:state.id,op:'observe',cloud:cloud()});onState();channel.postMessage(packet())}
+  catch{loading('会话已更换或过期。请刷新或重置。',true)}
+  finishTrack('第 '+(trace.length+1)+' 条操作未能复现 · '+e.message,true)
+ }
+}
+$('#takeover').onclick=()=>{stopping=true;resume?.();$('#takeover').disabled=true;$('#takeover').textContent='正在交回…'};
+$('#runTrack').onclick=async()=>{
+ if(attached||!candidate||busy)return;
+ const selected=candidate,stop=Number($('#pauseAt').value);
+ $('#runTrack').disabled=true;
+ lock(true);
+ try{
+  const next=await request({op:'start',profile:selected.profile.id,seed:selected.seed,id:state?.id,replace:true,trace:selected});
+  $('#history').close();
+  state=next;trace=[];saveTrace();
+  $('#profile').value=state.profile.id;$('#seed').value=state.seed;
+  reference=undefined;
+  comparing=$('#sample').value!=='file';
+  playing=selected.operations;
+  pickTrackPanel(playing[0]);
+  document.body.classList.add('playing');
+  $('iframe').inert=true;
+  opening=true;
+  loading(panel().name);
+  controlPlayback();
+  // Reach a bookmarked panel through the same validated pi calls. Only
+  // skip the dwell time and loading of intermediate web interfaces.
+  channel?.close();
+  channel=undefined;
+  if(stop>0){
+   $('#pause').hidden=true;
+   const label=panels.find(p=>p.id===playing[stop].gui).name;
+   while(trace.length<stop&&!stopping){
+    loading('准备 '+label+' · '+(trace.length+1)+' / '+stop);
+    $('#takeover').textContent='接手';
+    await replayOne(playing[trace.length]);
+    pickTrackPanel(playing[trace.length]);
+   }
+   $('#pause').hidden=false;
+  }
+  setPaused(stop>=0);
+  $('#takeover').textContent=trace.length+' / '+playing.length+'　接手';
+  loading(panel().name);
+  await showPanel()
+ }catch(e){
+  if(playing){
+   finishTrack(e.message,true);
+   loading('复跑在第 '+(trace.length+1)+' 条操作中止。请重置后重试。',true)
+  }
+  else{
+   $('#trackError').hidden=false;$('#trackError').textContent=e.message;
+   $('#runTrack').disabled=false;lock(false);
+  }
+ }
+};
+function recordAction(action,prev,panelState){
+ trace.push({...summary(),version:state.version,action,panelState,from:prev.step,to:state.frame.step,before:prev.arms,after:state.frame.arms,objects:state.frame.objects,reward:state.frame.reward,success:state.frame.success,ended:state.frame.ended});
+ saveTrace()
+}
+
+async function init(){
+ const catalog=await fetch('/catalog').then(r=>r.json());
+ ({profiles,panels,examples}=catalog);attached=catalog.mode==='attached';
+ for(const e of examples)$('#sample').add(new Option(e.label,e.id),$('#sample').options.length-1);
+ $('#replay').hidden=attached;
+ if(attached)$('#reset').title='请用 pi 的 /robot-task 重置此回合';
+ fillMenu($('#profile'),profiles,p=>{
+  const option=new Option(p.work+' · '+p.label,p.id);option.disabled=!p.installed;return option
+ });
+ for(const p of panels)$('#panel').add(new Option(p.name,p.id));
+ const gui=panels.find(p=>p.id===param.get('gui'))||panels[0];
+ const available=profiles.filter(p=>p.installed&&p.panels.includes(gui.id));
+ $('#panel').value=gui.id;
+ $('#seed').value=attached?catalog.seed:param.get('seed')||'2';
+ $('#side').value=param.get('side')==='right'?'right':'left';
+ if(!available.length){
+   loading('未找到适配该界面的任务。请从组合矩阵中选择。',true);
+   return
+ }
+ const requested=param.get('profile');
+ const match=available.find(p=>p.id===requested);
+ $('#profile').value=(match||available[0]).id;
+ if(requested&&!match){
+  const known=profiles.find(p=>p.id===requested);
+  loading(!known?'未找到该任务，请重新选择。':known.installed?'该任务不支持这套界面，请从组合矩阵中选择。':known.work+' 的运行环境缺失，请运行 prepare.sh 或切换任务。',true);
+  return;
+ }
+ if(param.get('gui')&&!panels.some(p=>p.id===param.get('gui'))){loading('未找到该界面，请从组合矩阵中选择。',true);return}
+ const example=param.get('example');
+ if(!attached&&example&&(examples.some(e=>e.id===example)||profile()?.comparison===example)){
+  chooseExample(example,profile(),param.get('pause'));
+  return
+ }
+ if(location.hash==='#matrix'){loading('请从组合矩阵中选择。');matrix();return}
+ await loadPanel(!attached&&!!match&&param.get('trial')==='1');
+}
+// A pi command can advance an attached session while the manual panel is idle.
+let syncing=false;
+setInterval(async()=>{
+ if(!attached||document.hidden||!state||busy||syncing||!channel)return;
+ const current=state;
+ syncing=true;
+ try{
+  const revision=await request({op:'revision'});
+  if(revision.id!==current.id||revision.version===current.version)return;
+  const next=await request({op:'observe',id:current.id,cloud:cloud()});
+  if(!busy&&state===current){state=next;onState();channel.postMessage(packet())}
+ }catch(e){if(state===current&&!busy)feedback('Pi 回合已断开',true)}
+ finally{syncing=false}
+},1250);
+init().catch(e=>loading(e.message,true));
+</script></body></html>

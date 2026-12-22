@@ -1,0 +1,124 @@
+<script>
+/* All pixel commands are tied to a specific observation revision. */
+const Strokes=(()=>{
+ const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+ let cancelled=false,running=false;
+ const near=(p,q)=>Math.hypot(...p.map((x,i)=>x-q[i]));
+ async function project(points,offset,drop){
+  const {version}=RAL.packet.state,f=RAL.frame;
+  const {depth,width,height}=await RAL.sensor('head');
+  const raw=new DataView(Uint8Array.from(atob(depth),ch=>ch.charCodeAt(0)).buffer);
+  if(version!==RAL.packet.state.version)throw Error('画面已变化，请重新选点');
+  const {origin:o,right:r,forward:v,up:u,focal}=f.camera;
+  return points.map(([x,y],i)=>{
+   const row=clamp(Math.floor(y*height),0,height-1),col=clamp(Math.floor(x*width),0,width-1);
+   const z=raw.getFloat32((row*width+col)*4,true);
+   if(!Number.isFinite(z)||z<=.01||z>2.6*f.view.distance)throw Error('该点没有有效的深度');
+   const p=o.map((a,k)=>a+z*(v[k]+((col-width*.5)*r[k]+(height*.5-row)*u[k])/focal));
+   if(p[2]<f.table-.04)throw Error('选点位于工作台下方，请选择可见的操作面');
+   p[2]=Math.max(f.table+.008,p[2]+(i&&drop!=null?drop:offset));
+   return p;
+  })
+ }
+ function plan(points,mode,clearance=.11,arm=RAL.packet.side){
+  const t=points[0],last=points.at(-1),arr=[];
+  const add=(xyz,opening)=>arr.push({type:'waypoint',xyz,arm,...(opening===undefined?{}:{opening})});
+  if(!t)return arr;
+  if(mode==='pick-place'||mode==='grasp'||mode==='drop'){
+   const elevated=[t[0],t[1],Math.max(t[2],last[2])+clearance];
+   add(RAL.frame.arms[arm].xyz,1);add(elevated,1);add(elevated,1);
+   add([t[0],t[1],t[2]+.035],1);add(t,1);add(t,0);add(t,0);
+   add([t[0],t[1],t[2]+clearance/2],0);add(elevated,0);
+   if(mode!=='grasp'&&points.length>1){
+    for(const pt of points.slice(1))add([pt[0],pt[1],elevated[2]],0);
+    if(mode!=='drop')add(last,0);
+    add(mode==='drop'?[last[0],last[1],elevated[2]]:last,1);
+    add([last[0],last[1],elevated[2]],1)
+   }
+  }else{
+   for(const p of points)add(p);
+   // A single Move denotes a destination. Keep the cadence of deliberate
+   // multi-point strokes, pick sequences and explicit gripper transitions.
+   if(mode==='move'&&arr.length===1)arr[0].settle=true
+  }
+  for(let i=0;i<arr.length;i++){
+   const prev=i?arr[i-1].xyz:RAL.frame.arms[arm].xyz;
+   if(near(arr[i].xyz,prev)>1.2)throw Error('目标过远，请在操作台附近选点')
+  }
+  return arr;
+ }
+ async function execute(plan,onProgress){
+  if(running)return;
+  running=true;cancelled=false;
+  try{
+   for(const [i,a] of plan.entries()){
+    if(cancelled||RAL.frame.ended)break;
+    await RAL.move(a);
+    onProgress?.(i+1,plan.length);
+    const delay=Number(document.getElementById('ral-speed')?.value||0);if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
+   }
+   return !cancelled;
+  }finally{running=false}
+ }
+ function moveOffset(){
+  if(RAL.packet.panel==='butler')return .085;
+  return RAL.frame.controls.grip?.068:.022
+ }
+ // Locate the saved Move target in the current camera. A hint never
+ // becomes part of the selection, even when the operator takes over.
+ function indication(w,h){
+  const p=RAL.packet.spot;
+  if(!p||p[2]<=RAL.frame.table+.008)return;
+  const {origin,right,forward,up,focal}=RAL.frame.camera;
+  const d=p.map((n,i)=>n-origin[i]);
+  d[2]-=moveOffset();
+  const dot=v=>v.reduce((s,n,i)=>s+n*d[i],0);
+  const z=dot(forward);if(z<=0)return;
+  const x=Math.round(w/2+focal*dot(right)/z),y=Math.round(h/2-focal*dot(up)/z);
+  if(x>=0&&x<w&&y>=0&&y<h)return [(x+.5)/w,(y+.5)/h]
+ }
+ function stroke(canvas,getPoints,style='#2eccef'){
+  const ctx=canvas.getContext('2d');let image,box,seq=0;
+  const pixel=([x,y])=>[box[0]+box[2]*x,box[1]+box[3]*y];
+  function draw(){
+   const parent=canvas.parentElement;if(!image||!parent)return;
+   const w=canvas.width=Math.max(1,parent.clientWidth),h=canvas.height=Math.max(1,parent.clientHeight);
+   const ratio=Math.min(w/image.width,h/image.height);
+   box=[(w-image.width*ratio)/2,(h-image.height*ratio)/2,image.width*ratio,image.height*ratio];
+   ctx.fillStyle='#090f16';ctx.fillRect(0,0,w,h);ctx.drawImage(image,...box);
+   const pts=getPoints();
+   if(!pts.length){
+    const uv=indication(image.width,image.height);if(!uv)return;
+    const [x,y]=pixel(uv);
+    ctx.save();ctx.translate(x,y);ctx.lineCap='round';
+    ctx.beginPath();ctx.arc(0,0,13,0,2*Math.PI);
+    for(let i=0;i<4;i++){ctx.moveTo(5,0);ctx.lineTo(17,0);ctx.rotate(Math.PI/2)}
+    ctx.lineWidth=4;ctx.strokeStyle='#152438bb';ctx.stroke();
+    ctx.lineWidth=2;ctx.strokeStyle='#ffcf58';ctx.stroke();
+    ctx.fillStyle='#fff';ctx.fillRect(-1,-1,2,2);
+    ctx.restore();return
+   }
+   ctx.strokeStyle=style;ctx.fillStyle=style;ctx.lineWidth=3;ctx.lineCap='round';ctx.lineJoin='round';
+   ctx.beginPath();pts.forEach((p,i)=>{const [x,y]=pixel(p);if(!i)ctx.moveTo(x,y);else ctx.lineTo(x,y)});ctx.stroke();
+   pts.forEach((p,i)=>{
+    const [x,y]=pixel(p);ctx.beginPath();ctx.arc(x,y,6,0,Math.PI*2);ctx.fillStyle=style;ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke();
+    if(pts.length<9){ctx.font='bold 12px monospace';ctx.fillStyle='#101c26';ctx.fillRect(x+8,y-22,21,18);ctx.fillStyle='#fff';ctx.fillText(String(i+1),x+15,y-9)}
+   })
+  }
+  function update(url){
+   const img=new Image(),id=++seq;
+   RAL.firstImage(img);
+   img.onload=()=>{if(id===seq){image=img;draw()}};img.src=url
+  }
+  const xy=e=>{
+   if(!box)return;
+   const [a,b]=RAL.xy(e,canvas),x=(a*canvas.width-box[0])/box[2],y=(b*canvas.height-box[1])/box[3];
+   if(x<0||x>1||y<0||y>1)return;
+   return [x,y]
+  };
+  new ResizeObserver(draw).observe(canvas.parentElement);
+  return {draw,update,xy}
+ }
+ return {stroke,project,plan,execute,near,moveOffset,cancel:()=>cancelled=true,get running(){return running}}
+})();
+</script>

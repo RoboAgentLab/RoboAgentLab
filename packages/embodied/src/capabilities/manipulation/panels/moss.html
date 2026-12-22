@@ -1,0 +1,156 @@
+<style>
+#viewport{overflow:hidden;display:grid;place-items:center;background:#080f17}
+#viewport img{height:100%;width:100%;min-height:0;object-fit:contain;cursor:grab;touch-action:none}
+.arena{min-height:330px}
+.mission{pointer-events:none;text-shadow:0 2px 15px #0007}
+.mission p{max-width:300px}
+.mission h1{font-size:clamp(24px,3vw,48px)}
+.scene-tag{background:#071420aa;border-radius:5px;padding:7px 10px}
+#manual button{font-size:11px;padding:8px}
+#manual button:disabled{opacity:.45}
+#events li{overflow-wrap:anywhere}
+#mode-label{white-space:nowrap}
+details[open] p:empty{display:none}
+.bench{padding:12px 32px 10px}
+.bench .scenarios{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin}
+.bench .scenarios>*{flex-shrink:0}
+.bench details{margin-top:10px}
+#scenario-description{margin:6px 0}
+@media(max-width:800px){.bench{padding-inline:12px}}
+#viewport img{user-select:none}
+main{min-height:330px;height:clamp(330px,calc(100vh - 336px),850px)}
+@media(max-width:800px){main{height:auto}.mission{display:none}.arena{min-height:340px}}
+</style>
+<script>
+(()=>{
+ const $=id=>document.getElementById(id),q=sel=>document.querySelector(sel);
+ const set=(id,msg)=>{if($(id))$(id).textContent=msg};
+ const remove=sel=>document.querySelectorAll(sel).forEach(node=>node.remove());
+ let object,initial,operation='',carried,carryButton,seq=0;
+ const stage=document.createElement('img');stage.alt='Simulation';stage.draggable=false;
+ $('viewport').append(stage);stage.id='ral-moss';
+ $('api-toggle').remove();q('.brand').removeAttribute('href');
+ remove('#legacy-frame,.legacy,.disclosure a,.cost,#stop,#pause,.api-control button');
+ q('.bench details').open=true;q('.bench details p').textContent='';
+ set('mode-label','LOCAL SIM');set('api-note','MANUAL CONTROL');
+ q('aside .eyebrow').textContent='02 / MANUAL CONTROL';
+ q('.mission .eyebrow').textContent='01 / GIVE IT A GOAL';
+ q('.mission p').textContent='';
+ set('decision','Your call.');set('source','Manual actions · no Jev API');
+ $('instruction').readOnly=true;
+ const events=$('events');
+ const record=text=>{const li=document.createElement('li');li.textContent=text;events.prepend(li);while(events.children.length>6)events.lastChild.remove()};
+ // Goal sites are destinations, never candidates for the gripper.
+ function goal(f){
+  if(!object)return;
+  const m=object.match(/^object_(\d+)$/);
+  const targets=f.objects;
+  return targets['goal:'+object]??(m?targets['object_target_'+m[1]]:undefined)??targets.goal??targets.goal_site??targets.target
+ }
+ function pickTarget(f){
+  const row=q('.bench .scenarios');row.replaceChildren();
+  const label=document.createElement('span');label.textContent='OBJECT';row.append(label);
+  const names=Object.keys(f.objects).filter(k=>!/(?:^|_)(?:goal|target)(?:$|[:_])/i.test(k));
+  for(const k of names){
+   const b=document.createElement('button');b.textContent=k.toUpperCase();
+   b.onclick=()=>{if(RAL.busy)return;object=k;carried=undefined;for(const el of row.querySelectorAll('button'))el.classList.toggle('selected',el===b);render(RAL.frame)};
+   row.append(b);if(!object){object=k;b.className='selected'}
+  }
+  row.hidden=!names.length;
+  if(!names.length)q('.mission h1').innerHTML='MOVE.<br><em>MAKE CONTACT.</em>'
+ }
+ async function execute(id){
+  if(RAL.busy)return;
+  const a=RAL.arm,f=RAL.frame,start=performance.now();
+  let cmd={type:'skill',name:id,mm:id==='pick'?105:80,object};
+  if(id==='reposition'||id==='home')cmd={type:'waypoint',xyz:initial,settle:true};
+  if(id==='carry'){
+   const target=goal(f);
+   if(!target)return;
+   cmd={type:'waypoint',xyz:[target[0],target[1],a.xyz[2]],settle:true}
+  }
+  if(id==='lower'&&carried&&carried===object){
+   const target=goal(f),pos=f.objects[object];
+   if(!target||!pos)return;
+   // Lower from the current XY. Keep the measured vertical grasp offset,
+   // including on tasks where the goal marker is flush with the table.
+   const z=Math.max(f.table+.02,target[2])+a.xyz[2]-pos[2]+.002;
+   cmd={type:'waypoint',xyz:[a.xyz[0],a.xyz[1],Math.min(a.xyz[2],z)],settle:true}
+  }
+  if(id==='clear')cmd={type:'skill',name:'lift',mm:40};
+  if(id==='release')cmd.name='open';
+  if(id==='retry')cmd.name='pick';
+  operation=id;set('phase','RUNNING');set('action',id.toUpperCase());
+  const old=f.step;
+  try{
+   const next=await RAL.move(cmd,{object,button:id});
+   carried=id==='carry'?object:undefined;
+   seq++;set('decision','PHYSICS CHECK');set('source','Manual action · '+id);
+   set('latency',Math.round(performance.now()-start)+' ms');
+   record('#'+seq+'  '+id.toUpperCase()+' · '+(next.step-old)+' steps');
+  }catch(e){set('action',e.message);RAL.error(e)}
+ }
+ function camera(delta){
+  const v=RAL.frame.view;
+  RAL.act({type:'view',...v,distance:Math.min(3,Math.max(.2,v.distance*delta))})
+ }
+ $('zoom-in').onclick=()=>camera(.85);$('zoom-out').onclick=()=>camera(1.18);
+ $('camera-reset').onclick=()=>RAL.act({type:'view',...RAL.frame.viewDefault});
+ let pt;
+ stage.onpointerdown=e=>{pt=[e.clientX,e.clientY];stage.setPointerCapture(e.pointerId)};
+ stage.onpointerup=e=>{
+  if(!pt)return;
+  let dx=e.clientX-pt[0],dy=e.clientY-pt[1];pt=null;
+  if(Math.abs(dx)+Math.abs(dy)<4)return;
+  const v=RAL.frame.view;
+  RAL.act({type:'view',...v,yaw:(v.yaw-dx*.35)%360,pitch:Math.max(-87,Math.min(-7,v.pitch-dy*.3))})
+ };
+ $('reset').onclick=()=>RAL.reset();
+ function render(f){
+  const a=RAL.arm,forces=a.pads.map(p=>p.force);
+  RAL.show('ral-moss',f.rgb);
+  set('contacts',forces.length?forces.filter(n=>n>.01).length+' / '+forces.length:'—');
+  set('phase',f.ended?'ENDED':'READY · MANUAL');
+  set('action',f.step+' steps · '+(operation||'simulation'));
+  if(carryButton){
+   const target=goal(f);
+   carryButton.disabled=!target;
+   carryButton.title=target?'Move above the goal. Then LOWER and RELEASE.':'No goal position in this task'
+  }
+  const xyz=f.objects[object];
+  set('scenario-description',xyz?[object,xyz.map(v=>(v*1000).toFixed(1)).join('  /  ')+' mm'].join(' · '):'');
+  const stats=$('probabilities');stats.textContent=forces.length?('L  '+forces[0].toFixed(2)+' N   ·   R  '+forces[1].toFixed(2)+' N'):'';
+ }
+ RAL.observe((f,{state,panelState})=>{
+  if(!initial){
+   initial=RAL.arm.xyz;
+   pickTarget(f);
+   q('.scene-tag').textContent=f.engine.toUpperCase()+' · '+state.profile.robot;
+   $('instruction').value=state.profile.task;
+   set('version-label',state.profile.work);
+   q('.disclosure span').textContent='Simulation only · '+state.profile.robot;
+   const actions=['reposition','approach','align','lower','close','lift','retry','clear','carry','release','home'];
+   const canPick=object&&f.controls.grip;
+   $('run').textContent=canPick?'PICK →':'LIFT →';$('run').onclick=()=>execute(canPick?'pick':'lift');
+   for(const name of actions){
+    const b=document.createElement('button');b.textContent=name.toUpperCase();b.onclick=()=>execute(name);$('manual').append(b);
+    if(name==='carry')carryButton=b;
+    if((!object&&['approach','align','lower','retry'].includes(name))||(!f.controls.grip&&['close','release','retry'].includes(name)))RAL.disable(b)
+   }
+  }
+  // When resuming a recording after CARRY, LOWER is relative to this
+  // object's goal. Restore the selection without dispatching a motion.
+  if(typeof panelState?.object==='string'&&typeof panelState.button==='string'&&Object.hasOwn(f.objects,panelState.object)){
+   const chosen=q('.bench .scenarios');
+   const buttons=Array.from(chosen.querySelectorAll('button'));
+   const key=panelState.object;
+   if(buttons.some(b=>b.textContent===key.toUpperCase())){
+    object=key;operation=panelState.button;
+    for(const b of buttons)b.classList.toggle('selected',b.textContent===key.toUpperCase());
+    carried=operation==='carry'?object:undefined
+   }
+  }
+  render(f);
+ });
+})();
+</script>

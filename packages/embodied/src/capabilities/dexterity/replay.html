@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>RoboAgentLab · Sharpa 回放</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f7fb;color:#142341;font:14px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1230px,96vw);margin:0 auto;padding:23px 0}
+header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{margin-bottom:20px}
+header strong{color:#2055cd;font-size:16px;letter-spacing:-.35px}
+small{color:#586b85;font-size:12px}
+h1{font-size:clamp(23px,2.25vw,31px);letter-spacing:-1px;margin:5px 0 0}
+h2{font-size:16px;margin:0}
+.row{padding:15px 17px;flex-wrap:wrap}
+#result{display:inline-flex;align-items:center;background:#e5edfc;color:#2055cd;border-radius:20px;font-weight:600;padding:7px 14px}
+#result.pass{color:#09724f;background:#dff6ec}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 314px;gap:16px;align-items:start}
+video{width:100%;display:block;aspect-ratio:896/544;background:#162435}
+article,aside,section{min-width:0;background:white;border:1px solid #d9e3f1;border-radius:17px;overflow:hidden}
+section{margin-top:14px}
+#position{font:13px ui-monospace,monospace;color:#2157bd}
+#steps{max-height:min(73vh,740px);overflow:auto;padding:0 8px 10px}
+button{font:inherit;cursor:pointer;background:none;border:none;border-radius:10px;width:100%;padding:12px 10px;display:flex;align-items:center;text-align:left;gap:10px;color:inherit}
+button:hover{background:#f1f5fa}
+button[aria-current=true]{background:#e8f0ff;color:#1b4ecc;font-weight:610}
+button span{color:#73839a;font-size:12px}
+button small{margin-left:auto;font-family:ui-monospace,monospace}
+#heat{display:grid;grid-template-columns:repeat(5,1fr);padding:0 8px 15px}
+.pad{display:grid;grid-template-columns:auto auto;gap:3px;place-items:center;text-align:center;padding:0 5px}
+.pad+.pad{border-left:1px solid #dce4ee}
+.pad strong{font-size:15px}
+.pad b{font-weight:530}
+.pad small{font-size:11px;white-space:nowrap}
+.pad canvas{grid-row:1/4;width:clamp(44px,5vw,76px);max-width:100%}
+.pad small:last-child{grid-column:1/-1}
+#clock{color:#516885}
+footer{padding:16px 2px;color:#52647e;font-size:12px;flex-wrap:wrap}
+#id{font-family:ui-monospace,monospace}
+[hidden]{display:none!important}
+@media(min-width:981px){
+  main{width:min(1230px,96vw,max(946px,calc((100vh - 348px)*1.647 + 330px)));padding:16px 0 0}
+  header{margin-bottom:14px}
+  #steps{max-height:min(calc(100vh - 192px),665px)}
+}
+@media(min-width:981px) and (max-height:850px){
+  main{width:min(96vw,max(948px,calc((100vh - 285px)*1.647 + 319px)));padding-top:10px}
+  header{margin-bottom:10px}
+  h1{font-size:23px;margin-top:2px}
+  header strong{font-size:14px}
+  .layout{grid-template-columns:minmax(0,1fr) 302px}
+  .row{padding:9px 14px}
+  button{padding:10px 8px}
+  section{margin-top:9px}
+  .pad canvas{width:48px}
+  #steps{max-height:calc(100vh - 165px)}
+  #heat{padding-bottom:9px}
+  footer{padding:10px 1px}
+}
+@media(max-width:980px){.layout{grid-template-columns:1fr}.pad canvas{width:66px}#steps{max-height:310px}}
+@media(max-width:620px){.pad{grid-template-columns:1fr;padding:0 2px}.pad canvas{grid-row:1;width:42px} .pad small:last-child{white-space:normal;line-height:1.4}.pad small{font-size:10px}.pad strong{font-size:13px}.row{padding:12px;font-size:12px}header strong{font-size:14px}#result{font-size:12px;padding:6px 9px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><strong>RoboAgentLab　/　Sharpa D01-S · W01</strong><h1 id="heading"></h1></div>
+  <span id="result"></span>
+</header>
+<div class="layout">
+ <div>
+  <article>
+   <video src="episode.mp4" controls playsinline preload="auto"></video>
+   <div class="row"><strong id="action"></strong><span id="position"></span></div>
+  </article>
+  <section id="signals">
+   <div class="row"><h2>指尖触觉</h2><small>法向力　·　压入深度　·　滑速</small></div>
+   <div id="heat"></div>
+  </section>
+ </div>
+ <aside>
+  <div class="row"><h2>动作记录</h2><small id="clock"></small></div>
+  <div id="steps"></div>
+ </aside>
+</div>
+<footer><span id="profile"></span><span id="id"></span></footer>
+</main>
+<script type="application/json" id="episode">__EPISODE__</script>
+<script>
+"use strict";
+const get = id => document.getElementById(id);
+const data = JSON.parse(get("episode").textContent);
+const frames = data.frames;
+const video = document.querySelector("video");
+const hands = ["拇指","食指","中指","无名指","小指"];
+const panels = [];
+const buttons = [];
+let current = -1;
+let last = -1;
+function make(tag, text, parent) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  parent.append(el);
+  return el;
+}
+get("heading").textContent = data.title;
+get("result").textContent = {success:"任务成功",dropped:"物体掉落",running:"部分回合"}[data.outcome];
+get("result").classList.toggle("pass",data.outcome === "success");
+get("profile").textContent = data.engine + "　·　" + (data.touch ? "视觉 + 触觉" : "仅视觉") + "　·　Seed " + data.seed + "　·　RoboAgentLab 仿真判定";
+get("id").textContent = data.id;
+get("clock").textContent = data.actions.length + " 步　" + (frames.at(-1)[0]/1000).toFixed(3) + " s";
+get("signals").hidden = !data.touch;
+if (data.touch) {
+  for (let i=0; i<5; i++) {
+    const tile = make("div", "",get("heat"));
+    tile.className = "pad";
+    const map = make("canvas", "", tile);
+    map.width = map.height = data.n*5;
+    make("b", hands[i],tile);
+    const force = make("strong","",tile);
+    const depth = make("small","",tile);
+    const speed = make("small","",tile);
+    const ctx = map.getContext("2d");
+    const bg = data.mask[Number(i>0)];
+    panels.push(([f,d,v,active]) => {
+      ctx.clearRect(0,0,map.width,map.height);
+      ctx.fillStyle = "#d8e3f1";
+      for (const j of bg) ctx.fillRect(j%data.n*5,Math.floor(j/data.n)*5,4,4);
+      for (let k=0; k<active.length;k+=2) {
+        const val=active[k+1], j=active[k];
+        ctx.fillStyle = val < 83 ? "#26bed4" : val < 166 ? "#fbc547" : "#ec572b";
+        ctx.fillRect(j%data.n*5,Math.floor(j/data.n)*5,5,5);
+      }
+      force.textContent = f.toFixed(2) + " N";
+      force.style.color = data.limit && f>6 ? "#c94119" : f>.001 ? "#008282" : "#142341";
+      depth.textContent = d.toFixed(2) + " mm";
+      speed.textContent = "滑速 " + v.toFixed(1) + " mm/s";
+    });
+  }
+}
+function paint(time) {
+  const index = Math.min(frames.length-1,Math.max(0,Math.floor(time*data.fps+.0001)));
+  if(index===last) return;
+  last=index;
+  const [ms,cam,values] = frames[index];
+  const i = ms===0 ? -1 : data.actions.findIndex(action=>ms<=action[0]);
+  get("position").textContent = cam + "　" + (ms/1000).toFixed(3)+" s";
+  if(i<0 && current!==i){
+    current=-1;
+    get("action").textContent="初始画面";
+    buttons.forEach(b=>b.setAttribute("aria-current","false"));
+    get("steps").scrollTop=0;
+  }
+  if (current!==i && i>=0) {
+    current=i;
+    get("action").textContent = "第 "+(i+1)+" 步　"+data.actions[i][1];
+    buttons.forEach((b,j)=>b.setAttribute("aria-current",j===i?"true":"false"));
+    const list=get("steps"), item=buttons[i];
+    const y=item.getBoundingClientRect().top-list.getBoundingClientRect().top;
+    if (y<0 || y+item.offsetHeight>list.clientHeight) list.scrollTop+=y-list.clientHeight/3;
+  }
+  if (values) values.forEach((v,j)=>panels[j](v));
+}
+data.actions.forEach(([ms,name],i)=>{
+  const b=make("button","",get("steps"));
+  make("span",String(i+1).padStart(2,"0"),b);
+  b.append(name);
+  make("small",(ms/1000).toFixed(2)+" s",b);
+  b.addEventListener("click",()=>{
+    video.pause();
+    const index=frames.findIndex(frame=>frame[0]>=ms);
+    video.currentTime=(index+.02)/data.fps;
+    paint(video.currentTime);
+  });
+  buttons.push(b);
+});
+if ("requestVideoFrameCallback" in video) {
+  const frame = (time,meta)=>{paint(meta.mediaTime);video.requestVideoFrameCallback(frame);};
+  video.requestVideoFrameCallback(frame);
+} else video.addEventListener("timeupdate",()=>paint(video.currentTime));
+video.addEventListener("seeked",()=>paint(video.currentTime));
+video.addEventListener("ended",()=>paint(video.duration));
+get("action").textContent="初始画面";
+paint(0);
+</script>
+</body>
+</html>

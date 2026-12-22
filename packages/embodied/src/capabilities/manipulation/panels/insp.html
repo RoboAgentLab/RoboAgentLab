@@ -1,0 +1,42 @@
+<style>
+.tabs .tab:disabled{opacity:.6;pointer-events:none}
+.tabs .tab.active{box-shadow:inset 0 -2px var(--signal)}
+#view-manual .stage.rail{display:grid;grid-template-rows:auto 1fr;position:relative;overflow:hidden;padding:12px}
+.rail .rail-main{border:1px solid var(--line);position:relative;min-width:0;min-height:0}
+.rail .rail-wrist{position:absolute;bottom:0;right:0;width:min(34%,320px);border:2px solid var(--line);background:var(--panel);pointer-events:none}
+.rail .rail-wrist img{display:block;width:100%}
+.rail .rail-wrist figcaption{font-size:10px;letter-spacing:.09em;padding:5px}
+#scene-caption{font-size:12px}
+#view-manual .ms-row input[type=range]{min-width:0}
+#view-manual .ms-row{margin:6px 0}
+#view-manual .ms-x input{font:inherit;color:inherit;text-align:right;width:51px;min-width:0;box-sizing:border-box;border:1px solid transparent;padding:2px 1px;background:transparent;border-radius:3px}
+#view-manual .ms-x input:is(:hover,:focus){border-color:var(--signal)}
+#view-manual .ms-x input:invalid{color:#c42d2d;border-color:currentColor}
+@media(max-width:780px){body .workspace #view-manual{grid-template-columns:1fr;grid-template-rows:42vh minmax(0,1fr)}#view-manual .rail{grid-row:1}.telemetry,.tabs{overflow:auto;flex-wrap:nowrap}.guidebar{display:none}}
+</style>
+<script>
+(()=>{
+ const $=id=>document.getElementById(id),manual=$('view-manual');
+ for(const el of [...document.body.children]){
+   if(!el.matches('.telemetry,.tabs,.guidebar,.workspace,style,script'))el.remove();
+ }
+ manual.parentElement.replaceChildren(manual);
+ manual.classList.add('active');
+ for(const el of manual.querySelectorAll('.device-only,#manual-panel-tune'))el.remove();
+ for(const el of document.querySelectorAll('.tabs .tab')){
+   const active=el.dataset.tab==='manual';
+   el.disabled=!active;el.classList.toggle('active',active);
+ }
+ $('tab-thumb').remove();
+ for(const el of document.querySelectorAll('.tele-metric'))if(!el.contains($('t-step')))el.remove();
+ for(const el of document.querySelectorAll('.telemetry button,.telemetry select'))el.remove();
+ $('gb-step').textContent='MANUAL';$('gb-hint').textContent='rad · gripper 0–1';
+ $('manual-conn').style.display='inline';$('manual-conn').textContent='SIM CONNECTED';
+ manual.querySelector('.panel.manual-only .panel-h').textContent='MANUAL · SIMULATION';
+ $('bm-connect').textContent='DISCONNECT';
+ $('bm-send').textContent='SEND TO SIM ▶';
+ $('bm-home').closest('.card').insertAdjacentHTML('beforeend','<label class="manual-pose-legend"><input id="bm-live" type="checkbox"> LIVE</label>');
+ $('manual-sliders-m').id='joint-rows';
+ manual.insertAdjacentHTML('beforeend','<div class="stage rail"><div class="panel-h" id="scene-caption"></div><div class="rail-main"><img id="ral-scene" alt="Simulation"><div class="rail-wrist"><figcaption>WRIST</figcaption><img id="ral-wrist" alt="Wrist"></div></div></div>');
+})();
+</script>

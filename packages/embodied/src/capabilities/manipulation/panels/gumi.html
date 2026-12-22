@@ -1,0 +1,52 @@
+<script>
+(()=>{
+ const byId=id=>document.getElementById(id);
+ let start=-1,events=[],saved=0;
+ function state(){
+  const f=RAL.frame,dual=!!f.arms.left,arm=RAL.arm;
+  const isClosed=a=>a.targetOpening<.5;
+  const gripper=dual?{left:isClosed(f.arms.left),right:isClosed(f.arms.right)}:isClosed(arm);
+  const hold=a=>a.pads.length===2&&a.pads.every(p=>p.force>.15);
+  return {sim:true,steps:f.step,task_text:RAL.packet.state.profile.task,
+   gripper_closed:gripper,holding:dual?{left:hold(f.arms.left),right:hold(f.arms.right)}:hold(arm),
+   recording:start>=0,rollout:'sim',total_pairs:f.step,rollouts_saved:saved,
+   next_gripper:isClosed(arm)?'RELEASE':'GRASP',ee_pos:arm.xyz.map(x=>Math.round(x*1000)),
+   task_done:f.success===true,can_stop:start>=0,available:true}
+ }
+ window.fetch=async(path,opts)=>{
+  await RAL.ready;
+  const op=path.split('/').pop(),body=JSON.parse(opts?.body||'{}');
+  if(op==='state')return Response.json(state());
+  try{
+   const count=RAL.frame.step;
+   if(op==='move'||op==='step'){
+    const action=body.token?{unit:body.token}:body;
+    const f=await RAL.move({type:'gumi',...action});
+    if(start>=0)events.push({action,step:f.step,arms:f.arms,success:f.success});
+   }else if(op==='cancel'){start=-1;events=[];RAL.reset()}
+   else if(op==='start'){start=count;events=[]}
+   else if(op==='stop'&&start>=0){
+    const dump={profile:RAL.packet.state.profile,seed:RAL.packet.state.seed,start,actions:events};
+    const a=document.createElement('a');a.download='gumi-'+start+'-'+count+'.json';
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(dump,null,2)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    start=-1;saved++;
+   }else throw new Error('请用上方环境菜单切换任务');
+   return Response.json({ok:true,message:op+' · '+RAL.frame.step+' steps',executed:RAL.frame.step-count,skipped:0,state:state()})
+  }catch(e){return Response.json({ok:false,message:e.message,state:state()})}
+ };
+ RAL.observe(f=>{
+  RAL.show('cam-agent',f.rgb);RAL.show('img-front',f.rgb);
+  RAL.show('cam-wrist',f.images.wrist||f.images.detail);RAL.show('img-wl',f.images.left);RAL.show('img-wr',f.images.right);
+  if(!f.controls.grip)RAL.disable(byId('btn-grasp'));
+  RAL.disable(byId('btn-edit'),'通过顶部任务菜单选择');
+  document.querySelectorAll('button[data-token]').forEach(el=>{
+   const name=el.dataset.token;
+   if(name.startsWith('ROTATE')&&!f.controls.rotation||['GRASP','RELEASE'].includes(name)&&!f.controls.grip)RAL.disable(el)
+  });
+  if(f.images.detail&&byId('cam-wrist')){
+   byId('cam-wrist').parentElement.querySelector('.tag').textContent='TCP VIEW · AUX';
+   byId('cam-wrist').alt='辅助末端相机';
+  }
+ });
+})();
+</script>
