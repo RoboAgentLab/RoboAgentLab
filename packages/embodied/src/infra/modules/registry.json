@@ -226,8 +226,8 @@
 		},
 		{
 			"id": "obs/voxel_map",
-			"state": "planned",
-			"title": "value map over a voxel grid",
+			"state": "partial",
+			"title": "a value map over a voxel grid: value_map in a code-mode program (--code-value-map), which marks a target, keeps away from points and plans the cheapest path through the grid (the map's content from the program's own perception; rotation, velocity and gripper maps, a model that writes the maps, object-centric maps for pushing, and a map outside code mode, not yet)",
 			"tier": "O2"
 		},
 		{

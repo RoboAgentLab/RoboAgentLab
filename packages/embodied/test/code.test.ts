@@ -83,6 +83,7 @@ function fakePi(flagValues: Record<string, unknown> = {}, hasUI = true, confirm 
 }
 
 const HELPERS: Helper[] = [{ name: "normalize_vector", signature: "(v)", doc: "v / |v|" }];
+const VALUE_MAP: Helper[] = [{ name: "value_map", signature: "(lo, hi, cell: float = 0.02)", doc: "A value map over the box." }]; // biome-ignore format: one line
 
 /** A fake env server: `code.api` answers with API (+ helpers, + ground truth when privileged); `code.run` with `answer`. */
 function fakeEnv(
@@ -92,7 +93,7 @@ function fakeEnv(
 	const calls: { method: string; kwargs: Record<string, unknown>; signal?: AbortSignal }[] = [];
 	let interrupts = 0;
 	/** While set, `code.run` waits in the client's queue (behind another call) until it resolves. */
-	const queue: { hold?: Promise<void>; preflight?: Record<string, unknown> | Error; tools?: Error } = {};
+	const queue: { hold?: Promise<void>; preflight?: Record<string, unknown> | Error; tools?: Error; helpers?: Error } = {}; // biome-ignore format: one line
 	const rpc = {
 		interrupt: async () => {
 			interrupts++;
@@ -114,7 +115,10 @@ function fakeEnv(
 			onSent?.();
 			calls.push({ method, kwargs, signal });
 			if (method === "code.api") return (codeApi?.() ?? codeApiReply("toy", kwargs.tier as string | undefined)) as T;
-			if (method === "code.helpers") return HELPERS as T;
+			if (method === "code.helpers") {
+				if (queue.helpers) throw queue.helpers;
+				return (kwargs.group === "value_map" ? VALUE_MAP : HELPERS) as T;
+			}
 			if (method === "code.preflight") {
 				if (queue.preflight instanceof Error) throw queue.preflight;
 				return (queue.preflight ?? { isolated: true, error: null }) as T;
@@ -176,6 +180,8 @@ async function toyRobot(
 		preflight?: Record<string, unknown> | Error;
 		/** The env's `code.tools` is rejected with this. */
 		tools?: Error;
+		/** The env's `code.helpers` is rejected with this. */
+		helpers?: Error;
 		/** The fixture manifest (default toy: high and low tiers). */
 		manifest?: string;
 		/** RobotSpec.capabilities (default: none). */
@@ -186,6 +192,7 @@ async function toyRobot(
 	const env = fakeEnv(o.answer ?? (() => ({})), o.codeApi);
 	if (o.preflight) env.queue.preflight = o.preflight;
 	if (o.tools) env.queue.tools = o.tools;
+	if (o.helpers) env.queue.helpers = o.helpers;
 	const observed: RunResult[] = [];
 	defineRobot(f.pi, {
 		name: "toy",
@@ -926,4 +933,58 @@ test("a harness with tools does not start where no program could call them, or n
 		const f = await toyRobot({ harness: dir, ...flags });
 		assert.ok(f.active().includes("run_code"), JSON.stringify(flags));
 	}
+});
+
+test("--code-value-map lists value_map in the prompt and sends it with every program; without it nothing changes", async () => {
+	const f = await toyRobot({ code: true, "code-value-map": true });
+	assert.deepEqual(
+		f.env.calls.map((c) => [c.method, c.kwargs]),
+		[
+			["code.api", { tier: "high" }],
+			["code.preflight", {}],
+			["code.helpers", { group: "value_map" }],
+		],
+	);
+	const prompt = (await f.emit("before_agent_start")).systemPrompt as string;
+	assert.match(prompt, /\nVALUE MAP \(a voxel grid you fill[^\n]*\):\ndef value_map\(lo, hi, cell: float = 0\.02\):\n {4}A value map over the box\./);
+	assert.doesNotMatch(prompt, /HELPERS \(pure numpy/);
+	assert.doesNotMatch(prompt, /\[\/?value_map\]/);
+	assert.match(f.tools.get("run_code").description, /may call the primitives [^;]* and value_map; assign RESULT/);
+	await f.run("run_code", { code: "pass" });
+	const run = f.env.calls.find((c) => c.method === "code.run");
+	assert.equal(run?.kwargs.value_map, true);
+	assert.equal(run?.kwargs.helpers, false);
+	const r = await result(f);
+	assert.deepEqual(r.code_budget, { timeout_s: 60, max_calls: 50, max_move_m: 3, helpers: false, value_map: true });
+	assert.equal(r.code_budget_flags, "timeout=+max_calls=+max_move=+helpers=false+value_map");
+	// With CaP-X's helpers too: two groups, two sections.
+	const both = await toyRobot({ code: true, "code-value-map": true, "code-helpers": true });
+	assert.deepEqual(both.env.calls.slice(2).map((c) => c.kwargs), [{}, { group: "value_map" }]); // biome-ignore format: one line
+	const two = (await both.emit("before_agent_start")).systemPrompt as string;
+	assert.ok(two.indexOf("HELPERS (pure numpy") < two.indexOf("VALUE MAP (a voxel grid"));
+	assert.match(both.tools.get("run_code").description, / and the numpy helpers and value_map; /);
+	// Off: no call for it, no key in a program's call, no section, the key of a run as it was.
+	const off = await toyRobot({ code: true });
+	await off.run("run_code", { code: "pass" });
+	assert.equal(off.env.calls.some((c) => c.method === "code.helpers"), false);
+	assert.equal("value_map" in (off.env.calls.find((c) => c.method === "code.run")?.kwargs ?? {}), false);
+	assert.doesNotMatch((await off.emit("before_agent_start")).systemPrompt as string, /VALUE MAP|value_map/);
+	const plain = await result(off);
+	assert.equal("value_map" in (plain.code_budget as object), false);
+	assert.equal(plain.code_budget_flags, "timeout=+max_calls=+max_move=+helpers=false");
+}); // biome-ignore format: long lines
+
+test("--code-value-map with a server from before the value map does not start, and says which server to start", async () => {
+	const refused = async (said: string, why: RegExp) => {
+		const f = await toyRobot({ code: true, "code-value-map": true }, { helpers: new Error(said), hasUI: false });
+		assert.ok(!f.active().includes("run_code"), said);
+		const r = f.entries.find((e) => e.type === RESULT_ENTRY)?.data ?? (await result(f));
+		assert.match(String(r.error), why);
+	};
+	const old = /--code-value-map needs an env server that has the value map \(code\.helpers group value_map\): start the server from this checkout/; // biome-ignore format: one line
+	await refused("code.helpers: describe_helpers() got an unexpected keyword argument 'group'", old);
+	await refused("code.helpers: describe_helpers() takes 0 positional arguments but 1 was given", old);
+	// Any other failure is the server's own and is passed on as it is.
+	await refused("connection reset", /connection reset/);
+	await assert.rejects(refused("connection reset", old));
 });

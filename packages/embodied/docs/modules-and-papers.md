@@ -1754,6 +1754,51 @@ its reason ending in `the candidate's tools: pole_action (300 calls in 5 of 5 sc
 balances the pole without the tool succeeded five times and decided nothing, and a harness whose tool is named `step`
 did not start.
 
+## Value maps
+
+`obs/voxel_map` has its first provider: `value_map`, a helper of code mode that a program fills from what it perceived
+and plans a path through, after VoxPoser's composed 3D value maps. The module is `partial`.
+
+```python
+vm = value_map(lo, hi, cell=0.02)        # a box in the world frame, metres
+vm.attract(goal)                         # where the end effector should go
+vm.avoid(points, radius=0.07, hard=0.04) # what it should keep away from, [N, 3]
+for p in vm.plan(tcp)[1:]:               # waypoints of the cheapest path
+    ...                                  # followed with the robot's own primitive
+```
+
+`--code-value-map` binds it in every program of the run, lists it in the prompt under `VALUE MAP`, and is part of the
+run's configuration key (`code_budget_flags` ends in `+value_map`, so an eval directory never mixes runs with and
+without it). It is a helper group of its own on the server (`code.helpers` with `group: "value_map"`), apart from
+CaP-X's nine of `--code-helpers`, which stay what they were. A server from before it refuses the start.
+
+The map (`services/.../utils/voxel_map.py`) is numpy and a heap: it reads no sensor and moves nothing, and what goes
+into it is the program's word. A grid has cubic cells and at most 64 cells cubed. `attract` marks a cell, or with a
+radius a ball, and refuses a target outside the box. `avoid` blocks the cells within `hard` of a point (by default the
+cells that hold the points) and makes the cells within `radius` cost more per metre, falling to nothing at `radius`;
+points that are not finite, as a depth image's invalid pixels give them, are dropped, and a dense cloud is thinned to
+one point a cell. `plan` is Dijkstra over a cell's 26 neighbours from the start's cell to the nearest target, a step
+costing its length times one plus the cost of the cell it enters, and returns the corners of that path. It raises an
+error that says why there is no path: no target, a start outside the box or inside an obstacle, every target blocked,
+or no way through. VoxPoser's own planner descends the summed map greedily and smooths the result; a shortest path is
+used here because it cannot stop behind an obstacle.
+
+Not covered: the rotation, velocity and gripper maps, a model that writes the maps (here a program calls `value_map`,
+whoever wrote the program), VoxPoser's MPC and push model for moving an object, and a map outside code mode. VoxPoser
+(`papers/voxposer.json`) is declared in `catalog` mode with what of it is here.
+
+What was run here: Metaworld's `reach-wall-v3`, seeds 0 to 9, on a Linux host as root (the rows say `code_isolated:
+true`), with `--code=true --code-api=low --privileged`. No model took part: `--code-oracle` ran one of two reference
+programs, so this shows that the pieces work together and nothing about maps a planner would write. Both read the goal
+from the simulator's ground truth. One moves to it in a straight line. The other back-projects every fourth pixel of
+the agentview through the depth (`back_project`, 4,088 points), drops the points at the gripper and at the goal's own
+marker, avoids the rest, and follows the planned path with `move_delta`. The straight program succeeded on 6 of 10
+seeds: on the four where the goal is low behind the wall the gripper stopped in front of it. The planned one succeeded
+on 9 of 10, those four among them. Its one failure is the program's own, and was left as it came: on seed 8 the goal
+is just behind the wall's top edge, within the 4 cm the program blocks round every point, and `plan` refused with
+`every target cell is blocked` before anything moved. The two programs were written before the ten seeds were run and
+not changed after.
+
 ## User preferences
 
 `mem/preferences` has its first provider: a preference store read into the prompt, and a tool that adds to it. The

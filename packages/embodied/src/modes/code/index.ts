@@ -25,7 +25,9 @@
  * tools reach, with their limits and stop handling; it is killed at `--code-timeout` (and a stop
  * issued), refused past `--code-max-calls` primitive calls or `--code-max-move` metres of commanded
  * translation, and an abort (`stop` on the server) kills it. `--code-helpers` injects CaP-X's nine
- * numpy helpers (pure computation, listed by the server's `code.helpers`). The result carries stdout,
+ * numpy helpers (pure computation, listed by the server's `code.helpers`), and `--code-value-map` the value map
+ * of `obs/voxel_map`: `value_map(lo, hi, cell)`, which a program fills from what it perceived and plans a path
+ * through (the server's helper group `value_map`; it computes and moves nothing). The result carries stdout,
  * stderr, the traceback, `RESULT`, the primitive log and, like every motion tool, the latest camera
  * images; `details.status` is ran, error or timeout. `--stateless` keeps only the task and the
  * latest observation turn.
@@ -289,6 +291,12 @@ export function code(
 		default: false,
 		description: "Code mode: inject CaP-X's numpy helpers (pure computation) into the program",
 	});
+	pi.registerFlag("code-value-map", {
+		type: "boolean",
+		default: false,
+		description:
+			"Code mode: inject value_map, a voxel value map the program fills and plans a path through (pure computation)",
+	});
 	pi.registerFlag("code-real", {
 		type: "boolean",
 		default: false,
@@ -323,6 +331,7 @@ export function code(
 		return oracleOn() ? ORACLE_MAX_MOVE_M : (spec.maxMoveM ?? DEFAULT_MAX_MOVE_M);
 	};
 	const helpersOn = () => pi.getFlag("code-helpers") === true;
+	const valueMapOn = () => pi.getFlag("code-value-map") === true;
 	const oracleRef = () => String(pi.getFlag("code-oracle") ?? "").trim();
 	const oracleDir = () => fileURLToPath(new URL(`../../robots/${base.robot ?? "_"}/oracle/`, import.meta.url));
 	const instruction = () =>
@@ -338,6 +347,7 @@ export function code(
 	/** The manifest entries behind them, whatever their side: the ones the run's `modules` count (../../robot.ts). */
 	let entries: ManifestEntry[] = [];
 	let helpers: Helper[] = [];
+	let valueMap: Helper[] = [];
 	/** The harness's tools every program of this session is given (the bytes of the start's read), and the server's description of them. */
 	let harnessTools: HarnessTool[] = [];
 	let toolDocs: ToolDoc[] = [];
@@ -352,7 +362,7 @@ export function code(
 
 	function registerTool() {
 		const names = primitives.map((p) => p.name);
-		const description = `Execute a Python program on the robot (code mode, ${tier()} tier). It may call the primitives ${names.join(", ")}${helpersOn() ? " and the numpy helpers" : ""}${harnessTools.length ? ` and the harness's tools ${harnessTools.map((t) => t.name).join(", ")}` : ""}; assign RESULT to report a value. Returns stdout, stderr, the traceback, RESULT, the primitive call log and the new camera images and state. Limits: ${timeoutCap()} s, ${maxCalls()} primitive calls, ${maxMove()} m of translation per call.`;
+		const description = `Execute a Python program on the robot (code mode, ${tier()} tier). It may call the primitives ${names.join(", ")}${helpersOn() ? " and the numpy helpers" : ""}${valueMapOn() ? " and value_map" : ""}${harnessTools.length ? ` and the harness's tools ${harnessTools.map((t) => t.name).join(", ")}` : ""}; assign RESULT to report a value. Returns stdout, stderr, the traceback, RESULT, the primitive call log and the new camera images and state. Limits: ${timeoutCap()} s, ${maxCalls()} primitive calls, ${maxMove()} m of translation per call.`;
 		if (description === registered) return;
 		registered = description;
 		tool(
@@ -413,6 +423,8 @@ export function code(
 					max_calls: maxCalls(),
 					max_move_m: maxMove(),
 					helpers: helpersOn(),
+					// Only when on: a run without it makes the call it always made, which an older server takes.
+					...(valueMapOn() ? { value_map: true } : {}),
 					// Only with a harness that has some: every other run sends what it always did.
 					...(harnessTools.length ? { tools: harnessTools } : {}),
 				},
@@ -613,6 +625,22 @@ export function code(
 			// Unless the robot asked before its reset and operator confirmation (a real robot does).
 			await preflight(client as RpcClient);
 			helpers = helpersOn() ? await client.call<Helper[]>("code.helpers", {}, 30_000) : [];
+			valueMap = [];
+			if (valueMapOn()) {
+				try {
+					valueMap = await client.call<Helper[]>("code.helpers", { group: "value_map" }, 30_000);
+				} catch (err) {
+					if (
+						!/unexpected keyword|positional argument|helper group/i.test(
+							err instanceof Error ? err.message : String(err),
+						)
+					)
+						throw err;
+					throw new Error(
+						"--code-value-map needs an env server that has the value map (code.helpers group value_map): start the server from this checkout",
+					);
+				}
+			}
 			// Only with tools: a run without them makes the calls it always made, and an older server lacks the method.
 			harnessTools = base.harnessTools?.() ?? [];
 			toolDocs = [];
@@ -640,6 +668,7 @@ export function code(
 			let p = section(TEMPLATE, "pure", m === "pure");
 			p = section(p, "both", m === "both");
 			p = section(p, "helpers", helpersOn());
+			p = section(p, "value_map", valueMapOn());
 			p = section(p, "tools", toolDocs.length > 0);
 			// Both mode keeps the robot's prompt, which says this itself: there the notes would be a second copy.
 			const notes = m === "pure" ? (spec.notes?.().trim() ?? "") : "";
@@ -660,6 +689,7 @@ export function code(
 				max_move: String(maxMove()),
 				api: renderPrimitives(primitives) || "(none)",
 				helpers: renderHelpers(helpers),
+				value_map: renderHelpers(valueMap),
 				tools: renderTools(toolDocs),
 				notes,
 			};
@@ -679,8 +709,9 @@ export function code(
 							max_calls: maxCalls(),
 							max_move_m: maxMove(),
 							helpers: helpersOn(),
+							...(valueMapOn() ? { value_map: true } : {}),
 						},
-						code_budget_flags: `timeout=${rawFlag("code-timeout")}+max_calls=${rawFlag("code-max-calls")}+max_move=${rawFlag("code-max-move")}+helpers=${helpersOn()}${oracleOn() ? "+oracle" : ""}`,
+						code_budget_flags: `timeout=${rawFlag("code-timeout")}+max_calls=${rawFlag("code-max-calls")}+max_move=${rawFlag("code-max-move")}+helpers=${helpersOn()}${valueMapOn() ? "+value_map" : ""}${oracleOn() ? "+oracle" : ""}`,
 						// Whether the programs ran under a uid of their own, as the server's preflight said (null: it did not say).
 						code_isolated: isolated,
 						// The digest of the tier the programs ran with (robot.ts's code_api_digest is the episode's whole registry).

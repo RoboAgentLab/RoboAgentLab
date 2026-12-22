@@ -13,7 +13,7 @@ eval_options_defaults() {
 	vdm=false vdm_model="" vdm_wrist=false vdm_video=false vdm_video_frames=8
 	privileged=false
 	fallback_model="" fallback_after=2 fallback_retry=0
-	code=false code_api="" code_oracle="" code_timeout="" code_max_calls="" code_max_move="" code_helpers=false
+	code=false code_api="" code_oracle="" code_timeout="" code_max_calls="" code_max_move="" code_helpers=false code_value_map=false
 	units_opts="" ft_opts=""
 	unset units_plugins
 	extras="" eval_extras=() eval_listen=""
@@ -119,6 +119,15 @@ eval_parse_options() {
 			echo "${args[i]}: pi ignores a boolean flag's value and would inject the helpers; omit --code-helpers for a run without them" >&2
 			exit 2
 			;;
+		# --code-value-map (obs/voxel_map's value_map in the program) is a boolean like --code-helpers.
+		--code-value-map) case ${args[i + 1]:-} in "" | -* | @* | true) code_value_map=true ;; *)
+			echo "--code-value-map takes no value: pi would inject value_map and swallow '${args[i + 1]}'" >&2 && exit 2 ;;
+		esac ;;
+		--code-value-map=true) code_value_map=true ;;
+		--code-value-map=*)
+			echo "${args[i]}: pi ignores a boolean flag's value and would inject value_map; omit --code-value-map for a run without it" >&2
+			exit 2
+			;;
 		# --anchor-image (keep the first camera frame in context) is a boolean like --stateless.
 		--anchor-image) case ${args[i + 1]:-} in "" | -* | @* | true) anchor=true ;; *)
 			echo "--anchor-image takes no value: pi would turn it on and swallow '${args[i + 1]}'" >&2 && exit 2 ;;
@@ -176,6 +185,6 @@ eval_normalize_options() {
 	finetuned/*) export FT_FLAGS="${ft_opts:-+default}" && FT_FLAGS=${FT_FLAGS#+} ;;
 	*) export FT_FLAGS="" ;;
 	esac
-	export CODE_BUDGET_FLAGS="timeout=$code_timeout+max_calls=$code_max_calls+max_move=$code_max_move+helpers=$code_helpers${code_oracle:++oracle}"
+	export CODE_BUDGET_FLAGS="timeout=$code_timeout+max_calls=$code_max_calls+max_move=$code_max_move+helpers=$code_helpers$([ "$code_value_map" = true ] && echo +value_map)${code_oracle:++oracle}"
 	return 0
 }

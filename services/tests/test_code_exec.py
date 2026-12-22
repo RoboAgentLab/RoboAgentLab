@@ -278,6 +278,68 @@ def test_helpers_are_injected_only_when_asked():
     assert "NameError" in out["error"]
 
 
+def test_the_value_map_is_a_helper_group_of_its_own():
+    """--code-value-map: `value_map` is bound only when asked, with or without CaP-X's nine,
+    and it plans in the sandboxed child, round what the program told it to avoid."""
+    program = (
+        "vm = value_map([0, 0, 0], [1, 1, 0.2], cell=0.05)\n"
+        "wall = [[0.5, y / 100, z / 100] for y in range(0, 80) for z in range(0, 20)]\n"
+        "vm.attract([0.9, 0.3, 0.1]).avoid(wall, radius=0.1)\n"
+        "path = vm.plan([0.1, 0.3, 0.1])\n"
+        "RESULT = {'n': len(path), 'top': max(p[1] for p in path), 'end': path[-1],\n"
+        "          'nine': 'normalize_vector' in globals(), 'map': vm.summary()['blocked']}\n"
+    )
+    out = runner(Toy()).run(program, value_map=True, timeout_s=30)
+    assert out["status"] == "ran", out["error"]
+    assert out["result"]["top"] > 0.8 and out["result"]["n"] > 2
+    assert out["result"]["end"] == pytest.approx([0.925, 0.325, 0.125])
+    assert out["result"]["nine"] is False and out["result"]["map"] > 0
+    both = runner(Toy()).run(
+        "RESULT = [callable(value_map), callable(normalize_vector)]",
+        value_map=True,
+        helpers=True,
+        timeout_s=20,
+    )
+    assert both["result"] == [True, True]
+    for kw in ({}, {"helpers": True}):
+        out = runner(Toy()).run(
+            "RESULT = value_map([0, 0, 0], [1, 1, 1])", timeout_s=20, **kw
+        )
+        assert "NameError" in out["error"]
+    # A map's own refusal is the program's error, with its sentence.
+    out = runner(Toy()).run(
+        "value_map([0, 0, 0], [1, 1, 1]).plan([0.5, 0.5, 0.5])",
+        value_map=True,
+        timeout_s=20,
+    )
+    assert (
+        out["status"] == "error"
+        and "the map has no target: call attract first" in out["error"]
+    )
+
+
+def test_the_helper_groups_are_described_apart():
+    nine = code_exec.describe_helpers()
+    assert nine == code_exec.describe_helpers("capx") and len(nine) == 9
+    assert "value_map" not in [h["name"] for h in nine]
+    (one,) = code_exec.describe_helpers("value_map")
+    assert one["name"] == "value_map" and one["kind"] == "helper"
+    assert one["signature"] == "(lo, hi, cell: float = 0.02)"
+    for said in (
+        "vm.attract(xyz",
+        "vm.avoid(points",
+        "vm.plan(start",
+        "reads no sensor and moves nothing",
+    ):
+        assert said in one["doc"]
+    with pytest.raises(
+        ValueError, match="unknown helper group 'voxels'; one of capx, value_map"
+    ):
+        code_exec.describe_helpers("voxels")
+    # No tool of a harness may take the name, whether or not a run binds it.
+    assert "value_map" in code_exec.reserved_names(())
+
+
 def test_begin_and_finish_bracket_a_run_and_extend_the_result():
     seen: list[str] = []
     r = runner(Toy(), begin=lambda: seen.append("begin"), finish=lambda: {"steps": 7})
