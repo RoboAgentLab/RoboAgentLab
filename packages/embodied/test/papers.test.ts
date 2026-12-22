@@ -568,7 +568,7 @@ test("infra/gen_scene is partial with its provider; Text2MuJoCo claims no run, a
 		assert.match(said("not covered here:"), gap); // biome-ignore format: one list
 	assert.match(said("not covered here:"), /a scene proposed by a model has not been run here/);
 	// A sentence (a note, or the reason a number is blocked) that calls modules planned holds only while the registry
-	// does: a provider that lands takes the sentence with it. StageCraft's said so of infra/gen_scene.
+	// does: a provider that lands takes the sentence with it. StageCraft's said so of infra/gen_scene and infra/real2sim.
 	const sentences = papers.flatMap((x) => [
 		...(x.taxonomy.also ?? []).map((s) => [x.id, s] as const),
 		...x.reproduce.flatMap((r) => (r.blocked ? [[x.id, r.blocked] as const] : [])),
@@ -580,13 +580,42 @@ test("infra/gen_scene is partial with its provider; Text2MuJoCo claims no run, a
 				assert.equal(state.get(ref), "planned", `${id}: ${sentence}`);
 				checked++;
 			}
-	assert.ok(checked >= 1, "StageCraft's blocked reason names infra/real2sim as planned");
+	assert.ok(checked >= 1, "SIMPACT's note names obs/pose6d as planned");
+});
+
+test("infra/real2sim is partial with its provider; SIMPACT claims no run, and StageCraft waits for a sandbox and no module", () => {
+	const state = new Map(registry.map((m) => [m.id, m.state]));
+	// The title names what makes the scene, and what does not yet.
+	const title = registry.find((m) => m.id === "infra/real2sim")?.title ?? "";
+	assert.equal(state.get("infra/real2sim"), "partial");
+	assert.match(title, /posed depth views .* become a scene spec of primitive bodies/);
+	assert.match(title, /the simplest upright box, sphere, cylinder or capsule whose depth in every view is the depth that was read/); // biome-ignore format: one line
+	assert.match(title, /the sides no view bounds, the sizes made up and the things left out named/);
+	for (const gap of [/depth estimated from RGB/, /segmentation by a model/, /meshes/, /articulated, tilted or hollow things/, /mass and friction/, /a simulator other than MuJoCo not yet/])
+		assert.match(title, gap); // biome-ignore format: one list
+	const p = papers.find((x) => x.id === "simpact") as PaperDeclaration;
+	assert.ok(p, "simpact is declared");
+	assert.deepEqual([p.paper.repo, p.paper.sha, p.paper.license, p.paper.arxiv], ["ShaoxiongYao/simpact", "692aab2b", "Apache-2.0", "2512.05955"]); // biome-ignore format: one line
+	assert.deepEqual([p.taxonomy.role, p.taxonomy.cell], ["actor", "O3/A2"]);
+	// A catalog entry: its tasks run on a robot nobody drives here, so no number and no level is claimed.
+	assert.deepEqual([p.mode, p.settings, p.reproduce], ["catalog", [], []]);
+	assert.ok(p.compose.infra.includes("infra/real2sim"));
+	assert.deepEqual(missing(p, registry), ["obs/pose6d"]);
+	const said = (start: string) => (p.taxonomy.also ?? []).find((s) => s.startsWith(start)) ?? "";
+	assert.match(said("covered here:"), /\(infra\/real2sim\), written natively with none of the repository's code/);
+	assert.match(said("differs here:"), /no model takes part/);
+	// The comparison says what it is with, how the shapes differ, and that neither side is the truth.
+	assert.match(said("measured on the repository's own push capture"), /3 and 5 mm .* as cylinders .* no ground truth/);
+	for (const gap of [/meshes and textures/, /the detector and the segmenter/, /a rope/, /plans a vision-language model proposes/])
+		assert.match(said("not covered here:"), gap); // biome-ignore format: one list
 	const stagecraft = papers.find((x) => x.id === "stagecraft") as PaperDeclaration;
-	assert.match(
-		stagecraft.reproduce[0].blocked ?? "",
-		/infra\/real2sim is planned, and infra\/gen_scene compiles MuJoCo scenes/,
-	);
-	assert.deepEqual(missing(stagecraft, registry), ["infra/real2sim"]);
+	assert.match(stagecraft.reproduce[0].blocked ?? "", /infra\/real2sim makes MuJoCo scenes .* no Isaac scene/);
+	assert.deepEqual(missing(stagecraft, registry), []);
+	for (const x of papers)
+		for (const s of [...(x.taxonomy.also ?? []), ...x.reproduce.flatMap((r) => (r.blocked ? [r.blocked] : []))]) {
+			assert.doesNotMatch(s, /\(infra\/real2sim\),? (is|are) not on the platform/, x.id);
+			assert.doesNotMatch(s, /infra\/real2sim[^.;]* (is|are) planned/, x.id);
+		}
 });
 
 test("loop/monitor is partial with its provider: a run lists it with the flag, and MotorMind's preset leaves it off and says so", () => {

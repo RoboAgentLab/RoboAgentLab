@@ -583,8 +583,8 @@
 		},
 		{
 			"id": "infra/real2sim",
-			"state": "planned",
-			"title": "scans to a scene"
+			"state": "partial",
+			"title": "scans to a scene (posed depth views of things on a table or a floor, cast from a MuJoCo scene or recorded by a depth camera, become a scene spec of primitive bodies: each thing the simplest upright box, sphere, cylinder or capsule whose depth in every view is the depth that was read, with the sides no view bounds, the sizes made up and the things left out named, audited by the scene job of infra/gen_scene and stored as a scene record; depth estimated from RGB, segmentation by a model, meshes, articulated, tilted or hollow things, mass and friction, and a simulator other than MuJoCo not yet)"
 		},
 		{
 			"id": "infra/reward_loop",

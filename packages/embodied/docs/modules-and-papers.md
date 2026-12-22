@@ -438,8 +438,8 @@ becomes a `scene` record: the spec, the two digests, MuJoCo's version and the au
 trained on the scene names it by digest: its `assets.scene.sha256` is the record's `xml_sha256`; the record does not
 hold the model, which the compiler writes again from the record's spec.
 
-The module is `partial`. Meshes and textures are not covered, nor is a scene reconstructed from views (`infra/real2sim`, planned) or a scene for
-another simulator. The launcher's `--model` path is tested with a stand-in for pi: no layout written by a model was
+The module is `partial`. Meshes and textures are not covered, nor is a scene for another simulator; a scene
+reconstructed from views is `infra/real2sim`'s, below. The launcher's `--model` path is tested with a stand-in for pi: no layout written by a model was
 generated or audited here.
 
 `infra/gen_asset` (`src/infra/gen-asset.ts`, the services' `scenes/asset_spec.py`, `scenes/asset_check.py`) makes
@@ -582,6 +582,128 @@ a geom that floats apart from the rest of its link. Meshes, textures, colliders 
 priors from a vision-language model, and objects from text-to-3D or image-to-3D models are not covered. The launcher's
 `--model` path is tested with a stand-in for pi: no asset written by a model was generated or checked here, and no
 policy was trained on opening one.
+
+`infra/real2sim` (`src/infra/real2sim.ts`, the services' `scenes/views.py`, `scenes/capture.py`,
+`scenes/reconstruct.py`) starts from the other end: posed depth views of things on a table or a floor, recorded by a
+depth camera or taken of a simulated scene, become a scene spec of primitive bodies, and the scene job above compiles
+and audits it as it does any spec. No model takes part. It is geometry: each thing gets the simplest upright shape
+whose depth, cast into every view, is the depth that was read, and the account says what the views do not show.
+
+```bash
+node packages/embodied/src/scripts/reconstruct.mjs <dir> --views views.npz --store <dir>
+node packages/embodied/src/scripts/reconstruct.mjs <dir> --scene <run>/0/scene/scene.xml --parent <scene record> \
+  --store <dir>
+```
+
+The views file is an `.npz` of plain arrays (`scenes/views.py` states the format and is the authority on it). For each
+camera it holds the depth in metres along the optical axis (0, NaN and infinity are no reading), the pinhole matrix
+`K` and the pose `cam2world` (x right, y down, z forward), and optionally the colours and `ids`, a mask that numbers
+the objects. The file also names those objects, says where its depth and its masks came from and what was captured,
+and may hold the truth. It can come from anywhere, so nothing is unpacked on its word and nothing is unpickled: every
+array's shape and type are read from its header first and held to limits (16 cameras, 2048 pixels a side, 64 objects,
+256 MiB), and a refusal names the array. A recorded capture gets in from plain files per camera:
+
+```bash
+python -m pi_embodied_services.scenes.views --out views.npz --depth-from sensor \
+  --camera front depth=front.npy K=front_K.txt cam2world=front_pose.txt rgb=front.png
+```
+
+`scenes/capture.py` takes the views of a compiled scene (`--scene`) or of a gymnasium environment whose model and data
+are MuJoCo's (`--env`). It casts one ray per pixel and renders nothing, so it runs on a host without OpenGL. Three
+cameras stand on a ring around the objects, 40 degrees above the horizon and as far away as shows all of them (the
+launcher's `--view-count`, `--elevation`, `--distance`, `--fovy` and `--size`), or the views are those of the model's
+own cameras (`--camera`). The objects are the free bodies or the ones `--objects` names; a robot, a table and an
+articulated asset are 0 in the masks. `--noise` gives the depth an error that grows with its square, as a depth
+camera's does, from a recorded seed.
+
+The reconstruction job (`python -m pi_embodied_services.scenes.reconstruct`, which needs numpy only) first finds the
+support: the plane, level to within 10 degrees, that most readings lie on (near the objects, when masks say where they
+are), which becomes the ground. A thing is what one mask shows over all views; of a mask that no simulator made, the
+depth decides the rim, three pixels wide. Without masks a thing is the pixels more than 1.2 cm above the support that
+hang together in an image, joined across the images by the spot they stand on. Its shape is a sphere, a standing or
+lying cylinder or capsule, or a box turned about the vertical, and its underside is on the support or on top of the
+body under it. The few numbers of each shape are searched for, without derivatives, so that the depth it gives is the
+depth that was read, on the mean over the thing's pixels and up to 2 cm at each. A pixel of the thing that the shape
+misses counts, and so does any other pixel it would stand in front of; what is hidden behind something nearer does
+not. Of the shapes about as good as the best one the simplest is taken, and the runner-up is reported with its misfit.
+Bodies that then overlap are moved apart, and the finished scene is cast back into every view, its ground included, to
+be compared with what was read there. What the views do not show, or the scene does not give, is in the account:
+
+| in the account | when |
+| --- | --- |
+| a side is `open` | the side could be 1 cm further out and no view would deny it: the size is a lower bound there |
+| `size_x` or `size_y` is `assumed` | one upright face is all that is seen, so the depth is made as large as the width, or as there is room for |
+| `mass` or `density`, and `friction`, are `assumed` | always: they are `--mass`, `--density` and `--friction`, or a spec's defaults |
+| a body `hovers` | its underside is seen 1 cm or more above what is under it: it stays there, `fixed` |
+| `moved_apart` | two bodies overlapped, and were moved by this much, 1 cm at most |
+| the verdict is `poor` | under 90% of its pixels within 1 cm, more than 5% of the pixels it fills more than 1 cm in front of what was read, or a median error over 5 mm: a tilted or hollow thing, or two in one |
+| left out as `few` | fewer than 40 pixels show it |
+| left out as `cut` | the image's edge cuts it in every view that shows it |
+| left out as `large` | it is longer than `--largest` (0.5 m): a wall, a part of the room |
+| left out as `held` | no mask names it and it stands on nothing: a robot's arm |
+| left out as `many` | the scene holds 64 bodies already |
+
+The thresholds are this platform's own choices, and every account carries them. Views with too little of a level plane
+to be a support, or with nothing on it, are refused. The same views give the same bytes on the same host.
+`scene_from_source` takes points of the cameras' frame to the scene's, whose origin lies on the support under the
+middle of the things. When the views hold the truth, as a capture's do, `fidelity` compares the two per object: the
+shape, the centre, the turn, the sizes and the overlap of the solids. With `--spec` the job fits nothing: it casts a
+scene somebody else wrote into the views and scores it by the same check, for an agent that writes scenes.
+
+The launcher captures when it is asked to, reconstructs, and hands the spec to the scene job, which alone decides
+whether the scene loads and stands. `real2sim.json` says how it went: `passed` when the scene passed its audit and
+every body is good, `partial` when a body is poor or a thing the views name has none, `failed` when the audit failed
+it, `refused` when the views were. A scene that passed is kept, and a partial one with `--keep-partial`: the launcher
+prints the `rl-train.mjs` command as `gen-scene.mjs` does, and with a store the scene becomes a `scene` record like any
+other, produced by `infra/real2sim`, with one block more. `views` holds the digest of the views, their cameras and
+where they came from, and for each body its shape, its verdict, the open sides, the assumed values and how far it moved
+while the scene settled, then what was left out, the check and the fidelity. `--parent` names the record of the scene
+the views were taken of, and is refused when that scene's model is not the one that was captured.
+
+How close it comes was measured on scenes made of these very shapes, which is the best case: it says what the views
+determine and nothing about things of other shapes. Scene A is hand-written, six bodies captured in MuJoCo with their
+masks (two boxes, one with a third on it, a can standing, a can lying and a ball), at 320 by 240 pixels and with ten
+draws of noise. Set B is twelve random scenes of three to five things, 51 in all, at 240 by 180 pixels and without
+masks, their images made by a ray marcher that shares no code with the fit.
+
+| scene | views | noise at 1 m | right shape | centre off, median and worst | size off, worst |
+| --- | --- | --- | --- | --- | --- |
+| A | 3 | 2 mm | 60 of 60 | 0.07 and 0.26 mm | 0.3 mm |
+| A | 3 | 5 mm | 60 of 60 | 0.09 and 0.20 mm | 0.3 mm |
+| A | 1 | 2 mm | 60 of 60 | 0.18 and 4.8 mm | 10.4 mm |
+| A | 1 | 5 mm | 60 of 60, 13 of them `poor` | 0.24 and 4.8 mm | 10.1 mm |
+| B | 3 | 2 mm | 51 of 51 | 0.13 and 0.3 mm | not taken |
+| B | 1 | 2 mm | 51 of 51 | 0.32 and 1.7 mm | not taken |
+
+The 10 mm are always the length of one box: the box standing on it hides three quarters of its far edge from the one
+camera, and that side is `open` in each of the three draws that made it short. The 13 `poor` verdicts are those two
+boxes', which stand farthest from the camera: the noise there is 6 mm, and by itself puts a tenth of the readings more
+than 1 cm off. With the single camera of set B only 12 degrees above the horizon 47 of the 51 things were found; the
+other four stood behind them, and one of the four showed 27 pixels. The launcher took 10 to 17 seconds of processor
+time for scene A from three views.
+
+Whether a plan transfers was tried with `push` in `PiScene-v0`, `exec/mpc`'s MPPI and an adapter that is not part of
+this repository, on two bodies of scene A, the density given and the goal 3 cm in radius. Of 16 plans made in the
+reconstruction 15 arrived there, and their actions, replayed in the true scene, brought the body to the goal in 2 runs.
+That is the task's doing more than the reconstruction's: plans made in the true scene itself and replayed in it with
+the agent 0.1 mm aside arrived in 4 of 40. Planned anew at every step in the reconstruction and acted out in the true
+scene, the push arrived in 14 of 20 runs with the scene made from three views and in 16 of 20 with the one made from a
+single view, against 16 of 20 with the true scene as the model.
+
+Of an environment that is not this platform's, gymnasium's `Pusher-v5`, the cylinder came back within 0.1 mm, and the
+arm above it, which is in no mask, is in no scene. One recorded capture was reconstructed: SIMPACT's push capture, a single view of a table with two cartons and a robot's
+arm, the depth a sensor's and no masks. Both cartons were found, 3 and 5 mm across the table from where that
+repository's own meshes and poses have them (other models' estimates, and no truth) and 6 mm taller; but as cylinders,
+since the depth the sensor gives on their flat faces is rounded. One explains 94% of its pixels and is good, the other
+88% and a third thing 73%, so the scene is `partial`. Ten groups were left out: the arm and three more that the
+image's edge cuts, one of 0.74 m, and five of a few pixels each.
+
+The module is `partial`. Depth estimated from RGB, masks made by a model, meshes and textures, articulated objects,
+tilted and hollow shapes, mass and friction, and any simulator but MuJoCo are not covered. Without masks, things that
+touch are one thing, a thing that something nearer parts in every view can be two, and one lower than 1.2 cm is not
+seen. A mask that is too small by a few pixels can, with one view, put a body centimetres off while it still explains
+its pixels, so the verdict is no measure of the error. No capture of several real cameras was reconstructed, no mask
+of a segmenter was used, and no policy was trained in a reconstructed scene.
 
 `infra/curriculum` (`src/infra/curriculum.ts`) teaches a target task in stages, as CurricuLLM and Eurekaverse do. A
 proposer splits the task into stages of rising difficulty, the last being the task itself, and writes each stage's
