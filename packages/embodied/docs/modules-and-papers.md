@@ -178,7 +178,8 @@ finished with failure), `no_verdict` (the run ended without a finish). An episod
 as its cause. Signals stand beside the cause: `at_turn_limit`, and from the episode's session file `repeated_call`
 (the same call with the same arguments three or more times in a row) and `tool_errors` (at least half of four or more
 tool results were errors). Each entry keeps its evidence: what the planner claimed, its summary, steps, turns, and the
-session's counts. The record does not say why the planner acted as it did; that reading is made over it.
+session's counts. The record does not say why the planner acted as it did; that reading is made over it
+(Proposing a harness, below).
 
 `infra/annotate` (`src/infra/annotate.ts`) turns recorded episodes into language-labelled segments, an
 `annotations` record:
@@ -1626,8 +1627,8 @@ how a directory differs from a record.
 
 `evo/harness` has its first provider: a harness as a folder that a run reads, that the store keeps as a record, and that
 the gate retains on reports whose runs read it. A harness here is a section of the planner's prompt and the platform
-flags it needs. The module is `partial`: nothing proposes a harness yet (a person, or another program, edits the
-folder), and a harness holds no workflow graph and no code but its tools, which are `evo/tool`'s (Tools of a harness,
+flags it needs. The module is `partial`: a model proposes the section only (Proposing a harness, below; a person, or
+another program, may edit the whole folder), and a harness holds no workflow graph and no code but its tools, which are `evo/tool`'s (Tools of a harness,
 below).
 
 ```json
@@ -1716,7 +1717,7 @@ The limits. The gate compares two success rates and tests no significance: on fe
 and a section can raise the rate by gaming the robot's success rule. The record holds the path of a file a flag names (a
 demos file), not its contents. When the declared flags differ, the fields that hold such files' digests may differ as
 well, so a file edited in place between the two runs is not refused, and shows only among the fields the reason lists.
-SERA (`papers/sera.json`) is declared as a catalog entry: the controller that proposes its interventions, its paired
+SERA (`papers/sera.json`) is declared as a catalog entry: the controller that picks its interventions, its paired
 verification and the interventions that are code are not here.
 
 What was run here: the flow above, but proposed with `--episodes 5`, on the gym bridge's `CartPole-v1`, seeds 0 to 4
@@ -1726,6 +1727,37 @@ to the side the pole leans to when the candidate's sentence is in the system pro
 The candidate declared that sentence and `max-turns: 100`. The root's five episodes failed, the candidate's five
 succeeded, and the gate accepted it. The robot refused to start the candidate without its flags, and the gate refused
 the root's episodes reported as the candidate's and a candidate run with a `--keep-images` it does not declare.
+
+### Proposing a harness
+
+`propose-harness.mjs` (`src/infra/propose-harness.ts`) is the critic between episodes: a model reads the failed episodes
+of an eval dir, says why they failed, and rewrites the harness's prompt section.
+
+```bash
+node $S/propose-harness.mjs <out>/parent --harness <the parent's folder> --out <dir> --model <provider/id> [--samples 3]
+```
+
+The eval dir must hold runs with `--harness <that folder>`, unchanged since; failures under another harness say nothing
+about this one. The proposer gets the current section, the declared flags, the names of the tools, and up to 8 failed
+episodes, one of each cause in turn: the request and the task, the last 10 calls with their results as text, the planner's closing
+words, and the diagnosis's cause and signals. It gets no images and none of the planner's thinking. This text goes to the
+model's provider. The reply is a reading of the failures and a whole new section of at most 8 KiB; one without both, or
+with the parent's own section, is refused with the reason.
+
+A candidate (`<dir>/<k>/harness/`) is the parent with the new section. Its flags and its tools are the parent's, so a
+proposal cannot win by a larger budget or another mode, and nothing a model wrote is run as code. `propose.json` has each
+reading, which is a model's words and no measurement. With a record store the parent, the eval report, the diagnosis and
+the candidates are records, a candidate's parents being the harness and the diagnosis, and `library.mjs checkout` and
+`gate.mjs propose` go on from there as above. `--replies <dir>` reads `<k>.md` in place of a model.
+
+Nothing is adopted here. The model has seen that these episodes failed, and may write a section that fits them alone, so
+compare the candidate with its parent on other seeds.
+
+What was run here: the flow on the gym bridge's `CartPole-v1` with the stand-in planner of the run above, which also
+answered as the proposer: it wrote its sentence only after it had found, in the episodes of the prompt, that every push
+went right. The root failed on seeds 0 to 4, the proposal was made from those, and on seeds 5 to 9 the root failed five
+times, the candidate succeeded five times, and the gate accepted it. It shows that the pieces work together; no language
+model has proposed a harness here yet.
 
 ### Tools of a harness
 

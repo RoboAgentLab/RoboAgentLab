@@ -444,7 +444,7 @@
 		{
 			"id": "loop/critic",
 			"state": "partial",
-			"title": "a critic after a failure (--critic after_failure), after each motion from the views before and after it (--critic after_action) or before an action (--approval reviewed); between episodes not yet"
+			"title": "a critic after a failure (--critic after_failure), after each motion from the views before and after it (--critic after_action) or before an action (--approval reviewed), and between episodes over the failures of an eval dir (propose-harness.mjs)"
 		},
 		{
 			"id": "loop/demos",
@@ -549,7 +549,7 @@
 		{
 			"id": "infra/diagnose",
 			"state": "partial",
-			"title": "failure diagnosis (causes and signals from the run's own records; the reading of why is planned)"
+			"title": "failure diagnosis (causes and signals from the run's own records; a model's reading of why comes with a harness proposal, propose-harness.mjs, and is in no diagnosis record)"
 		},
 		{
 			"id": "infra/dashboard",
@@ -619,7 +619,7 @@
 		{
 			"id": "evo/harness",
 			"state": "partial",
-			"title": "retains a harness change (a section of the planner's prompt and the platform flags it needs, one folder recorded by digest, read by a run with --harness and kept by the gate on reports whose runs read it; a proposer of candidates, and changes of workflow graphs or of code other than a folder's tools, which are evo/tool's, not yet)"
+			"title": "retains a harness change (a section of the planner's prompt and the platform flags it needs, one folder recorded by digest, read by a run with --harness and kept by the gate on reports whose runs read it; propose-harness.mjs has a model rewrite the section from failed episodes; proposals of flags, and changes of workflow graphs or of code other than a folder's tools, which are evo/tool's, not yet)"
 		},
 		{
 			"id": "evo/environment",
