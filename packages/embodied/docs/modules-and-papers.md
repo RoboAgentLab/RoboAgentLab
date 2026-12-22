@@ -1193,8 +1193,8 @@ side call that defaults to the session's model) goes to the base model once, as 
 turn writes a `planner_score` entry with every candidate, the scorer's probabilities and its choice, and the refused
 reply when the scorer was asked again; the turn's message carries every call's cost, and the result's `score_planner`
 counts the turns, the scored ones, the failures and the scorer's second asks. A robot's own `score`, such as RoboDojo's
-partial credit, stays as the robot gave it. Option catalogues (SayCan, KnowNo), simulating a candidate before choosing
-it, and search over whole episodes are not part of this. The ensemble (`loop/search:ensemble`,
+partial credit, stays as the robot gave it. Option catalogues (SayCan, KnowNo) and search over whole episodes are not part of
+this, and simulating a candidate before choosing it is code mode's ("Rehearsals"). The ensemble (`loop/search:ensemble`,
 `--model ensemble/<provider/id>`) fans out only the session's own turns by the same rule, and sends any other request
 to its synthesis model, whose message ends each of its turns. Neither planner may ask a model of its own provider
 (`ensemble/...`, `score/...`), directly or as the primary or backup of a `fallback/...` delegate, since that would
@@ -1798,6 +1798,48 @@ on 9 of 10, those four among them. Its one failure is the program's own, and was
 is just behind the wall's top edge, within the 4 cm the program blocks round every point, and `plan` refused with
 `every target cell is blocked` before anything moved. The two programs were written before the ten seeds were run and
 not changed after.
+
+## Rehearsals
+
+`loop/search:rehearse` is a program run in the simulator before it is run for good. `--code-rehearse N` (1 to 64) gives
+code mode a second tool, `rehearse_code`, for at most N programs an episode:
+
+```bash
+pi -p -e packages/embodied/src/robots/metaworld --task push-v3 --code=true --code-rehearse 4 "Solve the task."
+```
+
+A rehearsal is a `run_code` in every respect (the sandbox, the tier's primitives, the limits), between a snapshot of
+the episode and its restore. The planner reads the program's output, its call log, the steps it took and `success`,
+whether the task was solved at its end, and gets no images; the episode's step count, success and video do not move.
+The server refuses `rehearse` when it has no snapshot, and pi then does not start: only Metaworld's has one
+(`code.preflight` says so), and a real robot is refused by name.
+
+It is the episode's own simulator that is put back, so a rehearsal tells the planner what will happen, not what a model
+of the scene predicts, and `success` comes from the simulator. Read a score with it as one with that help: the row
+says `code_rehearse` {limit, used, steps, solved}, `code_budget_flags` ends in `+rehearse=N`, so an eval directory
+never mixes the two, and a harness may not turn it on.
+
+What is put back (`services/.../utils/sim_snapshot.py`): MuJoCo's data, the environment's plain attributes in the
+objects they were, the random streams, and the server's own account of the episode. If a primitive is still running
+when the program is killed, nothing can be put back: the call is then absorbed as the run it was and reported as an
+error. On Metaworld 3.1.1 each of the 50 tasks was stepped 60 random actions, put back, stepped another way, put back
+and stepped the first 60 again: rewards, metrics, observations, positions, velocities and both cameras' images were
+the same bit for bit.
+
+`--code-oracle` takes several reference programs separated by commas, with at least as many rehearsals: they are
+rehearsed in the order given up to the first that ends with the task solved, and that one runs; when none does, the
+first runs. The row lists them as `code_oracle_candidates`.
+
+What was run here: the two programs of "Value maps" above, unchanged, as candidates on the same ten seeds of Metaworld's
+`reach-wall-v3` (`--code-rehearse 2`, the straight one first). No model took part, so this shows that the pieces work
+together and nothing about programs a planner would rehearse. All 10 seeds succeeded, where alone the straight program
+had 6 and the planned one 9: the straight program ran on the six seeds its rehearsal solved, the planned one on the
+other four. In all ten the program that ran took exactly the steps its rehearsal had taken. That is what choosing with
+the simulator's own answer buys, not a better program.
+
+Not covered: other simulators, a rehearsal in a scene rebuilt from what a camera saw (SIMPACT's; `infra/real2sim` makes
+such scenes), proposing and ranking candidates by a model inside one turn, rehearsing the robots' own tools outside code
+mode, and search over whole episodes.
 
 ## User preferences
 

@@ -66,7 +66,7 @@ import numpy as np
 
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
 from pi_embodied_services.utils import grasp_chain as chain
-from pi_embodied_services.utils import ground_truth, sam3_segment
+from pi_embodied_services.utils import ground_truth, sam3_segment, sim_snapshot
 from pi_embodied_services.utils.code_exec import CodeRunMixin
 from pi_embodied_services.utils.gpu import add_cuda_argument, pin_egl
 from pi_embodied_services.utils.grasp import (
@@ -469,6 +469,8 @@ class MetaworldEnvFacade(
             reply=self._code_reply,
             begin=self._begin_run,
             finish=self._finish_run,
+            snapshot=self._snapshot,
+            restore=self._restore,
         )
 
     def _has(self, capability: str) -> bool:
@@ -588,6 +590,37 @@ class MetaworldEnvFacade(
             "gripper": "close" if self._gripper_effort > 0 else "open",
             "frames": list(self._run_frames),
         }
+
+    #: The facade's own account of the episode, which a rehearsal must not move.
+    _EPISODE_FIELDS = (
+        "_steps",
+        "_obs",
+        "_info",
+        "_success_once",
+        "_gripper_effort",
+        "_episode_start",
+        "_mm_hold_effort",
+    )
+
+    def _snapshot(self) -> dict:
+        """The episode as a rehearsal must find it again (``code.run``'s ``rehearse``):
+        MuJoCo's data, the env's plain attributes (its step count, previous observation and
+        random stream), the global random streams and this facade's own account."""
+        env = self._env
+        return {
+            "data": sim_snapshot.take_mujoco(env.model, env.data),
+            "env": sim_snapshot.take_attrs(env),
+            "random": sim_snapshot.take_random(),
+            "facade": sim_snapshot.take_attrs(self, self._EPISODE_FIELDS),
+        }
+
+    def _restore(self, saved: dict) -> None:
+        env = self._env
+        sim_snapshot.put_mujoco(env.model, env.data, saved["data"])
+        sim_snapshot.put_attrs(env, saved["env"])
+        sim_snapshot.put_random(saved["random"])
+        sim_snapshot.put_attrs(self, saved["facade"], self._EPISODE_FIELDS)
+        self._run_frames = []
 
     def _keep_frames(self, packs) -> None:
         for p in packs:

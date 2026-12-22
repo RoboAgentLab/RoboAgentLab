@@ -17,6 +17,7 @@ child holds no env, budgets refuse, a timeout kills and stops, an abort kills.""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import socket
 import threading
@@ -1338,3 +1339,107 @@ def test_a_tool_is_loaded_after_the_uid_drop(monkeypatch):
     out = runner(Toy()).run("RESULT = who()\n", tools=[who])
     assert out["status"] == "ran", out["error"]
     assert out["result"] >= code_exec.SANDBOX_UID_BASE
+
+
+def _rehearser(toy: Toy, **kw):
+    """A runner whose facade can put the toy back; ``log`` is what it was asked."""
+    log: list = []
+
+    def snapshot():
+        log.append("snapshot")
+        return {"pos": toy.pos.copy(), "n": len(toy.calls)}
+
+    def restore(saved):
+        log.append(("restore", saved["pos"].tolist()))
+        toy.pos = saved["pos"].copy()
+        del toy.calls[saved["n"] :]
+
+    kw.setdefault(
+        "finish",
+        lambda: {"steps": len(toy.calls), "pos": toy.pos.tolist(), "frames": [1, 2]},
+    )
+    return runner(toy, snapshot=snapshot, restore=restore, **kw), log
+
+
+def test_a_rehearsal_reports_the_run_and_puts_the_simulator_back():
+    toy = Toy()
+    toy.move([0.1, 0, 0])
+    r, log = _rehearser(toy)
+    out = r.run("RESULT = move([0, 0.2, 0])['pos']", rehearse=True)
+    assert out["status"] == "ran" and out["result"] == pytest.approx([0.1, 0.2, 0])
+    assert out["rehearsed"] is True and "restored" not in out
+    # finish saw where the rehearsal ended, before the restore; the frames are not sent.
+    assert out["pos"] == pytest.approx([0.1, 0.2, 0]) and out["steps"] == 2
+    assert "frames" not in out
+    assert out["n_calls"] == 1 and out["move_m"] == pytest.approx(0.2)
+    assert toy.pos.tolist() == [0.1, 0, 0] and toy.calls == ["move"]
+    assert log == ["snapshot", ("restore", [0.1, 0, 0])]
+    # The same program run for good is the same run, and stays.
+    real = r.run("RESULT = move([0, 0.2, 0])['pos']")
+    assert real["result"] == out["result"] and "rehearsed" not in real
+    assert real["frames"] == [1, 2]
+    assert toy.pos.tolist() == pytest.approx([0.1, 0.2, 0])
+    assert log == ["snapshot", ("restore", [0.1, 0, 0])], "a run takes no snapshot"
+
+
+def test_a_rehearsal_that_fails_or_times_out_is_put_back_too():
+    toy = Toy()
+    r, log = _rehearser(toy)
+    out = r.run("move([0.3, 0, 0])\nboom()", rehearse=True)
+    assert out["status"] == "error" and "bad thing" in out["error"]
+    assert out["rehearsed"] is True and toy.pos.tolist() == [0, 0, 0]
+    out = r.run(
+        "import time\nmove([0.3, 0, 0])\ntime.sleep(30)", timeout_s=1, rehearse=True
+    )
+    assert out["status"] == "timeout" and out["rehearsed"] is True
+    assert toy.pos.tolist() == [0, 0, 0] and toy.calls == []
+    assert [e for e in log if e != "snapshot"] == [("restore", [0, 0, 0])] * 2
+
+
+def test_a_rehearsal_whose_run_is_refused_is_put_back_and_the_refusal_raised():
+    toy = Toy()
+    r, log = _rehearser(toy)
+    with pytest.raises(ValueError, match="non-empty"):
+        r.run("  ", rehearse=True)
+    assert log == ["snapshot", ("restore", [0, 0, 0])]
+
+
+def test_rehearse_needs_both_halves_of_a_snapshot_and_a_boolean():
+    toy = Toy()
+    for kw in ({}, {"snapshot": lambda: 1}, {"restore": lambda s: None}):
+        r = runner(toy, **kw)
+        assert r.can_rehearse is False and "rehearse" not in r.preflight()
+        with pytest.raises(ValueError, match="cannot put its simulator back"):
+            r.run("RESULT = 1", rehearse=True)
+        assert toy.calls == []
+    r, log = _rehearser(toy)
+    assert r.can_rehearse is True and r.preflight()["rehearse"] is True
+    for bad in (1, "true", None, 0):
+        with pytest.raises(ValueError, match="rehearse must be true or false"):
+            r.run("move([0.1, 0, 0])", rehearse=bad)
+    assert log == [] and toy.calls == []
+
+
+def test_a_rehearsal_with_a_primitive_still_running_is_not_put_back(monkeypatch):
+    toy = Toy()
+    r, log = _rehearser(toy)
+    monkeypatch.setattr(CodeRunner, "wedged", property(lambda self: "slow"))
+    monkeypatch.setattr(
+        CodeRunner, "_run", lambda self, *a, **k: {"status": "timeout", "frames": []}
+    )
+    out = r.run("slow(1)", rehearse=True)
+    assert out == {"status": "timeout", "rehearsed": True, "restored": False}
+    assert log == ["snapshot"]
+
+
+def test_a_rehearsal_is_given_the_value_map_and_the_tools_a_run_is_given():
+    r, _ = _rehearser(Toy())
+    source = 'def twice(v):\n    """Twice v."""\n    return 2 * v\n'
+    tool = {
+        "name": "twice",
+        "source": source,
+        "sha256": hashlib.sha256(source.encode()).hexdigest(),
+    }
+    code = "RESULT = [callable(value_map), twice(4)]"
+    out = r.run(code, tools=[tool], value_map=True, rehearse=True)
+    assert out["result"] == [True, 8] and out["tools"] == {"twice": 1}, out

@@ -36,6 +36,7 @@
 		{ "use": "sim/ground_truth_poses" },
 		{ "name": "segment", "side": "ts", "tier": "low", "doc": { "tool": "Segment." } },
 		{ "use": "modules/run_code" },
+		{ "use": "modules/rehearse_code" },
 		{ "use": "modules/act" },
 		{ "use": "modules/plan" }
 	]

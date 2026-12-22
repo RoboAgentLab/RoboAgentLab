@@ -41,6 +41,10 @@ VALUE MAP (a voxel grid you fill from what you perceived, then plan through; it 
 TOOLS (this harness's own functions, called like the primitives; they compute, they do not move the robot):
 {{tools}}
 [/tools]
+[rehearse]
+
+REHEARSAL: `rehearse_code` takes a program as `run_code` does and runs it in the simulator, which is then put back where it was: nothing has moved, and the next program starts from the state you last saw. Its result is the program's output and call log, the steps it took and `success`, whether the task was solved at its end; it returns no images. You have {{rehearse}} per episode. Use one when a motion could leave the scene worse than it is (a push, a release, a path past an obstacle): rehearse the program, read what happened, then run it or a corrected one with `run_code`. Only `run_code` moves the robot.
+[/rehearse]
 [notes]
 
 STATE:

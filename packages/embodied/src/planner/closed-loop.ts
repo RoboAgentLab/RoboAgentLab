@@ -73,6 +73,8 @@ export const NON_MOTION: ReadonlySet<string> = new Set([
 	"suggest_grasp",
 	// What the operator said, as text (./observation/listen.ts): it reads what was heard and waits for nothing.
 	"listen",
+	// A rehearsal (../modes/code, --code-rehearse): the program runs in the simulator, which is then put back.
+	"rehearse_code",
 	// A user's preference written to the preference store (../capabilities/preferences.ts): it writes a file and
 	// moves nothing. It reads nothing of the robot either: ../infra/annotate.ts lists it in OUTSIDE, so it is not
 	// counted as an observation.

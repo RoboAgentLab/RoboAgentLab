@@ -13,7 +13,7 @@ eval_options_defaults() {
 	vdm=false vdm_model="" vdm_wrist=false vdm_video=false vdm_video_frames=8
 	privileged=false
 	fallback_model="" fallback_after=2 fallback_retry=0
-	code=false code_api="" code_oracle="" code_timeout="" code_max_calls="" code_max_move="" code_helpers=false code_value_map=false
+	code=false code_api="" code_oracle="" code_timeout="" code_max_calls="" code_max_move="" code_helpers=false code_value_map=false code_rehearse=""
 	units_opts="" ft_opts=""
 	unset units_plugins
 	extras="" eval_extras=() eval_listen=""
@@ -110,6 +110,9 @@ eval_parse_options() {
 		--code-max-calls=*) code_max_calls=${args[i]#*=} ;;
 		--code-max-move) code_max_move=${args[i + 1]-} ;;
 		--code-max-move=*) code_max_move=${args[i]#*=} ;;
+		# --code-rehearse N (rehearse_code: the most programs an episode may rehearse).
+		--code-rehearse) code_rehearse=${args[i + 1]-} ;;
+		--code-rehearse=*) code_rehearse=${args[i]#*=} ;;
 		# --code-helpers (CaP-X's numpy helpers in the program) is a boolean like --stateless: pi turns it on whatever value it is given.
 		--code-helpers) case ${args[i + 1]:-} in "" | -* | @* | true) code_helpers=true ;; *)
 			echo "--code-helpers takes no value: pi would inject the helpers and swallow '${args[i + 1]}'" >&2 && exit 2 ;;
@@ -185,6 +188,6 @@ eval_normalize_options() {
 	finetuned/*) export FT_FLAGS="${ft_opts:-+default}" && FT_FLAGS=${FT_FLAGS#+} ;;
 	*) export FT_FLAGS="" ;;
 	esac
-	export CODE_BUDGET_FLAGS="timeout=$code_timeout+max_calls=$code_max_calls+max_move=$code_max_move+helpers=$code_helpers$([ "$code_value_map" = true ] && echo +value_map)${code_oracle:++oracle}"
+	export CODE_BUDGET_FLAGS="timeout=$code_timeout+max_calls=$code_max_calls+max_move=$code_max_move+helpers=$code_helpers$([ "$code_value_map" = true ] && echo +value_map)${code_rehearse:++rehearse=$code_rehearse}${code_oracle:++oracle}"
 	return 0
 }

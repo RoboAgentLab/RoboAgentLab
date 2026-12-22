@@ -96,6 +96,8 @@ export type RunFacts = {
 	 * or not it saw one or stopped anything, so every episode of one configuration lists the same modules.
 	 */
 	monitor?: boolean;
+	/** Code mode rehearsed a program (`--code-rehearse`, ../../modes/code): one that was allowed and never used does not count. */
+	rehearsed?: boolean;
 	/**
 	 * `--listen` was on, in this mode (../../observation/listen.ts): the operator's speech as text, whether or not
 	 * anything was said, so every episode of one configuration lists the same modules.
@@ -152,6 +154,7 @@ export function runModules(f: RunFacts): string[] {
 	if (f.verified) out.add("loop/verifier");
 	if (f.critic) out.add("loop/critic");
 	if (f.monitor) out.add("loop/monitor");
+	if (f.rehearsed) out.add("loop/search:rehearse");
 	// The operator's words as text; as corrections into the running session they are a person in the loop too.
 	if (f.listen) out.add("obs/audio:asr");
 	if (f.listen === "correction") out.add("loop/human");

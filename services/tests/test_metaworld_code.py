@@ -241,3 +241,74 @@ def test_back_project_points_regions_and_pixel_lists_through_the_depth():
     assert f.back_project(pixels=[[0, 0], [1, 2]]) == [None, [0.02, 0.01, 0.1]]
     with pytest.raises(ValueError, match="resolution"):
         f.back_project(1, 1, resolution="ultra")
+
+
+def _fake_mujoco(monkeypatch):
+    """The fake env's ``data`` is a namespace: copy its mocap row as MuJoCo's data would be."""
+    monkeypatch.setattr(
+        mw.sim_snapshot, "take_mujoco", lambda model, data: data.mocap_pos.copy()
+    )
+    monkeypatch.setattr(
+        mw.sim_snapshot,
+        "put_mujoco",
+        lambda model, data, saved: setattr(data, "mocap_pos", saved.copy()),
+    )
+
+
+REACH = "RESULT = move_delta([0, 0.1, 0])['final_tcp_pos']\n"
+
+
+def test_a_rehearsal_reports_the_reach_and_leaves_the_episode_where_it_was(monkeypatch):
+    _fake_mujoco(monkeypatch)
+    f = facade()
+    assert f._rpc["code.preflight"]()["rehearse"] is True
+    f._rpc["code.run"]("move_delta([0.01, 0, 0])\n", timeout_s=30, tier="low")
+    before = {
+        "hand": f._env.hand.copy(),
+        "mocap": f._env.data.mocap_pos.copy(),
+        "steps": f._steps,
+        "obs": f._obs.copy(),
+        "info": dict(f._info),
+    }
+    assert before["steps"] > 0 and f._success_once is False
+    out = f._rpc["code.run"](REACH, timeout_s=30, tier="low", rehearse=True)
+    assert out["status"] == "ran" and out["rehearsed"] is True
+    # Where the episode would be: solved, after these steps.
+    assert out["success"] is True and out["steps"] > 0
+    assert out["info"]["success"] is True
+    assert "frames" not in out
+    # Where it is: as before.
+    assert f._env.hand.tolist() == before["hand"].tolist()
+    assert f._env.data.mocap_pos.tolist() == before["mocap"].tolist()
+    assert f._steps == before["steps"] and f._success_once is False
+    assert f._obs.tolist() == before["obs"].tolist() and f._info == before["info"]
+    assert f._run_frames == []
+    # The run itself then does what the rehearsal said.
+    real = f._rpc["code.run"](REACH, timeout_s=30, tier="low")
+    assert real["result"] == out["result"] and real["steps"] == out["steps"]
+    assert real["success"] is True and f._success_once is True
+    assert "rehearsed" not in real
+
+
+def test_a_rehearsal_puts_back_the_gripper_command_and_the_random_streams(monkeypatch):
+    _fake_mujoco(monkeypatch)
+    f = facade()
+    np.random.seed(3)
+    want = np.random.rand()
+    np.random.seed(3)
+    out = f._rpc["code.run"](
+        "set_gripper(True)\n", timeout_s=30, tier="low", rehearse=True
+    )
+    assert out["status"] == "ran" and out["gripper"] == "close"
+    np.random.rand(5)  # as a rehearsal's steps might
+    f._restore(f._snapshot())
+    assert f._gripper_effort == mw.OPEN
+    np.random.seed(3)
+    saved = f._snapshot()
+    np.random.rand(5)
+    f._gripper_effort = mw.CLOSE
+    held = f._mm_hold_effort
+    f._mm_hold_effort = 0.3
+    f._restore(saved)
+    assert np.random.rand() == want
+    assert f._gripper_effort == mw.OPEN and f._mm_hold_effort == held
