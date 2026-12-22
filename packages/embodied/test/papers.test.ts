@@ -1074,7 +1074,8 @@ test("evo/tool is partial with its provider; Mibot-RUA says what of its kept too
 	assert.equal(module?.state, "partial");
 	assert.match(module?.title ?? "", /a harness folder's tools\/<name>\.py: one Python function each, which a program of code mode calls/);
 	assert.match(module?.title ?? "", /kept by the gate on reports whose runs read the folder and called a tool the candidate adds or changes/);
-	for (const gap of [/a model that proposes tools/, /test cases of a tool/, /tools that call each other \(one that calls primitives is a skill, evo\/skill's\)/, /real robots/, /runs without code mode/])
+	assert.match(module?.title ?? "", /propose-skill\.mjs --kind tool has a model write one from the programs of the episodes that succeeded/);
+	for (const gap of [/test cases of a tool/, /tools that call each other \(one that calls primitives is a skill, evo\/skill's\)/, /real robots/, /runs without code mode/])
 		assert.match(module?.title ?? "", gap);
 	assert.match(module?.title ?? "", / not yet\)$/);
 	const p = papers.find((x) => x.id === "mibot-rua") as PaperDeclaration;

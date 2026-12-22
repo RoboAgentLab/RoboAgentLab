@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
  * propose-skill.mjs <eval dir> --harness <folder> --out <dir> (--model <provider/id> | --replies <dir>)
- *                   [--samples 1] [--thinking <level>] [--pi <exe>] [--python <exe>] [--suite <id>] [--store <dir>] [--text]
+ *                   [--kind skill|tool] [--samples 1] [--thinking <level>] [--pi <exe>] [--python <exe>] [--suite <id>] [--store <dir>] [--text]
  *
  * Skills from episodes that succeeded (src/infra/propose-skill.ts). <eval dir> holds the episodes of code-mode runs with
  * --harness <folder>; the proposer reads the programs of the succeeded ones and writes one function that calls the
- * robot's primitives, --samples times (1 to 8). It is a planner model (--model, asked through pi in print mode without
+ * robot's primitives (--kind tool: one that only computes), --samples times (1 to 8). It is a planner model (--model, asked through pi in print mode without
  * tools, extensions, skills or context files: --pi, else $PI_EMBODIED_PI, else pi), or a folder of replies (--replies:
  * `<k>.md`; for a replay, or a run without a model). The services check the form of what it writes and never run it
  * (`utils/tool_check.py`; --python, else $PI_EMBODIED_PYTHON, else python3, with numpy). Every candidate is
@@ -30,7 +30,7 @@ import { readHarness } from "../infra/harness.ts";
 import { snapshotLibrary } from "../infra/libraries.ts";
 import { loadSuites } from "../infra/modules/suites.ts";
 import { requireParent } from "../infra/propose-harness.ts";
-import { parseSkill, promptDigest, SYSTEM_PROMPT, skillError, skillPrompt, skillText, writeSkill } from "../infra/propose-skill.ts";
+import { KINDS, parseSkill, promptDigest, skillError, skillPrompt, skillText, systemPrompt, writeSkill } from "../infra/propose-skill.ts";
 import { writeArtifact } from "../infra/records.ts";
 
 const USAGE =
@@ -61,6 +61,7 @@ try {
 		options: {
 			harness: { type: "string" },
 			out: { type: "string" },
+			kind: { type: "string" },
 			model: { type: "string" },
 			replies: { type: "string" },
 			samples: { type: "string" },
@@ -78,6 +79,8 @@ try {
 	if (values.thinking !== undefined && values.model === undefined) throw new Error("--thinking is the model's: it needs --model");
 	const samples = values.samples ?? "1";
 	if (!/^[1-8]$/.test(samples)) throw new Error(`--samples must be a whole number from 1 to 8, not ${samples}`);
+	const kind = values.kind ?? "skill";
+	if (!KINDS.includes(kind)) throw new Error(`--kind is ${KINDS.join(" or ")}, not ${kind}`);
 	let suite;
 	if (values.suite !== undefined) {
 		const suites = loadSuites();
@@ -96,7 +99,7 @@ try {
 	const parent = readHarness(values.harness);
 	const cells = readResults(evalDir);
 	requireParent(cells, parent);
-	const { prompt, shown, primitives, succeeded } = skillPrompt(evalDir, cells, parent);
+	const { prompt, shown, primitives, succeeded } = skillPrompt(evalDir, cells, parent, kind);
 	// Before a model is asked: a Python that cannot check a skill would waste its answer.
 	const works = describe(python, { name: "probe", source: 'def probe(robot):\n    """Probe."""\n    robot.stop()\n' });
 	if (works.uses?.[0] !== "stop") throw new Error(`${python} -m ${CHECK} does not know skills`);
@@ -111,6 +114,7 @@ try {
 	writeFileSync(join(dir, "prompt.md"), `${prompt}\n`);
 	/** @type {import("../infra/propose-skill.ts").SkillAccount} */
 	const a = {
+		kind,
 		eval: resolve(evalDir),
 		parent: { dir: parent.dir, digest: parent.digest, record: from?.parent ?? null },
 		proposer: values.model ? { kind: "model", model: values.model } : { kind: "files", dir: resolve(values.replies) },
@@ -118,7 +122,7 @@ try {
 		succeeded,
 		shown,
 		primitives,
-		prompt_sha256: promptDigest(prompt),
+		prompt_sha256: promptDigest(prompt, kind),
 		report: from?.report ?? null,
 		candidates: [],
 	};
@@ -134,7 +138,7 @@ try {
 			reply = readFileSync(file, "utf8");
 		} else {
 			const args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files",
-				"--model", values.model, "--system-prompt", SYSTEM_PROMPT]; // biome-ignore format: one list
+				"--model", values.model, "--system-prompt", systemPrompt(kind)]; // biome-ignore format: one list
 			if (values.thinking) args.push("--thinking", values.thinking);
 			const asked = spawnSync(pi, [...args, prompt], { encoding: "utf8", timeout: PROPOSE_MS, maxBuffer: 16 << 20 });
 			if (asked.error) throw new Error(`${pi}: ${asked.error.message}`);
@@ -153,7 +157,7 @@ try {
 			Object.assign(c, { reading: got.reading, skill: got.tool.name, replaces: parent.tools.some((t) => t.name === got.tool.name) });
 			const described = describe(python, got.tool);
 			c.uses = described.uses ?? null;
-			c.error = described.error ?? skillError(described.uses, primitives);
+			c.error = described.error ?? skillError(described.uses, primitives, kind);
 			if (!c.error) {
 				const made = writeSkill(join(here, "harness"), parent, got.tool);
 				const same = a.candidates.find((x) => x.digest === made.digest);
@@ -162,7 +166,7 @@ try {
 					Object.assign(c, { status: "proposed", harness: `${k}/harness`, digest: made.digest });
 					if (from)
 						c.record = snapshotLibrary(store, "harness", made.dir, {
-							pipeline: "evo/skill",
+							pipeline: `evo/${kind}`,
 							parents: [from.parent, from.report],
 						}).record.id;
 				}

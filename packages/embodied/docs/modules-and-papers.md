@@ -1763,7 +1763,7 @@ model has proposed a harness here yet.
 
 `evo/tool` has its first provider: a harness folder may hold tools, small Python functions that the programs of a
 code-mode run call beside the robot's primitives, and the gate keeps a folder whose tools changed only on runs that
-called them. The module is `partial`: nothing proposes a tool yet (a person, or another program, writes the file).
+called them. A person writes the file, or a model does (`propose-skill.mjs --kind tool`, below). The module is `partial`.
 
 ```python
 """tools/pole_action.py"""
@@ -1827,7 +1827,7 @@ reason lists each changed tool with its calls and the scored episodes that made 
 folders differ in tools lists them in the same words and asks for no call. Both kinds change the one record a run
 reads, so `gate.mjs current` and `library.mjs checkout --current` follow the accepted revisions of both as one line.
 
-Not covered: a model that proposes tools, test cases beside a tool, a call inside an episode that keeps one, tools
+Not covered: test cases beside a tool, a call inside an episode that keeps one, tools
 that call each other, SciPy and OpenCV in a tool, real robots, and runs without code mode. Mibot-RUA
 (`papers/mibot-rua.json`) keeps such tools in a snapshot its agent writes during development, behind a gate of cited
 evidence; of that, only where a kept tool lives and how it is kept is here.
@@ -1905,6 +1905,10 @@ is one. Every other file has the parent's bytes, so the gate takes it as a `tool
 reading, a model's words and no measurement. With a record store the parent, the eval report and the candidates are
 records, a candidate's parents being the harness and the report, and `library.mjs checkout` and `gate.mjs propose --kind
 tool` go on from there. `--replies <dir>` reads `<k>.md` in place of a model.
+
+`--kind tool` asks for a tool in place of a skill: a function that only computes, such as a grasp point, an order or a
+check of a result that the programs worked out again and again. The model gets the same episodes, and a file that takes
+`robot` is refused. Without the flag it is asked for a skill.
 
 Nothing is adopted here. The proposer has seen which episodes succeeded, so compare the candidate with its parent on
 other seeds.

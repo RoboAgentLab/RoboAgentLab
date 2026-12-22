@@ -14,7 +14,7 @@
 			"Self-Evolver / Knowledge and Memory",
 			"Self-Evolver / Code",
 			"covered here: where a kept tool lives and how it is kept (evo/tool), written natively with none of the repository's code: a pure-computation Python function in a harness folder, which the programs of a code-mode run call by name, and which the revision gate keeps on reports whose runs read the folder and called it",
-			"not covered here: the agent that writes a tool during its development episodes (tool(...) in its session) and the snapshot that freezes them: here a person, or another program, puts the file into the folder; its gate of cited evidence, in place of which the gate here compares success rates; SciPy and OpenCV in a tool, which here imports math and numpy only; the experiences, skills and task brief of the same snapshot"
+			"not covered here: the agent that writes a tool during its development episodes (tool(...) in its session) and the snapshot that freezes them: here a person puts the file into the folder, or a model writes it after the episodes from the programs that succeeded, propose-skill.mjs --kind tool; its gate of cited evidence, in place of which the gate here compares success rates; SciPy and OpenCV in a tool, which here imports math and numpy only; the experiences, skills and task brief of the same snapshot"
 		]
 	},
 	"mode": "native",
