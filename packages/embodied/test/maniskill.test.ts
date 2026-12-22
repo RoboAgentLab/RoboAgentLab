@@ -338,6 +338,8 @@ async function fakeEnv(
 					...setup,
 					...(robot ? { robot } : {}),
 				};
+			else if (method === "env.back_project")
+				result = { camera: kwargs.camera, pixel: [kwargs.row, kwargs.col], world_xyz: [0.1, 0.2, 0.3] };
 			else if (method === "env.reset") result = [obs(), {}];
 			else if (method === "env.get_task_language") result = "pick up the red cube";
 			else if (method === "env.vla_observation")
@@ -809,6 +811,31 @@ test("--code=true: run_code runs on the env server and its result becomes the ob
 	assert.equal(result.env_steps, 12);
 	assert.equal(result.code, "true");
 	assert.equal(result.code_api, "low-noexamples");
+});
+
+test("--back-project: the env server is asked with the tool's own arguments, nothing moves; without the flag there is no tool", async (t) => {
+	const env = await fakeEnv(undefined, VIEW_SETUP, true, "PickCube-v1");
+	t.after(env.close);
+	const off = stubPi({ "env-url": env.url, task: "PickCube-v1" });
+	maniskill(off.pi);
+	await off.emit("session_start");
+	process.exitCode = undefined;
+	assert.ok(!off.active().includes("back_project"), off.active().join(","));
+	const s = stubPi({ "env-url": env.url, task: "PickCube-v1", "back-project": true });
+	maniskill(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	assert.ok(s.active().includes("back_project"), s.active().join(","));
+	assert.ok(!("pixels" in s.tools.get("back_project").parameters.properties), "a list is a program's argument");
+	await s.emit("agent_start");
+	const args = { row: 3, col: 4, camera: "wrist" };
+	const r = await s.run("back_project", args);
+	assert.deepEqual(env.calls.find((c) => c.method === "env.back_project")?.kwargs, args);
+	assert.deepEqual(r.details, { camera: "wrist", pixel: [3, 4], world_xyz: [0.1, 0.2, 0.3] });
+	await s.emit("session_shutdown");
+	const res = s.entries.find((e) => e.type === RESULT_ENTRY)?.data;
+	assert.equal(res.env_steps, 0);
+	assert.ok(res.modules.includes("obs/back_project"), res.modules.join(","));
 });
 
 test("--ik: preview_reach passes the manifest's xyz / quat_xyzw straight to the env server (Panda and xArm6 only)", async (t) => {

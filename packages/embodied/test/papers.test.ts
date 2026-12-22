@@ -898,6 +898,7 @@ test("the modules the robots' manifest entries provide are in the registry, and 
 		"franka",
 		"genesis",
 		"libero",
+		"maniskill",
 		"metaworld",
 		"robocasa",
 		"robodojo",

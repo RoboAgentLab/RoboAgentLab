@@ -69,7 +69,12 @@ import numpy as np
 
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
 from pi_embodied_services.robots.libero import motormind_rig as rig
-from pi_embodied_services.utils import ground_truth, primitives, reach
+from pi_embodied_services.utils import (
+    back_projection,
+    ground_truth,
+    primitives,
+    reach,
+)
 from pi_embodied_services.utils.code_exec import CodeRunMixin
 from pi_embodied_services.utils.gpu import add_cuda_argument, pin_cuda
 from pi_embodied_services.utils.logging import get_logger
@@ -1189,6 +1194,7 @@ class ManiskillEnvFacade(
             "unidepth": "env.enhance_depth" in self._rpc,
             "ik": self._ik,
             "scripted": self._scripted_on,
+            "back_project": "env.back_project" in self._rpc,
             "privileged": True,
         }.get(capability, False)
 
@@ -2185,6 +2191,49 @@ class ManiskillEnvFacade(
             A = view_pixel_map(h, w, size=self._view_size)
         return A @ K
 
+    # ---- back-projection (--back-project; utils/back_projection.py) ----
+
+    def enable_back_project(self) -> None:
+        """--back-project: serve env.back_project, in code.api too (``_has``)."""
+        if "depth" not in self._obs_mode:
+            raise ValueError(
+                f"--back-project needs depth, and {self._meta['env_id']} renders none"
+            )
+        self._rpc["env.back_project"] = self.back_project
+        self._readonly_methods.add("env.back_project")
+
+    def back_project(
+        self,
+        row: Optional[int] = None,
+        col: Optional[int] = None,
+        camera: str = "agentview",
+        row_range=None,
+        col_range=None,
+        z_min: Optional[float] = None,
+        z_max: Optional[float] = None,
+        pixels=None,
+    ):
+        """World xyz (the frame of ``tcp_pos``) of pixel (row, col) of the ``camera`` image as
+        the model sees it, through the rendered depth and the view's own intrinsics; the
+        letterbox bars have none. Region mode and ``pixels``: ``back_projection.answer``."""
+        _rgb, depth = self.render_camera(camera, depth=True)
+        xyz = back_projection.world_map(
+            depth,
+            self.view_intrinsics(camera),
+            self.get_camera_meta(camera)["extrinsic_cam2world"],
+        )
+        return back_projection.answer(
+            xyz,
+            {"camera": camera},
+            row=row,
+            col=col,
+            row_range=row_range,
+            col_range=col_range,
+            z_min=z_min,
+            z_max=z_max,
+            pixels=pixels,
+        )
+
     def get_task_language(self) -> str:
         if self._rig:
             return self._rig.instruction
@@ -2253,6 +2302,11 @@ def main():
         "--wrist-flip",
         choices=["none", "vertical", "horizontal", "both"],
         default=None,
+    )
+    p.add_argument(
+        "--back-project",
+        action="store_true",
+        help="serve env.back_project, the world xyz of a pixel (utils/back_projection.py)",
     )
     p.add_argument(
         "--scripted",
@@ -2339,6 +2393,8 @@ def main():
         return by_pos(xyz, quat_xyzw=quat_xyzw)
 
     facade._rpc["env.preview_reach"] = preview_reach
+    if args.back_project:
+        facade.enable_back_project()
     if args.scripted:
         # Before perception, which expires its ids after every motion (MOTION_METHODS).
         facade.enable_scripted()

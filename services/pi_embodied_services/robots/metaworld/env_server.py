@@ -65,13 +65,14 @@ from typing import Any
 import numpy as np
 
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
-from pi_embodied_services.utils import grasp_chain as chain
 from pi_embodied_services.utils import (
+    back_projection,
     ground_truth,
     primitives,
     sam3_segment,
     sim_snapshot,
 )
+from pi_embodied_services.utils import grasp_chain as chain
 from pi_embodied_services.utils.code_exec import CodeRunMixin
 from pi_embodied_services.utils.gpu import add_cuda_argument, pin_egl
 from pi_embodied_services.utils.grasp import (
@@ -923,17 +924,9 @@ class MetaworldEnvFacade(
             raise ValueError(f"unknown camera {camera!r}; one of {sorted(CAMERAS)}")
         rgb, depth = self.render_camera(camera, size, size, depth=True)
         meta = self.get_camera_meta(camera, size, size)
-        K = np.asarray(meta["intrinsic_K"], dtype=np.float64)
-        T = np.asarray(meta["extrinsic_cam2world"], dtype=np.float64)
-        rows, cols = np.mgrid[0:size, 0:size]
-        z = np.asarray(depth, dtype=np.float64)
-        x = (cols - K[0, 2]) * z / K[0, 0]
-        y = (rows - K[1, 2]) * z / K[1, 1]
-        cam = np.stack([x, y, z], axis=-1)
-        xyz = cam @ T[:3, :3].T + T[:3, 3]
-        valid = np.isfinite(xyz).all(-1) & (np.abs(xyz).sum(-1) > 1e-6) & (z > 0)
-        xyz[~valid] = np.nan
-        return rgb, xyz
+        return rgb, back_projection.world_map(
+            depth, meta["intrinsic_K"], meta["extrinsic_cam2world"]
+        )
 
     @staticmethod
     def _size(resolution: str) -> int:
@@ -960,56 +953,17 @@ class MetaworldEnvFacade(
         depth is invalid). Errors come back as ``error``, as the tool shows them."""
         size = self._size(resolution)
         _rgb, xyz = self._world_map(camera, size)
-
-        def at(r: int, c: int):
-            if not (0 <= r < size and 0 <= c < size):
-                return None
-            p = xyz[r, c]
-            return None if np.isnan(p).any() else [round(float(v), 4) for v in p]
-
-        if pixels is not None:
-            return [at(int(r), int(c)) for r, c in pixels]
-        base = {"camera": camera, "resolution": resolution}
-
-        def span(v):
-            return v if v is not None and max(v) > min(v) else None
-
-        rows, cols = span(row_range), span(col_range)
-        if rows or cols:
-            if not (rows and cols):
-                return {"error": "region mode needs both row_range and col_range"}
-            r0, r1 = (int(np.clip(v, 0, size)) for v in (min(rows), max(rows)))
-            c0, c1 = (int(np.clip(v, 0, size)) for v in (min(cols), max(cols)))
-            pts = xyz[r0:r1, c0:c1].reshape(-1, 3)
-            pts = pts[~np.isnan(pts).any(1)]
-            if z_min is not None:
-                pts = pts[pts[:, 2] >= z_min]
-            if z_max is not None:
-                pts = pts[pts[:, 2] <= z_max]
-            if len(pts) < 8:
-                return {
-                    "error": f"too few valid pixels in region ({len(pts)}); widen the window or the z band"
-                }
-            lo, hi = pts.min(0), pts.max(0)
-            return {
-                **base,
-                "mode": "region",
-                "center_xyz": [
-                    round(float((lo[0] + hi[0]) / 2), 4),
-                    round(float((lo[1] + hi[1]) / 2), 4),
-                    round(float(np.median(pts[:, 2])), 4),
-                ],
-                "median_xyz": [round(float(v), 4) for v in np.median(pts, 0)],
-                "n_valid": int(len(pts)),
-            }
-        if row is None or col is None:
-            return {"error": "give row and col, or row_range and col_range"}
-        if not (0 <= row < size and 0 <= col < size):
-            return {"error": f"pixel ({row},{col}) out of bounds for {size}x{size}"}
-        p = at(int(row), int(col))
-        if p is None:
-            return {"error": f"invalid world xyz at ({row},{col}); pick another pixel"}
-        return {**base, "pixel": [int(row), int(col)], "world_xyz": p}
+        return back_projection.answer(
+            xyz,
+            {"camera": camera, "resolution": resolution},
+            row=row,
+            col=col,
+            row_range=row_range,
+            col_range=col_range,
+            z_min=z_min,
+            z_max=z_max,
+            pixels=pixels,
+        )
 
     def segment(
         self,
