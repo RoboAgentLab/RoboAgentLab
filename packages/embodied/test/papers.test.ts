@@ -1084,7 +1084,7 @@ test("evo/harness is partial with its provider; SERA claims no run, and its decl
 	assert.match(module?.title ?? "", /read by a run with --harness and kept by the gate on reports whose runs read it/);
 	assert.match(
 		module?.title ?? "",
-		/a proposer of candidates, and changes of workflow graphs or of code other than a folder's tools, which are evo\/tool's, not yet/,
+		/propose-harness\.mjs has a model rewrite the section from failed episodes; proposals of flags, and changes of workflow graphs or of code other than a folder's tools, which are evo\/tool's, not yet/,
 	);
 	const p = papers.find((x) => x.id === "sera") as PaperDeclaration;
 	assert.ok(p, "sera is declared");
@@ -1106,7 +1106,7 @@ test("evo/harness is partial with its provider; SERA claims no run, and its decl
 		said(/^differs here: /),
 		/compares paired episodes and lets none regress.*the gate compares two success rates/,
 	);
-	for (const gap of [/RoboMME/, /no harness is proposed here yet: a person edits the folder/, /interventions that are code in the loop/]) // biome-ignore format: one line
+	for (const gap of [/RoboMME/, /a model reads the failed episodes and rewrites the prompt section, propose-harness\.mjs/, /interventions that are code in the loop/]) // biome-ignore format: one line
 		assert.match(said(/^not covered here: /), gap);
 	// No declaration says the module is not on the platform, or planned.
 	for (const x of papers)
