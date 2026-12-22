@@ -17,10 +17,11 @@ import {
 	PROGRAM_BYTES,
 	parseSkill,
 	programs,
+	promptDigest,
 	SKILL_BYTES,
-	SYSTEM_PROMPT,
 	skillError,
 	skillPrompt,
+	systemPrompt,
 	writeSkill,
 } from "../src/infra/propose-skill.ts";
 import { result } from "./helpers/results.ts";
@@ -145,6 +146,13 @@ test("the prompt: whole programs, the primitives they called, the tools there ar
 	assert.doesNotMatch(prompt, /FAILED\(|CUT_SHORT|yyyy|step_0\(/);
 	assert.match(prompt, /step_1\(/);
 	assert.match(skillPrompt(out, cells, { ...h, tools: [] }).prompt, /\(none yet\)/);
+	assert.match(
+		skillPrompt(out, cells, h, "tool").prompt,
+		/\nPrimitives the programs called, which a tool may not: pick, push\n[\s\S]*Write the reading, the name and the file of the tool\.$/,
+	);
+	assert.match(systemPrompt("skill"), /Its first parameter is `robot`/);
+	assert.match(systemPrompt("tool"), /It only computes/);
+	assert.doesNotMatch(systemPrompt("tool"), /robot\.<primitive>|read from the robot/);
 	// A tool that fills the prompt leaves out the last episodes first, and then there is no prompt.
 	const wide = (bytes: number) => ({ ...h, tools: [{ name: "w", source: "é".repeat(bytes / 2), sha256: "" }] });
 	const room = PROMPT_BYTES - Buffer.byteLength(skillPrompt(out, cells, wide(2)).prompt) + 2;
@@ -274,9 +282,41 @@ console.log(JSON.stringify([{ name, ...(source.includes("PLAIN") ? {} : { uses }
 	const argv = readFileSync(join(dir, "argv"), "utf8").split("\0").slice(0, -1);
 	for (const f of ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files"])
 		assert.ok(argv.includes(f), f);
-	assert.equal(argv[argv.indexOf("--system-prompt") + 1], SYSTEM_PROMPT);
+	assert.equal(argv[argv.indexOf("--system-prompt") + 1], systemPrompt("skill"));
 	assert.equal(argv[argv.indexOf("--thinking") + 1], "low");
 	assert.equal(`${argv.at(-1)}\n`, readFileSync(join(dir, "m", "prompt.md"), "utf8"));
+
+	// Asked for a tool: another prompt, a function without `robot`, and a skill is refused.
+	writeFileSync(join(replies, "0.md"), reply("PLAIN", "aim"));
+	writeFileSync(join(replies, "1.md"), reply());
+	const tool = run(...base, "--kind", "tool", "--out", join(dir, "t"), "--model", "p/m", "--pi", pi, "--store", store);
+	assert.equal(tool.status, 0, tool.stderr);
+	const told = readFileSync(join(dir, "argv"), "utf8").split("\0");
+	assert.equal(told[told.indexOf("--system-prompt") + 1], systemPrompt("tool"));
+	const b = JSON.parse(tool.stdout);
+	assert.deepEqual([b.kind, b.candidates[0].uses, a.kind], ["tool", null, "skill"]);
+	const asks = readFileSync(join(dir, "t", "prompt.md"), "utf8").slice(0, -1);
+	assert.match(asks, /which a tool may not: pick\n/);
+	assert.equal(b.prompt_sha256, promptDigest(asks, "tool"));
+	assert.notEqual(promptDigest(asks, "tool"), promptDigest(asks, "skill"));
+	assert.equal(readLibraryRecord(store, b.candidates[0].record).produced_by.pipeline, "evo/tool");
+	const both = run(
+		...base,
+		"--kind",
+		"tool",
+		"--out",
+		join(dir, "t2"),
+		"--replies",
+		replies,
+		"--samples",
+		"2",
+		"--text",
+	);
+	assert.match(both.stdout, /0: 0\/harness: adds aim: They all pick\.\n {2}1: refused: it calls pick: it is a skill, and a tool was asked for/); // biome-ignore format: one line
+	assert.match(
+		run(...base, "--kind", "x", "--out", "x", "--replies", replies).stderr,
+		/--kind is skill or tool, not x/,
+	);
 
 	// A Python that cannot check is found before the model is asked, and nothing is written.
 	rmSync(join(dir, "argv"));
