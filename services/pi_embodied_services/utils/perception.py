@@ -591,6 +591,8 @@ def install_perception(
     )
     if perception is not None:
         perception.install(facade, mutating=MOTION_METHODS + tuple(mutating))
+        # Named on the facade for a rehearsal, which puts its ids back (utils/sim_snapshot.py).
+        facade._perception = perception
         if grasp is not None:
             grasp.attach_masks(perception.book)
     return perception

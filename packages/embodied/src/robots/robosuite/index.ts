@@ -879,7 +879,8 @@ export default function robosuite(pi: ExtensionAPI) {
 					...(truthLog ? ["--mm-truth", truthLog] : []),
 				],
 				cwd: services,
-				env: { ...process.env, PYTHONPATH: services, MUJOCO_GL: "egl" },
+				// EGL unless the caller picks MUJOCO_GL=osmesa (CPU rendering).
+				env: { ...process.env, PYTHONPATH: services, MUJOCO_GL: process.env.MUJOCO_GL ?? "egl" },
 				log: (port) => join(tmpdir(), `pi-embodied-robosuite-${task}-s${seed}-${port}.log`),
 				readyMs: 600_000,
 			});

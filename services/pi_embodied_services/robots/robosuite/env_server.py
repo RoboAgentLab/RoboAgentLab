@@ -66,7 +66,7 @@ import numpy as np
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
 from pi_embodied_services.robots.libero import motormind_rig as rig
 from pi_embodied_services.robots.robosuite import tasks
-from pi_embodied_services.utils import ground_truth, reach
+from pi_embodied_services.utils import ground_truth, reach, sim_snapshot
 from pi_embodied_services.utils.code_exec import CodeRunMixin
 from pi_embodied_services.utils.geometry import (
     GripGeometry,
@@ -91,7 +91,9 @@ from pi_embodied_services.utils.touch import mujoco_touch_state, touch_summary
 
 # MuJoCo env vars must be set before anything imports mujoco.
 os.environ.setdefault("MUJOCO_GL", "egl")
-os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
+os.environ.setdefault(
+    "PYOPENGL_PLATFORM", "osmesa" if os.environ["MUJOCO_GL"] == "osmesa" else "egl"
+)
 assert "mujoco" not in sys.modules, (
     "mujoco must not be imported before MUJOCO_GL/PYOPENGL_PLATFORM are set"
 )
@@ -468,6 +470,8 @@ class RobosuiteEnvFacade(
             reply=self._code_reply,
             begin=self._begin_run,
             finish=self._finish_run,
+            snapshot=self._snapshot,
+            restore=self._restore,
         )
 
     def _has(self, capability: str) -> bool:
@@ -501,6 +505,35 @@ class RobosuiteEnvFacade(
             "obs": self._pack(),
             "frames": list(self._run_frames),
         }
+
+    #: The facade's own account of the episode, which a rehearsal must not move.
+    _EPISODE_FIELDS = ("_grip", "_steps", "_success_step", "_home", "_motion_frames")
+
+    def _snapshot(self) -> dict:
+        """The episode as a rehearsal must find it again (``code.run``'s ``rehearse``): MuJoCo's
+        data, the env's Python objects (the controllers' goals and interpolators, the grippers'
+        current action, the observables' samples and clocks), the random streams, the planner's
+        ids and this facade's own account."""
+        env = self._env
+        return {
+            "data": sim_snapshot.take_mujoco(env.sim.model._model, env.sim.data._data),
+            # Restack's env class is this package's own (make_restack_class).
+            "env": sim_snapshot.take_graph(
+                [env], ("robosuite", RobosuiteEnvFacade.__module__)
+            ),
+            "random": sim_snapshot.take_random(),
+            "facade": sim_snapshot.take_attrs(self, self._EPISODE_FIELDS),
+            "books": sim_snapshot.take_books(self),
+        }
+
+    def _restore(self, saved: dict) -> None:
+        env = self._env
+        sim_snapshot.put_mujoco(env.sim.model._model, env.sim.data._data, saved["data"])
+        sim_snapshot.put_graph(saved["env"])
+        sim_snapshot.put_random(saved["random"])
+        sim_snapshot.put_attrs(self, saved["facade"], self._EPISODE_FIELDS)
+        sim_snapshot.put_graph(saved["books"])
+        self._run_frames = []
 
     def _keep_frames(self, frames) -> None:
         for f in frames:

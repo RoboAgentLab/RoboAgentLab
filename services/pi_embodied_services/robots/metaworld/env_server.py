@@ -612,6 +612,7 @@ class MetaworldEnvFacade(
             "env": sim_snapshot.take_attrs(env),
             "random": sim_snapshot.take_random(),
             "facade": sim_snapshot.take_attrs(self, self._EPISODE_FIELDS),
+            "books": sim_snapshot.take_books(self),
         }
 
     def _restore(self, saved: dict) -> None:
@@ -620,6 +621,7 @@ class MetaworldEnvFacade(
         sim_snapshot.put_attrs(env, saved["env"])
         sim_snapshot.put_random(saved["random"])
         sim_snapshot.put_attrs(self, saved["facade"], self._EPISODE_FIELDS)
+        sim_snapshot.put_graph(saved["books"])
         self._run_frames = []
 
     def _keep_frames(self, packs) -> None:

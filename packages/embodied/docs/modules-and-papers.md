@@ -1811,20 +1811,24 @@ pi -p -e packages/embodied/src/robots/metaworld --task push-v3 --code=true --cod
 A rehearsal is a `run_code` in every respect (the sandbox, the tier's primitives, the limits), between a snapshot of
 the episode and its restore. The planner reads the program's output, its call log, the steps it took and `success`,
 whether the task was solved at its end, and gets no images; the episode's step count, success and video do not move.
-The server refuses `rehearse` when it has no snapshot, and pi then does not start: only Metaworld's has one
-(`code.preflight` says so), and a real robot is refused by name.
+The server refuses `rehearse` when it has no snapshot, and pi then does not start: only Metaworld's and robosuite's
+have one (`code.preflight` says so), and a real robot is refused by name.
 
 It is the episode's own simulator that is put back, so a rehearsal tells the planner what will happen, not what a model
 of the scene predicts, and `success` comes from the simulator. Read a score with it as one with that help: the row
 says `code_rehearse` {limit, used, steps, solved}, `code_budget_flags` ends in `+rehearse=N`, so an eval directory
 never mixes the two, and a harness may not turn it on.
 
-What is put back (`services/.../utils/sim_snapshot.py`): MuJoCo's data, the environment's plain attributes in the
-objects they were, the random streams, and the server's own account of the episode. If a primitive is still running
-when the program is killed, nothing can be put back: the call is then absorbed as the run it was and reported as an
-error. On Metaworld 3.1.1 each of the 50 tasks was stepped 60 random actions, put back, stepped another way, put back
-and stepped the first 60 again: rewards, metrics, observations, positions, velocities and both cameras' images were
-the same bit for bit.
+What is put back (`services/.../utils/sim_snapshot.py`): MuJoCo's data, the environment's Python state in the objects
+it was (on robosuite that of the robots, controllers and observables too), the random streams, the server's own
+account of the episode, and the ids of the current observation: detections, grasps and placements sampled before a
+rehearsal stay valid after it, and so does which grasp the gripper is said to hold. An id a rehearsal handed out is
+stale and is never given again. If a primitive is still running when the program is killed, nothing can be put back:
+the call is then absorbed as the run it was and reported as an error. On Metaworld 3.1.1 each of the 50 tasks was
+stepped 60 random actions, put back, stepped another way, put back and stepped the first 60 again: rewards, metrics,
+observations, positions, velocities and both cameras' images were the same bit for bit. On robosuite 1.5.1 the seven
+tasks were checked the same way with 45 actions: robot states, rewards, positions and velocities at every step, and
+both cameras' images at the end, were the same bit for bit.
 
 `--code-oracle` takes several reference programs separated by commas, with at least as many rehearsals: they are
 rehearsed in the order given up to the first that ends with the task solved, and that one runs; when none does, the
@@ -1837,7 +1841,12 @@ had 6 and the planned one 9: the straight program ran on the six seeds its rehea
 other four. In all ten the program that ran took exactly the steps its rehearsal had taken. That is what choosing with
 the simulator's own answer buys, not a better program.
 
-Not covered: other simulators, a rehearsal in a scene rebuilt from what a camera saw (SIMPACT's; `infra/real2sim` makes
+On robosuite's `Lift`, seeds 0-9, the candidates were a program written to miss (it closes the gripper 4 cm above the
+grasp) and CaP-X's `lift_privileged`. In every seed the first failed its rehearsal, the second solved its own and ran,
+and it took exactly the steps it had rehearsed: 10 of 10. The first program was made to fail, so this checks the
+choosing and the putting back on this simulator, and nothing else.
+
+Not covered: LIBERO and the other simulators, a rehearsal in a scene rebuilt from what a camera saw (SIMPACT's; `infra/real2sim` makes
 such scenes), proposing and ranking candidates by a model inside one turn, rehearsing the robots' own tools outside code
 mode, and search over whole episodes.
 

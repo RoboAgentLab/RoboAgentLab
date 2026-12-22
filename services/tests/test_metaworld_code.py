@@ -312,3 +312,18 @@ def test_a_rehearsal_puts_back_the_gripper_command_and_the_random_streams(monkey
     f._restore(saved)
     assert np.random.rand() == want
     assert f._gripper_effort == mw.OPEN and f._mm_hold_effort == held
+
+
+def test_a_rehearsal_puts_back_the_perceptions_ids(monkeypatch):
+    from pi_embodied_services.utils.detections import DetectionBook
+
+    _fake_mujoco(monkeypatch)
+    f = facade()
+    f._perception = book = DetectionBook()
+    book.bind(0)
+    seen = book.add({"mask": np.ones((2, 2), bool)})
+    saved = f._snapshot()
+    book.epoch.tick()  # a motion: every id expires
+    assert book.ids == []
+    f._restore(saved)
+    assert book.ids == [seen]

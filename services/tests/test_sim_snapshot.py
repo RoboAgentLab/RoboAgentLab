@@ -5,6 +5,7 @@ with MuJoCo installed, that a model stepped after a restore repeats what it did 
 from __future__ import annotations
 
 import random
+import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -149,6 +150,87 @@ def test_only_the_names_asked_for_are_taken_and_put_back():
     t.a, t.b, t.later, t.other = 5, 6, 7, 8
     snap.put_attrs(t, saved, names)
     assert vars(t) == {"a": 1, "b": 6, "other": 8}
+
+
+class _Part:
+    """Stands for a controller: plain goals, a link back to its owner, a foreign handle."""
+
+    def __init__(self, owner):
+        self.owner = owner
+        self.goal = np.zeros(3)
+        self.handle = threading.Lock()
+
+
+class _Owner:
+    def __init__(self):
+        self.parts = {"arm": _Part(self)}
+        self.rng = np.random.default_rng(1)
+        self.names = {"a"}
+        self.mixed = [_Part(self), np.zeros(1), "x"]
+        self.count = 0
+        self.serial = 5
+
+
+def test_a_graph_comes_back_through_containers_and_cycles_as_the_objects_it_was():
+    o = _Owner()
+    arm, second, goal = o.parts["arm"], o.mixed[0], o.parts["arm"].goal
+    lock, want = arm.handle, np.random.default_rng(1).random()
+    puts = snap.take_graph([o], (__name__,), keep=frozenset({"serial"}))
+    for _ in range(2):
+        arm.goal[0] = 3  # in place
+        arm.goal = np.ones(3)  # and replaced
+        second.goal[1] = 4
+        arm.made = 1
+        arm.cache = _Part(o)
+        o.parts["new"] = _Part(o)
+        o.parts.pop("arm")
+        o.names.add("b")
+        o.mixed.reverse()
+        o.mixed.append(1)
+        o.rng.random(3)
+        o.count = o.serial = 9
+        snap.put_graph(puts)
+        assert o.parts == {"arm": arm} and arm.goal is goal
+        assert goal.tolist() == [0, 0, 0] and second.goal.tolist() == [0, 0, 0]
+        assert o.mixed[0] is second and len(o.mixed) == 3 and o.names == {"a"}
+        assert o.count == 0 and o.serial == 9, "a kept attribute stays as it is by then"
+        assert arm.handle is lock and not hasattr(arm, "made")
+        assert hasattr(arm, "cache"), "what is not plain and made since is left"
+        assert o.rng.random() == want
+
+
+def test_a_graph_enters_only_the_packages_named_and_none_of_the_skipped():
+    o = _Owner()
+    assert snap.take_graph([o], ("elsewhere",)) == []
+    assert snap.take_graph([o], (__name__,), skip=(__name__,)) == []
+    assert snap.take_graph([o], (__name__[:-1],)) == [], "a package, not a prefix"
+    f = SimpleNamespace(arm=_Part(None))  # a foreign object is not entered
+    assert snap.take_graph([f], (__name__,)) == []
+
+
+def test_the_planners_ids_come_back_and_an_id_is_never_given_twice():
+    from pi_embodied_services.utils.grasp import GraspPlanner
+
+    planner = GraspPlanner(lambda camera: {}, cameras=["agentview"])
+    book, epoch = planner._book, planner.epoch
+    mask = np.ones((2, 2), bool)
+    facade = SimpleNamespace(_grasp=planner)
+    first = book.add({"mask": mask})
+    planner._held[None] = {"grasp_id": first}
+    at = epoch.observation
+    puts = snap.take_books(facade)
+    planner.invalidate()  # a motion of the rehearsal: every id expires
+    second = book.add({"mask": mask})
+    planner._held.clear()
+    assert book.ids == [second] != [first]
+    snap.put_graph(puts)
+    assert book.ids == [first] and epoch.observation == at
+    assert planner._held == {None: {"grasp_id": first}}
+    assert planner._book is book and book.epoch is epoch
+    third = book.add({"mask": mask})
+    assert len({first, second, third}) == 3
+    assert book.known(second), "stale, not unknown"
+    assert snap.take_books(SimpleNamespace()) == []
 
 
 def test_the_global_random_streams_come_back():

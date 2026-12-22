@@ -252,3 +252,61 @@ def test_the_tiers_are_capx_s():
         and "ground_truth_poses" in priv
         and "move_to" not in priv
     )
+
+
+def _planner():
+    from pi_embodied_services.utils.grasp import GraspPlanner
+
+    return GraspPlanner(lambda camera: {}, cameras=["agentview"])
+
+
+def test_a_rehearsal_reports_the_run_and_leaves_the_episode_where_it_was(monkeypatch):
+    from types import SimpleNamespace
+
+    from pi_embodied_services.robots.robosuite import env_server as rs
+
+    class Env:
+        """Of robosuite's package, as its controllers are: ``goal`` is one's target."""
+
+        __module__ = "robosuite.fake"
+        goal = 0.0
+
+    f = facade()
+    f._env = Env()
+    f._env.goal = 1.0
+    f._env.sim = SimpleNamespace(
+        model=SimpleNamespace(_model=None), data=SimpleNamespace(_data=f)
+    )
+    set_gripper = f._rpc["env.set_gripper"]
+
+    def and_more(*a, **k):  # what a motion does besides moving
+        f._env.goal = 2.0
+        f._grasp.invalidate()
+        np.random.rand()
+        return set_gripper(*a, **k)
+
+    f._rpc["env.set_gripper"] = and_more
+    # MuJoCo's data is the fake's hand here.
+    snap = rs.sim_snapshot
+    monkeypatch.setattr(snap, "take_mujoco", lambda model, data: data.eef.copy())
+    monkeypatch.setattr(
+        snap, "put_mujoco", lambda model, data, saved: setattr(data, "eef", saved)
+    )
+    assert f._rpc["code.preflight"]()["rehearse"] is True
+    # After the manifest's self-check, which would ask for a planner's methods.
+    f._grasp = _planner()
+    mask = f._grasp._book.add({"mask": np.ones((2, 2), bool)})
+    np.random.seed(3)
+    draw = np.random.rand()
+    np.random.seed(3)
+    lift = "set_gripper(True)\nmove_to([0, 0, 1.2])\n"
+    out = f._rpc["code.run"](lift, timeout_s=30, tier="low", rehearse=True)
+    assert out["status"] == "ran" and out["rehearsed"] is True, out
+    assert out["steps"] == 15 and out["success"] is True
+    assert "frames" not in out
+    assert f._steps == 0 and f._success_step is None and f.eef.tolist() == [0, 0, 1]
+    assert list(f._grip.values()) == [OPEN]
+    assert f._run_frames == [] and f._env.goal == 1.0
+    assert f._grasp._book.ids == [mask] and np.random.rand() == draw
+    real = f._rpc["code.run"](lift, timeout_s=30, tier="low")
+    assert real["steps"] == 15 and f._steps == 15 and real["success"] is True
