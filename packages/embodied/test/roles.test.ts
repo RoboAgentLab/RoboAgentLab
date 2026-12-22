@@ -7,7 +7,16 @@ import { type AssistantMessage, createAssistantMessageEventStream, type Model } 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { plannerOf } from "../src/planner/kind.ts";
-import { parseRoles, ROLES_ENTRY, roleNote, roles, rolesArgs } from "../src/planner/roles.ts";
+import {
+	MAX_PASSES,
+	MAX_PAST,
+	parseRoles,
+	ROLES_ENTRY,
+	reported,
+	roleNote,
+	roles,
+	rolesArgs,
+} from "../src/planner/roles.ts";
 import { defineRobot, RESULT_ENTRY } from "../src/robot.ts";
 import { deployFlags } from "./helpers/deployment.ts";
 
@@ -16,6 +25,7 @@ const OTHER = "relay/gpt-6-astra";
 const ARGV = ["node", "pi", "--model", `roles/${BASE}`];
 /** A scripted reply: text and a tool call, an error, or silence until aborted. */
 type Script = { text?: string; call?: string; cost?: number } | { error: string; cost?: number } | "hang";
+type Scripts = Record<string, Script | Script[]>;
 
 const model = (ref: string): Model<any> => {
 	const i = ref.indexOf("/");
@@ -56,7 +66,7 @@ function fakePi(flagValues: Record<string, unknown>) {
 	const providers: any[] = [];
 	const entries: { type: string; data: any }[] = [];
 	const tools = new Map<string, any>();
-	const scripts: Record<string, Script> = {};
+	const scripts: Scripts = {};
 	const calls: { role: string; model: string; messages: any[]; options: any }[] = [];
 	const pi = {
 		on: (name: string, fn: any) => handlers.set(name, [...(handlers.get(name) ?? []), fn]),
@@ -81,7 +91,11 @@ function fakePi(flagValues: Record<string, unknown>) {
 			const note = JSON.stringify(context.messages.at(-1)?.content ?? "");
 			const role = /You are the ([a-z0-9_-]+)/.exec(note)?.[1] ?? "?";
 			calls.push({ role, model: `${m.provider}/${m.id}`, messages: context.messages, options });
-			const script: Script = scripts[role] ?? { text: `${role} says`, call: role === "actor" ? "move" : undefined };
+			const queued = scripts[role];
+			const script: Script = (Array.isArray(queued) ? queued.shift() : queued) ?? {
+				text: `${role} says`,
+				call: role === "actor" ? "move" : undefined,
+			};
 			const stream = createAssistantMessageEventStream();
 			const message: AssistantMessage = {
 				role: "assistant",
@@ -200,7 +214,10 @@ test("a roles file is checked, and each mistake is named", () => {
 	);
 	bad({ roles: [{ name: "a", prompt: " " }] }, /role 1 \(a\) needs a prompt of 1 to 8000 characters/);
 	bad({ roles: [{ name: "a", prompt: "p", model: "gpt" }] }, /role 1 \(a\): model must be provider\/id/);
-	bad({ roles: [{ name: "a", prompt: "p", when: "sometimes" }] }, /when must be every_turn or first_turn/);
+	bad(
+		{ roles: [{ name: "a", prompt: "p", when: "sometimes" }] },
+		/when must be every_turn, first_turn or at_boundary/,
+	);
 	bad({ roles: [{ name: "a", prompt: "p", tools: ["move"] }] }, /role 1 has unknown keys: tools/);
 	bad(
 		{
@@ -432,4 +449,206 @@ test("defineRobot mounts it from argv; the result row carries roles and planner:
 		cost_usd: 0.04,
 	});
 	assert.equal(result.planner, "roles");
+});
+
+const LEVELS = (every?: number) => ({
+	roles: [
+		{ name: "director", prompt: "Set one subgoal.", model: OTHER, when: "at_boundary", ...(every ? { every } : {}) },
+		TWO.roles[1],
+	],
+});
+const act = { text: "moving", call: "move" };
+const noteOf = (c: { messages: any[] }) => c.messages.at(-1).content[0].text as string;
+
+test("reported reads the last report line of a text", () => {
+	assert.equal(reported("I moved on. The SUBGOAL DONE marker comes later."), undefined);
+	assert.equal(reported("SUBGOAL DONEISH"), undefined);
+	assert.deepEqual(reported("ok\n**SUBGOAL DONE**"), { why: "done", line: "**SUBGOAL DONE**" });
+	assert.deepEqual(reported("SUBGOAL DONE\nno:\nSUBGOAL FAILED: it slipped"), {
+		why: "failed",
+		line: "SUBGOAL FAILED: it slipped",
+	});
+});
+
+test("a roles file's upper role: every goes with at_boundary and is a whole number, and the last role cannot be one", () => {
+	assert.deepEqual(parseRoles(JSON.stringify(LEVELS(4)))[0], {
+		name: "director",
+		prompt: "Set one subgoal.",
+		model: OTHER,
+		when: "at_boundary",
+		every: 4,
+	});
+	const bad = (first: object, re: RegExp) =>
+		assert.throws(() => parseRoles(JSON.stringify({ roles: [first, TWO.roles[1]] })), re);
+	const upper = LEVELS().roles[0];
+	bad({ ...upper, when: "sometimes" }, /when must be every_turn, first_turn or at_boundary/);
+	bad({ ...upper, when: "first_turn", every: 2 }, /every goes with when at_boundary/);
+	for (const every of [0, 1.5, "3"]) bad({ ...upper, every }, /every must be a whole number of turns, at least 1/);
+	assert.throws(() => parseRoles(JSON.stringify({ roles: [upper] })), /the last role \(director\) acts/);
+});
+
+test("the upper role sets a subgoal that stands until the last role reports; a report without a call is answered in the same turn", async (t) => {
+	const f = fakePi({ roles: rolesFile(t, LEVELS()) });
+	const ro = roles(f.pi, ARGV)!;
+	await f.emit("session_start");
+	assert.equal(ro.hierarchy(), false);
+	f.scripts.director = [{ text: "reach the cup" }, { text: "lift the cup" }];
+	f.scripts.actor = [act, act, { text: "there\nSUBGOAL DONE" }, { text: "lifting", call: "lift" }, act];
+	await f.turn();
+	await f.turn();
+	const m = await f.turn();
+	assert.deepEqual(
+		f.calls.map((c) => [c.role, c.model]),
+		[
+			["director", OTHER],
+			["actor", BASE],
+			["actor", BASE],
+			["actor", BASE],
+			["director", OTHER],
+			["actor", BASE],
+		],
+	);
+	assert.match(noteOf(f.calls[0]), /Set the first subgoal: the actor acts on it/);
+	assert.match(noteOf(f.calls[2]), /<role name="director" turn="1">\nreach the cup/);
+	assert.match(noteOf(f.calls[2]), /set by the director, who speaks again only when you report/);
+	assert.match(noteOf(f.calls[4]), /The actor reported on your last subgoal: SUBGOAL DONE/);
+	assert.match(noteOf(f.calls[4]), /Your subgoals so far:\n- reach the cup\n {2}ended: SUBGOAL DONE\n/);
+	assert.doesNotMatch(noteOf(f.calls[4]), /<role/, "the subgoal that ended is not shown as another role's word");
+	assert.match(noteOf(f.calls[5]), /lift the cup/);
+	assert.doesNotMatch(noteOf(f.calls[5]), /reach the cup/);
+	// The turn is the call made for the new subgoal, at the cost of all four calls.
+	assert.deepEqual(
+		m.content.filter((c) => c.type === "toolCall").map((c) => c.name),
+		["lift"],
+	);
+	assert.equal(Number(m.usage.cost.total.toFixed(6)), 0.06);
+	assert.deepEqual(
+		f.turns()[2].roles.map((r: any) => [r.name, r.reused, r.asked, r.pass]),
+		[
+			["director", true, undefined, undefined],
+			["actor", false, undefined, undefined],
+			["director", false, "done", 2],
+			["actor", false, undefined, 2],
+		],
+	);
+	assert.deepEqual((ro.result().roles as any).subgoals, { first: 1, done: 1, failed: 0, every: 0 });
+	assert.equal(ro.hierarchy(), true);
+	// The next turn follows the new subgoal, not the first one.
+	await f.turn();
+	assert.match(noteOf(f.calls.at(-1)!), /<role name="director" turn="3">\nlift the cup/);
+	// A new session starts without a subgoal.
+	await f.emit("session_start");
+	assert.equal(ro.hierarchy(), false);
+	await f.turn();
+	assert.match(noteOf(f.calls.at(-2)!), /Set the first subgoal/);
+	assert.doesNotMatch(noteOf(f.calls.at(-2)!), /subgoals so far/);
+});
+
+test("a report beside a call lets the call run and asks the upper role on the next turn, with the reason", async (t) => {
+	const f = fakePi({ roles: rolesFile(t, LEVELS()) });
+	const ro = roles(f.pi, ARGV)!;
+	await f.emit("session_start");
+	f.scripts.actor = [{ text: "SUBGOAL FAILED: it is behind the box", call: "open" }, act, act];
+	const m = await f.turn();
+	assert.equal(m.stopReason, "toolUse");
+	assert.equal(f.calls.length, 2);
+	await f.turn();
+	await f.turn();
+	assert.deepEqual(
+		f.calls.map((c) => c.role),
+		["director", "actor", "director", "actor", "actor"],
+	);
+	assert.match(noteOf(f.calls[2]), /SUBGOAL FAILED: it is behind the box/);
+	assert.deepEqual((ro.result().roles as any).subgoals, { first: 1, done: 0, failed: 1, every: 0 });
+});
+
+test("every asks the upper role again after that many turns without a report", async (t) => {
+	const f = fakePi({ roles: rolesFile(t, LEVELS(2)) });
+	const ro = roles(f.pi, ARGV)!;
+	await f.emit("session_start");
+	f.scripts.actor = act;
+	for (let i = 0; i < 5; i++) await f.turn();
+	assert.deepEqual(
+		f.turns().map((e) => e.roles[0].asked),
+		["first", undefined, "every", undefined, "every"],
+	);
+	assert.match(noteOf(f.calls[3]), /has acted 2 turns on your last subgoal without reporting/);
+	assert.match(
+		noteOf(f.calls[6]),
+		/so far:\n- director says\n {2}ended: no report\n- director says\n {2}ended: no report\n/,
+	);
+	assert.deepEqual((ro.result().roles as any).subgoals, { first: 1, done: 0, failed: 0, every: 2 });
+});
+
+test("a turn answers a bounded number of reports; a failed upper role is asked again for the same report", async (t) => {
+	const f = fakePi({ roles: rolesFile(t, LEVELS()) });
+	roles(f.pi, ARGV);
+	await f.emit("session_start");
+	f.scripts.actor = { text: "SUBGOAL DONE" };
+	const m = await f.turn();
+	assert.equal(m.stopReason, "stop");
+	assert.equal(f.calls.filter((c) => c.role === "actor").length, MAX_PASSES);
+	f.scripts.director = [{ error: "overloaded" }, { text: "next" }];
+	f.scripts.actor = act;
+	const failed = await f.turn();
+	assert.equal(failed.stopReason, "error");
+	assert.match(failed.errorMessage ?? "", /overloaded \(roles: the director failed\)/);
+	await f.turn();
+	assert.match(noteOf(f.calls.at(-2)!), /reported on your last subgoal: SUBGOAL DONE/);
+	// Three subgoals ended; the request that failed did not list the third twice.
+	assert.equal(noteOf(f.calls.at(-2)!).match(/ended: SUBGOAL DONE/g)?.length, MAX_PASSES);
+});
+
+test("without an upper role a report line means nothing", async (t) => {
+	const f = fakePi({ roles: rolesFile(t, TWO) });
+	const ro = roles(f.pi, ARGV)!;
+	await f.emit("session_start");
+	f.scripts.actor = { text: "SUBGOAL DONE" };
+	await f.turn();
+	assert.equal(f.calls.length, 2);
+	assert.equal(ro.hierarchy(), false);
+	assert.doesNotMatch(noteOf(f.calls[1]), /SUBGOAL/);
+});
+
+test("a run whose upper role set a subgoal records loop/hierarchy", async (t) => {
+	const f = fakePi({ roles: rolesFile(t, LEVELS()), "max-cost": "10" });
+	const argv = process.argv;
+	process.argv = [...ARGV];
+	t.after(() => {
+		process.argv = argv;
+	});
+	defineRobot(f.pi, {
+		name: "toy",
+		task: [],
+		keepImages: 1,
+		start: async () => ["finish"],
+		result: () => ({}),
+		finish: {
+			description: "finish",
+			parameters: Type.Object({ status: Type.String(), summary: Type.String() }),
+			result: (p) => ({ content: [{ type: "text", text: p.status }], details: p }),
+		},
+	});
+	assert.equal(f.providers.length, 1);
+	await f.emit("session_start");
+	await f.emit("agent_start");
+	await f.turn();
+	await f.tools.get("finish").execute("1", { status: "success", summary: "ok" });
+	await f.emit("agent_end");
+	const [result] = f.entries.filter((e) => e.type === RESULT_ENTRY).map((e) => e.data);
+	assert.deepEqual(
+		result.modules.filter((m: string) => m.startsWith("loop/")),
+		["loop/hierarchy", "loop/roles"],
+	);
+	assert.deepEqual(result.roles.subgoals, { first: 1, done: 0, failed: 0, every: 0 });
+});
+
+test("the upper role is reminded of its last subgoals only, and told how many there were", () => {
+	const list = parseRoles(JSON.stringify(LEVELS()));
+	const past = Array.from({ length: MAX_PAST + 3 }, (_, i) => ({ text: `goal ${i}`, end: "SUBGOAL DONE" }));
+	const note = roleNote(list, 0, [], 9, { why: "done", line: "SUBGOAL DONE" }, past);
+	assert.match(note, new RegExp(`the last ${MAX_PAST} of ${MAX_PAST + 3}`));
+	assert.equal(note.match(/^- goal/gm)?.length, MAX_PAST);
+	assert.match(note, /- goal 14\n/);
+	assert.doesNotMatch(note, /- goal 2\n/);
 });

@@ -6,13 +6,20 @@
  *
  *   pi -p -e src/<robot> --model roles/<base> --roles <roles.json> ... "Solve the task."
  *
- * <roles.json> is `{"roles": [{"name", "prompt", "model"?, "when"?}, ...]}`, one to eight roles in order:
+ * <roles.json> is `{"roles": [{"name", "prompt", "model"?, "when"?, "every"?}, ...]}`, one to eight roles in order:
  *
  * - `name`: lower-case letters, digits, `-` and `_`, unique; `prompt`: the role's instruction (at most 8000 characters);
  * - `model`: the role's `provider/id` (default the base of `roles/<base>`);
  * - `when`: `every_turn` (default) or `first_turn`: a first-turn role speaks once, on the session's first turn, and
  *   what it said is shown to the later roles of every turn after (a plan written once, then followed). The last role
- *   speaks every turn.
+ *   speaks every turn;
+ * - `when: "at_boundary"` makes two levels of the sequence (`loop/hierarchy`): an upper role that sets a subgoal, on
+ *   the first turn and again when the last role reports it done or failed, and a lower one, the last, that acts on it
+ *   turn after turn. `every` (turns, at least 1; default none) also asks the upper role again after that many turns
+ *   without a report. The last role reports with a line of its text, `SUBGOAL DONE` or `SUBGOAL FAILED: <reason>`
+ *   (`reported`); the upper role reads the line in its note. A report without a tool call is answered in the same turn
+ *   (the sequence runs again, at most MAX_PASSES times), since a turn without a call would end pi's loop; a report
+ *   beside a call lets the call run, and the upper role speaks on the next turn.
  *
  * Each role is asked with the session's transcript (system prompt, tools, images) plus a user note: its name and place
  * in the sequence, its prompt, and what the roles before it said this turn (and the first-turn roles earlier). Only
@@ -23,9 +30,10 @@
  * A role that fails, or runs past `--roles-timeout` seconds (default 180; 0 = none; the last role is not timed, as no
  * planner turn is), fails the turn with its error, so pi's own retry judges it as usual; a first-turn role that failed
  * is asked again on the next turn. An abort ends the turn as aborted. Each turn writes a `planner_roles` entry {turn,
- * roles: [{name, model, ok, error?, text, dropped_calls, reused, cost_usd, tokens, ms}], cost_usd} with each role's
- * full text; `result()` gives `roles` {names, models, turns, calls, failures, dropped_calls, cost_usd} for the
- * `robot_result` row.
+ * roles: [{name, model, ok, error?, text, dropped_calls, reused, cost_usd, tokens, ms, asked?, pass?}], cost_usd} with each role's
+ * full text (`asked`: why an upper role spoke, `first`, `done`, `failed` or `every`; `pass`: the turn's second or later
+ * run of the sequence); `result()` gives `roles` {names, models, turns, calls, failures, dropped_calls, cost_usd} for
+ * the `robot_result` row, with an upper role also `subgoals` {first, done, failed, every}, how often it spoke for each.
  *
  * Cost follows ./ensemble.ts: the turn's message is the last role's reply with `usage.cost` replaced by the sum over
  * every call of the turn, its token counts the last role's own. A model that plays the session's own episode
@@ -57,9 +65,14 @@ import { fallbackArgs } from "./fallback.ts";
 export const ROLES_ENTRY = "planner_roles";
 export const MAX_ROLES = 8;
 export const MAX_PROMPT = 8000;
+/** Runs of the sequence one turn may take while the last role reports a subgoal's end without a tool call. */
+export const MAX_PASSES = 3;
+/** The earlier subgoals an upper role is reminded of. */
+export const MAX_PAST = 12;
 const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 
-export type Role = { name: string; prompt: string; model?: string; when: "every_turn" | "first_turn" };
+const WHEN = ["every_turn", "first_turn", "at_boundary"] as const;
+export type Role = { name: string; prompt: string; model?: string; when: (typeof WHEN)[number]; every?: number };
 
 /** `--model roles/<base>` from `argv` (the last --model, which pi uses). */
 export function rolesArgs(argv: readonly string[]): { base?: string } {
@@ -83,9 +96,9 @@ export function parseRoles(text: string, where = "--roles"): Role[] {
 	const roles = list.map((r, i): Role => {
 		const at = `${where} role ${i + 1}`;
 		if (!r || typeof r !== "object" || Array.isArray(r)) throw new Error(`roles: ${at} is not an object`);
-		const extra = Object.keys(r).filter((k) => !["name", "prompt", "model", "when"].includes(k));
+		const extra = Object.keys(r).filter((k) => !["name", "prompt", "model", "when", "every"].includes(k));
 		if (extra.length) throw new Error(`roles: ${at} has unknown keys: ${extra.join(", ")}`);
-		const { name, prompt, model, when } = r as Record<string, unknown>;
+		const { name, prompt, model, when, every } = r as Record<string, unknown>;
 		if (typeof name !== "string" || !NAME.test(name))
 			throw new Error(`roles: ${at} needs a name of lower-case letters, digits, - and _ (at most 32)`);
 		if (seen.has(name)) throw new Error(`roles: ${at}: the name ${name} is used twice`);
@@ -94,9 +107,19 @@ export function parseRoles(text: string, where = "--roles"): Role[] {
 			throw new Error(`roles: ${at} (${name}) needs a prompt of 1 to ${MAX_PROMPT} characters`);
 		if (model !== undefined && (typeof model !== "string" || !/^[^/\s]+\/\S+$/.test(model)))
 			throw new Error(`roles: ${at} (${name}): model must be provider/id`);
-		if (when !== undefined && when !== "every_turn" && when !== "first_turn")
-			throw new Error(`roles: ${at} (${name}): when must be every_turn or first_turn`);
-		return { name, prompt: prompt.trim(), ...(model ? { model } : {}), when: (when ?? "every_turn") as Role["when"] };
+		if (when !== undefined && !(WHEN as readonly unknown[]).includes(when))
+			throw new Error(`roles: ${at} (${name}): when must be ${WHEN.slice(0, -1).join(", ")} or ${WHEN.at(-1)}`);
+		if (every !== undefined && when !== "at_boundary")
+			throw new Error(`roles: ${at} (${name}): every goes with when at_boundary`);
+		if (every !== undefined && !(Number.isInteger(every) && (every as number) >= 1))
+			throw new Error(`roles: ${at} (${name}): every must be a whole number of turns, at least 1`);
+		return {
+			name,
+			prompt: prompt.trim(),
+			...(model ? { model } : {}),
+			when: (when ?? "every_turn") as Role["when"],
+			...(every === undefined ? {} : { every: every as number }),
+		};
 	});
 	const last = roles[roles.length - 1];
 	if (last.when !== "every_turn") throw new Error(`roles: the last role (${last.name}) acts, so it speaks every turn`);
@@ -105,18 +128,59 @@ export function parseRoles(text: string, where = "--roles"): Role[] {
 
 export type Said = { name: string; turn: number; text: string };
 
-/** The user note a role sees after the transcript. */
-export function roleNote(roles: Role[], i: number, said: Said[], turn: number): string {
+/** Why an upper role (`at_boundary`) is asked: the first subgoal, the last role's report on it, or `every` turns gone. */
+export type Boundary = { why: "first" | "done" | "failed" | "every"; line?: string };
+/** A subgoal an upper role set before, with how it ended. */
+export type Subgoal = { text: string; end: string };
+
+/** The end of a subgoal the last role reports in its text: the last such line of it. */
+export function reported(text: string): Boundary | undefined {
+	const lines = [...text.matchAll(/^[\s>*_`-]*SUBGOAL (DONE|FAILED)\b.*$/gm)];
+	const last = lines.at(-1);
+	return last && { why: last[1] === "DONE" ? "done" : "failed", line: last[0].trim() };
+}
+
+/** What an upper role is told about the subgoal it set. */
+function boundaryNote(role: Role, actor: string, b: Boundary, past: Subgoal[]): string {
+	// The transcript holds the last role's turns only: without this an upper role would not know what it had asked for.
+	const before = past.length
+		? `Your subgoals so far${past.length > MAX_PAST ? ` (the last ${MAX_PAST} of ${past.length})` : ""}:\n${past
+				.slice(-MAX_PAST)
+				.map((s) => `- ${s.text || "(no text)"}\n  ended: ${s.end}`)
+				.join("\n")}\n`
+		: "";
+	if (b.why === "first") return `Set the first subgoal: the ${actor} acts on it, turn after turn, until it reports.`;
+	if (b.why === "every")
+		return `${before}The ${actor} has acted ${role.every} turn${role.every === 1 ? "" : "s"} on your last subgoal without reporting. Keep it or set another; if the task is complete, tell the ${actor} to finish it.`;
+	return `${before}The ${actor} reported on your last subgoal: ${b.line}\nCheck the report against what you see, then set the next subgoal; if the task is complete, tell the ${actor} to finish it.`;
+}
+
+/** The user note a role sees after the transcript; `boundary`: why an upper role is asked, `past`: its subgoals so far. */
+export function roleNote(
+	roles: Role[],
+	i: number,
+	said: Said[],
+	turn: number,
+	boundary?: Boundary,
+	past: Subgoal[] = [],
+): string {
 	const role = roles[i];
 	const sequence = roles.map((r) => r.name).join(" → ");
 	const last = i === roles.length - 1;
+	const uppers = roles.filter((r) => r.when === "at_boundary").map((r) => r.name);
 	const earlier = said.map(
 		(s) => `<role name="${s.name}"${s.turn === turn ? "" : ` turn="${s.turn}"`}>\n${s.text || "(no text)"}\n</role>`,
 	);
 	return [
 		`[roles] The next step is decided by a fixed sequence of roles: ${sequence}. You are the ${role.name}${last ? ", the last: you act" : ""}.`,
 		role.prompt,
+		...(boundary ? [boundaryNote(role, roles[roles.length - 1].name, boundary, past)] : []),
 		...(earlier.length ? ["What the roles before you said:", ...earlier] : []),
+		...(last && uppers.length
+			? [
+					`The subgoal is set by the ${uppers.join(" and the ")}, who speaks again only when you report. Once it is reached, reply with the line SUBGOAL DONE and no tool call; if it cannot be reached, with SUBGOAL FAILED: and the reason. You are then given the next subgoal.`,
+				]
+			: []),
 		last
 			? "Reply as the assistant's next turn and make the tool calls yourself."
 			: `Reply in text only, for the roles after you. Do not call tools: none of your calls would run, the ${roles[roles.length - 1].name} acts.`,
@@ -143,7 +207,8 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 	if (!base) return undefined;
 	pi.registerFlag("roles", {
 		type: "string",
-		description: 'File of the roles for --model roles/<base>: {"roles": [{"name", "prompt", "model"?, "when"?}]}',
+		description:
+			'File of the roles for --model roles/<base>: {"roles": [{"name", "prompt", "model"?, "when"?, "every"?}]}',
 	});
 	pi.registerFlag("roles-timeout", {
 		type: "string",
@@ -154,6 +219,11 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 	let registry: ModelRegistry | undefined;
 	/** What the first-turn roles said, kept for the session's later turns. */
 	let kept: Said[] = [];
+	/** An upper role's subgoal: the last role's turns on it, and the report that ended it. */
+	const open = new Map<string, { turns: number; report?: Boundary }>();
+	/** Each upper role's subgoals that ended. */
+	const past = new Map<string, Subgoal[]>();
+	const subgoals = { first: 0, done: 0, failed: 0, every: 0 };
 	const counts = { turns: 0, calls: 0, failures: 0, dropped_calls: 0, cost_usd: 0 };
 	const config = (): Role[] => {
 		const file = String(pi.getFlag("roles") ?? "").trim();
@@ -264,7 +334,7 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 		const turn = ++counts.turns;
 		const entry = { turn, roles: [] as Record<string, unknown>[], cost_usd: 0 };
 		const asked: AssistantMessage[] = [];
-		const said: Said[] = [];
+		let said: Said[] = [];
 		const finish = (message: AssistantMessage, events?: AssistantMessageEvent[]) => {
 			// One message carries the whole turn's cost; its tokens stay the last role's own.
 			const cost = { ...USAGE.cost };
@@ -282,9 +352,18 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 			for (const ev of events) out.push(ev);
 			out.end();
 		};
-		for (const [i, role] of list.entries()) {
+		/** Why an upper role speaks now; undefined while its subgoal stands. */
+		const due = (role: Role): Boundary | undefined => {
+			const o = open.get(role.name);
+			if (!o) return { why: "first" };
+			return o.report ?? (role.every !== undefined && o.turns >= role.every ? { why: "every" } : undefined);
+		};
+		let pass = 1;
+		for (let i = 0; i < list.length; i++) {
+			const role = list[i];
 			const last = i === list.length - 1;
-			if (role.when === "first_turn") {
+			const boundary = role.when === "at_boundary" ? due(role) : undefined;
+			if (role.when !== "every_turn" && !boundary) {
 				const before = kept.find((s) => s.name === role.name);
 				if (before) {
 					said.push(before);
@@ -302,10 +381,16 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 					continue;
 				}
 			}
+			// The subgoal that ends now, if any, closes the list; it is kept once the role has set the next one.
+			const before = kept.find((s) => s.name === role.name);
+			const ended: Subgoal[] =
+				boundary && boundary.why !== "first" && before
+					? [...(past.get(role.name) ?? []), { text: before.text, end: boundary.line ?? "no report" }]
+					: [];
 			if (rest.signal?.aborted) return finish(errored(MODEL, new Error("aborted"), true));
 			const note: Message = {
 				role: "user",
-				content: [{ type: "text", text: roleNote(list, i, said, turn) }],
+				content: [{ type: "text", text: roleNote(list, i, said, turn, boundary, ended) }],
 				timestamp: Date.now(),
 			};
 			const r = await call(
@@ -329,6 +414,8 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 				cost_usd: Number(usd(r.message).toFixed(6)),
 				tokens: r.message.usage?.totalTokens ?? 0,
 				ms: r.ms,
+				...(boundary ? { asked: boundary.why } : {}),
+				...(pass > 1 ? { pass } : {}),
 			});
 			if (!ok(r.message)) {
 				if (r.message.stopReason === "error") counts.failures++;
@@ -342,10 +429,28 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 				}
 				return finish(r.message);
 			}
-			if (last) return finish(r.message, r.events);
+			if (last) {
+				const report = open.size ? reported(textOf(r.message)) : undefined;
+				for (const o of open.values()) {
+					o.turns++;
+					o.report = report;
+				}
+				const calls = r.message.content.some((c) => c.type === "toolCall");
+				if (!report || calls || pass === MAX_PASSES) return finish(r.message, r.events);
+				// The subgoal ended and nothing is called: the upper role sets the next one now.
+				pass++;
+				said = [];
+				i = -1;
+				continue;
+			}
 			const s = { name: role.name, turn, text: textOf(r.message) };
 			said.push(s);
-			if (role.when === "first_turn") kept.push(s);
+			if (role.when !== "every_turn") kept = [...kept.filter((k) => k.name !== role.name), s];
+			if (boundary) {
+				open.set(role.name, { turns: 0 });
+				past.set(role.name, ended);
+				subgoals[boundary.why]++;
+			}
 		}
 	}
 
@@ -380,6 +485,9 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 	pi.on("session_start", (_event, ctx) => {
 		registry = ctx.modelRegistry;
 		kept = [];
+		open.clear();
+		past.clear();
+		subgoals.first = subgoals.done = subgoals.failed = subgoals.every = 0;
 		counts.turns = counts.calls = counts.failures = counts.dropped_calls = counts.cost_usd = 0;
 		if (ctx.model?.provider !== "roles") return;
 		try {
@@ -393,15 +501,26 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 	return {
 		/** Whether a roles turn ran this session. */
 		planned: () => counts.turns > 0,
+		/** Whether an upper role set this session's subgoals (`loop/hierarchy`). */
+		hierarchy: () => subgoals.first > 0,
 		result: () => {
 			let setup: { names: string[]; models: string[] } | { error: string };
+			let upper = false;
 			try {
 				const list = config();
 				setup = { names: list.map((r) => r.name), models: list.map(modelOf) };
+				upper = list.some((r) => r.when === "at_boundary");
 			} catch (err) {
 				setup = { error: String(err) };
 			}
-			return { roles: { ...setup, ...counts, cost_usd: Number(counts.cost_usd.toFixed(6)) } };
+			return {
+				roles: {
+					...setup,
+					...counts,
+					cost_usd: Number(counts.cost_usd.toFixed(6)),
+					...(upper ? { subgoals: { ...subgoals } } : {}),
+				},
+			};
 		},
 	};
 }

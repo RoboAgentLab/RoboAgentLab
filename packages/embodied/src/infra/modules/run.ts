@@ -66,6 +66,8 @@ export type RunFacts = {
 	keepImages: number;
 	/** Memory's section was in the prompt. */
 	memory: boolean;
+	/** A roles planner with an upper role set the subgoals its last role acted on (../../planner/roles.ts). */
+	hierarchy?: boolean;
 	/** `--progress` was on: the planner kept a subtask list. */
 	progress?: boolean;
 	/**
@@ -152,6 +154,7 @@ export function runModules(f: RunFacts): string[] {
 		if (f.demos.kind === "retrieved") out.add("mem/retrieval");
 	}
 	if (f.verified) out.add("loop/verifier");
+	if (f.hierarchy) out.add("loop/hierarchy");
 	if (f.critic) out.add("loop/critic");
 	if (f.monitor) out.add("loop/monitor");
 	if (f.rehearsed) out.add("loop/search:rehearse");

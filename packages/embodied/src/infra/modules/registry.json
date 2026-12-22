@@ -419,7 +419,7 @@
 		{
 			"id": "loop/hierarchy",
 			"state": "partial",
-			"title": "an upper and a lower model"
+			"title": "an upper and a lower model (an at_boundary role of --model roles/<base> sets a subgoal, the last role acts until it reports it done or failed; a lower level that is a policy, and levels at their own control rates, not yet)"
 		},
 		{
 			"id": "loop/host",
