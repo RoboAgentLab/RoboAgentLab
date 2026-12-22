@@ -960,7 +960,7 @@ export default function maniskill(pi: ExtensionAPI) {
 
 	/**
 	 * Run one move on the env server (env.move_delta: the ~2 cm waypoints, the gripper hold, the per-call cap,
-	 * stop and the latched success live there; env.push and env.pull: their legs as such moves, --scripted);
+	 * stop and the latched success live there; the scripted primitives: their legs as such moves, --scripted);
 	 * every control step goes to the video and the Flywheel.
 	 * `retreat` (the units verifier's lift before its check) runs after the success too, which stays latched.
 	 * A two-arm robot moves `arm` (world frame), the other arm holding still.
@@ -1179,7 +1179,7 @@ export default function maniskill(pi: ExtensionAPI) {
 
 	// The manifest's parameters go to the server as they are (manifests/maniskill.json: delta_xyz, gripper, arm).
 	robot.primitive("move_delta", async (params, signal) => observe(await move(params as Json, signal)));
-	// --scripted: push and pull, each run on the env server as move_delta calls (utils/primitives.py).
+	// --scripted: push, pull, pick and place, each run on the env server as move_delta calls (utils/primitives.py).
 	const scripted = scriptedTools(pi, (name) =>
 		robot.primitive(name, async (params, signal) => observe(await move(params as Json, signal, `env.${name}`))),
 	);

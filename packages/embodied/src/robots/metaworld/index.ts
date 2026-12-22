@@ -49,6 +49,7 @@ import {
 	registerGraspFlags,
 } from "../../primitives/grasp.ts";
 import { pointActive, pointTool, registerPointFlags } from "../../primitives/pointing.ts";
+import { scriptedArgs, scriptedOn, scriptedTools } from "../../primitives/scripted.ts";
 import { vlaIdentity, vlaInfo } from "../../primitives/vla-adapters.ts";
 import { attach, defineRobot, type Json, type Mat, message, rgbOf, round } from "../../robot.ts";
 import { StringEnum } from "../../string-enum.ts";
@@ -223,6 +224,7 @@ export default function metaworld(pi: ExtensionAPI) {
 	registerDetectionFlags(pi);
 	// --grasp: plan_grasp and friends, and execute_grasp / execute_place (services/.../utils/grasp_chain.py on the env server).
 	registerGraspFlags(pi);
+	// --scripted: push, pull, pick and place (../primitives/scripted.ts), registered below with the motions.
 	// --point: Molmo's point over services.molmo (../primitives/pointing.ts).
 	registerPointFlags(pi);
 
@@ -255,6 +257,7 @@ export default function metaworld(pi: ExtensionAPI) {
 				grasp: graspActive(pi).length > 0,
 				place: graspActive(pi).length > 0 && placeOn(pi),
 				unidepth: Boolean(String(pi.getFlag("depth") ?? "").trim()),
+				scripted: scriptedOn(pi),
 			})[c] ?? false,
 		services: { models: [SAM3, MOLMO] },
 		task: ["task", "seed"],
@@ -687,13 +690,19 @@ export default function metaworld(pi: ExtensionAPI) {
 
 	// Planned grasps (--grasp): the server runs the claimed path as move_delta legs
 	// (env.execute_grasp / env.execute_place, utils/grasp_chain.py).
+	const runPath = async (method: string, params: Json, signal?: AbortSignal) => {
+		if (success) return observe({ error: "the task is already solved; call finish" });
+		const r = await call<MoveResult & Json>(method, params, [], signal);
+		const { frames: _f, info: _i, gripper_width: _w, steps_used: _s, ...rest } = r;
+		return observe({ ...rest, env_steps: absorbMotion(r) });
+	};
 	for (const name of ["execute_grasp", "execute_place"])
-		robot.tool(name, "", Type.Object({}), async (params: Json, signal) => {
-			if (success) return observe({ error: "the task is already solved; call finish" });
-			const r = await call<MoveResult & Json>(`env.${name}`, params, [], signal);
-			const { frames: _f, info: _i, gripper_width: _w, steps_used: _s, ...rest } = r;
-			return observe({ ...rest, env_steps: absorbMotion(r) });
-		});
+		robot.tool(name, "", Type.Object({}), async (params: Json, signal) => runPath(`env.${name}`, params, signal));
+
+	// --scripted: push, pull, pick and place, each run on the env server as move_delta calls (utils/primitives.py).
+	const scripted = scriptedTools(pi, (name) =>
+		robot.tool(name, "", Type.Object({}), async (params: Json, signal) => runPath(`env.${name}`, params, signal)),
+	);
 
 	// plan_grasp / plan_place / check_attached over the env server's planner (--grasp), and
 	// execute_grasp / execute_place running a planned id as bounded move_delta legs (services/.../utils/grasp_chain.py on the env server).
@@ -740,6 +749,7 @@ export default function metaworld(pi: ExtensionAPI) {
 					...(service(pi, "sam3") ? ["--sam3", service(pi, "sam3")] : []),
 					...detectionArgs(pi, { sam3: false }),
 					...graspArgs(pi),
+					...scriptedArgs(pi),
 					// MotorMind mode: its home and its truth log.
 					...(mm ? ["--mm-home", mmHome()] : []),
 					...(truthLog ? ["--mm-truth", truthLog] : []),
@@ -773,6 +783,7 @@ export default function metaworld(pi: ExtensionAPI) {
 			...detectionActive(pi, meta.capabilities?.perception),
 			...graspActive(pi),
 			...(graspActive(pi).length ? ["execute_grasp", "execute_place"] : []),
+			...scripted(),
 			...pointActive(pi),
 		];
 	}

@@ -142,7 +142,7 @@ TOOL_MOTIONS = (
     "env.mm_run_step",
 )
 #: --scripted: the scripted primitives (utils/primitives.py), run like the motions above.
-SCRIPTED_MOTIONS = ("env.push", "env.pull")
+SCRIPTED_MOTIONS = primitives.SCRIPTED_METHODS
 #: Zero-action steps RLinf's LiberoEnv.reset takes inside (gripper open): robosuite counts them
 #: toward its horizon, RLinf's truncation does not.
 RLINF_RESET_STEPS = 15
@@ -894,7 +894,7 @@ def make_env(
 # ---------------------------------------------------------------------------
 
 
-class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
+class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
     """Implements :class:`pi_embodied_services.robots.libero.env_client.LiberoEnvClient`
     over :class:`rlinf.envs.libero.libero_env.LiberoEnv`.
 
@@ -1020,7 +1020,7 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
         self._mm_home = mm_home
         self._mm_truth = mm_truth
         self._privileged = bool(privileged)
-        # --scripted: env.push / env.pull (utils/primitives.py, the registry's exec/primitive).
+        # --scripted: push, pull, pick, place (utils/primitives.py, the registry's exec/primitive).
         self._scripted_on = bool(scripted)
         self._mm_reset_state()
         super().__init__()
@@ -1084,8 +1084,7 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
             }
         )
         if self._scripted_on:
-            self._rpc["env.push"] = self.push
-            self._rpc["env.pull"] = self.pull
+            self._register_scripted()
         if self._privileged:
             # MotorMind's interface checks: ground truth, segmentation, forced failures. Never
             # in an observation; only a test's own client calls them.
@@ -1482,8 +1481,8 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
         if method in ("env.move_to", "env.move_pose"):
             target = np.asarray(kwargs["xyz"], dtype=np.float64).reshape(3)
             return float(np.linalg.norm(target - self._eef()))
-        if method in ("env.push", "env.pull"):
-            # The path the call runs: the travel up, across, the push or pull and the way back.
+        if method in SCRIPTED_MOTIONS:
+            # The path the call runs: the travel up, across, the motion and the way back.
             return primitives.path_length(
                 self._eef(), primitives.legs_for(method, self._eef(), kwargs)
             )
@@ -2352,7 +2351,7 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
         )
         return self._execute_claim(claim, max_steps, "execute_place")
 
-    # ---- scripted push and pull (--scripted; utils/primitives.py) ----
+    # ---- the scripted primitives (--scripted; utils/primitives.py) ----
 
     def _mover(self) -> primitives.Mover:
         """The hand's bounded move_delta (orientation held) and the closing that waits for the
@@ -2397,66 +2396,6 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
         for key in ("name", "frames"):
             out.pop(key, None)
         return self._motion_result(name, steps, out.get("status") == "stopped", **out)
-
-    def push(
-        self,
-        point,
-        direction,
-        distance: float,
-        standoff: float = primitives.PUSH_STANDOFF_M,
-        hover: float = primitives.HOVER_M,
-    ) -> dict:
-        """Push an object along ``direction`` (world [dx, dy] or [dx, dy, dz]): close the hand,
-        rise to ``hover`` above its path, come down ``standoff`` behind ``point`` (the contact on
-        the object's near side, at the height to push at), push ``distance`` past it, lift.
-
-        Returns:
-            dict with ``status`` (done, solved, stalled, stopped), ``legs``, ``waypoints``,
-            ``eef_pos``, ``terminated``; ``error`` and ``stalled`` when a leg stopped short.
-        """
-        return self._scripted(
-            "env.push",
-            {
-                "point": point,
-                "direction": direction,
-                "distance": distance,
-                "standoff": standoff,
-                "hover": hover,
-            },
-        )
-
-    def pull(
-        self,
-        point,
-        direction,
-        distance: float,
-        standoff: float = primitives.PULL_STANDOFF_M,
-        hover: float = primitives.HOVER_M,
-        approach: str = "above",
-        hinge=None,
-        grip: bool = True,
-    ) -> dict:
-        """Pull a handle at ``point``: open, come to it from ``standoff`` above (``approach``
-        "above") or in front of it along the pull ("front"), close on it (``grip``; false hooks
-        it), pull ``distance`` along ``direction`` (a drawer) or swing it ``distance`` of arc about
-        the vertical axis through ``hinge`` [x, y] (a door), open, back off.
-
-        Returns:
-            as ``push``.
-        """
-        return self._scripted(
-            "env.pull",
-            {
-                "point": point,
-                "direction": direction,
-                "distance": distance,
-                "standoff": standoff,
-                "hover": hover,
-                "approach": approach,
-                "hinge": hinge,
-                "grip": grip,
-            },
-        )
 
     # ---- CaP-X's high tier (FrankaLiberoApi) and its privileged variant ------------------------
     #
@@ -3703,7 +3642,7 @@ def main():
     p.add_argument(
         "--scripted",
         action="store_true",
-        help="serve the scripted push and pull (utils/primitives.py)",
+        help="serve the scripted push, pull, pick and place (utils/primitives.py)",
     )
     p.add_argument(
         "--parent-watch",

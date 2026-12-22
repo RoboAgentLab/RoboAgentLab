@@ -1456,7 +1456,7 @@ export default function libero(pi: ExtensionAPI) {
 		};
 	});
 
-	// --scripted: push and pull run on the env server like move_to (utils/primitives.py over its move_delta).
+	// --scripted: push, pull, pick and place run on the env server like move_to (utils/primitives.py over its move_delta).
 	const scripted = scriptedTools(pi, (name) =>
 		tool(name, "", Type.Object({}), async (params: Json) => {
 			const r = await serverMotion(`env.${name}`, params);
