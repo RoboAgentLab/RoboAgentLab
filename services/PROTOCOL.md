@@ -885,6 +885,10 @@ heading is reached. Each observation is `{"agentview" uint8[H,W,3], "wrist" uint
 "truncated", "env_steps"[, "subtask"]}`. `code.api` serves the primitive manifest
 `packages/embodied/src/primitives/manifests/robolab.json`.
 
+`--back-project` (off by default) adds `env.back_project(row, col)`, the base-frame xyz (`eef_pos`'s frame) of a pixel
+of the front image, with `row_range` + `col_range` (+ `z_min` / `z_max`) and `pixels` as metaworld-env's
+(`utils/back_projection.py`). The wrist camera has no calibration here and is not offered.
+
 | method | args | result |
 |---|---|---|
 | `env.get_env_meta` | - | `{"task", "seed", "instruction", "instruction_type", "subtask", "robot", "step_m", "command_gain", "steps_per_decision", "gripper_hold_steps", "settle_steps", "episode_length_s", "control_hz", "ik_scale", "output_dir", ...}` |

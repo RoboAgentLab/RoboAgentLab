@@ -275,6 +275,10 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	// Nor a MotorMind run with --mm-monitor: before the flag, nothing watched an attempt. Only that mode's provider
 	// registers it (../modes/motormind/provider.ts).
 	"mm-monitor": { introduced: "false", default: "false" },
+	// Nor a run with a robot's --back-project or --scripted: before them the robot had no such tools. The robots that
+	// have them register them (../primitives/optional.ts).
+	"back-project": { introduced: "false", default: "false" },
+	scripted: { introduced: "false", default: "false" },
 };
 
 const tracked = new WeakMap<object, Tracked>();

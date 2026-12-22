@@ -111,6 +111,8 @@ async function fakeEnv(solvedAfter = Infinity) {
 			if (method === "code.api") result = codeApiReply("robolab", kwargs.tier);
 			else if (method === "env.get_env_meta") result = meta;
 			else if (method === "env.reset") result = [obs(), {}];
+			else if (method === "env.back_project")
+				result = { camera: "agentview", pixel: [kwargs.row, kwargs.col], world_xyz: [0.5, 0.1, 0.02] };
 			else if (method === "env.move_delta") {
 				moved++;
 				result = { ...obs(), commanded_m: args[0], moved_m: args[0], decisions: 1, control_steps: 8 };
@@ -358,4 +360,35 @@ test("the evaluation prompt carries memory's section once, at SYSTEM.md's {{memo
 	const out = /You write only to `([^`]+)\/`/.exec(empty)?.[1];
 	assert.ok(out);
 	assert.doesNotMatch(empty.replaceAll(out, "<output>"), /MEMORY\.md|Reading memory is a required step|\{\{\w+\}\}/);
+});
+
+test("--back-project: the env server is asked with the tool's own arguments and nothing moves; without the flag there is no tool", async (t) => {
+	const env = await fakeEnv();
+	t.after(env.close);
+	const start = async (flags: Record<string, unknown>) => {
+		const s = stubPi({ "env-url": env.url, ...flags });
+		robolab(s.pi);
+		await s.emit("session_start");
+		process.exitCode = undefined;
+		const prompt = (await s.emit("before_agent_start", { systemPrompt: "" }))?.systemPrompt as string;
+		return { s, prompt };
+	};
+	const off = await start({});
+	assert.ok(!off.s.active().includes("back_project"), off.s.active().join(","));
+	assert.doesNotMatch(off.prompt, /back_project/);
+	const { s, prompt } = await start({ "back-project": true });
+	assert.ok(s.active().includes("back_project"), s.active().join(","));
+	assert.match(prompt, /`back_project` gives the base-frame xyz/);
+	const { properties } = s.tools.get("back_project").parameters;
+	assert.ok(!("camera" in properties), "only the front camera is calibrated");
+	assert.ok(!("pixels" in properties), "a list is a program's argument");
+	await s.emit("agent_start");
+	const r = await s.run("back_project", { row: 3, col: 4 });
+	assert.deepEqual(env.calls.find((c) => c.method === "env.back_project")?.kwargs, { row: 3, col: 4 });
+	assert.deepEqual(r.details, { camera: "agentview", pixel: [3, 4], world_xyz: [0.5, 0.1, 0.02] });
+	await s.run("finish", { status: "failure", summary: "looked only" });
+	await s.emit("agent_end", { messages: [] });
+	const result = s.entries.find((e) => e.type === "robot_result")?.data;
+	assert.ok(result.modules.includes("obs/back_project"), result.modules.join(","));
+	assert.equal(env.calls.filter((c) => c.method === "env.move_delta").length, 0);
 });

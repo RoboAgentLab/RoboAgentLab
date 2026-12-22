@@ -143,6 +143,71 @@
 			}
 		},
 		{
+			"name": "back_project",
+			"provides": [
+				"obs/back_project"
+			],
+			"requires": [
+				"back_project"
+			],
+			"side": "env",
+			"method": "env.back_project",
+			"tier": "low",
+			"params": {
+				"row": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Pixel row (0 = top)"
+				},
+				"col": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Pixel column"
+				},
+				"row_range": {
+					"type": "array",
+					"items": "integer",
+					"minItems": 2,
+					"maxItems": 2,
+					"description": "Region mode: [first, last) rows"
+				},
+				"col_range": {
+					"type": "array",
+					"items": "integer",
+					"minItems": 2,
+					"maxItems": 2,
+					"description": "Region mode: [first, last) columns"
+				},
+				"z_min": {
+					"type": "number",
+					"description": "Region mode: keep pixels with world z >= z_min"
+				},
+				"z_max": {
+					"type": "number",
+					"description": "Region mode: keep pixels with world z <= z_max"
+				},
+				"pixels": {
+					"type": "array",
+					"items": {
+						"type": "array",
+						"items": "integer",
+						"minItems": 2,
+						"maxItems": 2
+					},
+					"maxItems": 4096,
+					"description": "Instead of row/col: [[row, col], ...]; returns a list (None where no depth)",
+					"modes": [
+						"code"
+					]
+				}
+			},
+			"doc": {
+				"tool": "Base-frame xyz of a pixel (row, col; row 0 = top) of the current front image, from the depth map, in the frame of the state's eef_pos. Region mode: row_range + col_range (+ optional z_min/z_max) returns the midpoint of world xy over that window, e.g. an object's top or a container's interior centre. The wrist image has no such reading.",
+				"code": "Base-frame xyz of pixel (row, col) of the current front image (agentview, 480 x 640) through the depth, in eef_pos's frame: {pixel, world_xyz} (error where the depth is missing). Region mode: row_range + col_range (+ z_min / z_max) returns center_xyz (midpoint of world x and y, median z). pixels=[[row, col], ...] returns a list.\n\nExample:\n    print(back_project(300, 320)[\"world_xyz\"])\n    top = back_project(row_range=[260, 320], col_range=[300, 380], z_min=0.02)\n    print(top.get(\"error\") or top[\"center_xyz\"])"
+			},
+			"result": "read"
+		},
+		{
 			"name": "step",
 			"side": "code",
 			"method": "env.step",
