@@ -2128,7 +2128,7 @@ registered from: under `--privileged` the privileged twin of a tool that has one
 served (a twin that reads the simulator needs no perception server). Code
 mode's are the primitives of the run's tier, whatever their side: a pure `--code=true` run on nav_sim, at its low tier,
 lists `act/nav` from its motions, and with `--nav-map` also `obs/map`, `mem/map` and `exec/nav` from `view_map` and
-`go_to`, though none of them is an active tool. A primitive that needs a perception server the start's probe found off
+`go_to`, and with `--nav-back-project` `obs/back_project`, though none of them is an active tool. A primitive that needs a perception server the start's probe found off
 (`skills_off` names the server) is left out: one of the tools the probe drops for that server, which tool mode leaves
 inactive, or one whose `requires` name it. So a LIBERO `--code=true` run whose SAM 3 does not answer lists neither
 `obs/segmenter:sam3` nor `obs/detector:sam3`. The units' own tools (`act`, `plan`, the point plugin's `point`) stand for

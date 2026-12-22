@@ -32,6 +32,8 @@ packages/embodied/src/primitives/manifests/nav_sim.json:
   ``env.go_to(right, ahead)``, which walks the shortest path that map has to a point of the episode's frame;
 - with ``--scan``: ``env.scan(beams, sectors)``, the planar range scan of the current depth frame over the camera's
   field of view (scan.py), whose summary also rides in every observation as ``state.scan``;
+- with ``--back-project``: ``env.back_project(row, col)``, where a pixel of the current image is, in the episode's
+  frame, from the depth frame;
 - ``env.nav_metrics()`` (pi's, not a program's): SPL, the path lengths and the shortest distance left to the goal,
   for the run's record.
 
@@ -76,6 +78,7 @@ from pi_embodied_services.robots.nav_sim.scan import (
     summarize,
 )
 from pi_embodied_services.robots.nav_sim.scene_graph import SceneGraph
+from pi_embodied_services.utils import back_projection
 from pi_embodied_services.utils.gpu import add_cuda_argument, resolve_gpu
 
 #: The simulators behind the navigation contract.
@@ -142,6 +145,7 @@ class NavSimFacade(GymBridgeFacade):
         mapping: bool = False,
         scene_graph: bool = False,
         scan: bool = False,
+        back_project: bool = False,
         controller: Callable[..., Any] | None = None,
     ):
         if backend not in BACKENDS:
@@ -154,6 +158,7 @@ class NavSimFacade(GymBridgeFacade):
         # Set before the bridge's first reset, whose observation already carries the scan.
         self._scanning = bool(scan)
         self._scan: Scan | None = None
+        self._projecting = bool(back_project)
         nav = dict(
             task=task,
             scene=scene,
@@ -194,12 +199,14 @@ class NavSimFacade(GymBridgeFacade):
         self._rpc["env.go_to"] = self.go_to
         self._rpc["env.scene_graph"] = self.scene_graph
         self._rpc["env.scan"] = self.scan
+        self._rpc["env.back_project"] = self.back_project
 
     def _has(self, capability: str) -> bool:
         return {
             "nav_map": self._mapping,
             "scene_graph": self._graphing,
             "lidar": self._scanning,
+            "back_project": self._projecting,
         }.get(capability, False)
 
     # ---- the contract ----
@@ -225,6 +232,7 @@ class NavSimFacade(GymBridgeFacade):
             map=self._mapping,
             scene_graph=self._graphing,
             scan=self._scanning,
+            back_project=self._projecting,
         )
         if self._scanning:
             meta["state_keys"] = [*meta["state_keys"], "scan"]
@@ -335,6 +343,60 @@ class NavSimFacade(GymBridgeFacade):
             # own base; iTHOR's agent never sees itself.
             body=LOCOBOT_BODY if self._env.robothor else None,
         )
+
+    # ---- a pixel's place (utils/back_projection.py) ----
+
+    def back_project(
+        self,
+        row: int | None = None,
+        col: int | None = None,
+        *,
+        row_range=None,
+        col_range=None,
+        height_min: float | None = None,
+        height_max: float | None = None,
+        pixels=None,
+    ) -> Any:
+        """Where a pixel of the current image is: ``right`` and ``ahead`` in the pose's metres, ``height`` above the
+        floor, and ``distance_m`` over the floor from the agent. ``row_range`` + ``col_range``: the median of what
+        that window shows between ``height_min`` and ``height_max``. ``pixels`` [[row, col], ...]: a list of
+        [right, ahead, height], None where there is no depth. It moves nothing."""
+        if not self._projecting:
+            raise ValueError(
+                "this run back-projects no pixel: start it with --nav-back-project"
+            )
+        if self._env.depth is None:
+            raise ValueError("the simulator gave no depth frame")
+        pose = self._env.camera_pose()
+        # Heights are above the floor, as the scene graph's: the episode's frame has its zero at the start.
+        pose[2, 3] += float(self._env.episode.start["y"])
+        out = back_projection.answer(
+            back_projection.world_map(
+                self._env.depth, self._env.camera_intrinsics(), pose
+            ),
+            {},
+            row=row,
+            col=col,
+            row_range=row_range,
+            col_range=col_range,
+            z_min=height_min,
+            z_max=height_max,
+            pixels=pixels,
+        )
+        if not isinstance(out, dict) or "error" in out:
+            return out
+        # A window over a thing and the wall behind it: the median is on one of them, a midpoint between them.
+        at = out["median_xyz"] if "median_xyz" in out else out["world_xyz"]
+        here = self._obs["pose"]
+        return {
+            **{k: v for k, v in out.items() if not k.endswith("_xyz")},
+            "right": at[0],
+            "ahead": at[1],
+            "height": at[2],
+            "distance_m": round(
+                float(np.hypot(at[0] - float(here[0]), at[1] - float(here[1]))), 4
+            ),
+        }
 
     def _packet(self, *, images: bool) -> dict:
         p = super()._packet(images=images)
@@ -567,6 +629,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="read a planar range scan from each depth frame over the camera's field of view (env.scan, state.scan)",
     )
     p.add_argument(
+        "--back-project",
+        action="store_true",
+        help="answer where a pixel of the current image is, from the depth frame (env.back_project)",
+    )
+    p.add_argument(
         "--parent-watch",
         action="store_true",
         help="watch parent process via stdin pipe and exit when it dies",
@@ -589,6 +656,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         mapping=args.map,
         scene_graph=args.scene_graph,
         scan=args.scan,
+        back_project=args.back_project,
     )
     try:
         facade.serve(

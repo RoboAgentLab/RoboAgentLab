@@ -5,7 +5,15 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { loadRegistry } from "../src/infra/modules/index.ts";
 import { cellOf } from "../src/infra/modules/run.ts";
-import navSim, { cellTag, GRAPH_TOOL, MAP_TOOLS, SCAN_TOOL, TASKS, TOOLS } from "../src/robots/nav_sim/index.ts";
+import navSim, {
+	cellTag,
+	GRAPH_TOOL,
+	MAP_TOOLS,
+	PROJECT_TOOL,
+	SCAN_TOOL,
+	TASKS,
+	TOOLS,
+} from "../src/robots/nav_sim/index.ts";
 import { codeApiReply } from "./helpers/code-api.ts";
 import { type Call, checkSimExplore, fakeEnv, rgb, stubPi } from "./sim-stub.ts";
 
@@ -80,8 +88,11 @@ async function fakeNav(o: { meta?: Record<string, unknown>; near?: boolean; endA
 				(cap) =>
 					(cap === "nav_map" && mapped()) ||
 					(cap === "scene_graph" && o.meta?.scene_graph === true) ||
-					(cap === "lidar" && scanning()),
+					(cap === "lidar" && scanning()) ||
+					(cap === "back_project" && o.meta?.back_project === true),
 			);
+		if (c.method === "env.back_project")
+			return { pixel: [c.kwargs.row, c.kwargs.col], right: 0.5, ahead: 2.123456789, height: 0.4, distance_m: 2.18 };
 		if (c.method === "env.scan") {
 			const beams = Number(c.kwargs.beams ?? 2);
 			return {
@@ -204,12 +215,14 @@ test("the flags and the memory cell", () => {
 		"nav-map",
 		"nav-scene-graph",
 		"nav-scan",
+		"nav-back-project",
 		"env-url",
 	])
 		assert.ok(name in s.flags, name);
 	assert.equal(s.flags["nav-map"], false, "the map is off by default");
 	assert.equal(s.flags["nav-scene-graph"], false, "the scene graph is off by default");
 	assert.equal(s.flags["nav-scan"], false, "the range scan is off by default");
+	assert.equal(s.flags["nav-back-project"], false, "back_project is off by default");
 	assert.equal(s.flags.task, "objectnav");
 	assert.equal(s.flags.scene, "FloorPlan_Train1_1");
 	assert.equal(s.flags["nav-max-steps"], "500");
@@ -1204,5 +1217,98 @@ test("--nav-scan: a run whose tools or code tier leave out view_scan still recor
 		const o = await ended(only.run, () => only.run.run("move_ahead", { distance: 0.25 }));
 		assert.deepEqual([o.seen, o.lidar, o.o], [scan, scan ? ["obs/lidar:depth_scan"] : [], "O1"], "--only-tools");
 		assert.ok(o.modules.includes("act/skills"), String(o.modules));
+	}
+});
+
+test("--nav-back-project: back_project says where a pixel is; a run without the flag has neither tool nor paragraph", async (t) => {
+	const start = async (metaOf: Record<string, unknown>, flags: Record<string, unknown>) => {
+		const env = await fakeNav({ meta: metaOf });
+		t.after(env.close);
+		const s = stubPi({ "env-url": env.url, ...flags });
+		navSim(s.pi);
+		await s.emit("session_start");
+		process.exitCode = undefined;
+		const prompt = (await s.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+		return { env, s, prompt };
+	};
+	const { env, s, prompt } = await start({ back_project: true }, { "nav-back-project": true });
+	assert.deepEqual(
+		s
+			.active()
+			.filter((n) =>
+				([...TOOLS, ...MAP_TOOLS, GRAPH_TOOL, SCAN_TOOL, PROJECT_TOOL] as readonly string[]).includes(n),
+			),
+		[...TOOLS.slice(0, -1), PROJECT_TOOL, "finish"],
+	);
+	assert.match(prompt, /`back_project` says where a pixel of the current image is, from the depth/);
+	assert.doesNotMatch(prompt, /`go_to`|\[\/?tool:/, "the walk to a point needs --nav-map");
+	await s.emit("agent_start");
+	const r = await s.run("back_project", { row: 120, col: 200 });
+	assert.deepEqual(env.calls.find((c) => c.method === "env.back_project")!.kwargs, { row: 120, col: 200 });
+	assert.deepEqual(r.details.back_project, {
+		pixel: [120, 200],
+		right: 0.5,
+		ahead: 2.1235,
+		height: 0.4,
+		distance_m: 2.18,
+	});
+	await s.run("finish", { status: "failure", summary: "not found" });
+	await s.emit("agent_end", { messages: [] });
+	const result = s.entries.find((e) => e.type === "robot_result")?.data;
+	assert.equal(result.nav_back_project, true);
+	assert.ok(result.modules.includes("obs/back_project"));
+
+	const both = await start({ back_project: true, map: true }, { "nav-back-project": true, "nav-map": true });
+	assert.match(both.prompt, /`go_to` takes the same `right` and `ahead`/);
+	const plain = await start({}, {});
+	assert.equal(plain.s.active().includes(PROJECT_TOOL), false);
+	assert.doesNotMatch(plain.prompt, /back_project/);
+	// In code mode a program has it as a primitive.
+	const code = await start({ back_project: true }, { "nav-back-project": true, code: "true", "code-api": "low" });
+	assert.match(code.prompt, /back_project\(/);
+	assert.equal(code.s.active().includes(PROJECT_TOOL), false);
+});
+
+test("--nav-back-project and the env server must agree; the server is started with --back-project", async (t) => {
+	const failed = async (flags: Record<string, unknown>) => {
+		const s = stubPi(flags);
+		navSim(s.pi);
+		const lines: string[] = [];
+		const log = console.error;
+		console.error = (line: string) => lines.push(String(line));
+		try {
+			await s.emit("session_start");
+		} finally {
+			console.error = log;
+		}
+		process.exitCode = undefined;
+		assert.deepEqual(s.active(), []);
+		return lines.join(" | ");
+	};
+	for (const [metaOf, flags, why] of [
+		[{}, { "nav-back-project": true }, /runs without back_project \(--nav-back-project asks for it\)/],
+		[{ back_project: true }, {}, /runs with back_project, not what the flags ask for/],
+	] as const) {
+		const env = await fakeNav({ meta: metaOf });
+		t.after(env.close);
+		assert.match(await failed({ "env-url": env.url, ...flags }), why);
+	}
+	const dir = mkdtempSync(join(tmpdir(), "nav-project-py-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const py = join(dir, "python");
+	writeFileSync(py, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${dir}/argv"\nexit 3\n`);
+	chmodSync(py, 0o755);
+	const saved = process.env.PI_EMBODIED_NAV_PYTHON;
+	t.after(() => {
+		if (saved === undefined) delete process.env.PI_EMBODIED_NAV_PYTHON;
+		else process.env.PI_EMBODIED_NAV_PYTHON = saved;
+	});
+	process.env.PI_EMBODIED_NAV_PYTHON = py;
+	for (const [flags, has] of [
+		[{ "nav-back-project": true }, true],
+		[{ "nav-map": true }, false],
+	] as const) {
+		await failed(flags);
+		assert.equal(readFileSync(join(dir, "argv"), "utf8").split("\n").includes("--back-project"), has);
 	}
 });

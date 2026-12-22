@@ -256,7 +256,7 @@ const DECLARABLE = [
 	"humanclaw-proprioception", "humanclaw-reasoning", "humanclaw-video", "ik", "image-size", "image-trim-every",
 	"keep-images", "lerobot-policy", "lerobot-rename", "lerobot-revision", "libero-prompt", "libero-side-camera",
 	"max-cost", "max-tokens", "max-tool-calls", "max-turns", "memory-profile", "mm", "mm-budget", "mm-monitor", "mm-role-models",
-	"mm-step-timeout", "molmo-set", "nav-map", "nav-scan", "object-memory", "only-tools", "place", "point",
+	"mm-step-timeout", "molmo-set", "nav-back-project", "nav-map", "nav-scan", "object-memory", "only-tools", "place", "point",
 	"preferences", "preferences-write", "probe-axes", "progress", "replay", "replay-thinking", "require-skills",
 	"robotwin-mm-arm", "roles", "roles-timeout", "ros-limits-mode", "score-by", "score-context", "score-models",
 	"score-n", "score-temperature", "score-timeout", "score-when", "scripted", "segment", "stateless", "step-history",
