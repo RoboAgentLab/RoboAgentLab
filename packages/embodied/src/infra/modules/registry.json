@@ -569,12 +569,12 @@
 		{
 			"id": "infra/gen_scene",
 			"state": "partial",
-			"title": "scene generation (a JSON spec of primitive bodies, validated, compiled to MJCF and audited in MuJoCo by the scene job, and loaded by the PiScene-v0 gymnasium environment; a model's proposals not yet run, articulated bodies, meshes and other simulators' formats not yet)"
+			"title": "scene generation (a JSON spec of primitive bodies, validated, compiled to MJCF and audited in MuJoCo by the scene job, and loaded by the PiScene-v0 gymnasium environment; holding the articulated assets of infra/gen_asset where a spec places them; a model's proposals not yet run, meshes and other simulators' formats not yet)"
 		},
 		{
 			"id": "infra/gen_asset",
-			"state": "planned",
-			"title": "asset generation"
+			"state": "partial",
+			"title": "asset generation (an articulated object as a JSON spec of links made of primitive shapes and the hinges and slides between them, validated, compiled to MJCF and checked in MuJoCo with a named reason per failed test: masses, overlaps, settling, joints that open by themselves, stick, pass their limits or collide on the way; a verified one is an asset record a scene places; a model's proposals not yet run, meshes, textures, colliders by decomposition, objects from text-to-3D or image-to-3D models and automatic refinement not yet)"
 		},
 		{
 			"id": "infra/gen_expert",

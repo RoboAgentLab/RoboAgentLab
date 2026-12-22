@@ -16,11 +16,14 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { type ArticulatedAsset, articulatedAssetRecord } from "../src/infra/asset.ts";
 import {
 	accountError,
 	auditLine,
 	extractSpec,
+	inlineAssets,
 	jobReason,
+	MAX_ASSETS,
 	MAX_SETTLE_S,
 	MIN_SETTLE_S,
 	readScene,
@@ -34,7 +37,14 @@ import {
 	specError,
 	trainArgs,
 } from "../src/infra/gen-scene.ts";
-import { artifactError, listArtifacts, readArtifact } from "../src/infra/records.ts";
+import {
+	artifactError,
+	digestOf,
+	listArtifacts,
+	makeArtifact,
+	readArtifact,
+	writeArtifact,
+} from "../src/infra/records.ts";
 
 const SCRIPT = fileURLToPath(new URL("../src/scripts/gen-scene.mjs", import.meta.url));
 const TRAINER = fileURLToPath(new URL("../src/scripts/rl-train.mjs", import.meta.url));
@@ -98,12 +108,15 @@ test("the checks before the interpreter refuse what needs no simulator to refuse
 		[text("a", { bodies: {} }), bodies],
 		[text("a", { bodies: Array.from({ length: 65 }, () => ({})) }), bodies],
 		[text("a", { bodies: [{}, "block"] }), "bodies[1] must be an object"],
-		[text("a", { assets: [{ mesh: "cup.stl" }] }), "assets must be empty: meshes, textures and articulated assets are not part of this format yet"],
-		[text("a", { assets: {} }), "assets must be empty: meshes, textures and articulated assets are not part of this format yet"],
+		[text("a", { assets: {} }), "assets must be a list of at most 8 assets"],
+		[text("a", { assets: null }), "assets must be a list of at most 8 assets"],
+		[text("a", { assets: Array.from({ length: 9 }, () => ({})) }), "assets must be a list of at most 8 assets"],
+		[text("a", { assets: [{}, "cabinet"] }), "assets[1] must be an object"],
 		[`${text("a")}${" ".repeat(SPEC_BYTES)}`, `the spec is ${text("a").length + SPEC_BYTES} bytes; at most 262144 are taken`],
 	]; // biome-ignore format: a table
 	for (const [given, error] of cases) assert.equal(specError(given), error, String(given).slice(0, 60));
 	assert.equal(specError(text("a", { bodies: Array.from({ length: 64 }, () => ({})) })), undefined);
+	assert.equal(specError(text("a", { assets: Array.from({ length: 8 }, () => ({})) })), undefined);
 	assert.equal(specError(text("a".repeat(32))), undefined);
 	// Exactly at the limit is taken.
 	assert.equal(specError(`${text("a")}${" ".repeat(SPEC_BYTES - text("a").length)}`), undefined);
@@ -346,6 +359,7 @@ test("the training command names the environment, its import and the scene as a 
 		"ModuleNotFoundError: No module named 'mujoco'",
 	);
 	assert.equal(jobReason(""), "the job failed without a reason");
+	assert.equal(jobReason("scenes.gen_asset: no axis\nlater\n", "scenes.gen_asset"), "no axis");
 	assert.equal(jobReason(`scenes.gen: ${"x".repeat(700)}`), `${"x".repeat(600)}...`);
 });
 
@@ -364,7 +378,7 @@ const fs = require("node:fs"), path = require("node:path"), crypto = require("no
 const a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(join(work, "calls"))}, JSON.stringify(a) + "\\n");
 const arg = (n) => a[a.indexOf(n) + 1];
-const raw = fs.readFileSync(arg("--spec")), spec = JSON.parse(raw), says = spec.description || "";
+const raw = fs.readFileSync(arg("--spec")), spec = JSON.parse(new TextDecoder().decode(raw)), says = spec.description || "";
 if (says.includes("diverge")) fs.writeFileSync("MUJOCO_LOG.TXT", JSON.stringify({ cwd: process.cwd(), path: process.env.PYTHONPATH }));
 if (says.includes("refuse")) { console.error("Traceback (most recent call last):\\nscenes.gen: bodies[0].geoms[0] reaches outside the world along z"); process.exit(4); }
 if (says.includes("no mujoco")) { console.error("scenes.gen: No module named 'mujoco'"); process.exit(1); }
@@ -375,11 +389,12 @@ const xml = '<mujoco model="' + spec.name + '"/>\\n', model = passed ? "scene.xm
 fs.writeFileSync(path.join(out, "spec.json"), says.includes("liar") ? raw + " " : raw); fs.writeFileSync(path.join(out, model), xml);
 const reasons = passed ? [] : [unstepped ? "the scene was not stepped" : "1 contact(s) at the start deeper than 0.001 m: block_0 and ball_0 overlap by 0.07 m"];
 const bodies = Object.fromEntries(spec.bodies.map((b) => [b.name, { pos: b.pos, quat: [1, 0, 0, 0], moved: 0.0001 }]));
-fs.writeFileSync(path.join(out, "scene.json"), JSON.stringify({ format: 1, name: spec.name, bodies: spec.bodies.length,
+const placed = (spec.assets || []).map((x) => [x.name, { pos: x.pos, quat: [1, 0, 0, 0], moved: 0.0002, joints: {} }]);
+fs.writeFileSync(path.join(out, "scene.json"), JSON.stringify({ format: 1, name: spec.name, bodies: spec.bodies.length, ...(placed.length ? { assets: placed.length } : {}),
 	spec: { file: "spec.json", sha256: sha(fs.readFileSync(path.join(out, "spec.json"))) }, xml: { file: model, sha256: sha(xml) }, mujoco: "3.3.0",
 	audit: { mujoco: "3.3.0", settle_s: Number(a.includes("--settle") ? arg("--settle") : 2), penetration_tolerance: 0.001, loads: true, error: null,
 		passed, reasons, steps: unstepped ? 0 : 1000, start: { deepest: passed || unstepped ? 0 : 0.07, count: passed || unstepped ? 0 : 1 }, non_finite: false, left_world: [],
-		bodies, energy: { potential: 0.1, kinetic: 0 }, at_rest: true }, passed }));
+		bodies, ...(placed.length ? { assets: Object.fromEntries(placed) } : {}), energy: { potential: 0.1, kinetic: 0 }, at_rest: true }, passed }));
 console.log(path.join(out, "scene.json"));
 `,
 	);
@@ -676,6 +691,7 @@ test("gen-scene.mjs: usage errors name what is wrong; a job that cannot run stop
 		assert.deepEqual([MIN_SETTLE_S, MAX_SETTLE_S], [0.002, 60]);
 		const services = fileURLToPath(new URL("../../../services/pi_embodied_services/scenes/", import.meta.url));
 		assert.match(readFileSync(join(services, "compile.py"), "utf8"), /^TIMESTEP = 0\.002$/m);
+		assert.match(readFileSync(join(services, "spec.py"), "utf8"), new RegExp(`^MAX_ASSETS = ${MAX_ASSETS}$`, "m"));
 		assert.match(readFileSync(join(services, "audit.py"), "utf8"), /^MIN_SETTLE_S = TIMESTEP$/m);
 		assert.match(readFileSync(join(services, "audit.py"), "utf8"), /^MAX_SETTLE_S = 60\.0$/m);
 		for (const short of ["0", "0.0019", "0.001", "5e-4", ".0005"])
@@ -793,6 +809,255 @@ test("gen-scene.mjs: the scene job runs in its proposal's directory, so MuJoCo's
 			],
 		);
 		assert.deepEqual(readdirSync(join(work, "home")), []);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+/** A verified articulated asset's spec, and its record as gen-asset.mjs stores one. */
+const cabinet = (name = "cabinet") => ({ version: 1, name, mount: "standing", links: [{ name: "case" }, { name: "door" }], joints: [{ name: "hinge" }] }); // biome-ignore format: one line
+const cabinetRecord = (over: Partial<ArticulatedAsset> = {}) =>
+	articulatedAssetRecord(
+		{
+			asset: "articulated", format: 1, name: "cabinet", mount: "standing", links: 2, joints: 1,
+			spec: cabinet(), spec_sha256: digestOf(cabinet()), xml_sha256: "a".repeat(64), compiler: 1, mujoco: "3.3.0",
+			check: { version: 1, verdict: "verified", thresholds: {}, readings: {}, not_applicable: [] }, ...over,
+		},
+		{ pipeline: "infra/gen_asset" },
+	); // biome-ignore format: one call
+
+test("an asset a scene names by a file or a record is put into its spec whole; a spec that names none keeps its bytes", () => {
+	const pos = [0, 0, 0];
+	const held = text("a", { assets: [{ name: "c", pos, spec: cabinet() }] });
+	for (const same of [
+		text("a"),
+		text("a", { assets: [] }),
+		held,
+		held.replace('"version"', '"version": 2, "version"'),
+	])
+		assert.deepEqual(inlineAssets(same, {}), { text: same, placed: [] });
+	const files: Record<string, string> = {
+		"assets/cabinet.json": JSON.stringify(cabinet()),
+		"twice.json": '{"version": 1, "version": 1}',
+		"broken.json": "{",
+		"huge.json": `${JSON.stringify(cabinet())}${" ".repeat(64 << 10)}`,
+		"said.json": JSON.stringify({ ...cabinet(), description: 'a "version": in words, \\' }),
+	};
+	const file = (p: string) => {
+		if (!(p in files)) throw new Error("no such file");
+		return files[p];
+	};
+	const kept = cabinetRecord();
+	const record = (id: string) => {
+		if (id === kept.id) return kept;
+		if (id === "asset-other") return makeArtifact("asset", { n: 1 }, { pipeline: "infra/gen_asset" });
+		if (id === "scene-other") return { kind: "scene", body: kept.body };
+		throw new Error(`${id} is not in the store`);
+	};
+	const of = (assets: unknown[]) => text("a", { assets });
+	const got = inlineAssets(
+		of([
+			{ name: "c", pos, record: kept.id },
+			{ name: "d", pos, spec: cabinet("held") },
+			{ name: "e", pos, file: "assets/cabinet.json" },
+			{ name: "f", pos, file: "said.json" },
+		]),
+		{ file, record },
+	);
+	assert.ok("text" in got, JSON.stringify(got));
+	assert.deepEqual(got.placed, [
+		{ name: "c", record: kept.id },
+		{ name: "e", file: "assets/cabinet.json" },
+		{ name: "f", file: "said.json" },
+	]);
+	assert.deepEqual(JSON.parse(String(got.text)), spec("a", { assets: [
+		{ name: "c", pos, spec: cabinet() },
+		{ name: "d", pos, spec: cabinet("held") },
+		{ name: "e", pos, spec: cabinet() },
+		{ name: "f", pos, spec: JSON.parse(files["said.json"]) },
+	] })); // biome-ignore format: one call
+	const refused = (
+		entry: Record<string, unknown>,
+		why: string,
+		from: Parameters<typeof inlineAssets>[1] = { file, record },
+	) =>
+		assert.deepEqual(
+			inlineAssets(
+				of([
+					{ name: "z", pos, spec: {} },
+					{ name: "c", pos, ...entry },
+				]),
+				from,
+			),
+			{ error: why },
+		);
+	refused({ file: "twice.json", record: kept.id }, "assets[1] gives file and record: one of them");
+	refused({ spec: cabinet(), record: kept.id }, "assets[1] gives spec and record: one of them");
+	refused({ record: 3 }, "assets[1].record must be a string");
+	refused({ record: kept.id }, "assets[1].record needs the store it is in (--store)", { file });
+	refused({ record: "asset-0" }, "assets[1].record asset-0 cannot be read: asset-0 is not in the store");
+	for (const other of ["asset-other", "scene-other"])
+		refused({ record: other }, `assets[1].record ${other} is no articulated asset`);
+	refused({ file: "twice.json" }, "assets[1].file twice.json gives a key twice in one object");
+	refused({ file: "none.json" }, "assets[1].file none.json cannot be read: no such file");
+	refused(
+		{ file: "huge.json" },
+		`assets[1].file huge.json is ${files["huge.json"].length} bytes; at most 65536 are taken`,
+	);
+	refused(
+		{ file: "assets/cabinet.json" },
+		"assets[1].file: a model's scene names no file; it holds the asset's spec",
+		{ record },
+	);
+	assert.match((inlineAssets(of([{ name: "c", file: "broken.json" }]), { file }) as { error: string }).error, /^assets\[0\]\.file broken\.json cannot be read: /); // biome-ignore format: one line
+	// Only a path below the folder, whatever the reader would do with another.
+	for (const out of ["../x.json", "/etc/x.json", "a/../../x.json", "./x.json", ".x.json", "a//x.json", "a\\x.json", "x.txt", "", "x.json\n"])
+		refused({ file: out }, "assets[1].file must be the path of a .json file below the proposals' folder"); // biome-ignore format: one list
+	// Bytes: what names no asset comes back as it came, whatever is wrong with it for the services; what does is
+	// refused for what they would refuse, and nothing that cannot be read is thrown.
+	const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+	const named = of([{ name: "c", pos, file: "marked.json" }]);
+	for (const plain of [text("a"), held]) {
+		const bytes = Buffer.concat([BOM, Buffer.from(plain)]);
+		const as = inlineAssets(bytes, { file });
+		assert.ok("text" in as && as.text === bytes && as.placed.length === 0);
+	}
+	assert.deepEqual(inlineAssets(Buffer.concat([BOM, Buffer.from(named)]), { file }), {
+		error: "the spec starts with a byte order mark: write it as UTF-8 without one",
+	});
+	const whole = Buffer.from(JSON.stringify(cabinet()));
+	for (const bad of [Buffer.concat([BOM, whole]), Buffer.from(JSON.stringify({ ...cabinet(), description: "\u00e9" }), "latin1")])
+		assert.match((inlineAssets(named, { file: () => bad }) as { error: string }).error, /^assets\[0\]\.file marked\.json cannot be read: /); // biome-ignore format: a loop
+	assert.ok("text" in inlineAssets(named, { file: () => whole }));
+	for (const unread of ["{", Buffer.from([0x7b, 0xff, 0x7d])])
+		assert.match((inlineAssets(unread, {}) as { error: string }).error, /^the spec's assets cannot be put in: /);
+	// Rewriting a text would hide a key it gives twice, which the services refuse.
+	const twice = of([{ name: "c", pos, record: kept.id }]).replace('"version"', '"version": 1, "version"');
+	assert.deepEqual(inlineAssets(twice, { record }), { error: "the spec gives a key twice in one object" });
+});
+
+test("an account counts a scene's assets, and the record's largest movement is over bodies and assets", () => {
+	const work = mkdtempSync(join(tmpdir(), "gen-scene-"));
+	try {
+		const assets = [{ name: "c", pos: [0, 0, 0], spec: cabinet() }];
+		const pose = { pos: [0, 0, 0], quat: [1, 0, 0, 0], moved: 0.004, joints: { hinge: { rest: 0, end: 0.001 } } };
+		const a = sceneDir(join(work, "a"), "table", (x) => {
+			x.assets = 1;
+			x.audit.assets = { c: pose };
+		}, true, { assets }); // biome-ignore format: one call
+		assert.equal(accountError(a), undefined);
+		assert.equal(auditLine(a), "passed: table, 1 body and 1 asset, at rest after 2 s");
+		assert.equal(auditLine({ ...a, assets: 2 }), "passed: table, 1 body and 2 assets, at rest after 2 s");
+		const parent = cabinetRecord().id;
+		const r = sceneRecord(join(work, "a"), readScene(join(work, "a")), {}, [parent, parent]);
+		assert.deepEqual([r.parents, r.body.audit.max_moved], [[parent], 0.004]);
+		const poses = "the audit does not give every asset's resting pose";
+		for (const [over, why] of [
+			[{ assets: 0 }, "assets is not a count"],
+			[{ assets: 9 }, "assets is not a count"],
+			[{ assets: 1.5 }, "assets is not a count"],
+			[{ assets: 2 }, poses],
+			[{ assets: undefined }, poses],
+			[{ audit: { ...a.audit, assets: undefined } }, poses],
+			[{ audit: { ...a.audit, assets: { c: { ...pose, moved: null } } } }, poses],
+		] as const)
+			assert.equal(accountError({ ...a, ...over }), why);
+		// A spec that holds an asset the account does not count is not the account's.
+		sceneDir(join(work, "b"), "table", undefined, true, { assets });
+		assert.throws(() => readScene(join(work, "b")), /is not the account of the spec beside it/);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("gen-scene.mjs: a spec file with a byte order mark is that proposal's refusal, and the next one is still made", () => {
+	const work = realpathSync(mkdtempSync(join(tmpdir(), "gen-scene-")));
+	try {
+		const { python } = standIns(work);
+		const props = join(work, "props");
+		mkdirSync(join(props, "assets"), { recursive: true });
+		writeFileSync(join(props, "assets", "cabinet.json"), JSON.stringify(cabinet()));
+		const assets = [{ name: "c", pos: [0, 0.5, 0], file: "assets/cabinet.json" }];
+		// The job is what refuses the first, as it does any spec it cannot read: it is handed the bytes of the file.
+		const marked = `\uFEFF${text("marked", { description: "refuse" })}`;
+		writeFileSync(join(props, "0.json"), marked);
+		writeFileSync(join(props, "1.json"), `\uFEFF${text("placed", { assets })}`);
+		writeFileSync(join(props, "2.json"), text("good", { assets }));
+		const dir = join(work, "gen");
+		const r = run(work, [dir, "--proposals", props, "--python", python]);
+		assert.equal(r.status, 0, r.stderr);
+		const samples = JSON.parse(r.stdout).samples as Sample[];
+		assert.deepEqual(
+			samples.map((s) => [s.status, s.error]),
+			[
+				["refused", "bodies[0].geoms[0] reaches outside the world along z"],
+				["refused", "the spec starts with a byte order mark: write it as UTF-8 without one"],
+				["passed", null],
+			],
+		);
+		assert.deepEqual(readFileSync(join(dir, "0", "proposal.json")), Buffer.from(marked));
+		assert.equal(calls(work).length, 2);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("gen-scene.mjs: a scene is given an asset from the store or a file, and its record names the asset's as its parent", () => {
+	const work = realpathSync(mkdtempSync(join(tmpdir(), "gen-scene-")));
+	try {
+		const { python, pi } = standIns(work);
+		const [props, store] = [join(work, "props"), join(work, "store")];
+		mkdirSync(join(props, "assets"), { recursive: true });
+		const asset = writeArtifact(store, cabinetRecord()).record;
+		const at = (more: Record<string, unknown>) => ({ name: "cupboard", pos: [0, 0.5, 0], ...more });
+		writeFileSync(join(props, "assets", "cabinet.json"), JSON.stringify(cabinet()));
+		const held = text("held", { assets: [at({ spec: cabinet() })] });
+		writeFileSync(
+			join(props, "0.json"),
+			text("stored", { assets: [at({ record: asset.id }), { ...at({ record: asset.id }), name: "second" }] }),
+		);
+		writeFileSync(join(props, "1.json"), text("from_file", { assets: [at({ file: "assets/cabinet.json" })] }));
+		writeFileSync(join(props, "2.json"), held);
+		writeFileSync(join(props, "3.json"), text("lost", { assets: [at({ record: "asset-0000000000000000" })] }));
+		// Five assets of 60 kB each: every file is taken, the spec that holds them all is too long.
+		writeFileSync(
+			join(props, "assets", "long.json"),
+			JSON.stringify({ ...cabinet(), description: "x".repeat(60_000) }),
+		);
+		writeFileSync(
+			join(props, "4.json"),
+			text("long", {
+				assets: Array.from({ length: 5 }, (_, i) => ({ ...at({ file: "assets/long.json" }), name: `c${i}` })),
+			}),
+		);
+		const dir = join(work, "gen");
+		const r = run(work, [dir, "--proposals", props, "--python", python, "--store", store]);
+		assert.equal(r.status, 0, r.stderr);
+		const samples = JSON.parse(r.stdout).samples as (Sample & { assets?: unknown })[];
+		assert.deepEqual(samples.slice(0, 4).map((s) => [s.status, s.assets]), [
+			["passed", [{ name: "cupboard", record: asset.id }, { name: "second", record: asset.id }]],
+			["passed", [{ name: "cupboard", file: "assets/cabinet.json" }]],
+			["passed", undefined],
+			["refused", undefined],
+		]); // biome-ignore format: a table
+		assert.match(samples[4].error ?? "", /^the spec is \d+ bytes; at most 262144 are taken$/);
+		assert.match(samples[3].error ?? "", /^assets\[0\]\.record asset-0000000000000000 cannot be read: /);
+		// The job was handed the whole spec; one that held its asset already is the bytes it was.
+		const handed = (k: number) => readFileSync(join(dir, String(k), "proposal.json"), "utf8");
+		assert.deepEqual(JSON.parse(handed(1)), spec("from_file", { assets: [at({ spec: cabinet() })] }));
+		assert.equal(handed(2), held);
+		assert.equal(calls(work).length, 3);
+		const record = (k: number) => readArtifact<SceneBody>(store, samples[k].record as string);
+		assert.deepEqual([record(0).parents, record(1).parents, record(2).parents], [[asset.id], [], []]);
+		assert.deepEqual(record(0).body.spec, JSON.parse(handed(0)));
+		assert.match(r.stderr, /^proposal 0: passed: stored, 1 body and 2 assets, at rest/m);
+		// Without a store no record can be placed; a model's reply may not name a file of the operator's.
+		const bare = run(work, [join(work, "bare"), "--proposals", props, "--python", python]);
+		assert.equal(JSON.parse(bare.stdout).samples[0].error, "assets[0].record needs the store it is in (--store)");
+		writeFileSync(join(work, "replies", "0.md"), fenced("a", { assets: [at({ file: "assets/cabinet.json" })] }));
+		const model = run(work, [join(work, "m"), "--model", "m/x", "--task", "t", "--python", python, "--pi", pi]);
+		assert.equal(model.status, 1);
+		assert.match(JSON.parse(model.stdout).samples[0].error, /a model's scene names no file/);
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}

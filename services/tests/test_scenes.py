@@ -23,6 +23,7 @@ from pi_embodied_services.scenes import compile as compiling
 from pi_embodied_services.scenes import gen, spec
 from pi_embodied_services.scenes.compile import SceneError, read_scene, to_mjcf
 from pi_embodied_services.scenes.spec import Scene, SpecError, load, validate
+from tests.test_asset_check import cabinet, chest, drawer
 
 
 def good() -> dict:
@@ -55,6 +56,15 @@ def good() -> dict:
         ],
         "assets": [],
     }  # fmt: skip
+
+
+def placed(name="cupboard", pos=(-0.5, -0.3, 0.0), make=cabinet) -> dict:
+    """An articulated asset where a scene puts it."""
+    return {"name": name, "pos": list(pos), "spec": make()}
+
+
+def furnished(*assets) -> dict:
+    return {**good(), "assets": list(assets) or [placed()]}
 
 
 def changed(edit) -> dict:
@@ -141,14 +151,33 @@ REFUSED = [
     (setter("world", [2, 2, 1]), r"world must be an object"),
     (setter("ground", None), r"ground must be an object"),
     (setter("bodies.0", "block"), r"bodies\[0\] must be an object"),
-    # The version and the reserved list.
+    # The version.
     (setter("version", 2), r"version must be 1"),
     (setter("version", 1.0), r"version must be 1"),
     (setter("version", True), r"version must be 1"),
     (setter("version", "1"), r"version must be 1"),
-    (setter("assets", [{"mesh": "cup.stl"}]), r"assets must be empty"),
-    (setter("assets", {}), r"assets must be empty"),
-    (setter("assets", None), r"assets must be empty"),
+    # The articulated assets: what an asset itself may be is tests/test_asset_check.py's.
+    (setter("assets", [{"mesh": "cup.stl"}]), r"assets\[0\] has the unknown key 'mesh'"),
+    (setter("assets", {}), r"assets must be a list of at most 8 assets"),
+    (setter("assets", None), r"assets must be a list of at most 8 assets"),
+    (lambda v: v.update(assets=[placed(f"a{i}") for i in range(9)]), r"assets must be a list of at most 8 assets"),
+    (lambda v: v.update(assets=[placed(), 3]), r"assets\[1\] must be an object"),
+    (lambda v: v.update(assets=[{"name": "cupboard", "pos": [0, 0, 0]}]), r"assets\[0\] needs spec"),
+    (lambda v: v.update(assets=[{**placed(), "file": "/etc/passwd"}]), r"assets\[0\] has the unknown key 'file'"),
+    (lambda v: v.update(assets=[{**placed(), "record": "asset-0"}]), r"assets\[0\] has the unknown key 'record'"),
+    (lambda v: v.update(assets=[placed("Cup/board")]), r"assets\[0\]\.name must be a name"),
+    (lambda v: v.update(assets=[placed("block")]), r"assets\[0\]\.name block is used twice"),
+    (lambda v: v.update(assets=[placed(), placed()]), r"assets\[1\]\.name cupboard is used twice"),
+    (lambda v: v.update(assets=[{**placed(), "quat": [1, 1, 0, 0]}]), r"assets\[0\]\.quat must be a unit quaternion"),
+    (lambda v: v.update(assets=[{**placed(), "spec": "cabinet"}]), r"assets\[0\]\.spec must be an object"),
+    (lambda v: v.update(assets=[{**placed(), "spec": {**cabinet(), "joints": []}}]),
+     r"assets\[0\]\.spec\.joints must be a list of 1 to 11"),
+    (lambda v: v.update(assets=[placed(pos=(0.9, 0, 0))]),
+     r"assets\[0\]'s link case, geoms\[0\], reaches outside the world along x: it spans \[0\.7, 1\.1\]"),
+    # Turned a quarter, the cabinet's door is on its x side: only the door is out.
+    (lambda v: v.update(assets=[{**placed(pos=(0.835, 0, 0)), "quat": [math.sqrt(0.5), 0, 0, math.sqrt(0.5)]}]),
+     r"assets\[0\]'s link door, geoms\[0\], reaches outside the world along x"),
+    (lambda v: v.update(assets=[placed(pos=(0, 0, -0.01))]), r"assets\[0\]'s link case, .* along z"),
     # Names.
     (setter("name", "Two"), r"name must be a name of lower-case"),
     (setter("name", "a" * 33), r"name must be a name of lower-case"),
@@ -497,6 +526,7 @@ def test_a_compiled_scene_is_read_back_and_anything_else_is_refused():
             {"name": "ball", "free": True},
             {"name": "wall", "free": False},
         ],
+        "assets": [],
     }
     assert read_scene(xml.encode())[1] == facts
     # The largest scene the spec allows is read too.
@@ -1341,3 +1371,168 @@ def test_the_audit_fails_a_body_that_ends_in_the_ground(mujoco):
 
     landed = auditing.audit(to_mjcf(validate(changed(dropped))))
     assert landed["passed"] is True and landed["left_world"] == []
+
+
+# ---------------------------------------------------------------------------
+# Articulated assets in a scene (infra/gen_asset)
+
+
+def test_a_scene_without_assets_compiles_to_the_bytes_it_did_before_there_were_any():
+    # The digests of these two specs' models as the compiler wrote them before assets were part of the format.
+    for value, digest in (
+        (good(), "16c8edbf632f29f65465f832659498da5595457fc6972dac83f9ceb4af955e2f"),
+        (one(), "ddcad32ab93b9a9fff594702aa044d90640ad5e18fdf84a883df9201fb6f9ea4"),
+    ):
+        xml = to_mjcf(validate(value))
+        assert hashlib.sha256(xml.encode()).hexdigest() == digest
+        assert to_mjcf(validate({**value, "assets": []})) == xml
+
+
+def test_an_asset_is_written_into_a_scene_behind_its_name_and_read_back():
+    value = furnished(placed(), placed("chest", (0.6, -0.5, 0), chest))
+    value["assets"][1]["spec"]["mount"] = "mounted"
+    xml = to_mjcf(validate(value))
+    assert to_mjcf(load(json.dumps(value))) == xml
+    # The bodies are written as they are without assets; what is new is the contact flag and the assets after them.
+    bare = to_mjcf(validate(good()))
+    option = '<option timestep="0.002" gravity="0.0 0.0 -9.81"'
+    head = bare[: bare.index("\t</worldbody>")].replace(
+        f"{option}/>", f'{option}>\n\t\t<flag filterparent="disable"/>\n\t</option>'
+    )
+    assert xml.startswith(head)
+    _, facts = read_scene(xml)
+    assert facts["bodies"] == read_scene(bare)[1]["bodies"]
+    assert facts["assets"] == [
+        {"name": "cupboard", "root": "cupboard/case", "links": ["cupboard/case", "cupboard/door"],
+         "joints": ["cupboard/hinge"], "free": True},
+        {"name": "chest", "root": "chest/tub", "links": ["chest/tub", "chest/lid"], "joints": ["chest/hinge"],
+         "free": False},
+    ]  # fmt: skip
+    # A body may be called what a link is called, and two placings of one asset share nothing.
+    twice = furnished(placed(), placed("other", (0.5, -0.3, 0)))
+    twice["bodies"][0]["name"] = "case"
+    assert len(read_scene(to_mjcf(validate(twice)))[1]["assets"]) == 2
+
+
+def test_a_scene_file_with_an_asset_the_compiler_did_not_write_is_refused():
+    xml = to_mjcf(validate(furnished()))
+    read_scene(xml)
+    door = '<body name="cupboard/door"'
+    hinge = '<joint name="cupboard/hinge" type="hinge"'
+    flag = '<flag filterparent="disable"/>'
+    foreign = [
+        (xml.replace(flag, '<flag contact="disable"/>'), "attributes the compiler does not write"),
+        (xml.replace(flag, '<flag filterparent="enable"/>'), "contact flag is not the compiler's"),
+        (xml.replace(flag, ""), "<option> has 0 elements where the compiler writes 1"),
+        (to_mjcf(validate(good())).replace('-9.81"/>', f'-9.81">{flag}</option>'), "<option> has 1 elements where the compiler writes 0"),
+        (xml.replace(door, '<body name="cellar/door"'), "a link of the asset cupboard is not named after it"),
+        (xml.replace(door, '<body name="cupboard/case"'), "a link of the asset cupboard is not named after it, or is there twice"),
+        (xml.replace('name="cupboard/', 'name="block/'), "an asset's name is not one the compiler writes, or is there twice"),
+        (xml.replace('name="cupboard/', 'name="Cup/'), "an asset's name is not one the compiler writes"),
+        (xml.replace("cupboard/pi_root", "cupboard/root"), "the free joint of the asset cupboard is not its root's"),
+        (xml.replace(hinge, '<joint name="cupboard/hinge" type="ball"'), "the joint cupboard/hinge is not a limited hinge or slide"),
+        (xml.replace('limited="true"', 'limited="false"'), "is not a limited hinge or slide"),
+        (xml.replace(hinge, '<joint name="hinge" type="hinge"'), "a joint of the asset cupboard is not named after it"),
+        (xml.replace(hinge, f'{hinge} stiffness="9"'), "attributes the compiler does not write"),
+        (xml.replace('ref="0.0"', 'ref="nan"'), "a joint's ref is not 1 numbers"),
+        (xml.replace(hinge, '<joint name="other/hinge" type="hinge"'), "a joint of the asset cupboard is not named after it"),
+        (xml.replace(hinge, f"<geom/>{hinge}"), "<geom> where the compiler writes <joint>"),
+        (xml.replace('name="cupboard/door_0"', 'name="cupboard/door_1"'), "a geom is not named after its link"),
+        (xml.replace('name="cupboard/door_0" type="box"', 'name="cupboard/door_0" type="mesh"'), "a geom's type is not one"),
+        (xml.replace(door, f'<include file="x.xml"/>{door}'), "<include> where the compiler writes <body>"),
+        (xml.replace('<geom name="cupboard/case_0"', '<site name="s"/><geom name="cupboard/case_0"'), "has not 1 to 8 geoms before its links"),
+    ]  # fmt: skip
+    for text, why in foreign:
+        assert text != xml, why
+        with pytest.raises(SceneError, match=why):
+            read_scene(text)
+    # A link with nothing in it, a joint's name used twice, a link with nine geoms.
+    start = xml.index("\n", xml.index(door))
+    end = xml.index("\t\t\t</body>", start)
+    with pytest.raises(SceneError, match="the link cupboard/door has no joint"):
+        read_scene(xml[:start] + xml[end:])
+    link = xml[xml.index(f"\t\t\t{door}") : xml.index("\t\t</body>\n\t</worldbody>")]  # fmt: skip
+    with pytest.raises(SceneError, match="a joint of the asset cupboard is not named after it, or is there twice"):  # fmt: skip
+        read_scene(xml.replace(link, link + link.replace("/door", "/flap")))
+    geom = link[link.index("\t\t\t\t<geom") : link.index("\t\t\t</body>")]
+    nine = "".join(geom.replace("door_0", f"door_{i}") for i in range(9))
+    with pytest.raises(SceneError, match="cupboard/door has not 1 to 8 geoms"):
+        read_scene(xml.replace(geom, nine))
+    # Nothing moves in it, too many of its links, too many assets.
+    start, end = xml.index(f"\t\t\t{door}"), xml.index("\t\t</body>\n\t</worldbody>")
+    with pytest.raises(SceneError, match="the asset cupboard has no joint"):
+        read_scene(xml[:start] + xml[end:])
+    link = xml[start:end]
+    more = "".join(link.replace("/door", f"/door{i}").replace("/hinge", f"/hinge{i}") for i in range(12))  # fmt: skip
+    with pytest.raises(SceneError, match="the asset cupboard has more than 12 links"):
+        read_scene(xml.replace(link, more))
+    asset = xml[xml.index('\t\t<body name="cupboard/case"') : xml.index("\t</worldbody>")]  # fmt: skip
+    many = "".join(asset.replace("cupboard/", f"c{i}/") for i in range(9))
+    with pytest.raises(SceneError, match="the scene has 9 assets, not at most 8"):
+        read_scene(xml.replace(asset, many))
+
+
+def test_a_scene_that_holds_assets_is_audited_with_their_joints(mujoco):
+    from pi_embodied_services.scenes.audit import audit
+
+    value = furnished(placed(), placed("dresser", (0.5, -0.5, 0), drawer))
+    report = audit(to_mjcf(validate(value)))
+    assert (report["passed"], report["reasons"], report["at_rest"]) == (True, [], True)
+    assert list(report["bodies"]) == ["block", "ball", "wall"]
+    assert list(report["assets"]) == ["cupboard", "dresser"]
+    cupboard = report["assets"]["cupboard"]
+    assert list(cupboard) == ["pos", "quat", "moved", "joints"]
+    assert cupboard["pos"] == pytest.approx([-0.5, -0.3, 0], abs=1e-3)
+    assert cupboard["moved"] < 1e-3
+    assert cupboard["joints"]["hinge"]["rest"] == 0
+    assert abs(cupboard["joints"]["hinge"]["end"]) < 1e-3
+    # A scene without assets is reported as it was.
+    assert "assets" not in audit(to_mjcf(validate(good())))
+    # A joint that does not hold still is reported and is no failure of the scene's.
+    ajar = furnished(placed("chest", (-0.5, -0.3, 0), chest))
+    ajar["assets"][0]["spec"]["joints"][0]["rest"] = 0.9
+    report = audit(to_mjcf(validate(ajar)))
+    lid = report["assets"]["chest"]["joints"]["hinge"]
+    assert report["passed"] and lid["rest"] == 0.9 and abs(lid["end"]) < 0.05
+    # An asset placed into a body starts inside it, and one whose lid leaves the world left it, by the name it has here.
+    deep = audit(to_mjcf(validate(furnished(placed(pos=(0.3, 0.0, 0.0))))))
+    assert not deep["passed"] and "block_0" in deep["reasons"][0] and "cupboard/" in deep["reasons"][0]  # fmt: skip
+    out = furnished(placed("chest", (-0.5, 0.85, 0.2), chest))
+    out["bodies"] = out["bodies"][:2]
+    spec_ = out["assets"][0]["spec"]
+    spec_["mount"] = "mounted"
+    # Hinged near the wall and let go a little past upright, the lid falls out of the world while the tub stays in.
+    spec_["joints"][0].update(range=[0, 3], rest=1.7)
+    assert audit(to_mjcf(validate(out)))["left_world"] == ["chest"]
+
+
+def test_the_job_counts_a_scenes_assets(mujoco, tmp_path):
+    out, status = run_gen(tmp_path, furnished())
+    account = json.loads((out / "scene.json").read_text())
+    assert status == 0 and account["passed"] is True
+    assert (account["bodies"], account["assets"]) == (3, 1)
+    assert (out / "scene.xml").read_text() == to_mjcf(validate(furnished()))
+
+
+def test_piscene_loads_a_scene_with_an_asset_as_furniture(scene, mujoco):
+    ajar = furnished(placed(pos=(0.0, 0.6, 0)))
+    ajar["assets"][0]["spec"]["joints"][0]["rest"] = -0.8
+    scene.path.write_text(to_mjcf(validate(ajar)))
+    env = scene(target=[0.6, -0.6], start=[0.0, -0.1])
+    model, data = env.unwrapped.model, env.unwrapped.data
+    at = model.joint("cupboard/hinge").qposadr[0]
+    # What is observed does not grow by the asset: the agent and the target, and no joint of the cupboard's.
+    obs, _ = env.reset(seed=0)
+    assert obs.shape == (6,) and data.qpos[at] == -0.8
+    # Driven into the open door, the agent pushes it to; a reset puts the joint back at its rest.
+    for _ in range(20):
+        env.step(np.array([0.0, 1.0], np.float32))
+    assert data.qpos[at] > -0.6
+    env.reset(seed=0)
+    assert data.qpos[at] == -0.8
+    _, _, terminated, _, info = drive(env, to_target)
+    assert terminated and info["is_success"]
+    # An asset is no body to push.
+    for name in ("cupboard", "cupboard/case"):
+        with pytest.raises(ValueError, match="one of the scene's free bodies"):
+            scene(task="push", body=name)

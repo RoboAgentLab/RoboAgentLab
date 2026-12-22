@@ -8,18 +8,24 @@
  * The spec is the only thing of a proposer's that reaches the simulator. The services' `scenes/spec.py` states the
  * format and is the authority on it; `scenes/compile.py` writes every element of the model itself. What is checked
  * here (`specError`) is the little that needs no interpreter: the size, that it is a JSON object of this format with a
- * name and a list of bodies, and that the reserved `assets` list is empty.
+ * name and a list of bodies, and that `assets` is a list of objects. An articulated asset (`infra/gen_asset`) is in the
+ * spec whole; `inlineAssets` puts one there that a proposal names by a file or a record instead, so the text the job
+ * compiles, and the record that keeps it, need nothing else to be read.
  */
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isArticulatedAsset } from "./asset.ts";
 import { type Artifact, makeArtifact } from "./records.ts";
 
 /** The spec format (`version`), the longest spec taken and the most bodies in one: the services' numbers. */
 export const FORMAT = 1;
 export const SPEC_BYTES = 256 << 10;
 export const MAX_BODIES = 64;
+/** The most articulated assets in one scene, and the longest file one is read from: the services' numbers. */
+export const MAX_ASSETS = 8;
+export const ASSET_BYTES = 64 << 10;
 /** The gymnasium environment that loads a compiled scene, and the module whose import registers it. */
 export const ENV_ID = "PiScene-v0";
 export const ENV_MODULE = "pi_embodied_services.scenes.env";
@@ -92,9 +98,101 @@ export function specError(text: string | Buffer): string | undefined {
 		return `bodies must be a list of 1 to ${MAX_BODIES} bodies`;
 	const bad = v.bodies.findIndex((b) => !isObject(b));
 	if (bad >= 0) return `bodies[${bad}] must be an object`;
-	if (v.assets !== undefined && !(Array.isArray(v.assets) && v.assets.length === 0))
-		return "assets must be empty: meshes, textures and articulated assets are not part of this format yet";
+	const assets = v.assets ?? [];
+	if (v.assets === null || !Array.isArray(assets) || assets.length > MAX_ASSETS)
+		return `assets must be a list of at most ${MAX_ASSETS} assets`;
+	const odd = assets.findIndex((a) => !isObject(a));
+	if (odd >= 0) return `assets[${odd}] must be an object`;
 	return undefined;
+}
+
+/**
+ * A file's bytes as text, in the one way the services read them: UTF-8 or an error, and a byte order mark is kept, so
+ * that `JSON.parse` refuses it as they do. (`Buffer.toString` would put a replacement character for a bad byte.)
+ */
+const decode = (b: Buffer | string) =>
+	typeof b === "string" ? b : new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(b);
+
+/** An asset a proposal named instead of holding, by the name it is placed under: a file, or a record of the store. */
+export type PlacedAsset = { name: unknown; file: string } | { name: unknown; record: string };
+
+/** Whether a JSON text gives an object the same key twice: a reader keeps the last, so it has fewer keys than the text. */
+function repeatsAKey(text: string, value: unknown): boolean {
+	const keys = (v: unknown): number =>
+		Array.isArray(v)
+			? v.reduce((n: number, x) => n + keys(x), 0)
+			: isObject(v)
+				? Object.values(v).reduce((n: number, x) => n + keys(x), Object.keys(v).length)
+				: 0;
+	// Every string of the text, and whether a colon follows it: then it is a key.
+	const written = [...text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter((m) => m[1] !== undefined).length;
+	return written !== keys(value);
+}
+
+/**
+ * A spec with every asset it names by `file` or `record` put in whole, as its `spec`. One that names none is returned
+ * as it came, byte for byte, whatever else is wrong with it: refusing that is the scene job's. `file` reads a file of
+ * the operator's folder (absent for a model, whose reply may not name one) and `record` a record of the store (absent
+ * without a store); what either throws is the refusal, and so is anything else that cannot be read or written again
+ * here: this never throws. The services' validation of the result is still to come: nothing here says an asset is a
+ * good one.
+ */
+export function inlineAssets(
+	given: string | Buffer,
+	from: { file?: (path: string) => string | Buffer; record?: (id: string) => { kind: string; body: unknown } },
+): { text: string | Buffer; placed: PlacedAsset[] } | { error: string } {
+	try {
+		return inlined(given, from);
+	} catch (e) {
+		return { error: `the spec's assets cannot be put in: ${e instanceof Error ? e.message : e}` };
+	}
+}
+
+function inlined(...[given, from]: Parameters<typeof inlineAssets>): ReturnType<typeof inlineAssets> {
+	const marked = decode(given);
+	// `specError` takes a byte order mark and the services refuse it. With nothing to put in that is left to the job;
+	// written again, the spec would lose the mark, so it is refused here.
+	const text = marked.replace(/^\uFEFF/, "");
+	const spec = JSON.parse(text) as { assets?: Record<string, unknown>[] };
+	if (!(spec.assets ?? []).some((a) => "file" in a || "record" in a)) return { text: given, placed: [] };
+	if (text !== marked) return { error: "the spec starts with a byte order mark: write it as UTF-8 without one" };
+	const placed: PlacedAsset[] = [];
+	for (const [i, a] of (spec.assets ?? []).entries()) {
+		const at = `assets[${i}]`;
+		const named = ["spec", "file", "record"].filter((k) => k in a);
+		if (named.length > 1) return { error: `${at} gives ${named.join(" and ")}: one of them` };
+		if (named[0] === undefined || named[0] === "spec") continue;
+		const [key, ref] = [named[0], a[named[0]]];
+		if (typeof ref !== "string") return { error: `${at}.${key} must be a string` };
+		try {
+			if (key === "file") {
+				if (!from.file) return { error: `${at}.file: a model's scene names no file; it holds the asset's spec` };
+				if (!/^[\w-][\w.-]*(\/[\w-][\w.-]*)*\.json$/.test(ref))
+					return { error: `${at}.file must be the path of a .json file below the proposals' folder` };
+				const body = decode(from.file(ref));
+				if (Buffer.byteLength(body) > ASSET_BYTES)
+					return {
+						error: `${at}.file ${ref} is ${Buffer.byteLength(body)} bytes; at most ${ASSET_BYTES} are taken`,
+					};
+				a.spec = JSON.parse(body);
+				if (repeatsAKey(body, a.spec)) return { error: `${at}.file ${ref} gives a key twice in one object` };
+				placed.push({ name: a.name, file: ref });
+			} else {
+				if (!from.record) return { error: `${at}.record needs the store it is in (--store)` };
+				const rec = from.record(ref);
+				if (rec.kind !== "asset" || !isArticulatedAsset(rec.body))
+					return { error: `${at}.record ${ref} is no articulated asset` };
+				a.spec = rec.body.spec;
+				placed.push({ name: a.name, record: ref });
+			}
+		} catch (e) {
+			return { error: `${at}.${key} ${ref} cannot be read: ${e instanceof Error ? e.message : e}` };
+		}
+		delete a[key];
+	}
+	// Written again from what was read, the text would lose a key given twice, which the services refuse.
+	if (repeatsAKey(text, JSON.parse(text))) return { error: "the spec gives a key twice in one object" };
+	return { text: `${JSON.stringify(spec, null, 2)}\n`, placed };
 }
 
 /** The audit's report in a scene job's account, as far as this side reads it. */
@@ -111,6 +209,11 @@ export type Audit = {
 	non_finite?: boolean;
 	left_world?: string[];
 	bodies?: Record<string, { pos: number[]; quat: number[]; moved: number }>;
+	/** Only of a scene that holds articulated assets: also where each joint was at the start and at the end. */
+	assets?: Record<
+		string,
+		{ pos: number[]; quat: number[]; moved: number; joints: Record<string, { rest: number; end: number }> }
+	>;
 	energy?: { potential: number; kinetic: number };
 	at_rest?: boolean;
 };
@@ -119,6 +222,8 @@ export type SceneAccount = {
 	format: number;
 	name: string;
 	bodies: number;
+	/** How many articulated assets the scene holds; absent for none. */
+	assets?: number;
 	spec: { file: string; sha256: string };
 	xml: { file: string; sha256: string };
 	mujoco: string;
@@ -133,6 +238,8 @@ export function accountError(t: unknown): string | undefined {
 	if (a.format !== FORMAT) return `format is not ${FORMAT}`;
 	if (typeof a.name !== "string" || !NAME.test(a.name)) return "name is not a scene's name";
 	if (!Number.isInteger(a.bodies) || a.bodies < 1 || a.bodies > MAX_BODIES) return "bodies is not a count";
+	if (a.assets !== undefined && (!Number.isInteger(a.assets) || a.assets < 1 || a.assets > MAX_ASSETS))
+		return "assets is not a count";
 	if (!isObject(a.spec) || a.spec.file !== "spec.json" || !SHA.test(String(a.spec.sha256)))
 		return "spec is not spec.json with its SHA-256";
 	if (typeof a.passed !== "boolean") return "passed is missing";
@@ -164,6 +271,9 @@ export function accountError(t: unknown): string | undefined {
 			return "the audit does not give every body's resting pose";
 		for (const b of Object.values(bodies))
 			if (!isObject(b) || !isNumber(b.moved)) return "the audit does not give every body's resting pose";
+		const placed = Object.values(audit.assets ?? {});
+		if (placed.length !== (a.assets ?? 0) || placed.some((p) => !isObject(p) || !isNumber(p.moved)))
+			return "the audit does not give every asset's resting pose";
 	}
 	return undefined;
 }
@@ -193,9 +303,13 @@ export function readScene(dir: string): { account: SceneAccount; spec: unknown; 
 	const text = read(account.spec.file, account.spec.sha256, "spec");
 	const cheap = specError(text);
 	if (cheap) throw new Error(`${join(dir, account.spec.file)}: ${cheap}`);
-	const spec = JSON.parse(text) as { name?: unknown; bodies?: unknown[] };
-	if (spec.name !== account.name || spec.bodies?.length !== account.bodies)
-		throw new Error(`${file} is not the account of the spec beside it (the name or the bodies differ)`);
+	const spec = JSON.parse(text) as { name?: unknown; bodies?: unknown[]; assets?: unknown[] };
+	if (
+		spec.name !== account.name ||
+		spec.bodies?.length !== account.bodies ||
+		(spec.assets?.length ?? 0) !== (account.assets ?? 0)
+	)
+		throw new Error(`${file} is not the account of the spec beside it (the name, the bodies or the assets differ)`);
 	return { account, spec, xml: read(account.xml.file, account.xml.sha256, "model") };
 }
 
@@ -220,11 +334,15 @@ export type SceneBody = {
 	};
 };
 
-/** A scene that passed its audit as a `scene` record. Refuses one that did not. */
+/**
+ * A scene that passed its audit as a `scene` record. Refuses one that did not. `parents` are the records of the assets
+ * it was given from the store; `max_moved` is over the bodies and the assets.
+ */
 export function sceneRecord(
 	dir: string,
 	read: { account: SceneAccount; spec: unknown },
 	params: Record<string, unknown> = {},
+	parents: string[] = [],
 ): Artifact<SceneBody> {
 	const a = read.account;
 	if (!a.passed)
@@ -244,20 +362,20 @@ export function sceneRecord(
 				steps: audit.steps,
 				penetration_tolerance: audit.penetration_tolerance,
 				deepest_start_contact: audit.start.deepest,
-				max_moved: Math.max(...Object.values(audit.bodies).map((b) => b.moved)),
+				max_moved: Math.max(...Object.values({ ...audit.bodies, ...a.audit.assets }).map((b) => b.moved)),
 				kinetic_energy: audit.energy.kinetic,
 				at_rest: audit.at_rest,
 			},
 		},
-		{ pipeline: "infra/gen_scene", params, run: dir },
+		{ pipeline: "infra/gen_scene", params, run: dir, parents },
 	);
 }
 
-/** What a scene job that exited non-zero said last of itself (`scenes.gen: ...`), capped. */
-export function jobReason(stderr: string): string {
+/** What a scene or asset job that exited non-zero said last of itself (`scenes.gen: ...`), capped. */
+export function jobReason(stderr: string, job: "scenes.gen" | "scenes.gen_asset" = "scenes.gen"): string {
 	const lines = stderr.trim().split("\n").filter(Boolean);
-	const own = lines.filter((l) => l.startsWith("scenes.gen: ")).at(-1);
-	const text = (own ?? lines.at(-1) ?? "the job failed without a reason").replace(/^scenes\.gen: /, "");
+	const own = lines.filter((l) => l.startsWith(`${job}: `)).at(-1);
+	const text = own?.slice(job.length + 2) ?? lines.at(-1) ?? "the job failed without a reason";
 	return text.length > 600 ? `${text.slice(0, 600)}...` : text;
 }
 
@@ -285,5 +403,5 @@ export const shellLine = (words: string[]): string =>
 /** An audit in a line, for a terminal. */
 export const auditLine = (a: SceneAccount) =>
 	a.passed
-		? `passed: ${a.name}, ${a.bodies} ${a.bodies === 1 ? "body" : "bodies"}, ${a.audit.at_rest ? "at rest" : "still moving"} after ${a.audit.settle_s} s`
+		? `passed: ${a.name}, ${a.bodies} ${a.bodies === 1 ? "body" : "bodies"}${a.assets ? ` and ${a.assets} ${a.assets === 1 ? "asset" : "assets"}` : ""}, ${a.audit.at_rest ? "at rest" : "still moving"} after ${a.audit.settle_s} s`
 		: `failed: ${a.name} (${a.audit.reasons.join("; ")})`;

@@ -29,8 +29,19 @@ an unknown key is refused at every level, as are a name that is not ``[a-z][a-z0
 the environment's: ``world``, anything starting ``pi_``), a duplicate name or JSON key, a number
 that is not finite or is outside its bounds, more than :data:`MAX_BODIES` bodies or
 :data:`MAX_GEOMS` geoms in one, and a geom that reaches outside the world. ``version`` is
-:data:`FORMAT`. ``assets`` is reserved for meshes, textures and articulated assets
-(``infra/gen_asset``): it may be left out or empty, and nothing else.
+:data:`FORMAT`.
+
+``assets`` (it may be left out) places articulated objects (``infra/gen_asset``), at most
+:data:`MAX_ASSETS`, each as
+
+    {"name": "cupboard", "pos": [0.5, 0.0, 0.0], "quat": [1, 0, 0, 0], "spec": {<an asset spec>}}
+
+``spec`` is the whole asset (``asset_spec.py`` states its format and validates it), so a scene stays
+a function of its own text: a reference to a file or a record is the launcher's to resolve before
+the spec gets here. ``pos`` and ``quat`` are the pose of the asset's root link; a ``standing`` asset is
+free, a ``mounted`` one fixed there. A name is unique among the bodies and the assets, and every
+link must lie inside the world with the asset's joints at rest. Meshes and textures are not part of
+the format.
 
 :func:`load` reads a spec's text and :func:`validate` a parsed object; both return a
 :class:`Scene`, the normal form the compiler takes (every default filled in, every number a float,
@@ -50,6 +61,8 @@ FORMAT = 1
 SPEC_BYTES = 256 << 10
 MAX_BODIES = 64
 MAX_GEOMS = 8
+#: Articulated assets in one scene.
+MAX_ASSETS = 8
 #: A body's or a scene's name.
 NAME = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 #: Names the compiler and the environment give their own elements.
@@ -104,6 +117,10 @@ class Scene:
     @property
     def bodies(self) -> list[dict]:
         return self.spec["bodies"]
+
+    @property
+    def assets(self) -> list[dict]:
+        return self.spec["assets"]
 
 
 def _object(value, where: str, required: tuple[str, ...], optional: tuple[str, ...]):
@@ -161,6 +178,14 @@ def _name(value, where: str) -> str:
     if value in RESERVED or value.startswith(RESERVED_PREFIX):
         raise SpecError(
             f"{where} is {value}: world and names starting {RESERVED_PREFIX} are the environment's own"
+        )
+    return value
+
+
+def _text(value, where: str) -> str:
+    if not isinstance(value, str) or not TEXT.match(value):
+        raise SpecError(
+            f"{where} must be at most 400 characters of letters, digits, spaces and . , ; : ( ) + = % _ -"
         )
     return value
 
@@ -271,8 +296,23 @@ def _body(value, where: str) -> dict:
     }
 
 
+def _asset(value, where: str) -> dict:
+    # The asset spec is written with this module's own checks, so it can only be imported from inside one.
+    from pi_embodied_services.scenes import asset_spec
+
+    _object(value, where, ("name", "pos", "spec"), ("quat",))
+    return {
+        "name": _name(value["name"], f"{where}.name"),
+        "pos": _vector(value["pos"], f"{where}.pos", 3, -1e3, 1e3),
+        "quat": _quat(value.get("quat", list(IDENTITY)), f"{where}.quat"),
+        "spec": asset_spec.validate(value["spec"], f"{where}.spec.").spec,
+    }
+
+
 def validate(value) -> Scene:
     """The spec ``value`` (a parsed JSON object) in normal form; SpecError when it is refused."""
+    from pi_embodied_services.scenes import asset_spec
+
     _object(
         value,
         "the spec",
@@ -282,15 +322,10 @@ def validate(value) -> Scene:
     version = value["version"]
     if isinstance(version, bool) or version != FORMAT or not isinstance(version, int):
         raise SpecError(f"version must be {FORMAT}: the one format this reader takes")
-    description = value.get("description", "")
-    if not isinstance(description, str) or not TEXT.match(description):
-        raise SpecError(
-            "description must be at most 400 characters of letters, digits, spaces and . , ; : ( ) + = % _ -"
-        )
-    if value.get("assets", []) != [] or not isinstance(value.get("assets", []), list):
-        raise SpecError(
-            "assets must be empty: meshes, textures and articulated assets are not part of this format yet"
-        )
+    description = _text(value.get("description", ""), "description")
+    assets = value.get("assets", [])
+    if not isinstance(assets, list) or len(assets) > MAX_ASSETS:
+        raise SpecError(f"assets must be a list of at most {MAX_ASSETS} assets")
     world = _object(value["world"], "world", ("size",), ("gravity",))
     size = _vector(world["size"], "world.size", 3, *WORLD_SIZE)
     gravity = _vector(
@@ -318,7 +353,7 @@ def validate(value) -> Scene:
             ),
         },
         "bodies": [_body(b, f"bodies[{i}]") for i, b in enumerate(bodies)],
-        "assets": [],
+        "assets": [_asset(a, f"assets[{i}]") for i, a in enumerate(assets)],
     }
     seen: set[str] = set()
     low = (-size[0] / 2, -size[1] / 2, 0.0)
@@ -328,17 +363,24 @@ def validate(value) -> Scene:
             raise SpecError(f"bodies[{i}].name {body['name']} is used twice")
         seen.add(body["name"])
         for j, geom in enumerate(body["geoms"]):
-            lo, hi = world_box(body, geom)
-            for axis in range(3):
-                if (
-                    lo[axis] < low[axis] - INSIDE_TOL
-                    or hi[axis] > high[axis] + INSIDE_TOL
-                ):
-                    raise SpecError(
-                        f"bodies[{i}].geoms[{j}] reaches outside the world along {'xyz'[axis]}: it spans "
-                        f"[{lo[axis]:g}, {hi[axis]:g}] and the world [{low[axis]:g}, {high[axis]:g}]"
-                    )
+            _inside(world_box(body, geom), low, high, f"bodies[{i}].geoms[{j}]")
+    for i, asset in enumerate(out["assets"]):
+        if asset["name"] in seen:
+            raise SpecError(f"assets[{i}].name {asset['name']} is used twice")
+        seen.add(asset["name"])
+        for link, j, lo, hi in asset_spec.rest_boxes(asset["spec"], asset["pos"], asset["quat"]):  # fmt: skip
+            _inside((lo, hi), low, high, f"assets[{i}]'s link {link}, geoms[{j}],")
     return Scene(out)
+
+
+def _inside(box, low, high, what: str) -> None:
+    lo, hi = box
+    for axis in range(3):
+        if lo[axis] < low[axis] - INSIDE_TOL or hi[axis] > high[axis] + INSIDE_TOL:
+            raise SpecError(
+                f"{what} reaches outside the world along {'xyz'[axis]}: it spans "
+                f"[{lo[axis]:g}, {hi[axis]:g}] and the world [{low[axis]:g}, {high[axis]:g}]"
+            )
 
 
 def _constant(name: str):
@@ -354,13 +396,14 @@ def _pairs(pairs):
     return out
 
 
-def load(text: str | bytes) -> Scene:
-    """A spec's text (UTF-8 JSON, at most :data:`SPEC_BYTES`) as a :class:`Scene`; SpecError otherwise."""
+def parse(text: str | bytes, limit: int):
+    """A spec's text (UTF-8 JSON, at most ``limit`` bytes) as a value nobody has checked yet; SpecError
+    when it is no JSON, holds a number JSON has not, or gives a key twice."""
     raw = text.encode("utf-8") if isinstance(text, str) else text
-    if len(raw) > SPEC_BYTES:
-        raise SpecError(f"the spec is {len(raw)} bytes; at most {SPEC_BYTES} are taken")
+    if len(raw) > limit:
+        raise SpecError(f"the spec is {len(raw)} bytes; at most {limit} are taken")
     try:
-        value = json.loads(
+        return json.loads(
             raw.decode("utf-8"), parse_constant=_constant, object_pairs_hook=_pairs
         )
     except UnicodeDecodeError:
@@ -371,4 +414,8 @@ def load(text: str | bytes) -> Scene:
         if isinstance(e, SpecError):
             raise
         raise SpecError(f"the spec is not JSON: {e}") from None
-    return validate(value)
+
+
+def load(text: str | bytes) -> Scene:
+    """A spec's text (UTF-8 JSON, at most :data:`SPEC_BYTES`) as a :class:`Scene`; SpecError otherwise."""
+    return validate(parse(text, SPEC_BYTES))

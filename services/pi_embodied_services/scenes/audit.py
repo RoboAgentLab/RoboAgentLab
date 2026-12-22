@@ -16,6 +16,11 @@ with nothing acting on it. It reports:
 - ``non_finite``, whether the state stopped being numbers (or MuJoCo warned of an unstable
   simulation);
 - ``bodies``: every body's resting pose, and how far it moved from the spec's;
+- ``assets``, only for a scene that holds some: every articulated asset's resting pose, how far its
+  root moved from the spec's, and where each of its joints was at the start (its rest) and at the
+  end. A joint that moved is reported, not failed: whether an asset's joints hold still is what
+  ``asset_check.py`` asks of the asset by itself. An asset leaves the world as a body does, by any
+  geom of any link, and is named in ``left_world`` by the name it was placed under;
 - ``energy`` at the end (potential and kinetic) and ``at_rest`` (kinetic under
   :data:`REST_ENERGY`). A scene that is still moving is reported, not failed: a ball on a slope is
   a scene.
@@ -30,7 +35,12 @@ from __future__ import annotations
 
 import math
 
-from pi_embodied_services.scenes.compile import TIMESTEP, SceneError, read_scene
+from pi_embodied_services.scenes.compile import (
+    SEPARATOR,
+    TIMESTEP,
+    SceneError,
+    read_scene,
+)
 
 #: Seconds of simulation an audit steps the scene for.
 SETTLE_S = 2.0
@@ -126,12 +136,18 @@ def audit(
     }
     names = [b["name"] for b in facts["bodies"]]
     ids = [model.body(n).id for n in names]
+    # After the bodies the assets, each by its root; the root's joints are what moves its other links.
+    placed = facts["assets"]
+    names += [a["name"] for a in placed]
+    ids += [model.body(a["root"]).id for a in placed]
     start = data.xpos[ids].copy()
     x, y, z = facts["world"]
     low = np.array([-x / 2 - WORLD_SLACK, -y / 2 - WORLD_SLACK, -GROUND_SLACK])
     high = np.array([x / 2, y / 2, z]) + WORLD_SLACK
-    # The geoms of the spec's bodies, and for each the index of its body in ``names``.
+    # The geoms of the spec's bodies and assets, and for each the index of what it belongs to in ``names``.
     index = {i: k for k, i in enumerate(ids)}
+    for a in placed:
+        index.update({model.body(link).id: names.index(a["name"]) for link in a["links"]})  # fmt: skip
     geoms = np.array([g for g in range(model.ngeom) if int(model.geom_bodyid[g]) in index], dtype=int)  # fmt: skip
     owner = np.array([index[int(model.geom_bodyid[g])] for g in geoms], dtype=int)
     kind = model.geom_type[geoms]
@@ -167,7 +183,7 @@ def audit(
     if not bad:
         mujoco.mj_energyPos(model, data)
         mujoco.mj_energyVel(model, data)
-        report["bodies"] = {
+        poses = {
             n: {
                 "pos": [float(v) for v in data.xpos[i]],
                 "quat": [float(v) for v in data.xquat[i]],
@@ -175,6 +191,22 @@ def audit(
             }
             for k, (n, i) in enumerate(zip(names, ids))
         }
+        report["bodies"] = {b["name"]: poses[b["name"]] for b in facts["bodies"]}
+        if placed:
+            at = {j: model.joint(j).qposadr[0] for a in placed for j in a["joints"]}
+            report["assets"] = {
+                a["name"]: {
+                    **poses[a["name"]],
+                    "joints": {
+                        j.split(SEPARATOR)[1]: {
+                            "rest": float(model.qpos0[at[j]]),
+                            "end": float(data.qpos[at[j]]),
+                        }
+                        for j in a["joints"]
+                    },
+                }
+                for a in placed
+            }
         report["energy"] = {
             "potential": float(data.energy[0]),
             "kinetic": float(data.energy[1]),

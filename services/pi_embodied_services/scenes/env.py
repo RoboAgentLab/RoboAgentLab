@@ -20,9 +20,14 @@ for :data:`FRAME_SKIP` simulation steps. The other keyword arguments name the go
 - ``start``: the agent's ``[x, y]`` at a reset; left out, the free spot nearest the world's centre.
   A start where the agent would overlap a body is refused.
 
+A scene's articulated assets (``infra/gen_asset``) are furniture here: they stand where the scene puts
+them with their joints at rest at every reset, the agent may bump into them and move their joints, no
+task names one (``body`` is one of the scene's free bodies), and nothing of them is observed, a
+joint's position included. A task that opens a door is not one of this environment's.
+
 The observation is the task's own objects: the agent's position and velocity (x, y), for ``push``
 the body's position (x, y, z) and velocity (x, y), then the target relative to what has to reach it.
-The scene's other bodies are not observed. The reward is dense: ten times what the step closed of
+The scene's other bodies and its assets are not observed. The reward is dense: ten times what the step closed of
 a potential, and 1 on the step that succeeds. For ``reach`` the potential is the agent's distance to
 the target; for ``push`` it is the body's distance to the target plus half the agent's to the body. ``info`` carries ``is_success`` and ``distance``. An episode ends on success, and without
 it when the pushed body leaves the world or the state stops being finite; the time limit is

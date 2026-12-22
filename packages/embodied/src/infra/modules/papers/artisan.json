@@ -1,0 +1,40 @@
+{
+	"id": "artisan",
+	"paper": {
+		"name": "Artisan",
+		"arxiv": "2610.13947",
+		"repo": "physicalvision/artisan",
+		"sha": "92b00324",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "infrastructure",
+		"cell": "Environment Generation",
+		"also": [
+			"the paper scores generated assets against reference objects (appearance, geometry, collision rate, stability rate, mass error) and by a policy fine-tuned on them; its benchmark's objects are no suite here, so no number is declared for reproduction",
+			"covered here: its deterministic physics checks for articulated objects (infra/gen_asset), written natively with none of the repository's code: a sweep of each joint through its range that looks for parts that collide on the way, stability under gravity at rest, and the object's mass against an expected range; what a check found is fed back into the next proposal",
+			"differs here: the paper's agents write a Python program (CadQuery and Blender geometry over its SDK) that is run to build the object; here the proposer writes a JSON spec of boxes, spheres, cylinders and capsules with hinges and slides, and nothing a proposer wrote is executed; one model is asked again with the reasons, where the paper has design, coding and review agents; the sweep moves one joint at a time with the others at rest, and an object is judged against its own spec and not against a reference",
+			"not covered here: meshes, materials and visual realism, reference images, the design and review agents and their rubric, sweeps of two or more joints at once, stability with the joints open, manipulation tasks bound to an object's joints, exports to URDF or USD, and the benchmark; an asset proposed by a model has not been run here: the launcher's --model path is tested with a stand-in for pi"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [],
+		"obs": [
+			"obs/sim_state"
+		],
+		"act": [],
+		"exec": [],
+		"loop": [
+			"loop/critic"
+		],
+		"mem": [],
+		"infra": [
+			"infra/gen_asset",
+			"infra/diagnose"
+		],
+		"evo": []
+	},
+	"settings": [],
+	"reproduce": []
+}

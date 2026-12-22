@@ -5,7 +5,8 @@
 ``<dir>`` (which must not hold a ``scene.json`` yet) gets ``spec.json`` (the spec's bytes as they
 were given), the compiled model, and ``scene.json``, the account: the format, the scene's name,
 the spec's and the model's file names with the SHA-256 of their bytes, MuJoCo's version, the
-audit's report (``scenes/audit.py``) and ``passed``, the audit's verdict. The model is
+audit's report (``scenes/audit.py``), the number of articulated ``assets`` when the scene holds any,
+and ``passed``, the audit's verdict. The model is
 ``scene.xml`` when the audit passed and ``rejected.xml`` when it did not, so nothing named
 ``scene.xml`` is a scene that failed. The last line printed is the path of ``scene.json``.
 
@@ -19,8 +20,10 @@ option out of its bounds, no MuJoCo, a directory that cannot be written).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
+import signal
 import sys
 from pathlib import Path
 
@@ -30,6 +33,23 @@ from pi_embodied_services.scenes.spec import FORMAT, SPEC_BYTES, SpecError, load
 
 #: The exit status of a spec refused by validation (2 is argparse's own, 3 the RL jobs' isolation refusal).
 EXIT_REFUSED = 4
+
+
+@contextlib.contextmanager
+def ending_after(seconds: float | None):
+    """End this process when what is inside takes longer than ``seconds`` (None: however long it takes). SIGALRM's own
+    action ends it, wherever it is; a handler would wait until the simulator's step returns to Python. A launcher that
+    gives a job up kills what it started, and when that is a wrapper around the interpreter, only the wrapper."""
+    if seconds is not None:
+        if not seconds > 0:
+            raise ValueError(f"--timeout must be over 0 seconds, not {seconds:g}")
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        if seconds is not None:
+            signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 def run(args) -> dict:
@@ -57,6 +77,8 @@ def run(args) -> dict:
         "format": FORMAT,
         "name": scene.name,
         "bodies": len(scene.bodies),
+        # Only for a scene that holds some, so the account of any other is what it was.
+        **({"assets": len(scene.assets)} if scene.assets else {}),
         "spec": {"file": "spec.json", "sha256": hashlib.sha256(raw).hexdigest()},
         "xml": {"file": model, "sha256": hashlib.sha256(xml).hexdigest()},
         "mujoco": report["mujoco"],
