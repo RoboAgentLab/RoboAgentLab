@@ -60,6 +60,7 @@ import {
 	touchOn,
 	touchPrompt,
 } from "../../primitives/touch.ts";
+import { closeIn, REACHED_M, waypointsTool } from "../../primitives/waypoints.ts";
 import { attach, defineRobot, type Json, plain, rgbOf, toolResult } from "../../robot.ts";
 import { StringEnum } from "../../string-enum.ts";
 
@@ -131,6 +132,7 @@ type Meta = {
 	language: string;
 	box: number[];
 	z_floor: number;
+	z_ceiling: number;
 	table_z: number;
 	max_move_m: number;
 	/** The env server reads robot0's finger pads and wrist sensor (`--touch`). */
@@ -243,6 +245,7 @@ export default function robosuite(pi: ExtensionAPI) {
 				geometry: pi.getFlag("geometry") === true && !twoArm(),
 				unidepth: Boolean(String(pi.getFlag("depth") ?? "").trim()),
 				fingers: hasGripper(robot.task.task),
+				waypoints: pi.getFlag("waypoints") === true,
 				// touch_state: one gripper's finger pads (the start refuses two arms and Wipe's sponge).
 				tactile: touchOn(pi) && !twoArm() && hasGripper(robot.task.task),
 			})[c] ?? false,
@@ -537,6 +540,51 @@ export default function robosuite(pi: ExtensionAPI) {
 		name: "set_gripper",
 		...motion(await call<Motion>("env.set_gripper", rec({ ...params, arm: armOf(params.arm) ?? null }), [], signal)),
 	}));
+
+	// --waypoints (one-arm tasks with fingers): follow_waypoints, each segment as the server's move_to.
+	const waypoints = waypointsTool(
+		pi,
+		{
+			current: () => num(obs.robot0_eef_pos),
+			maxSegment: () => Number(flag("max-move", String(MAX_MOVE_M))),
+			maxPath: () => 2 * Number(flag("max-move", String(MAX_MOVE_M))),
+			workspace: (to) => {
+				const { box, z_floor, z_ceiling } = meta;
+				if (to[0] < box[0] || to[0] > box[1] || to[1] < box[2] || to[1] > box[3])
+					throw new Error(
+						`waypoint ${JSON.stringify(to)} is outside the workspace box x ${box[0]}..${box[1]}, y ${box[2]}..${box[3]}`,
+					);
+				if (to[2] < z_floor || to[2] > z_ceiling)
+					throw new Error(`waypoint ${JSON.stringify(to)}: z must be ${z_floor}..${z_ceiling}`);
+			},
+			segment: async (_from, to, g, signal) => {
+				const before = envStep;
+				const r = await closeIn(
+					{
+						at: () => num(obs.robot0_eef_pos),
+						move: async (d) => {
+							const grip = g > 0 ? "close" : "open";
+							const xyz = num(obs.robot0_eef_pos).map((v, k) => v + d[k]);
+							const held = obs.robot0_gripper_command === grip ? {} : { gripper: grip };
+							const info = motion(
+								await call<Motion>("env.move_to", rec({ xyz, arm: null, ...held }), [], signal),
+							);
+							return info.cancelled ? { error: "stopped" } : {};
+						},
+						ended: () => success,
+						maxStep: Number(flag("max-move", String(MAX_MOVE_M))),
+						tolerance: REACHED_M,
+					},
+					to,
+				);
+				return { ...r, env_steps: envStep - before };
+			},
+		},
+		(d) =>
+			tool(d.name, d.description, d.parameters, async (params, signal) =>
+				d.run(params as Json, signal ?? robot.signal),
+			),
+	);
 
 	// --geometry (one-arm tasks): view_points, mark_point, move_grip (../primitives/geometry.ts). The env
 	// server resolves move_grip's target; its move_to (per-call cap, workspace box, z floor) servos the
@@ -842,6 +890,8 @@ export default function robosuite(pi: ExtensionAPI) {
 			throw new Error(`--geometry needs a one-arm task; ${task} has two arms`);
 		if (TWO_ARM.includes(task as Task) && touchOn(pi))
 			throw new Error(`--touch needs a one-arm task; ${task} has two arms`);
+		if (pi.getFlag("waypoints") === true && (TWO_ARM.includes(task as Task) || !hasGripper(task)))
+			throw new Error(`--waypoints needs a one-arm task with a gripper; ${task} is not one`);
 		if (!hasGripper(task) && touchOn(pi))
 			throw new Error(`--touch reads the finger pads; ${task}'s wiping gripper has none`);
 		const why = touchConfigError(pi);
@@ -911,6 +961,7 @@ export default function robosuite(pi: ExtensionAPI) {
 			// Grasping needs fingers: Wipe's sponge has none.
 			...(hasGripper(task) ? graspActive(pi) : []),
 			...(TWO_ARM.includes(task as Task) ? [] : geometry()),
+			...waypoints(),
 			// touch_state's manifest entries require tactile: a run without --touch has none.
 			...(touchOn(pi) ? [TOUCH_TOOL] : []),
 			"finish",

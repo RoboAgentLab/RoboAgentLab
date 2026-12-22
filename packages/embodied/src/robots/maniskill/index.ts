@@ -69,6 +69,7 @@ import {
 	vlaIdentity,
 	vlaInfo,
 } from "../../primitives/vla-adapters.ts";
+import { closeIn, MAX_ROUTE_M, REACHED_M, waypointsTool } from "../../primitives/waypoints.ts";
 import { attach, defineRobot, type Json, rgbOf, toolResult } from "../../robot.ts";
 import { StringEnum } from "../../string-enum.ts";
 
@@ -732,6 +733,7 @@ export default function maniskill(pi: ExtensionAPI) {
 				// env.preview_reach answers from an IK model the Panda and the xArm6 have (env server IK_MODELS).
 				ik: pi.getFlag("ik") === true && IK_ROBOTS.includes(flag("arm", "panda")),
 				scripted: scriptedOn(pi),
+				waypoints: pi.getFlag("waypoints") === true,
 			})[c] ?? false,
 		services: { models: [SAM3, MOLMO] },
 		task: ["task", "seed", "scene"],
@@ -1184,6 +1186,44 @@ export default function maniskill(pi: ExtensionAPI) {
 		robot.primitive(name, async (params, signal) => observe(await move(params as Json, signal, `env.${name}`))),
 	);
 
+	// --waypoints (one arm with a gripper): follow_waypoints, each segment as move_delta calls from where the TCP is.
+	const waypoints = waypointsTool(
+		pi,
+		{
+			current: () => obs.tcp_pos!.toArray(),
+			maxSegment: () => MAX_MOVE_M,
+			maxPath: () => MAX_ROUTE_M,
+			segment: async (_from, to, g, signal) => {
+				const before = envStep;
+				const r = await closeIn(
+					{
+						at: () => obs.tcp_pos!.toArray(),
+						// A gripper command holds the arm until the fingers settle: sent only when it changes.
+						move: async (d) => {
+							const grip = g > 0 === gripOf() < 0 ? {} : { gripper: g > 0 ? "close" : "open" };
+							const out = await move({ delta_xyz: d, ...grip }, signal);
+							const error = out.error ?? out.step_limit ?? (out.cancelled ? "stopped" : undefined);
+							return error ? { error: String(error) } : {};
+						},
+						ended: () => success,
+						maxStep: MAX_MOVE_M,
+						tolerance: REACHED_M,
+					},
+					to,
+				);
+				return { ...r, env_steps: envStep - before };
+			},
+		},
+		(d) =>
+			robot.tool(d.name, d.description, d.parameters, async (params, signal) =>
+				observe(
+					success
+						? { error: "the task is already solved; call finish" }
+						: await d.run(params as Json, signal ?? robot.signal),
+				),
+			),
+	);
+
 	/** Show-Harness probe_move_axes: each unit PROBE_UNITS times from a fresh reset, no video. */
 	async function probeAxes(ctx: ExtensionContext) {
 		const probes: Probe[] = [];
@@ -1247,6 +1287,8 @@ export default function maniskill(pi: ExtensionAPI) {
 		const wanted = flag("arm", "panda");
 		robotFor(wanted, envId);
 		robotId = wanted as RobotId;
+		if (pi.getFlag("waypoints") === true && (arm().arms || !hasGripper(arm())))
+			throw new Error(`--waypoints moves one arm with a gripper; --arm ${robotId} is not one`);
 		const mm = mmOn() ? mmRefusal(robotId, envId) : undefined;
 		if (mm) throw new Error(mm);
 		const endpoint = pi.getFlag("env-url") as string | undefined;
@@ -1330,6 +1372,7 @@ export default function maniskill(pi: ExtensionAPI) {
 			"finish",
 			...(pi.getFlag("ik") === true ? ["preview_reach"] : []),
 			...scripted(),
+			...waypoints(),
 			...detectionActive(pi, meta.capabilities?.perception),
 			...pointActive(pi),
 			...adapters.keys(),

@@ -74,6 +74,12 @@ the result records them as `extras`, as it does `--progress`, the planner's subt
 `--object-memory-dir` changes what the robot remembers and is a parameter; `--asset-references-dir` is a location and,
 like the removed directory flags, is left out of `params`.
 
+`--waypoints` runs on LIBERO, a real Franka, Metaworld, ManiSkill and robosuite. A route is checked whole before the
+first move: each segment against the robot's per-call limit (0.3 m on LIBERO, 0.2 m on Metaworld and ManiSkill,
+`--max-move` on robosuite), the whole route (0.6 m; twice `--max-move` on robosuite), and each waypoint against the
+workspace where the robot has one. ManiSkill's waypoints are in the frame of its `tcp_pos`. ManiSkill's stick, two arms,
+and robosuite's two-arm tasks and Wipe refuse the flag at the start.
+
 Precedence: built-in ports and paths < environment (`PI_EMBODIED_SERVICES`, `PI_EMBODIED_PYTHON`, ...)
 < deployment file, except `PI_EMBODIED_CUDA_DEVICE` and `PI_EMBODIED_DIRS_<KIND>`, which win over the
 file (per-worker and per-episode values). A venv's own variable (`ROBOCASA_PYTHON`, `PI_EMBODIED_FLYWHEEL_PYTHON`, ...) sits

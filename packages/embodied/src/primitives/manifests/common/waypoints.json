@@ -1,0 +1,34 @@
+{
+	"internal": [],
+	"primitives": [
+		{
+			"name": "follow_waypoints",
+			"provides": ["act/waypoint"],
+			"side": "ts",
+			"tier": "low",
+			"mutating": true,
+			"requires": [
+				"waypoints"
+			],
+			"params": {
+				"waypoints": {
+					"type": "array",
+					"items": "vec3",
+					"minItems": 1,
+					"maxItems": 5,
+					"required": true,
+					"description": "World-frame [x, y, z] positions in m, in order"
+				},
+				"gripper": {
+					"type": "number",
+					"required": true,
+					"description": "Gripper command held along the route: -1 open, +1 closed (+1 while carrying). Required: the route never changes the gripper by default"
+				}
+			},
+			"doc": {
+				"tool": "Move the EEF through 1-5 world-frame positions in order (orientation and gripper held). Checked before anything moves: each segment and the whole route against the per-call limits, each waypoint against the workspace. Stops at the first waypoint not reached. Use it for short routes around an obstacle (lift, carry, descend) instead of one straight move."
+			},
+			"result": "motion"
+		}
+	]
+}
