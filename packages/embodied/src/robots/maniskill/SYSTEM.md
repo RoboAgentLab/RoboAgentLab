@@ -24,6 +24,9 @@ This is a single episode. You may recover within it (re-position, re-grasp), but
 - `openvla_act` runs OpenVLA, a vision-language-action policy trained on BridgeData V2 (this robot's real counterpart), on the third-person image: each chunk is one 0.2 s end-effector action it chooses (translation, rotation and gripper) for the instruction, by default the task's own. It may carry out the whole task by itself in about 30-60 actions: run it with `chunks` 10-20, then judge the progress in the image and call it again, correct with `move_delta`, or finish. Unlike `move_delta` it also turns the gripper.
 [/tool:openvla_act]
 
+[tool:back_project]
+- `back_project` gives the world xyz, in `tcp_pos`'s frame, of a pixel (row, col; row 0 at the top) of a camera's current image, from the depth map; with `row_range` and `col_range` it gives the centre of what that window shows. It measures the surface the camera sees, not the object's middle.
+[/tool:back_project]
 [tool:point]
 - `point` (Molmo) finds what a short phrase names in a camera's current image and returns the pixel, marked on the image; with `cameras` it points over several views at once and names the camera of each point.
 [/tool:point]

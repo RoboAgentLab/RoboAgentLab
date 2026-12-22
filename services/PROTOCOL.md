@@ -1047,6 +1047,11 @@ to it, or gives a camera without depth (the Piper and UR5e webcams) the estimate
 simulator renders sensor depth. ManiSkill's views are oriented and letterboxed: its perception
 passes the views' own intrinsics (`view_intrinsics`: the sensor K through the same steps).
 
+`--back-project` (maniskill-env; off by default) adds `env.back_project(row, col, camera="agentview")`, the world xyz
+(`tcp_pos`'s frame) of a pixel of the image the model sees, through the same view intrinsics; `row_range` + `col_range`
+(+ `z_min` / `z_max`) and `pixels` answer as metaworld-env's (`utils/back_projection.py`). It moves nothing. A scene
+without depth (the BridgeData twins) refuses the flag.
+
 ### ur5e-env (`robots/ur5e/env_server.py`)
 
 One UR5e over ur_rtde (moveL / moveJ at `limits.speed_mps` 0.25 and `accel_mps2` 0.5 by default),

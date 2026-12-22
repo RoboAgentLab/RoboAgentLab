@@ -245,7 +245,7 @@ test("a harness may not declare what an episode is judged by, the simulator's an
  */
 const DECLARABLE = [
 	"action-clips", "align-wrist", "anchor-image", "ask-image", "asset-references-dir", "auto-merge-memory",
-	"aux-model", "cache-breakpoints", "code", "code-api", "code-helpers", "code-max-calls", "code-timeout", "code-value-map",
+	"aux-model", "back-project", "cache-breakpoints", "code", "code-api", "code-helpers", "code-max-calls", "code-timeout", "code-value-map",
 	"collect-flywheel-data", "critic", "curobo-batch-size", "demos", "demos-dir", "demos-file", "depth", "detections",
 	"ensemble-models", "ensemble-synth-model", "ensemble-temps", "ensemble-timeout", "fallback-after", "fallback-model",
 	"fallback-on", "fallback-retry-primary", "fallback-timeout", "flash-plan", "flash-reanchor", "ft-affordance-config",

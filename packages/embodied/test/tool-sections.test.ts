@@ -124,7 +124,8 @@ const ROBOTS: {
 		load: franka,
 		core: ["view_env_state", "move_delta", "open_gripper", "close_gripper", "finish"],
 	},
-	{ robot: "maniskill", files: ["maniskill/SYSTEM.md"], load: maniskill },
+	// back_project is mounted at the start with --back-project.
+	{ robot: "maniskill", files: ["maniskill/SYSTEM.md"], load: maniskill, mounted: ["back_project"] },
 	{
 		robot: "robosuite",
 		files: ["robosuite/SYSTEM.md"],

@@ -58,6 +58,7 @@ import { vlaSeeds } from "../../planner/vla-seed.ts";
 import { detectionActive, detectionArgs, detectionTools, registerDetectionFlags } from "../../primitives/detections.ts";
 import { mountGraspTool } from "../../primitives/grasp.ts";
 import { ikArgs, type Reach, registerIkFlag } from "../../primitives/ik.ts";
+import { optionalTools } from "../../primitives/optional.ts";
 import { pointActive, pointTool, registerPointFlags } from "../../primitives/pointing.ts";
 import { scriptedArgs, scriptedOn, scriptedTools } from "../../primitives/scripted.ts";
 import {
@@ -733,6 +734,7 @@ export default function maniskill(pi: ExtensionAPI) {
 				// env.preview_reach answers from an IK model the Panda and the xArm6 have (env server IK_MODELS).
 				ik: pi.getFlag("ik") === true && IK_ROBOTS.includes(flag("arm", "panda")),
 				scripted: scriptedOn(pi),
+				back_project: pi.getFlag("back-project") === true,
 				waypoints: pi.getFlag("waypoints") === true,
 			})[c] ?? false,
 		services: { models: [SAM3, MOLMO] },
@@ -1265,6 +1267,18 @@ export default function maniskill(pi: ExtensionAPI) {
 		}),
 	);
 
+	// --back-project: the world xyz of a pixel of the images shown, through the env server's depth.
+	const backProject = optionalTools(
+		pi,
+		"back-project",
+		"Add back_project (the world xyz of a pixel, from the depth map)",
+		() => [{ name: "back_project" as const }],
+		(d) =>
+			robot.primitive(d.name, async (params) =>
+				toolResult(await env.call<Json>("env.back_project", params as Json, 60_000, [], robot.signal)),
+			),
+	);
+
 	// --ik: the env server's IK check (xyz, quat_xyzw as the manifest declares them).
 	robot.primitive("preview_reach", async (params) =>
 		toolResult((await env.call<Reach>("env.preview_reach", params as Json, 60_000, [], robot.signal)) as Json),
@@ -1314,6 +1328,7 @@ export default function maniskill(pi: ExtensionAPI) {
 					...(robotId !== "panda" ? ["--robot", robotId] : []),
 					...ikArgs(pi),
 					...scriptedArgs(pi),
+					...(pi.getFlag("back-project") === true ? ["--back-project"] : []),
 					...detectionArgs(pi, { sam3: true }),
 					// MotorMind mode: its pose control, its home and its truth log.
 					...(mmOn() ? ["--mm", "--mm-home", mmHome()] : []),
@@ -1372,6 +1387,7 @@ export default function maniskill(pi: ExtensionAPI) {
 			"finish",
 			...(pi.getFlag("ik") === true ? ["preview_reach"] : []),
 			...scripted(),
+			...backProject(),
 			...waypoints(),
 			...detectionActive(pi, meta.capabilities?.perception),
 			...pointActive(pi),

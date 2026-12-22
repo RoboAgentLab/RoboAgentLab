@@ -263,6 +263,79 @@
 			"result": "read"
 		},
 		{
+			"name": "back_project",
+			"provides": [
+				"obs/back_project"
+			],
+			"requires": [
+				"back_project"
+			],
+			"side": "env",
+			"method": "env.back_project",
+			"tier": "low",
+			"params": {
+				"row": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Pixel row (0 = top)"
+				},
+				"col": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Pixel column"
+				},
+				"camera": {
+					"type": "enum",
+					"values": [
+						"agentview",
+						"wrist"
+					],
+					"description": "Default agentview"
+				},
+				"row_range": {
+					"type": "array",
+					"items": "integer",
+					"minItems": 2,
+					"maxItems": 2,
+					"description": "Region mode: [first, last) rows"
+				},
+				"col_range": {
+					"type": "array",
+					"items": "integer",
+					"minItems": 2,
+					"maxItems": 2,
+					"description": "Region mode: [first, last) columns"
+				},
+				"z_min": {
+					"type": "number",
+					"description": "Region mode: keep pixels with world z >= z_min"
+				},
+				"z_max": {
+					"type": "number",
+					"description": "Region mode: keep pixels with world z <= z_max"
+				},
+				"pixels": {
+					"type": "array",
+					"items": {
+						"type": "array",
+						"items": "integer",
+						"minItems": 2,
+						"maxItems": 2
+					},
+					"maxItems": 4096,
+					"description": "Instead of row/col: [[row, col], ...]; returns a list (None where no depth)",
+					"modes": [
+						"code"
+					]
+				}
+			},
+			"doc": {
+				"tool": "World xyz of a pixel (row, col; row 0 = top) in a camera's current image as shown, from the depth map, in the frame of the state's tcp_pos. Region mode: row_range + col_range (+ optional z_min/z_max) returns the midpoint of world xy over that window, e.g. an object's top or a container's interior centre.",
+				"code": "World xyz of pixel (row, col) of the current image through the depth, in tcp_pos's frame: {pixel, world_xyz} (error where the depth is missing). Region mode: row_range + col_range (+ z_min / z_max) returns center_xyz (midpoint of world x and y, median z). pixels=[[row, col], ...] returns a list.\n\nExample:\n    print(back_project(128, 140)[\"world_xyz\"])\n    top = back_project(row_range=[90, 130], col_range=[150, 200], z_min=0.02)[\"center_xyz\"]"
+			},
+			"result": "read"
+		},
+		{
 			"use": "scripted/push"
 		},
 		{
