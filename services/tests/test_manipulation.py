@@ -377,3 +377,12 @@ def test_so101_excludes_the_palm_and_linkage(monkeypatch):
         contact_bodies=(("fixed",), ("moving",)),
     )
     assert [pad["force"] for pad in pressures(driver, "arm")] == [2.0, 3.0]
+
+
+def test_pick_refuses_goal_and_target_markers():
+    from pi_embodied_services.robots.gym_bridge.manipulation.control import MARKER
+
+    for name in ("goal", "goal:cube", "target", "object_target_0", "goal_site"):
+        assert MARKER.search(name), name
+    for name in ("cube", "object_0", "targeted_block", "bowl"):
+        assert not MARKER.search(name), name

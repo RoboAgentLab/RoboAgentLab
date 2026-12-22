@@ -4,7 +4,7 @@ Use one RoboAgentLab episode to compare different ways of controlling a simulate
 
 ## Try it on this Mac
 
-Run from the repository root on Apple Silicon. Use a recent Node.js with TypeScript support, npm, Git, uv and a working OXS Scene checkout containing `tools/local_run.sh`. The default checkout is `$HOME/workspace/open-x-simulation-scene`. Set `OXS_SCENE_ROOT` to use another location.
+Run from the repository root on Apple Silicon. Use a recent Node.js with TypeScript support, npm, Git, uv and a working OXS Scene checkout containing `tools/local_run.sh`. The default checkout is `$HOME/workspace/open-x-simulation-scene`. Set `OXS_SCENE_ROOT` to use another location. OXS Scene is a separate project that is not published yet, so without that checkout the task environments cannot be installed.
 
 ```sh
 packages/embodied/src/robots/manipulation/run.sh
@@ -19,6 +19,8 @@ On macOS you can let the local link start the operator. Prepare the dependencies
 3. Use 重置 for the same seed. Changing a task or resetting it replaces the current simulation. Export a trace first if you want to replay your actions. Multiple tabs of the same operator share one active episode. A stale command requires a fresh observation.
 4. Try [bimanual transfer](http://127.0.0.1:18741/?example=transfer), [stacking two cubes](http://127.0.0.1:18741/?example=stack) or [two-point pick and place](http://127.0.0.1:18741/?example=urai-pass). In 复跑, choose 首步前暂停 or a later panel from the pause menu. In the gallery, 复测此界面 sets that stop for you. Earlier commands still run through pi and their recorded results are checked before the selected panel opens. Use 下一步 to step through the commands, 继续 to resume or 接手 to take over. At a marked stop, the footer shows the original input. Submit a manual command after 接手 to compare end-effector position, joint angle and gripper opening with that step. A comparison measures the largest difference across arms. The examples run in the simulator and stop on observed divergence. In the replay menu, 逐个试用 exercises each supported panel for the selected task. You can also select ▶ on a task row in 组合矩阵. Replay sends captured robot commands through pi and re-renders the task. It does not replay mouse movement. These comparisons are short control checks. Use the original task result for success.
 5. Stop the server with Ctrl+C. The server owns the episode and releases the child process on shutdown. Keep the checkout and manifest revision fixed during an episode. Restart the server after editing a manifest.
+
+When a planner runs the episode (`pi -e packages/embodied/src/robots/manipulation`), the page can move the robot only while the agent is idle. Each such move is marked in the video, reported to the agent, and counted as `manual_steps` in the result, next to `success_once` (whether any step reported success). The MOSS panel shows the simulator's position of the selected object, which the other panels do not.
 
 ### Give Skydive the current task
 

@@ -36,6 +36,8 @@ export type Frame = {
 	objects: Record<string, number[]>;
 	ended: boolean;
 	success: boolean | null;
+	/** Whether any step of this episode reported success. */
+	successEver?: boolean;
 };
 export type Snapshot = { version: number; frame: Frame };
 export type Body = Record<string, unknown>;

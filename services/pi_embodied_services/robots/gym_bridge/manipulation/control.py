@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import math
+import re
 
 import numpy as np
 
 from .camera import Camera
 from .feedback import pressures
+
+# Goal and target markers that a task lists among its objects: not things to pick.
+MARKER = re.compile(r"(?:^|_)(?:goal|target)(?:$|[:_])", re.IGNORECASE)
 
 MOVES = {
     "MV_FWD": (1, 0, 0),
@@ -69,6 +73,7 @@ class Controller:
             "reward": d.reward,
             "ended": bool(d.ended),
             "success": d.success,
+            "successEver": bool(d.succeeded),
             "engine": d.engine,
             "objects": d.objects(),
             "last": self.latest,
@@ -254,7 +259,7 @@ class Controller:
         amount = number(action.get("mm", 50), 1, 180) / 1000
         objects = d.objects()
         key = action.get("object", "")
-        if not isinstance(key, str) or (name == "pick" and key.startswith("goal")):
+        if not isinstance(key, str) or (name == "pick" and MARKER.search(key)):
             raise ValueError("Select a task object")
         coords = objects.get(key)
         if name in ("approach", "align", "pick", "lower") and coords is None:

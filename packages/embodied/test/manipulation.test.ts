@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { request } from "node:http";
 import { test } from "node:test";
 import { Script } from "node:vm";
 import {
@@ -22,6 +23,7 @@ import {
 import { catalogResponse, listen } from "../src/capabilities/manipulation/server.ts";
 import { catalog, type Frame, translate, vocabulary } from "../src/capabilities/manipulation/session.ts";
 import { checkPose, parseTrace } from "../src/capabilities/manipulation/trace.ts";
+import { NON_MOTION } from "../src/planner/closed-loop.ts";
 
 function observation(dual = false): Frame {
 	const arm = { xyz: [0, 0, 0], q: [0, 0], opening: 0, pads: [] };
@@ -471,4 +473,32 @@ test("the replayer only accepts a continuous trace with matching state", () => {
 	checkPose(arms, arms);
 	assert.throws(() => checkPose({ arm: { ...arms.arm, xyz: [0.005, 0, 0] } }, arms));
 	assert.throws(() => checkPose({ arm: { ...arms.arm, q: [0, NaN] } }, arms));
+});
+
+test("the simulator refuses a request that names another host", async (t) => {
+	const app = await listen(0, {
+		mode: "manual",
+		async open() {
+			throw new Error("Unexpected launch");
+		},
+	});
+	t.after(() => app.stop());
+	const { port } = new URL(app.url);
+	const status = (host: string) =>
+		new Promise<number>((resolve, reject) => {
+			const req = request({ host: "127.0.0.1", port, path: "/catalog", headers: { Host: host } }, (res) => {
+				res.resume();
+				resolve(res.statusCode ?? 0);
+			});
+			req.on("error", reject);
+			req.end();
+		});
+	assert.equal(await status(`127.0.0.1:${port}`), 200);
+	assert.equal(await status(`example.com:${port}`), 403);
+	assert.equal(await status(`localhost:${port}`), 403);
+});
+
+test("reading the scene is not a motion", () => {
+	assert.ok(NON_MOTION.has("gui_observe"));
+	assert.ok(!NON_MOTION.has("gui_action"));
 });

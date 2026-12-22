@@ -42,10 +42,13 @@ class Driver:
     reward = None
     ended = False
     success = None
+    # Whether any step of this episode reported success. Tasks that do not end on success can lose it again.
+    succeeded = False
     native_limit = None
     within_budget = None
 
     def __init__(self, profile, seed):
+        self.succeeded = False
         self.profile = profile
         self.seed = seed
         self.task = profile["task"]
@@ -126,6 +129,8 @@ class Driver:
                 raise ValueError("Motion cancelled. Observe the current pose.")
             self.tick(targets, i)
             self.steps += 1
+            if self.success:
+                self.succeeded = True
             if self.native_limit and self.steps <= self.native_limit:
                 if self.within_budget is not True:
                     self.within_budget = self.success
@@ -375,6 +380,11 @@ class Suite(Driver):
         rot = t.rotate / 0.5 if i == 0 and t.rotate is not None else np.zeros(3)
         control = np.clip(np.r_[xyz, rot, (self.gap("arm") - t.opening) * 5], -1.0, 1.0)
         self.obs, self.reward, self.ended, _ = self.env.step(control)
+        # LIBERO and the task zoo return success as `done`. robosuite keeps its own flag for the
+        # horizon, and the next step would raise.
+        inner = getattr(self.env, "env", self.env)
+        if getattr(inner, "done", False):
+            self.ended = True
         self.success = self._succeeded()
 
     def _succeeded(self):

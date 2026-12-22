@@ -39,7 +39,7 @@
   if(f.controls.grip)options.push(primitive('gripper',{opening:number(0,1)},()=>({opening:RAL.arm.opening>.5?0:1}),({opening})=>({type:'grip',opening})));
   if(f.controls.joints)options.push(primitive('joints',{radians:vector('Joint positions',RAL.arm.q,-6,6)},()=>({radians:RAL.arm.q.map(n=>Number(n.toFixed(5)))}),v=>({type:'joints',radians:v.radians})));
   for(const name of ['approach','pick'])if(Object.keys(f.objects).length&&(name!=='pick'||f.controls.grip)){
-   const keys=Object.keys(f.objects).filter(k=>name!=='pick'||!k.startsWith('goal'));
+   const keys=Object.keys(f.objects).filter(k=>name!=='pick'||!/(?:^|_)(?:goal|target)(?:$|[:_])/i.test(k));
    if(!keys.length)continue;
    options.push(primitive(name,{object:{type:'string',enum:keys},height_mm:number(1,180)},()=>({object:keys[0],height_mm:100}),v=>({type:'skill',name,object:v.object,mm:v.height_mm})))
   }

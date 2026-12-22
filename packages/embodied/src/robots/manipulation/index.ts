@@ -1,15 +1,20 @@
 /**
  * The Mac simulation surface. Both a pi episode and the operator-only launcher
  * register this robot. Web inputs are manual primitive calls, serialized with
- * the agent's tools by defineRobot, just like the existing dashboard.
+ * the agent's tools by defineRobot. In a planner's episode the page may move
+ * the robot only while the agent is idle; each such move is marked in the
+ * video, told to the agent as the dashboard's operator message, and counted
+ * in the result (manual_steps).
  */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { MANUAL_ENTRY } from "../../capabilities/dashboard/index.ts";
 import { command } from "../../capabilities/manipulation/action.ts";
 import { compatible, panelPath, panels } from "../../capabilities/manipulation/originals.ts";
 import { type Connection, listen } from "../../capabilities/manipulation/server.ts";
 import { type Body, catalog, type FrameSink, type Profile, Session } from "../../capabilities/manipulation/session.ts";
 import { trackFlags } from "../../infra/params.ts";
+import { NOTE_EVENT, type VideoNote } from "../../observation/video.ts";
 import { defineRobot, PRIMITIVES_EVENT, type PrimitivesHandle } from "../../robot.ts";
 import { StringEnum } from "../../string-enum.ts";
 
@@ -75,6 +80,9 @@ export function mount(pi: ExtensionAPI, config?: Config) {
 	let session: Session | undefined;
 	let handle: PrimitivesHandle | undefined;
 	let dashboard: Awaited<ReturnType<typeof listen>> | undefined;
+	/** The planner's session (undefined under the operator-only launcher) and the page's moves in it. */
+	let agent: ExtensionContext | undefined;
+	let manualSteps = 0;
 	const name = "manipulation";
 	pi.events.on(PRIMITIVES_EVENT, (data) => {
 		const candidate = data as PrimitivesHandle;
@@ -92,12 +100,37 @@ export function mount(pi: ExtensionAPI, config?: Config) {
 				if (active !== session || input.id !== active.id) throw new Error("Episode changed. Refresh the panel.");
 				if (!handle) throw new Error("Robot is starting");
 				if (input.op === "action") {
-					await handle.prepare(ACTION, {
+					if (agent && !agent.isIdle())
+						throw new Error("The agent is running. Interrupt it before moving the robot.");
+					const call = handle.prepare(ACTION, {
 						version: input.version,
 						action: input.action,
 						cloud: input.cloud === true,
 						wide_wrist: input.wide_wrist === true,
-					})();
+					});
+					if (!agent) await call();
+					else {
+						pi.events.emit(NOTE_EVENT, { actor: "human", action: ACTION } satisfies VideoNote);
+						let ok = true;
+						try {
+							await call();
+						} catch (error) {
+							ok = false;
+							throw error;
+						} finally {
+							pi.events.emit(NOTE_EVENT, { actor: null } satisfies VideoNote);
+							if (ok) manualSteps++;
+							pi.sendMessage(
+								{
+									customType: MANUAL_ENTRY,
+									content: `The operator called the robot tool ${ACTION} by hand on the page (${ok ? "ok" : "failed"}): ${JSON.stringify(input.action)}. Read ${OBSERVE} before the next motion.`,
+									display: true,
+									details: { name: ACTION, args: { action: input.action }, ok, timestamp: Date.now() / 1000 },
+								},
+								agent.isIdle() ? undefined : { deliverAs: "steer" },
+							);
+						}
+					}
 				} else if (input.op === "observe") {
 					const args: Body = { cloud: input.cloud === true, wide_wrist: input.wide_wrist === true };
 					if (input.sensor !== undefined) {
@@ -114,7 +147,8 @@ export function mount(pi: ExtensionAPI, config?: Config) {
 		name,
 		manifest: name,
 		task: ["task", "seed"],
-		keepImages: 1,
+		// One observation: the head view, up to two wrist or top views, and one more (a detail view or a second arm).
+		keepImages: 4,
 		video: true,
 		groundTruth: (names) => connected().poses(names, robot.signal),
 		async start(ctx) {
@@ -122,6 +156,8 @@ export function mount(pi: ExtensionAPI, config?: Config) {
 			if (!profile) throw new Error(`Unknown manipulation task ${robot.task.task}`);
 			const path = config ? "" : panelPath(profile, initialGui());
 			const seed = Number(robot.task.seed);
+			agent = config ? undefined : ctx;
+			manualSteps = 0;
 			session = new Session(profile, seed, config ? config.onFrame : robot.video.frame);
 			try {
 				await session.start(robot.serve, config?.interactive);
@@ -166,6 +202,9 @@ export function mount(pi: ExtensionAPI, config?: Config) {
 				budget: f?.budget,
 				success: f?.success ?? false,
 				success_known: f?.success != null,
+				// Whether the simulator reported success at any step (a task that does not end on success can lose it again).
+				success_once: f?.successEver ?? null,
+				manual_steps: manualSteps,
 				ended: f?.ended ?? null,
 			};
 		},

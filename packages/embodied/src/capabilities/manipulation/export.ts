@@ -1,6 +1,7 @@
 // Export the same simulation-only gallery shown by /gallery, including local test links.
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { type entries, families, gallery, reviewData } from "./gallery.ts";
 import { nativeJoints, previews } from "./originals.ts";
 import { catalogResponse } from "./server.ts";
@@ -13,7 +14,11 @@ const { profiles, methods } = reviewData(data);
 const active = profiles.filter((p) => p.installed);
 if (!active.length) throw new Error("Prepare at least one local simulation before exporting.");
 const included = methods.filter((e) => active.some((p) => p.panels.includes(e.id)));
-const root = "http://127.0.0.1:18741";
+const root = `http://127.0.0.1:${Number(process.env.RAL_GUI_PORT) || 18741}`;
+// This checkout, single-quoted for the launcher's shell.
+const repo = `'${fileURLToPath(new URL("../../../../../", import.meta.url))
+	.replace(/\/$/, "")
+	.replaceAll("'", "'\\''")}'`;
 const link = (gui: string, profile: string) =>
 	`${root}/?${new URLSearchParams({ gui, profile, ...(!gui.startsWith("rp-") && { seed: "2" }), trial: "1" })}`;
 const control = (entry: (typeof entries)[number]) => (entry.rebuilt ? "布局重建" : "原版前端适配");
@@ -126,7 +131,7 @@ write(
 		"#!/bin/bash",
 		"set -euo pipefail",
 		'cd "$(dirname "$0")"',
-		'repo="$HOME/workspace/RoboAgentLab"',
+		`repo=${repo}`,
 		'exec "$repo/packages/embodied/src/robots/manipulation/run.sh"',
 		"",
 	].join("\n"),

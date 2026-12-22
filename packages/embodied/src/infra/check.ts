@@ -174,8 +174,6 @@ export const SPECS: Record<string, RobotCheckSpec> = {
 		// Headless Vulkan on Linux; on macOS the simulator renders through Metal, without an NVIDIA GPU.
 		gpu: process.platform === "linux",
 	},
-	// The environment's own Python: the services' env server and gymnasium (a classic-gym or module:callable
-	// environment may run without it; this checks the installed default, setup.sh gym-bridge).
 	manipulation: {
 		python: PY("manipulation"),
 		imports: [ENV_SERVER("gym_bridge.manipulation"), "mujoco"],
@@ -184,6 +182,8 @@ export const SPECS: Record<string, RobotCheckSpec> = {
 			flags.task === "bullet" ? { imports: [ENV_SERVER("gym_bridge.manipulation"), "pybullet"] } : undefined,
 		gpu: false,
 	},
+	// The environment's own Python: the services' env server and gymnasium (a classic-gym or module:callable
+	// environment may run without it; this checks the installed default, setup.sh gym-bridge).
 	gym_bridge: {
 		python: PY("gym_bridge", "PI_EMBODIED_GYM_PYTHON"),
 		imports: [ENV_SERVER("gym_bridge"), "gymnasium"],

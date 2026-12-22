@@ -46,8 +46,13 @@ function orient(v){
  const m=RAL.arm.basis;
  return !tool||!m?v:m.map(row=>row.reduce((sum,k,j)=>sum+k*v[j],0))
 }
+let moving=false;
 async function flush(){
- if(RAL.busy)return;
+ if(RAL.busy){
+   // Another command (gripper, joints, view) is running: drop the nudge instead of adding it to the next one.
+   if(!moving){chord=[0,0,0,0,0,0];RAL.error('上一条命令还在执行，这次点动没有发送')}
+   return
+ }
  const delta=chord;chord=[0,0,0,0,0,0];
  const mm=orient(delta.slice(0,3)).map(x=>limit(x,-145,145));
  const msg={type:'jog',mm};
@@ -56,7 +61,8 @@ async function flush(){
    msg.deg=orient(delta.slice(3)).map(x=>limit(x,-28,28));
  }
  if(!mm.some(Boolean)&&!msg.deg)return;
- try{await RAL.move(msg)}catch(e){RAL.error(e)}
+ moving=true;
+ try{await RAL.move(msg)}catch(e){RAL.error(e)}finally{moving=false}
  if(chord.some(Boolean))queueMicrotask(flush)
 }
 const push=d=>{chord=chord.map((v,i)=>v+d[i]);queueMicrotask(flush)};
