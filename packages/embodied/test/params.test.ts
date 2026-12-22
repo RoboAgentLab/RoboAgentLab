@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
@@ -144,9 +148,10 @@ test("the result records the extras that were on, every experiment flag (params)
 	assert.equal(r.params["object-memory"], true);
 	assert.equal(r.params_default["object-memory"], false);
 	// INTRODUCED names the registered default now: a flipped default must be recorded there too. Only MotorMind's
-	// provider registers --mm-monitor, and none is mounted here: motormind-monitor.test.ts checks its default.
+	// provider registers --mm-monitor, and none is mounted here: motormind-monitor.test.ts checks its default. The robots
+	// that have --back-project and --scripted register them: the test below checks theirs.
 	for (const [name, { default: now }] of Object.entries(INTRODUCED))
-		if (name !== "mm-monitor") assert.equal(r.params_default[name], now, name);
+		if (!["mm-monitor", "back-project", "scripted"].includes(name)) assert.equal(r.params_default[name], now, name);
 });
 
 test("a flag PROVIDER_DEFAULTS names reads as the session provider's value unless given; params records it, params_default the registration", async () => {
@@ -317,4 +322,34 @@ test("a robot refuses to start on a number that does not parse", async () => {
 	for (const fn of handlers.get("session_start") ?? []) await fn({ type: "session_start" }, ctx);
 	assert.equal(started, false);
 	assert.match(notes.join("\n"), /--max-turns must be a number, got "ten"/);
+});
+
+test("a result from before --back-project or --scripted is not one of a run with it, and stays one of a run without", async (t) => {
+	for (const [robot, names] of [
+		["maniskill", ["back-project", "scripted"]],
+		["robolab", ["back-project"]],
+	] as const) {
+		const { pi, flags } = stubPi();
+		(await ROBOTS[robot]()).default(pi);
+		for (const name of names) assert.equal(String(flags[name]), INTRODUCED[name].default, `${robot} --${name}`);
+	}
+	const dir = mkdtempSync(join(tmpdir(), "params-introduced-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "result.json");
+	const match = (params: Record<string, unknown>, args: string[]) => {
+		writeFileSync(
+			file,
+			JSON.stringify({ params: { "max-turns": "0", ...params }, params_default: { "max-turns": "0" } }),
+		);
+		return spawnSync(process.execPath, [new URL("../src/scripts/params-match.mjs", import.meta.url).pathname, file], {
+			env: { ...process.env, PI_ARGS_JSON: JSON.stringify(args) },
+			encoding: "utf8",
+		}).status;
+	};
+	for (const flag of ["back-project", "scripted"]) {
+		assert.equal(match({}, [`--${flag}`]), 2, `${flag} after a result that predates it`);
+		assert.equal(match({}, []), 0);
+		assert.equal(match({ [flag]: true }, [`--${flag}`]), 0);
+		assert.equal(match({ [flag]: true }, []), 2);
+	}
 });

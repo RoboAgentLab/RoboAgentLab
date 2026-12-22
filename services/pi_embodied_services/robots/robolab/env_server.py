@@ -56,7 +56,7 @@ import numpy as np
 
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
 from pi_embodied_services.robots.robolab import sim
-from pi_embodied_services.utils import ground_truth
+from pi_embodied_services.utils import back_projection, ground_truth
 from pi_embodied_services.utils.code_exec import CodeRunMixin
 from pi_embodied_services.utils.gpu import pin_isaac
 from pi_embodied_services.utils.perception import (
@@ -144,6 +144,7 @@ class RobolabEnvFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         return {
             "sam3": "env.detect" in self._rpc,
             "unidepth": "env.enhance_depth" in self._rpc,
+            "back_project": "env.back_project" in self._rpc,
             "privileged": True,
         }.get(capability, False)
 
@@ -521,6 +522,42 @@ class RobolabEnvFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             "height": franka.FRONT_CAM_H,
         }
 
+    # ---- back-projection (--back-project; utils/back_projection.py) ----
+
+    def enable_back_project(self) -> None:
+        """--back-project: serve env.back_project, in code.api too (``_has``)."""
+        self._rpc["env.back_project"] = self.back_project
+        self._readonly_methods.add("env.back_project")
+
+    def back_project(
+        self,
+        row: int | None = None,
+        col: int | None = None,
+        row_range=None,
+        col_range=None,
+        z_min: float | None = None,
+        z_max: float | None = None,
+        pixels=None,
+    ):
+        """Base-frame xyz (the frame of ``eef_pos``) of pixel (row, col) of the front image, through the rendered
+        depth and that camera's calibration; the wrist camera has none (``get_camera_meta``). Region mode and
+        ``pixels``: ``back_projection.answer``."""
+        _rgb, depth = self.render_camera("agentview", depth=True)
+        meta = self.get_camera_meta("agentview")
+        return back_projection.answer(
+            back_projection.world_map(
+                depth, meta["intrinsic_K"], meta["extrinsic_cam2world"]
+            ),
+            {"camera": "agentview"},
+            row=row,
+            col=col,
+            row_range=row_range,
+            col_range=col_range,
+            z_min=z_min,
+            z_max=z_max,
+            pixels=pixels,
+        )
+
     def get_task_language(self) -> str:
         return self._h.instruction
 
@@ -609,6 +646,11 @@ def main():
         action="store_true",
         help="exit when stdin closes (the parent died)",
     )
+    p.add_argument(
+        "--back-project",
+        action="store_true",
+        help="serve env.back_project, the base-frame xyz of a front-image pixel (utils/back_projection.py)",
+    )
     add_perception_arguments(p, sam3=True)
     args = p.parse_args()
 
@@ -682,6 +724,8 @@ def main():
                 "output_dir": str(out),
             },
         )
+        if args.back_project:
+            facade.enable_back_project()
         facade.reset()
         # --sam3 / --unidepth: env.detect, env.select_detection, env.reject_detection,
         # env.enhance_depth (no rendered depth here: enhance_depth supplies it).

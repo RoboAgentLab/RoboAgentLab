@@ -138,7 +138,7 @@ const ROBOTS: {
 		load: metaworld,
 		core: ["view_env_state", "move_delta", "finish"],
 	},
-	{ robot: "robolab", files: ["robolab/SYSTEM.md"], load: robolab, core: ["finish"] },
+	{ robot: "robolab", files: ["robolab/SYSTEM.md"], load: robolab, core: ["finish"], mounted: ["back_project"] },
 	{ robot: "robodojo", files: ["robodojo/SYSTEM.md"], load: robodojo, core: ["finish"] },
 	{ robot: "dual_franka", files: ["dual_franka/SYSTEM.md"], load: dualFranka },
 	{ robot: "piper", files: ["piper/SYSTEM.md"], load: piper },

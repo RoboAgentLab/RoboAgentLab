@@ -10,6 +10,9 @@ This is a single episode with a time limit. You may recover within it (re-positi
 - Every motion result shows the new state, then the front view (a fixed camera facing the robot: image left is -y, image bottom is +x) and the wrist view (looking straight down from the gripper, fingers at the top of the image).[tool:view_env_state] Do not call `view_env_state` right after a motion tool.[/tool:view_env_state]
 - Moves run in ~2 cm steps[tool:move_delta]; a single `move_delta` call moves at most 0.3 m[/tool:move_delta].
 
+[tool:back_project]
+- `back_project` gives the base-frame xyz, in `eef_pos`'s frame, of a pixel (row, col; row 0 at the top) of the front image, from the depth map; with `row_range` and `col_range` it gives the centre of what that window shows. It measures the surface the camera sees, which is the side of an object that faces away from the robot, not its middle. The wrist image has no such reading.
+[/tool:back_project]
 [tool:point]
 - `point` (Molmo) finds what a short phrase names in a camera's current image and returns the pixel, marked on the image; with `cameras` it points over several views at once and names the camera of each point.
 [/tool:point]

@@ -907,6 +907,7 @@ test("the modules the robots' manifest entries provide are in the registry, and 
 		"nav_sim",
 		"robocasa",
 		"robodojo",
+		"robolab",
 		"robosuite",
 		"robotwin",
 		"ur5e",

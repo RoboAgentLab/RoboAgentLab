@@ -39,6 +39,7 @@ import type { MoveUnit, Vec3 } from "../../modes/units/index.ts";
 import { template } from "../../planner/context-version.ts";
 import { detectionActive, detectionArgs, detectionTools, registerDetectionFlags } from "../../primitives/detections.ts";
 import { mountGraspTool } from "../../primitives/grasp.ts";
+import { optionalTools } from "../../primitives/optional.ts";
 import { pointActive, pointTool, registerPointFlags } from "../../primitives/pointing.ts";
 import { attach, defineRobot, rgbOf } from "../../robot.ts";
 import { StringEnum } from "../../string-enum.ts";
@@ -114,6 +115,8 @@ type Meta = {
 	control_hz: number;
 };
 
+type Json = Record<string, unknown>;
+
 const round = (v: number, d = 4) => Number(v.toFixed(d));
 
 export default function robolab(pi: ExtensionAPI) {
@@ -160,6 +163,7 @@ export default function robolab(pi: ExtensionAPI) {
 			({
 				sam3: meta?.capabilities?.perception?.segment === true,
 				unidepth: meta?.capabilities?.perception?.enhance_depth === true,
+				back_project: pi.getFlag("back-project") === true,
 			})[c] ?? false,
 		services: { models: [SAM3, MOLMO] },
 		task: ["task", "seed"],
@@ -410,6 +414,19 @@ export default function robolab(pi: ExtensionAPI) {
 		return observe(await rotate(yaw, signal));
 	});
 
+	// --back-project: the base-frame xyz of a pixel of the front image, through the env server's depth.
+	const backProject = optionalTools(
+		pi,
+		"back-project",
+		"Add back_project (the base-frame xyz of a front-image pixel, from the depth map)",
+		() => [{ name: "back_project" as const }],
+		(d) =>
+			robot.primitive(d.name, async (params) => {
+				const details = await env.call<Json>("env.back_project", params as Json, 60_000, [], robot.signal);
+				return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
+			}),
+	);
+
 	// Molmo pointing on the current images (active with --point).
 	mountGraspTool(
 		robot.tool,
@@ -444,6 +461,7 @@ export default function robolab(pi: ExtensionAPI) {
 					...["--task", task, "--seed", seed, "--cuda-device", cudaDevice(pi) || "0"],
 					...["--instruction-type", flag("instruction-type", "default")],
 					...(pi.getFlag("subtask") ? ["--enable-subtask"] : []),
+					...(pi.getFlag("back-project") === true ? ["--back-project"] : []),
 					...detectionArgs(pi, { sam3: true }),
 				],
 				cwd: services,
@@ -469,6 +487,7 @@ export default function robolab(pi: ExtensionAPI) {
 		[obs] = await env.call<[Obs, unknown]>("env.reset", {}, 300_000);
 		return [
 			...["view_env_state", "move_delta", "rotate_delta", "finish"],
+			...backProject(),
 			...detectionActive(pi, meta.capabilities?.perception),
 			...pointActive(pi),
 		];
