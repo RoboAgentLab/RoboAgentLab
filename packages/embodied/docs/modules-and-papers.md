@@ -1733,6 +1733,10 @@ every robot run with `--ik`); `act/subgoal` and
 with `--critic after_failure` (a model's diagnosis is appended to a failed robot call's result: one that ended in an
 error, or whose details report an error or
 `ok: false`; a `success` field is the task's on most robots and is read only by a robot that declares `failedCall`);
+`loop/monitor` with `--mm-monitor` in MotorMind mode, whether or not it stopped anything (while a subgoal runs, a vision
+model looks at the frames its actions leave behind, and its `stop` ends the attempt between two segments; an action
+renders its pictures once, at its end, so a look that runs during an action judges the frame taken before it, never the
+move itself; the result's `motormind.monitor` has the counts);
 `loop/verifier` when a finish check is on (`--verify` on tool and code runs, `--units-verify` in units mode), whether or
 not the episode reached `finish`, so every episode of one configuration lists the same modules; `mem/lessons` when
 memory's section was in the prompt;

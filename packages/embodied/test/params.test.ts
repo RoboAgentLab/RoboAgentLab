@@ -143,8 +143,10 @@ test("the result records the extras that were on, every experiment flag (params)
 	assert.equal(r.params_default["max-turns"], "0");
 	assert.equal(r.params["object-memory"], true);
 	assert.equal(r.params_default["object-memory"], false);
-	// INTRODUCED names the registered default now: a flipped default must be recorded there too.
-	for (const [name, { default: now }] of Object.entries(INTRODUCED)) assert.equal(r.params_default[name], now, name);
+	// INTRODUCED names the registered default now: a flipped default must be recorded there too. Only MotorMind's
+	// provider registers --mm-monitor, and none is mounted here: motormind-monitor.test.ts checks its default.
+	for (const [name, { default: now }] of Object.entries(INTRODUCED))
+		if (name !== "mm-monitor") assert.equal(r.params_default[name], now, name);
 });
 
 test("a flag PROVIDER_DEFAULTS names reads as the session provider's value unless given; params records it, params_default the registration", async () => {

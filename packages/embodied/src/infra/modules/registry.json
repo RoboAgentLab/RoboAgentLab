@@ -463,8 +463,8 @@
 		},
 		{
 			"id": "loop/monitor",
-			"state": "planned",
-			"title": "a check during execution"
+			"state": "partial",
+			"title": "a check during execution (MotorMind mode only: a vision model judges the frames the actions leave behind and can stop the attempt between two segments; judging a move while it runs, and the other modes, not yet)"
 		},
 		{
 			"id": "mem/history",

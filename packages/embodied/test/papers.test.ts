@@ -17,7 +17,7 @@ import {
 } from "../src/infra/modules/index.ts";
 import { CAPABILITY_MODULES, cellOf, type RunFacts, runModules } from "../src/infra/modules/run.ts";
 import { PAPERS } from "../src/infra/setup/axes.ts";
-import { choose, PRESET_NAMES } from "../src/infra/tiers.ts";
+import { choose, PRESET_NAMES, PRESETS } from "../src/infra/tiers.ts";
 import { DEFAULT_PLUGINS, POINT_PROVIDES } from "../src/modes/units/vocabulary.ts";
 import { checkEntry, loadManifest, type ManifestEntry } from "../src/primitives/manifest.ts";
 
@@ -587,6 +587,24 @@ test("infra/gen_scene is partial with its provider; Text2MuJoCo claims no run, a
 		/infra\/real2sim is planned, and infra\/gen_scene compiles MuJoCo scenes/,
 	);
 	assert.deepEqual(missing(stagecraft, registry), ["infra/real2sim"]);
+});
+
+test("loop/monitor is partial with its provider: a run lists it with the flag, and MotorMind's preset leaves it off and says so", () => {
+	const monitor = registry.find((m) => m.id === "loop/monitor");
+	assert.equal(monitor?.state, "partial");
+	// The title names where it runs and what it judges, and what it does not yet.
+	assert.match(monitor?.title ?? "", /MotorMind mode only: a vision model judges the frames the actions leave behind/);
+	assert.match(monitor?.title ?? "", /judging a move while it runs, and the other modes, not yet/);
+	assert.ok(runModules(facts({ motormind: true, monitor: true })).includes("loop/monitor"));
+	assert.ok(!runModules(facts({ motormind: true })).includes("loop/monitor"));
+	// The original runs its monitor and the declared setting does not: the declaration has to say it.
+	const p = papers.find((x) => x.id === "motormind");
+	assert.ok(p?.compose.loop.includes("loop/monitor"));
+	assert.deepEqual(p?.settings, [{ preset: "motormind" }]);
+	assert.ok(!("mm-monitor" in PRESETS.motormind.flags));
+	assert.ok(
+		(p?.taxonomy.also ?? []).some((s) => /the preset leaves it off \(--mm-monitor turns loop\/monitor on\)/.test(s)),
+	);
 });
 
 test("the papers directory holds declarations only, one per id", () => {

@@ -3,7 +3,8 @@
  * and user parts at a `===== user =====` line, filled by `{name}` slots. Their sha256 hashes are the
  * configuration evidence (DESIGN §7.3 `prompts`, keyed by eval.sh against mixing), so the hashes
  * cover every file regardless of which roles ran, and the files are the single source of what the
- * model reads; nothing here edits them.
+ * model reads; nothing here edits them. The one exception is ./prompts/monitor.md: --mm-monitor turns
+ * its role on, so ./provider.ts adds its hash only then, and a run without it keeps the hashes it had.
  */
 
 import { createHash } from "node:crypto";
@@ -25,7 +26,7 @@ export type PromptFile = { system: string; text: string; sha: string };
 const cache = new Map<string, PromptFile>();
 
 /** ./prompts/<name>.md: its system part, its user part and the sha256 of the whole file (read once). */
-export function promptFile(name: PromptName): PromptFile {
+export function promptFile(name: PromptName | "monitor"): PromptFile {
 	const had = cache.get(name);
 	if (had) return had;
 	const raw = readFileSync(join(here, "prompts", `${name}.md`), "utf8");
@@ -41,7 +42,7 @@ export function fill(template: string, slots: Record<string, string | number | u
 	return template.replace(/\{([a-z_]+)\}/g, (m, k: string) => (k in slots ? String(slots[k] ?? "") : m));
 }
 
-/** sha256 of every prompt file, by name (the `prompts` evidence of DESIGN §7.3). */
+/** sha256 of every prompt file but the monitor's, by name (the `prompts` evidence of DESIGN §7.3). */
 export function promptHashes(): Record<PromptName, string> {
 	const out = {} as Record<PromptName, string>;
 	for (const name of PROMPT_NAMES) out[name] = promptFile(name).sha;

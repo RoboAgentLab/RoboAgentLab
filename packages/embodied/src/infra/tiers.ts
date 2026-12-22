@@ -157,8 +157,9 @@ export const PRESETS: Record<string, Preset> = {
 		needs: ["xpolicy"],
 		requires: { flag: "xpolicy", hint: "ws://host:port (the policy server)" },
 	},
-	// MotorMind's faithful setting (pi-embodied-work/docs/motormind/DESIGN.md §1.6); a run without the
-	// preset is a labelled variant (the result's `motormind.variant`).
+	// MotorMind's faithful setting (pi-embodied-work/docs/motormind/DESIGN.md §1.6) but for its monitor, which the
+	// original runs by default: the preset leaves --mm-monitor off until a run has numbers. A run without the preset,
+	// or without the monitor, is a labelled variant (the result's `motormind.variant`).
 	motormind: {
 		axes: { turns: "multi", feedback: "image", api: "raw" },
 		flags: {

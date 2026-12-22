@@ -26,7 +26,9 @@
  *
  * `home` is refused by default (`--mm-home refuse`: the capabilities say there is none); `--mm-home
  * reset` runs it as the robot's own episode reset, a labelled variant. The result's `motormind`
- * block lists every flag that differs from the faithful setting (`variant`, empty = faithful).
+ * block lists every flag that differs from the faithful setting (`variant`, empty = faithful). The
+ * faithful value is the preset's or the flag's registered default, with one exception: MotorMind runs
+ * its monitor by default and --mm-monitor is off by default, so a run without it lists that too.
  */
 
 import { readFileSync } from "node:fs";
@@ -93,6 +95,8 @@ export type MotorMindHandle = {
 	/** Stop `mm_act` at the next segment boundary (the segment in flight finishes). */
 	cancel: (reason: string) => void;
 	clearCancel: () => void;
+	/** Whether an `mm_act` is running now: from its call until its result. */
+	acting?: () => boolean;
 	/** The mission's wall-clock deadline (ms since the epoch; undefined = none), checked like a cancel. */
 	setDeadline: (at: number | undefined) => void;
 	/** The latest observation the tools saw (mm_observe, or after an action). */
@@ -103,6 +107,8 @@ export type MotorMindHandle = {
 
 /** `--mm-*` flags that are the protocol's parameters, not a variant (DESIGN §1.6): the provider's budgets. */
 export const MM_PROTOCOL_FLAGS: readonly string[] = ["mm-budget", "mm-budget-s", "mm-max-replans"];
+/** `--mm-*` flags whose registered default is not the faithful value, with that value. */
+const MM_FAITHFUL: Readonly<Record<string, string>> = { "mm-monitor": "true" };
 
 /** The robot base's side of the mount (../../robot.ts). */
 export type MotorMindBase = {
@@ -338,7 +344,17 @@ export function motormind(pi: ExtensionAPI, spec: MotorMindSpec, tool: ToolRegis
 		...why,
 	});
 
+	/** The `mm_act` calls that are running. */
+	let acting = 0;
 	async function actTool(params: Static<typeof ACT_PARAMS>): Promise<Result> {
+		acting++;
+		try {
+			return await act1(params);
+		} finally {
+			acting--;
+		}
+	}
+	async function act1(params: Static<typeof ACT_PARAMS>): Promise<Result> {
 		const { label, open_to_mm, tracked_mm, ...rest } = params as Json;
 		const aim = aimOf(tracked_mm);
 		const clean = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined));
@@ -464,14 +480,15 @@ export function motormind(pi: ExtensionAPI, spec: MotorMindSpec, tool: ToolRegis
 		tool(act.name, act.description, act.parameters, actTool);
 	}
 
-	/** The flags that differ from the faithful setting: --preset motormind's values, the mode's own defaults. */
+	/** The flags that differ from the faithful setting: --preset motormind's values, then MM_FAITHFUL's or the mode's own defaults. */
 	function variant(): { flag: string; faithful: string; actual: string }[] {
 		const t = trackedFlags(pi);
 		const faithful = new Map<string, string>();
 		for (const [flag, want] of Object.entries(PRESETS.motormind?.flags ?? {}))
 			faithful.set(flag, flagValue(want === null ? t?.names.get(flag)?.default : want));
 		for (const [flag, s] of t?.names ?? [])
-			if (flag.startsWith("mm-") && !MM_PROTOCOL_FLAGS.includes(flag)) faithful.set(flag, flagValue(s.default));
+			if (flag.startsWith("mm-") && !MM_PROTOCOL_FLAGS.includes(flag))
+				faithful.set(flag, MM_FAITHFUL[flag] ?? flagValue(s.default));
 		return [...faithful]
 			.filter(([flag]) => t?.names.has(flag) ?? true)
 			.map(([flag, want]) => ({ flag, faithful: want, actual: flagValue(pi.getFlag(flag)) }))
@@ -507,6 +524,7 @@ export function motormind(pi: ExtensionAPI, spec: MotorMindSpec, tool: ToolRegis
 		clearCancel: () => {
 			cancel = undefined;
 		},
+		acting: () => acting > 0,
 		setDeadline: (at) => {
 			deadline = at;
 		},

@@ -80,7 +80,8 @@ export type VerifyInput = {
 	clauses: string[];
 };
 
-const PRINT = /\b(printed|printing|reads|label (says|reads)|text (says|reads)|lettering|written|logo)\b/i;
+/** Words that say text was read off an object: the only thing that settles which object it is. */
+export const PRINT = /\b(printed|printing|reads|label (says|reads)|text (says|reads)|lettering|written|logo)\b/i;
 const EMPTY_OR_PLACE =
 	/\b(nothing (in|between) the (jaws|gripper|fingers)|(jaws|gripper|fingers) (are|is) empty|not holding|holds? nothing|empty (jaws|gripper)|not (grasped|held|gripped)|(wrong|not the right|incorrect) (position|place|spot|location)|not (over|above|at|on|in) the|missed)\b/i;
 const OTHER_OBJECT =

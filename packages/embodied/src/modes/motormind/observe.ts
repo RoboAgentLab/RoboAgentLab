@@ -4,7 +4,7 @@
  * follow correction, after a stopped batch) goes through here. A look reuses the cached frame when
  * nothing moved (contract `look`), feeds the ClearanceTracker (dead reckoning while the wrist is
  * blind) and the top-face estimate (the median of the last 12 faces measured under the jaws), and
- * publishes `latest` for the monitor. Also the legend and the capability text the prompts show.
+ * hands `latest` to `publish` if one is set. Also the legend and the capability text the prompts show.
  */
 
 import type { Frame, FrameCache, MmCall, MmReply, ObserveWhy, TrackedClearance } from "./contract.ts";
@@ -241,7 +241,7 @@ export type ObserveState = {
 	faces: TopFace;
 	latest?: Frame;
 	read?: ClearanceRead;
-	/** The monitor's `latest` publisher (M3); the only place it is called from. */
+	/** Gets the frame of every look. Put in for a monitor, but the mission feeds ./monitor.ts itself: nothing sets it. */
 	publish?: (f: Frame) => void;
 };
 

@@ -538,6 +538,9 @@ test("evidence: a cycle line takes its steps' measurements and the located targe
 		supervision: { decision: "stop", finding: "wrong_direction", because: "moved away" },
 	});
 	assert.deepEqual(log.recent("take", 3).length, 2);
+	// From a line on: what an attempt that began there has done.
+	assert.deepEqual(log.recent("take", 3, log.lines.length - 1).length, 1);
+	assert.deepEqual(log.recent("take", 3, log.lines.length), []);
 });
 
 // ---------------------------------------------------------------------------
