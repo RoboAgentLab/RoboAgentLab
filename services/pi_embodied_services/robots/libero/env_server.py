@@ -41,6 +41,7 @@ from pi_embodied_services.utils import (
     object_pose,
     primitives,
     reach,
+    sim_snapshot,
 )
 from pi_embodied_services.utils.code_exec import CodeRunMixin
 from pi_embodied_services.utils.geometry import (
@@ -74,7 +75,9 @@ from pi_embodied_services.utils.wrist_alignment import (
 
 # MuJoCo env vars must be set BEFORE importing anything that touches MuJoCo.
 os.environ.setdefault("MUJOCO_GL", "egl")
-os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
+os.environ.setdefault(
+    "PYOPENGL_PLATFORM", "osmesa" if os.environ["MUJOCO_GL"] == "osmesa" else "egl"
+)
 assert "mujoco" not in sys.modules, (
     "mujoco must not be imported before MUJOCO_GL/PYOPENGL_PLATFORM are set"
 )
@@ -105,6 +108,9 @@ MAX_APPROACH_TILT_DEG = 30.0
 CODE_MAX_CHUNK = 64
 #: A program's ``render_camera`` renders at most this many pixels per side.
 CODE_MAX_RENDER = 1024
+#: The packages whose objects hold the simulated episode in the worker: LIBERO's (its -PRO and
+#: -plus forks install under their own names) and robosuite's.
+ENV_PACKAGES = ("robosuite", "libero", "liberopro", "liberoplus")
 #: goto_pose / home_pose split a move into straight move_to legs of at most this length.
 MAX_LEG_M = 0.25
 #: A goto_pose leg's move_to step budget.
@@ -802,6 +808,52 @@ def _motormind_worker(env_fn):
     return fn
 
 
+def _rehearsal_worker(env_fn):
+    """Wrap a LIBERO worker ``env_fn`` so the env takes and puts back its own state
+    (``rehearse_take`` / ``rehearse_put``, through the worker's ``env_call``): the simulator
+    lives only in the worker, and so does the snapshot. Nothing raises in the worker."""
+
+    def fn():
+        env = env_fn()
+        held: dict = {}
+
+        def inner():
+            rob = env
+            while hasattr(rob, "env"):
+                rob = rob.env
+            return rob
+
+        def take():
+            try:
+                sim = inner().sim
+                held["saved"] = {
+                    "model": sim_snapshot.take_model(sim.model._model),
+                    "data": sim_snapshot.take_mujoco(sim.model._model, sim.data._data),
+                    # The wrappers and the env (LIBERO's), its robots and controllers.
+                    "env": sim_snapshot.take_graph([env], ENV_PACKAGES),
+                    "random": sim_snapshot.take_random(),
+                }
+                return {}
+            except Exception as e:  # noqa: BLE001
+                return {"error": f"{type(e).__name__}: {e}"}
+
+        def put():
+            try:
+                sim, saved = inner().sim, held["saved"]
+                sim_snapshot.put_model(sim.model._model, saved["model"])
+                sim_snapshot.put_mujoco(sim.model._model, sim.data._data, saved["data"])
+                sim_snapshot.put_graph(saved["env"])
+                sim_snapshot.put_random(saved["random"])
+                return {}
+            except Exception as e:  # noqa: BLE001
+                return {"error": f"{type(e).__name__}: {e}"}
+
+        env.rehearse_take, env.rehearse_put = take, put
+        return env
+
+    return fn
+
+
 def make_env(
     task_id: int,
     seed: int,
@@ -826,7 +878,9 @@ def make_env(
     class SeededLiberoEnv(LiberoEnv):
         def get_env_fns(self):
             return [
-                _motormind_worker(_exposing_poses(_seeding_globals(fn)))
+                _rehearsal_worker(
+                    _motormind_worker(_exposing_poses(_seeding_globals(fn)))
+                )
                 for fn in super().get_env_fns()
             ]
 
@@ -1071,6 +1125,8 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
             check=self._code_check,
             begin=self._begin_run,
             finish=self._finish_run,
+            snapshot=self._snapshot,
+            restore=self._restore,
         )
 
     def _has(self, capability: str) -> bool:
@@ -1354,12 +1410,57 @@ class LiberoEnvFacade(CodeRunMixin, BaseEnvFacade):
         self._run_success = None
         self._run_frames = []
 
+    #: The facade's own account of the episode, which a rehearsal must not move (with every
+    #: ``_mm_*`` field, MotorMind's).
+    _EPISODE_FIELDS = (
+        "_terminated",
+        "_truncated",
+        "_grip",
+        "_last_obs",
+        "_home",
+        "_base_pose",
+        "_plan",
+        "_grip_mech_frame",
+    )
+
+    def _snapshot(self) -> dict:
+        """The episode as a rehearsal must find it again (``code.run``'s ``rehearse``): the
+        simulator's in its worker process, RLinf's env around it (its step count, its latched
+        success, the last raw observation), the planner's ids and this facade's own account."""
+        self._worker_call("rehearse_take")
+        fields = (
+            *self._EPISODE_FIELDS,
+            *(n for n in vars(self) if n.startswith("_mm_")),
+        )
+        have = vars(self)
+        return {
+            "env": sim_snapshot.take_graph(
+                [self._env], ("rlinf", type(self._env).__module__)
+            ),
+            "random": sim_snapshot.take_random(),
+            "facade": sim_snapshot.take_attrs(self, fields),
+            # An observation or a plan that is not all plain data: replaced by a step, not written.
+            "refs": {n: have[n] for n in fields if n in have},
+            "books": sim_snapshot.take_books(self),
+        }
+
+    def _restore(self, saved: dict) -> None:
+        self._worker_call("rehearse_put")
+        sim_snapshot.put_graph(saved["env"])
+        sim_snapshot.put_random(saved["random"])
+        vars(self).update(saved["refs"])
+        sim_snapshot.put_attrs(self, saved["facade"], saved["facade"])
+        sim_snapshot.put_graph(saved["books"])
+        self._run_frames = []
+
     def _finish_run(self) -> dict:
         """The run's effect for pi: env steps taken, the first success within them, the episode
         flags, the latest obs (pi's `Obs`), and one agentview frame per motion primitive."""
         return {
             "steps": self._run_steps,
             "success_step": self._run_success,
+            # LIBERO's success is what terminates an episode, and it latches.
+            "success": self._terminated,
             "terminated": self._terminated,
             "truncated": self._truncated,
             "obs": self._last_obs,

@@ -18,6 +18,8 @@ the run's bookkeeping for pi."""
 
 from __future__ import annotations
 
+import copy
+
 import numpy as np
 import pytest
 
@@ -25,6 +27,7 @@ from pi_embodied_services.robots.libero.env_server import (
     CODE_RES,
     LiberoEnvFacade,
 )
+from pi_embodied_services.utils.detections import DetectionBook
 
 
 class ArmSim:
@@ -115,10 +118,17 @@ class ArmSim:
             ],
         }
 
-    def env_call(self, name, target):
+    def env_call(self, name, args=(), kwargs=None, target="self"):
+        if name.startswith("rehearse_"):
+            self.asked.append(name)
+            return {"error": "no simulator"} if self.broken else {}
         return {"cube": {"pos": [0.1, 0.0, 0.02], "quat_xyzw": [0, 0, 0, 1]}}
 
     task_descriptions = ["lift the cube"]
+    #: What a rehearsal asked of the worker, which holds the simulator (class attributes: the
+    #: stand-in's own fields come back with RLinf's env).
+    asked: list = []
+    broken = False
 
     @property
     def env(self):
@@ -1102,3 +1112,55 @@ def test_libero_plans_only_top_down_candidates_by_default():
     assert loose._grasp._max_tilt == pytest.approx(math.radians(60)), (
         "the flag overrides"
     )
+
+
+LIFT = "close_gripper()\ngoto_pose([0, 0, 0.6], [0, 0, 0, 1])\n"
+
+
+def test_a_rehearsal_reports_the_run_and_leaves_the_episode_where_it_was(monkeypatch):
+    asked: list = []
+    monkeypatch.setattr(ArmSim, "asked", asked)
+    f = facade()
+    f._plan = {"status": "planned", "client": object()}  # not all plain data
+    f._mm_ticks = 3
+    before = copy.deepcopy({k: v for k, v in vars(f).items() if k.startswith("_mm_")})
+    book = f._perception = DetectionBook()
+    book.bind(0)
+    mask = book.add({"mask": np.ones((2, 2), bool)})
+    plan, obs, grip = f._plan, f._last_obs, f._grip
+    np.random.seed(3)
+    draw = np.random.rand()
+    np.random.seed(3)
+    step, asks = f.step, []
+
+    def and_more(*a, **k):  # what a motion does besides moving
+        asks.append(np.random.rand())
+        f._plan, f._base_pose = None, {"pos": [1, 2, 3]}
+        f._mm_homes["asked"] += 1  # in place
+        book.epoch.tick()
+        return step(*a, **k)
+
+    monkeypatch.setattr(f, "step", and_more)
+    assert f._rpc["code.preflight"]()["rehearse"] is True
+    out = f._rpc["code.run"](LIFT, timeout_s=30, tier="high", rehearse=True)
+    assert out["status"] == "ran" and out["rehearsed"] is True, out
+    assert out["success"] is True and out["steps"] > 0 and asks
+    assert asked == ["rehearse_take", "rehearse_put"]
+    assert not f._terminated and f._grip == grip and f._run_frames == []
+    assert f._last_obs is obs and f._plan is plan and f._base_pose is None
+    assert {k: v for k, v in vars(f).items() if k.startswith("_mm_")} == before
+    assert f._env.steps == 0 and not f._env.succeeded, "RLinf's env around the worker"
+    assert np.random.rand() == draw and book.ids == [mask]
+    real = f._rpc["code.run"](LIFT, timeout_s=30, tier="high")
+    assert real["steps"] == out["steps"] and f._terminated
+
+
+def test_a_rehearsal_is_an_error_when_the_worker_cannot_hold_the_episode(monkeypatch):
+    f = facade()
+    monkeypatch.setattr(ArmSim, "broken", True)
+    try:
+        out = f._rpc["code.run"](LIFT, timeout_s=30, tier="high", rehearse=True)
+    except RuntimeError as e:
+        out = {"error": str(e)}
+    assert "rehearse_take" in str(out.get("error")), out
+    assert f._env.steps == 0, "nothing ran on the episode"

@@ -219,6 +219,22 @@ def take_books(facade: Any) -> list[Callable[[], None]]:
     )
 
 
+#: What a step may write in the model itself: LIBERO lights a stove's burner by its site's colour,
+#: and moves a fixture by its body's pose.
+MODEL_FIELDS = ("site_rgba", "geom_rgba", "body_pos", "body_quat")
+
+
+def take_model(model: Any) -> dict[str, np.ndarray]:
+    """The model's arrays a step may write (:data:`MODEL_FIELDS`)."""
+    return {name: np.array(getattr(model, name)) for name in MODEL_FIELDS}
+
+
+def put_model(model: Any, saved: dict[str, np.ndarray]) -> None:
+    """Put :func:`take_model`'s arrays back; before :func:`put_mujoco`, which computes from them."""
+    for name, kept in saved.items():
+        getattr(model, name)[...] = kept
+
+
 def take_mujoco(model: Any, data: Any) -> Any:
     """A copy of ``data``: the state and everything computed from it."""
     del model
