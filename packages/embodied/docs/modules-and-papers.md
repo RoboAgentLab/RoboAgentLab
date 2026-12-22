@@ -1148,7 +1148,7 @@ decision (decompose, then act; an analyst before an actor; a planner model above
 pi -p -e packages/embodied/src/robots/<robot> --model roles/<provider/id> --roles roles.json "Solve the task."
 ```
 
-`roles.json` is `{"roles": [{"name", "prompt", "model"?, "when"?}, ...]}`, one to eight roles in order. Each role is
+`roles.json` is `{"roles": [{"name", "prompt", "model"?, "when"?, "every"?}, ...]}`, one to eight roles in order. Each role is
 asked with the session's transcript plus a note: its place in the sequence, its prompt, and what the roles before it
 said. Only the last role acts; the others answer in text, and a tool call one of them makes anyway does not run. A
 `first_turn` role speaks once and is shown to every later turn (a plan written once, then followed). A role may name its
@@ -1156,6 +1156,24 @@ own model. A failing role fails the turn, so pi's retry applies; `--roles-timeou
 last. Each turn writes a `planner_roles` entry with every role's text, and the turn's message carries every call's
 cost. The last role's tools are the session's (restrict them with `--only-tools`); per-role tool subsets and concurrent
 agents with contexts of their own (separate pi sessions on one env server) are not part of this.
+
+`loop/hierarchy` is the same planner with an upper role, `"when": "at_boundary"`: a strong model sets a subgoal and a
+cheaper one, the last role, acts on it turn after turn.
+
+```json
+{"roles": [
+  {"name": "director", "model": "<provider/strong>", "when": "at_boundary", "every": 15, "prompt": "Set one short subgoal the actor can check in the pictures."},
+  {"name": "actor", "prompt": "Carry out the subgoal with the robot's tools."}
+]}
+```
+
+The upper role speaks on the first turn, when the last role reports (`SUBGOAL DONE` or `SUBGOAL FAILED: <reason>` on a
+line of its text), and, with `every`, after that many turns without a report. A report without a tool call is answered
+in the same turn, so the episode goes on (at most three times in one turn). The result's `roles.subgoals` counts why the
+upper role spoke, and the run's modules carry `loop/hierarchy`. The upper role sees the lower one's whole transcript and
+a list of its own subgoals so far with how each ended; it
+does not itself act or check that a report is true, beyond what it sees in the pictures. A lower level that is a policy
+rather than a model, and levels at control rates of their own, are not part of this.
 
 `loop/search:sample_and_score` (`src/planner/score.ts`) samples several candidate turns from the same state and keeps
 one of them unchanged, as RoboVerify keeps one of K samples picked by a fresh-context call of the same model:

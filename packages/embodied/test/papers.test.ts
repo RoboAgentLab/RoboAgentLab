@@ -808,6 +808,10 @@ test("a run's modules follow what ran: the surface, the feedback, the capabiliti
 	])
 		assert.ok(runModules(facts({ planner })).includes(module), planner);
 	assert.deepEqual(
+		runModules(facts({ planner: "roles", hierarchy: true })).filter((m) => m.startsWith("loop/")),
+		["loop/hierarchy", "loop/roles"],
+	);
+	assert.deepEqual(
 		runModules(facts({ planner: "model" })).filter((m) => m.startsWith("loop/")),
 		[],
 	);

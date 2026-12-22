@@ -1619,6 +1619,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				progress: prog.on(),
 				demos: dm.use(),
 				critic: cr.on(),
+				hierarchy: ro?.hierarchy() === true,
 				monitor: mp?.monitoring() === true,
 				rehearsed: co?.rehearsed() === true,
 				skills: only.on(),
