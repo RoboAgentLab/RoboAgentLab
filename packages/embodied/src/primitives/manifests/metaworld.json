@@ -466,6 +466,9 @@
 			"use": "scripted/place"
 		},
 		{
+			"use": "waypoints/follow_waypoints"
+		},
+		{
 			"use": "modules/mm_act"
 		},
 		{

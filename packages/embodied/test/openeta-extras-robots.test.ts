@@ -8,6 +8,9 @@ import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import franka from "../src/robots/franka/index.ts";
 import libero from "../src/robots/libero/index.ts";
+import maniskill, { VIEW_SETUP as MANISKILL_VIEWS } from "../src/robots/maniskill/index.ts";
+import metaworld, { VIEW_SETUP as METAWORLD_VIEWS } from "../src/robots/metaworld/index.ts";
+import robosuite from "../src/robots/robosuite/index.ts";
 import { codeApiReply } from "./helpers/code-api.ts";
 import { deployFlags } from "./helpers/deployment.ts";
 
@@ -477,5 +480,237 @@ test("pure units or code mode refuses the extras instead of mounting them", asyn
 		assert.deepEqual(s.active(), []);
 		assert.match(lines.join("\n"), /--waypoints, --object-memory cannot run in pure --(units|code) mode/);
 		assert.ok(!s.tools.has("follow_waypoints") && !s.tools.has("remember_object"));
+	}
+});
+
+// ---------------------------------------------------------------------------
+// --waypoints on Metaworld, ManiSkill and robosuite: closeIn over each env server's own bounded move
+
+/**
+ * An env server of one of the three whose hand covers `follow` of every commanded move and cannot pass z = `floor`;
+ * the task is solved from the `solveAt`-th move on.
+ */
+async function fakeMover(robot: "metaworld" | "maniskill" | "robosuite", o: Record<string, any> = {}) {
+	const { follow = 0.8, floor = 0.02, solveAt = Number.POSITIVE_INFINITY, cancelAt = 0, task } = o;
+	let hand = [0, 0.6, 0.2];
+	let grip = "open";
+	let moves = 0;
+	const rgb = () => nd("uint8", [2, 2, 3], Buffer.alloc(12));
+	const pose =
+		robot === "robosuite"
+			? () => ({
+					robot0_eef_pos: f32(hand),
+					robot0_eef_quat: f32([1, 0, 0, 0]),
+					robot0_gripper_width: 0.08,
+					robot0_gripper_command: grip,
+					success: moves >= solveAt,
+					success_step: null,
+					env_steps: moves * 2,
+				})
+			: () => ({
+					tcp_pos: f32(hand),
+					tcp_quat_wxyz: f32([1, 0, 0, 0]),
+					gripper_width: 0.08,
+					qpos: f32([0, 0]),
+					obs: f32([0]),
+				});
+	const obs = () => ({ agentview: rgb(), wrist: rgb(), ...pose() });
+	const meta = {
+		metaworld: { task, workspace: { min: [-0.5, 0.3, 0.02], max: [0.5, 0.9, 0.5] }, ...METAWORLD_VIEWS },
+		maniskill: { env_id: task, scene: null, table_z: 0, view_size: 256, episode_steps: 60, ...MANISKILL_VIEWS },
+		robosuite: {
+			task,
+			arms: ["robot0"],
+			gripper: true,
+			language: "go",
+			box: [-0.5, 0.5, 0.3, 0.9],
+			z_floor: 0.02,
+			z_ceiling: 0.5,
+			table_z: 0,
+			max_move_m: 0.3,
+		},
+	}[robot];
+	const env = await fakeServer((method, _args, kwargs) => {
+		if (method === "code.api") return codeApiReply(robot, kwargs.tier);
+		if (method === "env.get_env_meta") return { seed: 0, ...meta };
+		if (method === "env.reset") return [obs(), {}];
+		if (method === "env.get_task_language") return "go";
+		if (method !== "env.move_delta" && method !== "env.move_to") return undefined;
+		const d = method === "env.move_to" ? kwargs.xyz.map((v: number, k: number) => v - hand[k]) : kwargs.delta_xyz;
+		grip = kwargs.gripper ?? grip;
+		moves++;
+		hand = hand.map((v, k) => v + follow * d[k]);
+		hand[2] = Math.max(hand[2], floor);
+		const success = moves >= solveAt;
+		const cancelled = moves === cancelAt;
+		const frame = () => ({ ...obs(), action: f32([0, 0, 0, 1]), success });
+		if (robot === "robosuite") return { obs: obs(), info: { ok: true, steps_used: 2, cancelled } };
+		if (robot === "metaworld")
+			return {
+				moved_m: d,
+				final_error_m: 0,
+				gripper: grip,
+				cancelled,
+				frames: [frame(), frame()],
+				info: { success },
+			};
+		const limit = cancelled && o.limit ? { step_limit: "the step budget is spent" } : { cancelled };
+		return {
+			result: { gripper: grip, env_steps: 2, ...limit },
+			frames: [frame(), frame()],
+			obs: obs(),
+			info: { success },
+		};
+	});
+	return { ...env, hand: () => hand, sent: () => env.calls.filter((c) => c.method.startsWith("env.move")) };
+}
+
+const MOVERS = [
+	["metaworld", metaworld, "reach-v3", 0.2],
+	["maniskill", maniskill, "PickCube-v1", 0.2],
+	["robosuite", robosuite, "Lift", 0.3],
+] as const;
+
+async function startMover([name, robot, task]: (typeof MOVERS)[number], o: Record<string, any> = {}) {
+	const env = await fakeMover(name, { task, ...o });
+	const s = stubPi({ "env-url": env.url, task, waypoints: true, ...o.flags }, { setStatus: () => {} });
+	robot(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	return { env, s };
+}
+
+for (const mover of MOVERS) {
+	const [name, , , cap] = mover;
+	test(`${name} --waypoints: each waypoint is closed in on, the gripper set once, a refused route moves nothing`, async (t) => {
+		const { env, s } = await startMover(mover);
+		t.after(env.close);
+		assert.ok(s.active().includes("follow_waypoints"), s.notes.join("\n"));
+		await s.emit("agent_start");
+		const route = [
+			[0, 0.6, 0.3],
+			[0.1, 0.65, 0.3],
+			[0.1, 0.65, 0.15],
+		];
+		const r = await s.run("follow_waypoints", { waypoints: route, gripper: 1 });
+		const out = r.details.result;
+		assert.equal(out.stop_reason, "completed", JSON.stringify(out));
+		assert.equal(out.waypoints_completed, 3);
+		assert.ok(Math.hypot(...env.hand().map((v, i) => v - route[2][i])) <= 0.012);
+		// The hand covers 80% of a move: one move per waypoint would stop short of each.
+		assert.ok(out.segments.every((g: any) => g.moves > 1 && g.final_dist_m <= 0.012));
+		assert.equal(r.details.step, 2 * env.sent().length, "every control step counts");
+		assert.deepEqual(
+			env.sent().map((c) => c.kwargs.gripper),
+			["close", ...Array(env.sent().length - 1).fill(undefined)],
+			"a repeated command would hold the arm again",
+		);
+		const before = env.sent().length;
+		const far = await s.run("follow_waypoints", { waypoints: [[0.1, 0.65 - cap - 0.02, 0.15]], gripper: 1 });
+		assert.match(far.details.result.error, /segment 0: .*Add waypoints in between/);
+		const long = await s.run("follow_waypoints", {
+			waypoints: [0.3, 0.15, 0.3, 0.15, 0.3].map((z) => [0.1, 0.65, z]),
+			gripper: 1,
+		});
+		assert.match(long.details.result.error, /the route is 0\.7\d* m long; the limit is 0\.6 m/);
+		if (name !== "maniskill")
+			for (const w of [
+				[0.1, 0.65, 0.01],
+				[0.1, 0.91, 0.15],
+			]) {
+				const out = await s.run("follow_waypoints", { waypoints: [[0.1, 0.75, 0.1], w], gripper: 1 });
+				assert.match(out.details.result.error, /outside the workspace box|z must be/);
+			}
+		assert.equal(env.sent().length, before, "refused before anything moved");
+		await s.emit("session_shutdown");
+		const res = s.entries.find((e) => e.data?.modules)?.data;
+		assert.ok(res.modules.includes("act/waypoint"), res.modules.join(","));
+	});
+
+	test(`${name} --waypoints: a blocked hand stops the route; a solved task ends it`, async (t) => {
+		const blocked = await startMover(mover, { floor: 0.18 });
+		t.after(blocked.env.close);
+		await blocked.s.emit("agent_start");
+		const r = await blocked.s.run("follow_waypoints", {
+			waypoints: [
+				[0, 0.6, 0.1],
+				[0.1, 0.6, 0.2],
+			],
+			gripper: -1,
+		});
+		assert.equal(r.details.result.stop_reason, "not_reached");
+		assert.equal(r.details.result.waypoints_completed, 0);
+		assert.equal(r.details.result.segments.length, 1);
+		assert.equal(blocked.env.sent().length, 2, "the second move closed nothing: no third");
+		assert.ok(
+			blocked.env.sent().every((c) => c.kwargs.gripper === undefined),
+			"already open",
+		);
+
+		const solved = await startMover(mover, { solveAt: 1, follow: 0.5 });
+		t.after(solved.env.close);
+		await solved.s.emit("agent_start");
+		const e = await solved.s.run("follow_waypoints", { waypoints: [[0, 0.6, 0.3]], gripper: -1 });
+		assert.equal(solved.env.sent().length, 1);
+		assert.equal(e.details.result.segments[0].ended, true);
+		assert.equal(e.details.result.stop_reason, "episode_ended", "solved short of the waypoint is not a stall");
+		assert.equal(e.details.success, true);
+	});
+
+	test(`${name} --waypoints: a stopped move ends the route; a hand left short closes a leg over the cap in more moves`, async (t) => {
+		const { env, s } = await startMover(mover, { cancelAt: 1 });
+		t.after(env.close);
+		await s.emit("agent_start");
+		const r = await s.run("follow_waypoints", { waypoints: [[0, 0.6, 0.3]], gripper: -1 });
+		assert.equal(r.details.result.stop_reason, "error");
+		assert.equal(r.details.result.segments[0].error, "stopped");
+		assert.equal(env.sent().length, 1);
+
+		// 6% short: the first leg ends within tolerance, so the second, 2 mm under the cap, starts over it.
+		const over = await startMover(mover, { follow: 0.94 });
+		t.after(over.env.close);
+		await over.s.emit("agent_start");
+		const legs = [
+			[0.1, 0.6, 0.2],
+			[0.098 + cap, 0.6, 0.2],
+		];
+		const far = await over.s.run("follow_waypoints", { waypoints: legs, gripper: -1 });
+		assert.equal(far.details.result.stop_reason, "completed", JSON.stringify(far.details.result));
+		let at = [0, 0.6, 0.2];
+		for (const c of over.env.sent()) {
+			const d = (c.kwargs.delta_xyz ?? c.kwargs.xyz.map((v: number, k: number) => v - at[k])) as number[];
+			assert.ok(Math.hypot(...d) <= cap, "no move over the server's cap");
+			at = at.map((v, k) => v + 0.94 * d[k]);
+		}
+	});
+
+	test(`${name}: no follow_waypoints without the flag`, async (t) => {
+		const { env, s } = await startMover(mover, { flags: { waypoints: false } });
+		t.after(env.close);
+		assert.ok(s.active().includes("move_delta"), s.notes.join("\n"));
+		assert.ok(!s.tools.has("follow_waypoints"));
+	});
+}
+
+test("maniskill --waypoints: a drawing scene's spent step budget ends the route and is reported", async (t) => {
+	const { env, s } = await startMover(MOVERS[1], { cancelAt: 1, limit: true });
+	t.after(env.close);
+	await s.emit("agent_start");
+	const r = await s.run("follow_waypoints", { waypoints: [[0, 0.6, 0.3]], gripper: -1 });
+	assert.equal(r.details.result.segments[0].error, "the step budget is spent");
+	assert.equal(env.sent().length, 1);
+});
+
+test("--waypoints refuses two arms and a hand without fingers", async (t) => {
+	for (const [mover, flags, why] of [
+		[["maniskill", maniskill, "DrawTriangle-v1", 0.2], { arm: "panda_stick" }, /one arm with a gripper/],
+		[["maniskill", maniskill, "TwoRobotStackCube-v1", 0.2], { arm: "panda_pair" }, /one arm with a gripper/],
+		[["robosuite", robosuite, "Wipe", 0.3], {}, /one-arm task with a gripper; Wipe/],
+		[["robosuite", robosuite, "TwoArmLift", 0.3], {}, /one-arm task with a gripper; TwoArmLift/],
+	] as const) {
+		const { env, s } = await startMover(mover as any, { flags });
+		t.after(env.close);
+		assert.match(s.notes.join("\n"), why);
+		assert.ok(!s.active().includes("follow_waypoints"));
 	}
 });

@@ -275,6 +275,27 @@
 			"use": "scripted/place"
 		},
 		{
+			"use": "waypoints/follow_waypoints",
+			"params": {
+				"waypoints": {
+					"type": "array",
+					"items": "vec3",
+					"minItems": 1,
+					"maxItems": 5,
+					"required": true,
+					"description": "[x, y, z] positions in m, in order, in the frame of the state's tcp_pos"
+				},
+				"gripper": {
+					"type": "number",
+					"required": true,
+					"description": "Gripper command held along the route: -1 open, +1 closed (+1 while carrying). Required: the route never changes the gripper by default"
+				}
+			},
+			"doc": {
+				"tool": "Move the EEF through 1-5 positions in the frame of the state's tcp_pos, in order (orientation and gripper held). Checked before anything moves: each segment and the whole route against the per-call limits, each waypoint against the workspace. Stops at the first waypoint not reached. Use it for short routes around an obstacle (lift, carry, descend) instead of one straight move."
+			}
+		},
+		{
 			"use": "sim/ground_truth_poses"
 		},
 		{

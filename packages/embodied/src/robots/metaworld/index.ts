@@ -51,6 +51,7 @@ import {
 import { pointActive, pointTool, registerPointFlags } from "../../primitives/pointing.ts";
 import { scriptedArgs, scriptedOn, scriptedTools } from "../../primitives/scripted.ts";
 import { vlaIdentity, vlaInfo } from "../../primitives/vla-adapters.ts";
+import { closeIn, MAX_ROUTE_M, REACHED_M, waypointsTool } from "../../primitives/waypoints.ts";
 import { attach, defineRobot, type Json, type Mat, message, rgbOf, round } from "../../robot.ts";
 import { StringEnum } from "../../string-enum.ts";
 import { sideBySide } from "../maniskill/index.ts";
@@ -258,6 +259,7 @@ export default function metaworld(pi: ExtensionAPI) {
 				place: graspActive(pi).length > 0 && placeOn(pi),
 				unidepth: Boolean(String(pi.getFlag("depth") ?? "").trim()),
 				scripted: scriptedOn(pi),
+				waypoints: pi.getFlag("waypoints") === true,
 			})[c] ?? false,
 		services: { models: [SAM3, MOLMO] },
 		task: ["task", "seed"],
@@ -704,6 +706,49 @@ export default function metaworld(pi: ExtensionAPI) {
 		robot.tool(name, "", Type.Object({}), async (params: Json, signal) => runPath(`env.${name}`, params, signal)),
 	);
 
+	// --waypoints: follow_waypoints, each segment as move_delta calls from where the TCP is.
+	const waypoints = waypointsTool(
+		pi,
+		{
+			current: () => obs.tcp_pos.toArray(),
+			maxSegment: () => MAX_MOVE_M,
+			maxPath: () => MAX_ROUTE_M,
+			workspace: (to) => {
+				if (workspace && to.some((v, k) => v < workspace!.min[k] || v > workspace!.max[k]))
+					throw new Error(
+						`waypoint ${JSON.stringify(to)} is outside the workspace box min ${JSON.stringify(workspace.min)} max ${JSON.stringify(workspace.max)}`,
+					);
+			},
+			segment: async (_from, to, g, signal) => {
+				const grip = g > 0 ? "close" : "open";
+				const before = envStep;
+				const r = await closeIn(
+					{
+						at: () => obs.tcp_pos.toArray(),
+						// A gripper command holds the arm until the fingers settle: sent only when it changes.
+						move: async (d) => {
+							const { cancelled } = await move(d as Vec3, gripper === grip ? null : grip, signal);
+							return cancelled ? { error: "stopped" } : {};
+						},
+						ended: () => success,
+						maxStep: MAX_MOVE_M,
+						tolerance: REACHED_M,
+					},
+					to,
+				);
+				return { ...r, env_steps: envStep - before };
+			},
+		},
+		(d) =>
+			robot.tool(d.name, d.description, d.parameters, async (params, signal) =>
+				observe(
+					success
+						? { error: "the task is already solved; call finish" }
+						: await d.run(params as Json, signal ?? robot.signal),
+				),
+			),
+	);
+
 	// plan_grasp / plan_place / check_attached over the env server's planner (--grasp), and
 	// execute_grasp / execute_place running a planned id as bounded move_delta legs (services/.../utils/grasp_chain.py on the env server).
 	for (const d of graspTools(pi, {
@@ -784,6 +829,7 @@ export default function metaworld(pi: ExtensionAPI) {
 			...graspActive(pi),
 			...(graspActive(pi).length ? ["execute_grasp", "execute_place"] : []),
 			...scripted(),
+			...waypoints(),
 			...pointActive(pi),
 		];
 	}
