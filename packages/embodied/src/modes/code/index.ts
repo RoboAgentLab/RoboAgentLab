@@ -101,8 +101,8 @@ export function codeTier(explicitApi: string, manifest: Manifest | undefined, pr
 export type Tier = (typeof TIERS)[number];
 /** A helper as the server's `code.helpers` lists it (services/.../utils/code_exec.py). */
 export type Helper = { name: string; signature: string; doc: string };
-/** A harness's tool as the server's `code.tools` describes it (services/.../utils/tool_check.py): the signature holds its name. */
-export type ToolDoc = { name: string; signature: string; doc: string; sha256: string };
+/** A harness's tool as the server's `code.tools` describes it (services/.../utils/tool_check.py): the signature holds its name. `uses`: a skill (`evo/skill`), and the primitives it calls. */
+export type ToolDoc = { name: string; signature: string; doc: string; sha256: string; uses?: string[] };
 /** `code.run`'s result (services/.../utils/code_exec.py `CodeRunner.run`), plus the robot's `finish` fields. */
 export type RunResult = {
 	status: "ran" | "error" | "timeout";
@@ -249,9 +249,11 @@ export function renderHelpers(helpers: Helper[]): string {
 	return helpers.map((h) => `def ${h.name}${h.signature}:${h.doc.trim() ? `\n${indent(h.doc)}` : ""}`).join("\n\n");
 }
 
-/** A harness's tools as the prompt shows them: a `def` line and the docstring. */
+/** A harness's tools as the prompt shows them: a `def` line, the docstring and, for a skill, the primitives it calls. */
 export function renderTools(tools: ToolDoc[]): string {
-	return tools.map((t) => `def ${t.signature}:\n${indent(t.doc)}`).join("\n\n");
+	return tools
+		.map((t) => `def ${t.signature}:\n${indent(t.doc)}${t.uses ? `\n${indent(`Calls ${t.uses.join(", ")}.`)}` : ""}`)
+		.join("\n\n");
 }
 
 /** Register the code-mode flags and `run_code`; `mode()`, `start()`, `tools()`, `entries()`, `prompt()` and `result()` are read by ../robot.ts. */
@@ -384,6 +386,8 @@ export function code(
 	/** The harness's tools every program of this session is given (the bytes of the start's read), and the server's description of them. */
 	let harnessTools: HarnessTool[] = [];
 	let toolDocs: ToolDoc[] = [];
+	const skills = () => toolDocs.filter((t) => t.uses);
+	const computing = () => toolDocs.filter((t) => !t.uses);
 	/** How often the session's programs called each tool, by their own word, and how many were killed before they gave it. */
 	let toolCalls: Record<string, number> = {};
 	let uncounted = 0;
@@ -805,6 +809,18 @@ export function code(
 						`the harness has tools (${harnessTools.map((t) => t.name).join(", ")}) and the env server does not serve code.tools: start the server from this checkout`,
 					);
 				}
+				for (const t of toolDocs) {
+					// A server from before the skills describes one as a tool whose first argument the program would owe.
+					if (!t.uses && /^\w+\(robot\b/.test(t.signature))
+						throw new Error(
+							`the harness's skill ${t.name} takes the robot's primitives, which this env server does not give a tool: start the server from this checkout`,
+						);
+					const absent = (t.uses ?? []).filter((name) => !mine.includes(name));
+					if (absent.length)
+						throw new Error(
+							`the harness's skill ${t.name} calls ${absent.join(", ")}, which the ${tier()} primitives of this run do not have (they are ${mine.join(", ")}): choose the tier or the flag that gives it`,
+						);
+				}
 			}
 			registerTool();
 			return rehearseLimit() > 0 ? ["run_code", REHEARSE_TOOL] : ["run_code"];
@@ -822,7 +838,8 @@ export function code(
 			p = section(p, "both", m === "both");
 			p = section(p, "helpers", helpersOn());
 			p = section(p, "value_map", valueMapOn());
-			p = section(p, "tools", toolDocs.length > 0);
+			p = section(p, "tools", computing().length > 0);
+			p = section(p, "skills", skills().length > 0);
 			p = section(p, "rehearse", rehearseLimit() > 0);
 			// Both mode keeps the robot's prompt, which says this itself: there the notes would be a second copy.
 			const notes = m === "pure" ? (spec.notes?.().trim() ?? "") : "";
@@ -844,7 +861,8 @@ export function code(
 				api: renderPrimitives(primitives) || "(none)",
 				helpers: renderHelpers(helpers),
 				value_map: renderHelpers(valueMap),
-				tools: renderTools(toolDocs),
+				tools: renderTools(computing()),
+				skills: renderTools(skills()),
 				rehearse: String(rehearseLimit()),
 				notes,
 			};
@@ -880,9 +898,16 @@ export function code(
 						// the episode's) and how many ended with the task solved.
 						...(rehearseLimit() > 0 ? { code_rehearse: { limit: rehearseLimit(), ...rehearsed } } : {}),
 						// Only with a harness that has tools: how often the programs called each (their own word, a lower
-						// bound), and how many programs were killed before they gave it.
+						// bound), and how many programs were killed before they gave it; `skills`, those that call primitives.
 						...(harnessTools.length
-							? { code_tools: { names: harnessTools.map((t) => t.name), calls: toolCalls, uncounted } }
+							? {
+									code_tools: {
+										names: harnessTools.map((t) => t.name),
+										...(skills().length ? { skills: skills().map((t) => t.name) } : {}),
+										calls: toolCalls,
+										uncounted,
+									},
+								}
 							: {}),
 					}
 				: {},

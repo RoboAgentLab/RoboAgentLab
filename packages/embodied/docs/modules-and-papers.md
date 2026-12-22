@@ -1798,7 +1798,8 @@ bytes to every program: the server describes them (`code.tools`, which also refu
 prompt lists each tool's signature and docstring under `TOOLS`, after the helpers, and every `code.run` carries the
 sources, so a server on another host, or one that was restarted, has them. In the program's process each tool is
 loaded after the limits and the uid drop, in a namespace of its own that holds `np` and `math`: it sees no primitive,
-no helper and no other tool, so it computes and cannot move the robot. A tool that fails to load ends the run with an
+no helper and no other tool, so it computes and cannot move the robot (a skill, below, is given the primitives it
+names). A tool that fails to load ends the run with an
 error that names it before a line of the program runs. A harness with tools is refused where no program could call
 them or where they would go unseen, instead of running without them: outside code mode, on a real robot (its operator
 confirms a program by its text and would not see the tools), with the fine-tuned planner's code surface (its own text
@@ -1827,7 +1828,7 @@ folders differ in tools lists them in the same words and asks for no call. Both 
 reads, so `gate.mjs current` and `library.mjs checkout --current` follow the accepted revisions of both as one line.
 
 Not covered: a model that proposes tools, test cases beside a tool, a call inside an episode that keeps one, tools
-that call primitives or each other, SciPy and OpenCV in a tool, real robots, and runs without code mode. Mibot-RUA
+that call each other, SciPy and OpenCV in a tool, real robots, and runs without code mode. Mibot-RUA
 (`papers/mibot-rua.json`) keeps such tools in a snapshot its agent writes during development, behind a gate of cited
 evidence; of that, only where a kept tool lives and how it is kept is here.
 
@@ -1841,6 +1842,43 @@ its reason ending in `the candidate's tools: pole_action (300 calls in 5 of 5 sc
 <parent> --current` then gave the candidate. Two refusals were kept: the candidate's folder run with a program that
 balances the pole without the tool succeeded five times and decided nothing, and a harness whose tool is named `step`
 did not start.
+
+### Skills of a harness
+
+`evo/skill` has its first provider: a skill is a tool that moves the robot. It is a file of `tools/` like the others,
+and what makes it one is that its function's first parameter is `robot`.
+
+```python
+"""tools/stack_on.py"""
+
+
+def stack_on(robot, a, b, gap=0.047):
+    """Pick the block at a and put it on the block at b. Returns place's report."""
+    robot.pick(a)
+    return robot.place([b[0], b[1], b[2] + gap])
+```
+
+A program calls it without that argument, `stack_on(a, b)`. The skill gets the primitives it names, as
+`robot.<primitive>(...)`, and they are the ones the program itself calls: each call inside a skill runs on the robot as
+it is made, counts toward `--code-max-calls` and `--code-max-move`, stands in the program's log, and is refused where
+the program's own would be. Which primitives those are is read from the text, so `robot` is used in no other way than
+`robot.<name>(...)` and as the first argument of a function of the same file whose first parameter is `robot` too. The
+server refuses a name the robot has in no tier, and the run does not start where its tier lacks one: a skill made with
+`--scripted`'s `pick` does not run without the flag, in place of failing in the middle of an episode.
+
+The prompt lists skills under `SKILLS`, after the tools, each with its signature, its docstring and the primitives it
+calls, and the result's `code_tools` has them in `skills`. Everything else is a tool's: the form, the digest, the
+count, the refusals, and the gate, where a `tool` revision keeps a folder with a new skill only on runs that called it.
+
+What was run here: robosuite's `Stack`, seeds 0 to 4, on a Linux host as root, with `--code=true --code-api=low
+--scripted --privileged`. No model took part: `--code-oracle` ran one program that reads the two cubes' true positions
+and calls `stack_on`, so this shows that the pieces work together and nothing about skills a planner would write. The
+parent's `stack_on` lets go 6 cm beside the green cube, the candidate's is the one above. The parent solved 0 of 5, the
+candidate 5 of 5, and the gate accepted the candidate, its reason ending in `the candidate's tools: stack_on (5 calls in
+5 of 5 scored episodes)`.
+
+Not covered: a model that writes a skill from an episode that worked, skills that call each other or a tool, a skill
+as a tool of the planner outside code mode, real robots, and the documents (`SKILL.md`) that RoboSkill and others keep.
 
 ## Value maps
 

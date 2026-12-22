@@ -214,3 +214,59 @@ def test_the_command_prints_the_descriptions_or_the_refusals(tmp_path, capsys):
     assert "tool `normalize_vector`: the name is taken" in out.err
     assert tool_check.main([str(tmp_path / "none")]) == 1
     assert tool_check.main([]) == 1
+
+
+# ---- skills: a tool that takes `robot` -----------------------------------------------------------
+
+SKILL = '''"""A skill."""
+
+
+def _over(robot, p, dz=0.1):
+    robot.move_to([p[0], p[1], p[2] + dz])
+
+
+def stack(robot, a, b, dz: float = 0.05) -> str:
+    """Pick at a and place on b."""
+    _over(robot, a)
+    robot.pick(a)
+    return [robot.place(q) for q in [[b[0], b[1], b[2] + dz]]][0]
+'''
+
+
+def test_a_skill_says_which_primitives_it_calls_and_hides_robot_from_the_program():
+    d = check("stack", SKILL)
+    assert d["uses"] == ["move_to", "pick", "place"]
+    assert d["signature"] == "stack(a, b, dz: float=0.05) -> str"
+    # The parameter's position is what makes one: a tool may have an argument of that name elsewhere.
+    plain = check("t", 'def t(x, robot):\n    """T."""\n    return robot\n')
+    assert "uses" not in plain and plain["signature"] == "t(x, robot)"
+    alone = 'def go(robot, /):\n    """Go."""\n    robot.home()\n    go(robot)\n'
+    assert check("go", alone)["signature"] == "go()"
+
+
+@pytest.mark.parametrize(
+    ("source", "why"),
+    [
+        ("    r = robot\n    r.home()\n", "line 3 uses `robot` in another way"),
+        ("    f = robot.home\n    f()\n", "line 3 uses `robot` in another way"),
+        ("    robot.home()\n    robot = 1\n", "line 4 uses `robot` in another way"),
+        ("    robot.home()\n    robot.x = 1\n", "line 4 uses `robot` in another way"),
+        ("    robot.home()\n    _h(robot)\n", "line 4 uses `robot` in another way"),
+        ("    robot.home()\n    _g(1, robot)\n", "line 4 uses `robot` in another way"),
+        ("    f = lambda robot: robot.home()\n", "line 3 uses `robot` in another way"),
+        ("    return 1\n", "calls no primitive of it"),
+    ],
+)
+def test_a_skill_whose_text_does_not_tell_its_primitives_is_refused(source, why):
+    text = f'def s(robot):\n    """S."""\n{source}\n\ndef _h(x):\n    return x\n\n\ndef _g(robot, y):\n    return y\n'
+    with pytest.raises(ToolError, match=why):
+        check("s", text)
+
+
+def test_the_robot_of_a_skill_has_no_default():
+    for text in (
+        'def s(robot=None):\n    """S."""\n    robot.home()\n',
+        'def s(robot):\n    """S."""\n    robot.home()\n\n\ndef _h(robot=None, x=1):\n    robot.home()\n',
+    ):
+        with pytest.raises(ToolError, match="gives `robot` a default value"):
+            check("s", text)

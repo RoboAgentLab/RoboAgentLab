@@ -97,6 +97,7 @@ import tempfile
 import threading
 import time
 import traceback
+import types
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -624,6 +625,17 @@ def _load_tool(name: str, source: str) -> Callable[..., Any]:
     return scope[name]
 
 
+def _bound(fn: Callable[..., Any], stubs: dict[str, Callable[..., Any]]):
+    """Skill ``fn`` as the program calls it: its ``robot`` is the primitives it names, the program's own stubs."""
+    robot = types.SimpleNamespace(**stubs)
+
+    @functools.wraps(fn)
+    def call(*args, **kwargs):
+        return fn(robot, *args, **kwargs)
+
+    return call
+
+
 def _counted(fn: Callable[..., Any], counts: dict[str, int], name: str):
     """``fn`` as the program gets it: every call of it is counted."""
 
@@ -1061,9 +1073,11 @@ def _child_main(
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         for tool in tools or []:
             try:
-                g[tool["name"]] = _counted(
-                    _load_tool(tool["name"], tool["source"]), counts, tool["name"]
-                )
+                fn = _load_tool(tool["name"], tool["source"])
+                if tool.get("uses"):
+                    # A skill: the stubs as they are now, whatever the program does to its names.
+                    fn = _bound(fn, {n: g[n] for n in tool["uses"]})
+                g[tool["name"]] = _counted(fn, counts, tool["name"])
             except BaseException as exc:  # whatever its text raised as it was defined
                 tb = (
                     f"{traceback.format_exc()}\ntool `{tool['name']}` failed to load "
@@ -1308,9 +1322,17 @@ class CodeRunner:
         """``code.tools``: ``[{name, signature, doc, sha256, kind}]`` of a harness's tools, a list of
         ``{name, source, sha256}``, or a ValueError that says why one is refused
         (``utils/tool_check.py``). A tool may not have the name of a primitive of any tier of this
-        robot. Nothing of a tool runs here."""
-        reserved = reserved_names(p.name for p in self._primitives)
-        return [{**d, "kind": "tool"} for d in tool_check.check_all(tools, reserved)]
+        robot. Nothing of a tool runs here. A skill (a tool that takes ``robot``) has ``kind`` ``skill``
+        and ``uses``, the primitives it calls, each one of this robot's in some tier."""
+        known = {p.name for p in self._primitives}
+        described = tool_check.check_all(tools, reserved_names(known))
+        for d in described:
+            unknown = [n for n in d.get("uses", ()) if n not in known]
+            if unknown:
+                raise tool_check.ToolError(
+                    f"skill `{d['name']}` calls {', '.join(unknown)}, which this robot has in no tier"
+                )
+        return [{**d, "kind": "skill" if "uses" in d else "tool"} for d in described]
 
     def remote_waiver(self) -> str | None:
         """Why this call may run a program although :func:`code_isolation_error` refuses, else
@@ -1475,7 +1497,8 @@ class CodeRunner:
             raise ValueError("timeout_s must be positive")
         if max_move_m is not None and not (float(max_move_m) >= 0):
             raise ValueError("max_move_m must be a non-negative number")
-        tool_names = None if tools is None else [d["name"] for d in self.tools(tools)]
+        described = None if tools is None else self.tools(tools)
+        tool_names = None if described is None else [d["name"] for d in described]
         refusal = self._refusal()
         if refusal is not None:
             raise CodeIsolationError(refusal)
@@ -1487,6 +1510,12 @@ class CodeRunner:
             )
         allowed = self.primitives(tier, privileged)
         names = [p.name for p in allowed]
+        for d in described or ():
+            absent = [n for n in d.get("uses", ()) if n not in names]
+            if absent:
+                raise tool_check.ToolError(
+                    f"skill `{d['name']}` calls {', '.join(absent)}, which this run's {tier} tier does not have"
+                )
         helper_names = [
             *(HELPERS if helpers else ()),
             *(VALUE_MAP_HELPERS if value_map else ()),
@@ -1516,7 +1545,11 @@ class CodeRunner:
             "uid": uid,
         }
         if tools is not None:
-            setup["tools"] = [{"name": t["name"], "source": t["source"]} for t in tools]
+            uses = {d["name"]: d.get("uses", []) for d in described or ()}
+            setup["tools"] = [
+                {"name": t["name"], "source": t["source"], "uses": uses[t["name"]]}
+                for t in tools
+            ]
         if self._begin:
             self._begin()
         with self._lock:

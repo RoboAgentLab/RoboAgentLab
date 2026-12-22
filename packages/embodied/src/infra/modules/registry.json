@@ -609,7 +609,7 @@
 		{
 			"id": "evo/skill",
 			"state": "partial",
-			"title": "retains a program or skill"
+			"title": "retains a program or skill (a harness folder's tool whose first parameter is `robot`: one Python function that calls the robot's primitives by name through the program's own budget, limits and log, listed under SKILLS in the prompt of a code-mode run and kept by the gate as a tool is; a model that writes a skill from an episode that worked, skills that call each other, real robots and skill documents a planner reads not yet)"
 		},
 		{
 			"id": "evo/weights",
@@ -634,7 +634,7 @@
 		{
 			"id": "evo/tool",
 			"state": "partial",
-			"title": "retains a tool (a harness folder's tools/<name>.py: one Python function each, which a program of code mode calls beside the robot's primitives, checked by its form, loaded in the sandboxed program's own process and counted per call; kept by the gate on reports whose runs read the folder and called a tool the candidate adds or changes; a model that proposes tools, test cases of a tool, a call inside an episode that keeps one, tools that call primitives or each other, real robots and runs without code mode not yet)"
+			"title": "retains a tool (a harness folder's tools/<name>.py: one Python function each, which a program of code mode calls beside the robot's primitives, checked by its form, loaded in the sandboxed program's own process and counted per call; kept by the gate on reports whose runs read the folder and called a tool the candidate adds or changes; a model that proposes tools, test cases of a tool, a call inside an episode that keeps one, tools that call each other (one that calls primitives is a skill, evo/skill's), real robots and runs without code mode not yet)"
 		},
 		{
 			"id": "evo/morphology",
