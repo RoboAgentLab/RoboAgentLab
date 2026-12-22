@@ -1238,13 +1238,13 @@ pi -p -e packages/embodied/src/robots/<robot> --demos-file demos.json ...       
 pi -p -e packages/embodied/src/robots/<robot> --demos-file demos.json --demos 3 ...    # the 3 most like the task
 ```
 
-A demos file is JSON `{"source": "<where the examples come from>", "examples": [{"id"?, "task": {<task fields>},
-"text": "<what the prompt shows>"}]}`; an example without an id is `#<n>`, its place in the file. On its own, every
-example goes into the prompt in file order (`fixed`); with `--demos <k>`, the k most like the task by the store's
-TF-IDF, never the same task instance (`retrieved`). Giving `--demos-dir` as well names two sources, and the robot
-refuses to start. Like a store, a demos file is never read under `~/.pi` (by the path as written, by where its links
-lead, or by a spelling a case-folding volume opens as `~/.pi`). A file there, one that cannot be read and one that
-does not hold that shape stop the robot at start as well, with the reason (the result row has `env_error` and the
+A demos file is JSON `{"source": "<where the examples come from>", "examples": [{"id"?, "task": {<task fields>}, "text":
+"<what the prompt shows>", "frames"?: [<pictures, below>]}]}`; an example without an id is `#<n>`, its place in the
+file. On its own, every example goes into the prompt in file order (`fixed`); with `--demos <k>`, the k most like the
+task by the store's TF-IDF, never the same task instance (`retrieved`). Giving `--demos-dir` as well names two sources,
+and the robot refuses to start. Like a store, a demos file is never read under `~/.pi` (by the path as written, by where
+its links lead, or by a spelling a case-folding volume opens as `~/.pi`). A file there, one that cannot be read and one
+that does not hold that shape stop the robot at start as well, with the reason (the result row has `env_error` and the
 message): an eval run without the examples it names would be wasted whole. The start reads the file before the robot
 boots, and the section shows that read. `freeze` writes the episodes `--ids` names, or the `--k` that `search` prints
 for `--task`, each with its verdict and what `--demos` shows of it, and never overwrites a file. From either source the
@@ -1258,7 +1258,30 @@ may change it (between two harness folders, only when the flags they declare dif
 A store is not versioned and records no digest, so runs that are to be compared read a frozen file. A
 paper's examples are passed by path, with `source` naming the paper, its commit and its licence; none from a
 repository without a licence is committed here. Code mode's docstring examples belong to its tiers (`low` keeps them,
-`low-noexamples` drops them), not to this module. Recorded demonstrations with frames are not part of this.
+`low-noexamples` drops them), not to this module.
+
+An example may have pictures of the demonstration, as the works that show a planner keyframes of a recorded episode do:
+
+```bash
+node packages/embodied/src/scripts/episodes.mjs freeze <store> --robot libero --ids <id> --out demos.json --frames 6 runs/libero/*/
+```
+
+In the file they are the example's `"frames": [{"file", "sha256", "caption"?}]`: PNG or JPEG files inside the demos
+file's folder (a path relative to it, never leading out of it or into `~/.pi`), at most 3.75 MB each. The digests are
+required, since `context_version.demos_digest` covers the pictures only through them, and a picture that is missing or
+is not the one its digest names stops the robot at start as any other fault of the file does. `freeze --frames <n>`
+takes the pictures of `n` of an episode's tool results, evenly spaced with the first and the last among them (every view
+of each), from the recorded sessions named after it, matched to the episodes by digest, and writes them to
+`demos-frames/` beside the file; an episode whose session is not named or shows no picture is an error. Frames of a
+benchmark's own dataset or of a video are given by writing the file; no converter is part of this.
+
+A system prompt holds text only, so the pictures of the examples shown are the first message of each of the planner's
+requests, each under its example's number and caption. They are no camera frames of the episode: `--keep-images` neither
+counts nor stubs them, and `--stateless` and a compaction keep them. The session file does not hold them; the result's
+`demos.frames` lists `{example, file, sha256}`. A prompt shows at most 40 pictures and 12 MB of them, later examples
+left out first, text and pictures together. With `--keep-images 0` (without `--anchor-image`) or in MotorMind mode,
+where the planner is shown no camera frame or its messages are built by the mode, a file with pictures is refused. A
+demos file's pictures reach only a planner whose model takes images.
 
 `evo/gate` (`src/infra/gate.ts`, `src/scripts/gate.mjs`) keeps a candidate only when its gate accepts it on stored
 reports:

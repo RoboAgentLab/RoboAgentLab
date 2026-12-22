@@ -734,7 +734,13 @@ function toyRobot(values: Record<string, unknown>, o: { hasUI?: boolean } = {}) 
 		await emit("agent_end");
 		return result();
 	};
-	return { emit, prompt, episode, result, entries, notes };
+	const context = async (messages: any[]) => {
+		let out = messages;
+		for (const fn of handlers.get("context") ?? [])
+			out = (await fn({ type: "context", messages: out }, ctx))?.messages ?? out;
+		return out;
+	};
+	return { emit, prompt, episode, result, entries, notes, context };
 }
 
 test("defineRobot mounts --demos: the robot's prompt gets the section after it, and the result row records demos and the modules", async (t) => {
@@ -884,6 +890,7 @@ test("a demos file's examples render in order under the cap; retrieval from them
 		id: `e${i}`,
 		task: { task: `t${i}` },
 		text: "x".repeat(3_000),
+		frames: [],
 	}));
 	const cut = renderExamples(big, "fixed");
 	assert.ok(cut.text.length <= MAX_SECTION);
@@ -892,9 +899,9 @@ test("a demos file's examples render in order under the cap; retrieval from them
 	// A short example after one that does not fit is not shown either, so the section's numbers have no gap.
 	const after = renderExamples(
 		[
-			{ id: "fits", task: { task: "a" }, text: "1. a" },
-			{ id: "long", task: { task: "b" }, text: "x".repeat(MAX_SECTION) },
-			{ id: "short", task: { task: "c" }, text: "1. c" },
+			{ id: "fits", task: { task: "a" }, text: "1. a", frames: [] },
+			{ id: "long", task: { task: "b" }, text: "x".repeat(MAX_SECTION), frames: [] },
+			{ id: "short", task: { task: "c" }, text: "1. c", frames: [] },
 		],
 		"fixed",
 	);
@@ -904,7 +911,8 @@ test("a demos file's examples render in order under the cap; retrieval from them
 		["1"],
 	);
 	// The bound is the whole section's length: exactly MAX_SECTION characters is kept, one more is not.
-	const sized = (n: number) => renderExamples([{ id: "one", task: { task: "t" }, text: "x".repeat(n) }], "fixed");
+	const sized = (n: number) =>
+		renderExamples([{ id: "one", task: { task: "t" }, text: "x".repeat(n), frames: [] }], "fixed");
 	const rest = sized(1).text.length - 1;
 	assert.equal(sized(MAX_SECTION - rest).text.length, MAX_SECTION);
 	assert.deepEqual(sized(MAX_SECTION - rest).shown, ["one"]);
@@ -924,8 +932,8 @@ test("a demos file's examples render in order under the cap; retrieval from them
 	);
 	assert.deepEqual(retrieveExamples(f.examples, { task: "open the top drawer", seed: "2" }, 3), []);
 	const twins = [
-		{ id: "z", task: { task: "stack" }, text: "a" },
-		{ id: "a", task: { task: "stack" }, text: "b" },
+		{ id: "z", task: { task: "stack" }, text: "a", frames: [] },
+		{ id: "a", task: { task: "stack" }, text: "b", frames: [] },
 	];
 	assert.deepEqual(
 		retrieveExamples(twins, { task: "stack", seed: "0" }, 2).map((r) => r.example.id),
@@ -1320,4 +1328,32 @@ test("defineRobot mounts --demos-file: the examples follow the robot's prompt, t
 	assert.match(both.notes.join("\n"), /^toy unavailable: --demos-file cannot run with --demos-dir/);
 	assert.equal(both.result().env_error, true);
 	assert.match(both.result().error, /^--demos-file cannot run with --demos-dir/);
+});
+
+test("defineRobot sends a demos file's pictures first, whatever --keep-images trims, and refuses them where the planner is shown none", async (t) => {
+	const d = tmp(t);
+	const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+	writeFileSync(join(d, "p.png"), bytes);
+	const frames = [1, 2].map(() => ({ file: "p.png", sha256: sha256(bytes) }));
+	const file = demosFile(d, [{ task: { task: "stack" }, text: "1. pick", frames }]);
+	const flags = { "demos-file": file, task: "stack", seed: "3" };
+	const toy = toyRobot(flags);
+	await toy.emit("session_start");
+	await toy.prompt();
+	const shot = (id: string) => ({
+		role: "toolResult",
+		toolCallId: id,
+		toolName: "observe",
+		content: [{ type: "image", data: "eA==", mimeType: "image/png" }],
+	});
+	const sent = await toy.context([{ role: "user", content: "go" }, shot("a"), shot("b")]);
+	const kinds = sent.map((m: any) => (typeof m.content === "string" ? "text" : m.content.map((c: any) => c.type)));
+	// --keep-images 1 (the toy's) keeps the last camera frame, and both pictures of the example.
+	assert.deepEqual(kinds, [["text", "text", "image", "text", "image"], "text", ["text"], ["image"]]);
+	const blind = toyRobot({ ...flags, "keep-images": "0" }, { hasUI: true });
+	await blind.emit("session_start");
+	assert.match(blind.notes.join("\n"), /demos\.json has pictures, and --keep-images 0 shows the planner none/);
+	const anchored = toyRobot({ ...flags, "keep-images": "0", "anchor-image": true }, { hasUI: true });
+	await anchored.emit("session_start");
+	assert.doesNotMatch(anchored.notes.join("\n"), /has pictures/);
 });

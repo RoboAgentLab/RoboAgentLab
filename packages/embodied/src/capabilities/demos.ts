@@ -9,7 +9,7 @@
  *   under ~/.pi (by the path as written, where its links lead, or a case-folded spelling) or at a path the system
  *   cannot open, refuses the start as an unusable file does; a store that is empty or does not exist yet runs with no
  *   examples (a flywheel's first run has an empty store).
- * - A demos file (`--demos-file`, `{source, examples: [{id?, task, text}]}`: a paper's few-shot block, or episodes
+ * - A demos file (`--demos-file`, `{source, examples: [{id?, task, text, frames?}]}`: a paper's few-shot block, or episodes
  *   frozen from a store with `episodes.mjs freeze`): on its own every example, in file order (`fixed`); with
  *   `--demos <k>` the k most like this task by the store's retrieval (`retrieved`, `mem/retrieval`). Giving
  *   `--demos-dir` too names two sources, and the robot refuses to start (`configError`). So does a file that cannot
@@ -17,6 +17,12 @@
  *   eval run without the examples it names is wasted whole. The start's check reads the file before the robot boots,
  *   and that read is what the session's section shows.
  * Retrieval, from either, never takes the same task instance (every task field equal, the seed included).
+ *
+ * An example of a demos file may have pictures (`frames`, ../infra/demo-frames.ts). A system prompt holds text only, so
+ * the pictures of the examples shown are the first message of every request of the session's own turns, put there as
+ * the request is made: they are no camera frames of this episode, so `--keep-images` neither counts nor stubs them, a
+ * compaction or `--stateless` does not drop them, and the session file does not hold them (the record's `frames` and the
+ * file's digest name them). A run whose planner is shown no picture refuses a file that has some (`noFrames`).
  *
  * The section is chosen once per session and kept for every later prompt of it, so the planner's prompt does not
  * change mid-episode; MAX_SECTION bounds it, later examples left out first. The result records `demos` {kind: fixed |
@@ -32,6 +38,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { dir as cfgDir } from "../infra/config.ts";
+import { type Frame, framesContent } from "../infra/demo-frames.ts";
 import {
 	checkEpisodes,
 	type DemoKind,
@@ -46,14 +53,28 @@ import {
 /** Where a run's examples came from and how they were chosen (../infra/modules/run.ts reads its modules from it). */
 export type DemosUse = { source: "store" | "file"; kind: DemoKind };
 
-type Chosen = { section: string; digest: string | null; record: Record<string, unknown> };
+type Chosen = {
+	section: string;
+	digest: string | null;
+	record: Record<string, unknown>;
+	/** The message with the shown examples' pictures, when they have any. */
+	pictures?: ReturnType<typeof framesContent>;
+};
 /** A demos file as read, or why it cannot be used. */
 type FileRead = ReturnType<typeof readDemoFile> | { error: string };
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const NO_STORE = "--demos needs --demos-dir or dirs.episodes";
 
-export function demos(pi: ExtensionAPI, opts: { robot: string; task: () => Record<string, string> }) {
+export function demos(
+	pi: ExtensionAPI,
+	opts: {
+		robot: string;
+		task: () => Record<string, string>;
+		/** Why this run's planner is shown no picture (`--keep-images 0`, a mode of its own), else undefined. */
+		noFrames?: () => string | undefined;
+	},
+) {
 	pi.registerFlag("demos", {
 		type: "string",
 		default: "0",
@@ -69,7 +90,7 @@ export function demos(pi: ExtensionAPI, opts: { robot: string; task: () => Recor
 		type: "string",
 		default: "",
 		description:
-			'A file of examples for the prompt ({"source", "examples": [{"id"?, "task", "text"}]}): all of them in order, or with --demos k the k most like this task',
+			'A file of examples for the prompt ({"source", "examples": [{"id"?, "task", "text", "frames"?}]}): all of them in order, or with --demos k the k most like this task',
 	});
 	const k = () => {
 		const n = Number(pi.getFlag("demos") ?? 0);
@@ -121,7 +142,9 @@ export function demos(pi: ExtensionAPI, opts: { robot: string; task: () => Recor
 		if (refused) return refused;
 		if (!file()) return k() > 0 ? storeError() : undefined;
 		checked = tryReadFile();
-		return "error" in checked ? checked.error : undefined;
+		if ("error" in checked) return checked.error;
+		const why = checked.demos.examples.some((x) => x.frames.length) ? opts.noFrames?.() : undefined;
+		return why ? `demos: ${file()} has pictures, and ${why}` : undefined;
 	};
 	let chosen: Chosen | undefined;
 
@@ -187,7 +210,14 @@ export function demos(pi: ExtensionAPI, opts: { robot: string; task: () => Recor
 		record.sha256 = sha256;
 		record.examples = f.examples.length;
 		record.shown = shown;
-		return { section: text, digest: sha256, record };
+		// The section numbers its examples in the order picked, and shows the first of them.
+		const seen = picked.slice(0, shown.length).map((x, i) => ({ n: i + 1, id: x.id, frames: x.frames }));
+		const pictures = framesContent(seen);
+		if (pictures)
+			record.frames = seen.flatMap(({ id, frames }) =>
+				frames.map((x: Frame) => ({ example: id, file: x.file, sha256: x.sha256 })),
+			);
+		return { section: text, digest: sha256, record, pictures };
 	}
 
 	// Only the choice is reset: robot.ts runs its start, and with it the check that reads the file, before this
@@ -203,6 +233,17 @@ export function demos(pi: ExtensionAPI, opts: { robot: string; task: () => Recor
 		if (!on()) return undefined;
 		const { section } = once();
 		return section ? { systemPrompt: `${event.systemPrompt}\n\n${section}` } : undefined;
+	});
+	pi.on("context", (event) => {
+		if (!on() || !chosen?.pictures) return undefined;
+		const first = {
+			role: "custom" as const,
+			customType: "demo_frames",
+			content: chosen.pictures,
+			display: false,
+			timestamp: event.messages[0]?.timestamp ?? 0,
+		};
+		return { messages: [first, ...event.messages] };
 	});
 
 	return {

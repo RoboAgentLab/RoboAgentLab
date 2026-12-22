@@ -3,6 +3,7 @@
  * episodes.mjs add <store> <session dir or file>...
  * episodes.mjs search <store> --robot <name> --task <json> [--k 3] [--all]
  * episodes.mjs freeze <store> --robot <name> (--ids <id>,<id>... | --task <json> [--k 3]) --out <file>
+ *                             [--frames <n> <session dir or file>...]
  *
  * `mem/episodes` and `mem/retrieval` (src/infra/episodes.ts). `add` reads recorded pi sessions (the session files of each
  * directory, ../infra/session-files.ts, or a file named outright) and stores the episode each records: the robot, the
@@ -18,7 +19,9 @@
  * `freeze` writes episodes of --robot as a demos file for `--demos-file` (`loop/demos`): those --ids names, in that
  * order, or the --k (3) that `search` prints for --task. Each example is the episode's id, its task fields and what
  * `--demos` shows of it (the verdict, the calls in order, the summary). The file's path, digest and example ids go to
- * stdout as JSON. --out is never overwritten.
+ * stdout as JSON. --out is never overwritten. With --frames <n> and the recorded sessions the episodes came from (matched
+ * by digest), each example also gets the pictures of n of its tool results, evenly spaced, the first and the last among
+ * them, written to `<out without .json>-frames/` (src/infra/demo-frames.ts).
  *
  * A store, and --out, are never under ~/.pi. Exit 1 on a usage error, for `add` when a named path is missing, and for
  * `freeze` when an episode is not in the store or --out cannot be written.
@@ -37,7 +40,7 @@ import {
 import { hasSessionHeader, sessionFiles } from "../infra/session-files.ts";
 
 const USAGE =
-	"usage: episodes.mjs add <store> <session dir or file>... | episodes.mjs search <store> --robot <name> --task <json> [--k 3] [--all] | episodes.mjs freeze <store> --robot <name> (--ids <id>,<id>... | --task <json> [--k 3]) --out <file>";
+	"usage: episodes.mjs add <store> <session dir or file>... | episodes.mjs search <store> --robot <name> --task <json> [--k 3] [--all] | episodes.mjs freeze <store> --robot <name> (--ids <id>,<id>... | --task <json> [--k 3]) --out <file> [--frames <n> <session dir or file>...]";
 
 /** --task: a JSON object of task fields, each value as a string. */
 function taskOf(json) {
@@ -51,11 +54,18 @@ function taskOf(json) {
 	return Object.fromEntries(Object.entries(task).map(([key, v]) => [key, String(v)]));
 }
 
-/** --k: a whole number of at least 1, 3 when not given. */
-function kOf(value) {
+/** --k (3 when not given) or --frames: a whole number of at least 1. */
+function kOf(value, name = "--k") {
 	const k = value === undefined ? 3 : Number(value);
-	if (!Number.isInteger(k) || k < 1) throw new Error(`--k must be a whole number >= 1, not ${value}`);
+	if (!Number.isInteger(k) || k < 1) throw new Error(`${name} must be a whole number >= 1, not ${value}`);
 	return k;
+}
+
+/** The session files of a path given: a directory's, or the file itself; [] for a file that is no pi session. */
+function sessionsAt(p) {
+	const abs = resolve(p);
+	if (!existsSync(abs)) throw new Error(`${p} does not exist`);
+	return statSync(abs).isDirectory() ? sessionFiles(abs) : hasSessionHeader(abs) ? [abs] : [];
 }
 
 try {
@@ -68,21 +78,20 @@ try {
 			all: { type: "boolean" },
 			ids: { type: "string" },
 			out: { type: "string" },
+			frames: { type: "string" },
 		},
 	});
 	const [cmd, store, ...paths] = positionals;
 	if (!store || !["add", "search", "freeze"].includes(cmd)) throw new Error(USAGE);
 	checkStore(store);
-	const freezing = values.ids !== undefined || values.out !== undefined;
+	const freezing = values.ids !== undefined || values.out !== undefined || values.frames !== undefined;
 	if (cmd === "add") {
 		if (!paths.length || values.robot || values.task || values.k || values.all || freezing) throw new Error(USAGE);
 		const counts = { sessions: 0, added: 0, already: 0, skipped: 0 };
 		const write = episodeWriter(store);
 		for (const p of paths) {
-			const abs = resolve(p);
-			if (!existsSync(abs)) throw new Error(`${p} does not exist`);
-			const files = statSync(abs).isDirectory() ? sessionFiles(abs) : hasSessionHeader(abs) ? [abs] : [];
-			if (!statSync(abs).isDirectory() && !files.length) console.error(`${p}: skipped: not a pi session file`);
+			const files = sessionsAt(p);
+			if (!statSync(resolve(p)).isDirectory() && !files.length) console.error(`${p}: skipped: not a pi session file`);
 			for (const file of files) {
 				counts.sessions++;
 				const got = episodeFromSession(readFileSync(file, "utf8"), file);
@@ -106,7 +115,8 @@ try {
 	} else {
 		// Exactly one of --ids and --task; --k goes with --task.
 		const byIds = values.ids !== undefined;
-		if (paths.length || !values.robot || !values.out || values.all || byIds === (values.task !== undefined))
+		const framed = values.frames !== undefined;
+		if (paths.length > 0 !== framed || !values.robot || !values.out || values.all || byIds === (values.task !== undefined))
 			throw new Error(USAGE);
 		if (byIds && values.k !== undefined) throw new Error(USAGE);
 		const pick = byIds
@@ -117,8 +127,21 @@ try {
 						.filter(Boolean),
 				}
 			: { task: taskOf(values.task), k: kOf(values.k) };
-		const { demos, sha256 } = freezeEpisodes(store, values.robot, pick, values.out);
-		console.log(JSON.stringify({ out: resolve(values.out), sha256, examples: demos.examples.map((e) => e.id) }));
+		const { demos, sha256 } = freezeEpisodes(
+			store,
+			values.robot,
+			pick,
+			values.out,
+			framed ? { n: kOf(values.frames, "--frames"), sessions: paths.flatMap(sessionsAt) } : undefined,
+		);
+		console.log(
+			JSON.stringify({
+				out: resolve(values.out),
+				sha256,
+				examples: demos.examples.map((e) => e.id),
+				...(framed ? { frames: demos.examples.map((e) => e.frames.length) } : {}),
+			}),
+		);
 	}
 } catch (e) {
 	console.error(`episodes: ${e instanceof Error ? e.message : e}`);

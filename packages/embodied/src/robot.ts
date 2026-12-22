@@ -1665,7 +1665,16 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	// (./capabilities/harness.ts). Mounted before the sections below, so theirs follow it.
 	const ha = harness(pi, { real: () => spec.code?.real === true });
 	// --demos, --demos-file: in-context examples appended to the robot's prompt (./capabilities/demos.ts).
-	const dm = demos(pi, { robot: name, task: () => task });
+	const dm = demos(pi, {
+		robot: name,
+		task: () => task,
+		noFrames: () =>
+			mm?.on() === true
+				? "MotorMind mode builds its planner's messages itself"
+				: Number(pi.getFlag("keep-images")) === 0 && !anchored()
+					? "--keep-images 0 shows the planner none"
+					: undefined,
+	});
 	// --preferences, --preferences-write: a user's stored preferences as a section after the robot's prompt, and the
 	// tool that adds one (./capabilities/preferences.ts).
 	const pf = preferences(pi);
