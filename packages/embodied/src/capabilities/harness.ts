@@ -8,16 +8,22 @@
  * the run has another value of one, when the folder is no harness, and when it has a prompt that no model would read
  * (../primitives/optional.ts `sectionUnread`). A harness without a prompt runs there too.
  *
+ * Its tools (`evo/tool`, tools/<name>.py) are code mode's to run (../modes/code): the programs of the run call them by
+ * name. A harness with tools is refused where no program could call them, or where they would go unseen, instead of
+ * running without them: outside code mode, on a real robot (its operator confirms a program by its text and would not
+ * see the tools), and with the fine-tuned planner's code surface, whose own text of the API never names them.
+ *
  * The start's read is the one the session shows: the text and the digest are fixed there, whatever is written to the
- * folder since. It mounts no tool, and the run lists no module for it: what changes a harness is the pipeline that
+ * folder since. It mounts no tool of pi's, and the run lists no module for it: what changes a harness is the pipeline that
  * proposes and retains one, not the run that reads it.
  *
  * Records: the context version's `harness_digest` (../planner/context-version.ts, only with the flag) and the result's
- * `harness` {dir, digest, flags}. The text itself is in the recorded system prompt.
+ * `harness` {dir, digest, flags}, with `tools` [{name, sha256}] when it has some. The prompt's text itself is in the
+ * recorded system prompt, and how often each tool was called in code mode's `code_tools`.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type HarnessFolder, readHarness } from "../infra/harness.ts";
+import { type HarnessFolder, type HarnessTool, readHarness } from "../infra/harness.ts";
 import { providerDefault, trackedFlags } from "../infra/params.ts";
 import { norm } from "../infra/tiers.ts";
 import { sectionUnread } from "../primitives/optional.ts";
@@ -25,7 +31,7 @@ import { sectionUnread } from "../primitives/optional.ts";
 /** The folder as the start read it, or why it cannot be used. */
 type Read = { harness: HarnessFolder; error?: undefined } | { harness?: undefined; error: string };
 
-export function harness(pi: ExtensionAPI) {
+export function harness(pi: ExtensionAPI, robot: { real?: () => boolean } = {}) {
 	pi.registerFlag("harness", {
 		type: "string",
 		default: "",
@@ -79,7 +85,25 @@ export function harness(pi: ExtensionAPI) {
 				);
 			return `--harness ${path()} declares ${values.join(", ")}: ${advice.join("; ")}`;
 		}
-		return prompt === null ? undefined : sectionUnread(pi, "harness", "the harness's prompt", provider);
+		return (
+			toolsError(provider) ??
+			(prompt === null ? undefined : sectionUnread(pi, "harness", "the harness's prompt", provider))
+		);
+	}
+
+	/** Why a harness with tools cannot run here: no program could call them, or nobody would see them. */
+	function toolsError(provider?: string): string | undefined {
+		const tools = checked?.harness?.tools ?? [];
+		if (!tools.length) return undefined;
+		const has = `--harness ${path()} has tools (${tools.map((tool) => tool.name).join(", ")})`;
+		const code = pi.getFlag("code");
+		if (!(code === true || code === "true" || code === "pure" || code === "both"))
+			return `${has}, which only a program of code mode can call: give the run --code, or leave tools/ out of the folder`;
+		if (robot.real?.())
+			return `${has}: on a real robot the operator confirms a program by its text and would not see them, so a harness with tools runs in simulation only`;
+		if (provider === "finetuned" && String(pi.getFlag("ft-surface") ?? "").trim() === "code")
+			return `${has}, which --ft-surface code would never name: the fine-tuned planner writes the API's text itself`;
+		return undefined;
 	}
 
 	// Only the choice is reset: robot.ts runs its start, and with it the check that reads the folder, before this
@@ -102,6 +126,11 @@ export function harness(pi: ExtensionAPI) {
 		on,
 		configError,
 		/**
+		 * The harness's tools as the session's start read them, for code mode: the bytes that were checked, never read
+		 * again. Empty without a harness, without tools, and when the folder could not be read.
+		 */
+		tools: (): HarnessTool[] => (on() ? ((checked ?? once()).harness?.tools ?? []) : []),
+		/**
 		 * The harness's digest as the session's start read it (`context_version.harness_digest`); null without one, and
 		 * when the folder could not be read (a start that failed).
 		 */
@@ -111,8 +140,9 @@ export function harness(pi: ExtensionAPI) {
 			if (!on()) return {};
 			const read = once();
 			if (read.error !== undefined) return { harness: { dir: path(), digest: null, flags: {}, error: read.error } };
-			const { dir, digest, flags } = read.harness;
-			return { harness: { dir, digest, flags } };
+			const { dir, digest, flags, tools } = read.harness;
+			const named = tools.map(({ name, sha256 }) => ({ name, sha256 }));
+			return { harness: { dir, digest, flags, ...(named.length ? { tools: named } : {}) } };
 		},
 	};
 }

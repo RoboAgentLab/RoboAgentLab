@@ -102,6 +102,7 @@ FRAMEWORK_RPC = frozenset(
         "code.run",
         "code.helpers",
         "code.preflight",
+        "code.tools",
         "code.set_limits",
         "env.get_env_meta",
         "env.reset",
@@ -126,6 +127,7 @@ NEVER_PRIMITIVES = frozenset(
         "code.api",
         "code.helpers",
         "code.preflight",
+        "code.tools",
         "code.set_limits",
     }
 )

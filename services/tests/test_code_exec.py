@@ -1118,3 +1118,161 @@ def test_a_done_message_written_just_before_the_child_exits_is_read_not_lost():
     outcome = r._serve(Conn(), ExitedProc(), [], state)
     assert outcome.kind == "done", outcome
     assert state.done["result"] == 7 and state.done["stdout"] == "hi\n"
+
+
+# --- a harness's tools (evo/tool) ---------------------------------------------------------------
+
+
+def _tool(name: str, source: str) -> dict:
+    import hashlib
+
+    return {
+        "name": name,
+        "source": source,
+        "sha256": hashlib.sha256(source.encode()).hexdigest(),
+    }
+
+
+SCALE = _tool(
+    "scale",
+    'K = 2\n\n\ndef scale(v):\n    """Twice v."""\n    return [K * x for x in v]\n',
+)
+SEES = _tool(
+    "sees",
+    'def sees():\n    """What its own globals hold."""\n    return sorted(k for k in globals() if not k.startswith("_"))\n',
+)
+
+
+def test_a_tool_is_called_by_its_name_and_its_calls_are_counted(monkeypatch):
+    toy = Toy()
+    r = runner(toy)
+    assert r.tools([SCALE]) == [
+        {
+            "name": "scale",
+            "signature": "scale(v)",
+            "doc": "Twice v.",
+            "sha256": SCALE["sha256"],
+            "kind": "tool",
+        }
+    ]
+    other = _tool("other", 'def other():\n    """Never called."""\n    return 1\n')
+    out = r.run(
+        "a = scale([0.1, 0, 0])\nmove(scale(a))\nRESULT = [a, scale.__doc__]\n",
+        tools=[SCALE, other],
+    )
+    assert out["status"] == "ran", out["error"]
+    assert out["result"] == [[0.2, 0, 0], "Twice v."]
+    assert out["tools"] == {"scale": 2, "other": 0}
+    assert toy.pos.tolist() == [0.4, 0, 0]
+    # A run without tools says nothing of them, and an empty list is a run with none to count.
+    assert "tools" not in r.run("RESULT = 1\n")
+    assert r.run("RESULT = 1\n", tools=[])["tools"] == {}
+
+
+def test_a_tool_sees_no_primitive_no_helper_and_no_other_tool(monkeypatch):
+    # `globals` is refused by the form's check: the question here is what the loader gives a tool.
+    monkeypatch.setattr(
+        code_exec.tool_check,
+        "check_all",
+        lambda tools, reserved=(): [{"name": t["name"]} for t in tools],
+    )
+    out = runner(Toy()).run(
+        "RESULT = [sees(), 'scale' in globals(), 'move' in globals()]\n",
+        tools=[SCALE, SEES],
+        helpers=True,
+    )
+    assert out["status"] == "ran", out["error"]
+    assert out["result"] == [["math", "np", "sees"], True, True]
+
+
+def test_a_tool_that_does_not_load_ends_the_run_before_the_program_starts(monkeypatch):
+    toy = Toy()
+    bad = _tool("bad", 'X = 1 / 0\n\n\ndef bad():\n    """Never defined."""\n')
+    out = runner(toy).run("move([0.1, 0, 0])\nRESULT = 1\n", tools=[SCALE, bad])
+    assert out["status"] == "error"
+    assert out["error"].startswith("tool `bad` failed to load (ZeroDivisionError)")
+    assert "ZeroDivisionError: division by zero" in out["traceback"]
+    assert toy.calls == [] and out["n_calls"] == 0 and out["result"] is None
+    assert out["tools"] == {"scale": 0, "bad": 0}
+
+
+def test_tools_are_checked_before_anything_starts():
+    toy = Toy()
+    r = runner(toy)
+    begun: list[int] = []
+    r._begin = lambda: begun.append(1)
+    for name in ("move", "cheat", "look", "normalize_vector", "np", "len"):
+        clash = _tool(name, f'def {name}():\n    """Hides another."""\n')
+        with pytest.raises(ValueError, match=f"tool `{name}`: the name is taken"):
+            r.run("RESULT = 1\n", tools=[clash], tier="low")
+        with pytest.raises(ValueError, match="the name is taken"):
+            r.tools([clash])
+    with pytest.raises(ValueError, match="imports 'os'"):
+        r.run("RESULT = 1\n", tools=[_tool("t", "import os\n")])
+    with pytest.raises(ValueError, match="is not the text its digest names"):
+        r.run("RESULT = 1\n", tools=[{**SCALE, "sha256": "0" * 64}])
+    with pytest.raises(ValueError, match="tools is a list of"):
+        r.run("RESULT = 1\n", tools="scale")
+    assert begun == [] and toy.calls == [] and not r.active
+
+
+def test_a_killed_program_has_no_counts():
+    out = runner(Toy()).run(
+        "scale([1])\nwhile True:\n    pass\n", timeout_s=0.5, tools=[SCALE]
+    )
+    assert out["status"] == "timeout" and out["tools"] is None
+    out = runner(Toy()).run("scale([1])\nimport os\nos._exit(3)\n", tools=[SCALE])
+    assert out["status"] == "error" and out["tools"] is None
+
+
+@pytest.mark.parametrize(
+    ("reported", "believed"),
+    [
+        ({"scale": 3, "sees": 0}, {"scale": 3, "sees": 0}),
+        ({"scale": 3, "sees": 0, "move": 9}, {"scale": 3, "sees": 0}),
+        ({"scale": 3}, None),
+        ({"scale": 3, "sees": -1}, None),
+        ({"scale": 3, "sees": 1.0}, None),
+        ({"scale": True, "sees": 1}, None),
+        ({"scale": "3", "sees": 1}, None),
+        ({"scale": 2**53 + 1, "sees": 1}, None),
+        ([3, 0], None),
+        (None, None),
+    ],
+)
+def test_a_childs_word_for_its_tool_calls_is_believed_only_as_whole_numbers_of_the_tools_sent(
+    reported, believed
+):
+    assert code_exec._tool_calls(reported, ["scale", "sees"]) == believed
+    kind, done = code_exec._parse(["done", {"traceback": None, "tools": reported}])
+    assert kind == "done" and done["tools"] == reported
+
+
+def test_a_program_that_lies_about_its_tool_calls_is_not_believed():
+    # The program is the child: it can reach the counter. What it cannot do is name a tool it was not sent.
+    out = runner(Toy()).run(
+        "scale.__closure__[0].cell_contents['scale'] = -5\nRESULT = 1\n", tools=[SCALE]
+    )
+    assert out["status"] == "ran" and out["tools"] is None
+    out = runner(Toy()).run(
+        "scale.__closure__[0].cell_contents['move'] = 5\nRESULT = 1\n", tools=[SCALE]
+    )
+    assert out["tools"] == {"scale": 0}
+
+
+@pytest.mark.skipif(
+    not (LINUX and os.getuid() == 0), reason="only a root server on Linux drops the uid"
+)
+def test_a_tool_is_loaded_after_the_uid_drop(monkeypatch):
+    monkeypatch.setattr(
+        code_exec.tool_check,
+        "check_all",
+        lambda tools, reserved=(): [{"name": t["name"]} for t in tools],
+    )
+    who = _tool(
+        "who",
+        'import os\n\nUID = os.getuid()\n\n\ndef who():\n    """The uid the tool was loaded under."""\n    return UID\n',
+    )
+    out = runner(Toy()).run("RESULT = who()\n", tools=[who])
+    assert out["status"] == "ran", out["error"]
+    assert out["result"] >= code_exec.SANDBOX_UID_BASE

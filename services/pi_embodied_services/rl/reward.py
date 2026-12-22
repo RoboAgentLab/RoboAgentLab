@@ -17,6 +17,8 @@ import math
 
 import numpy as np
 
+from pi_embodied_services.utils.tool_check import imported
+
 #: The parameters a reward program's ``reward`` function takes, in order.
 SIGNATURE = ("obs", "action", "next_obs", "info")
 #: The modules a reward program may import.
@@ -47,19 +49,13 @@ def check_function(
         raise RewardError(
             f"the {what} does not parse: line {e.lineno}: {e.msg}"
         ) from None
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names = [a.name.split(".")[0] for a in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            names = [(node.module or "").split(".")[0]] if node.level == 0 else [""]
-        else:
-            continue
-        for module in names:
-            if module not in IMPORTS:
-                raise RewardError(
-                    f"the {what} imports {module or 'a relative module'!r} (line {node.lineno}): "
-                    f"it may import {' and '.join(IMPORTS)} only"
-                )
+    for dotted, line in imported(tree):
+        module = dotted.split(".")[0]
+        if module not in IMPORTS:
+            raise RewardError(
+                f"the {what} imports {module or 'a relative module'!r} (line {line}): "
+                f"it may import {' and '.join(IMPORTS)} only"
+            )
     found = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name]
     if len(found) != 1:
         raise RewardError(

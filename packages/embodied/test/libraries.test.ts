@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { decide, propose } from "../src/infra/gate.ts";
+import { decide, judge, propose } from "../src/infra/gate.ts";
 import {
 	checkoutLibrary,
 	fileLibraryDigest,
@@ -239,3 +239,25 @@ test("library.mjs snapshots, checks out the current library of a root, digests a
 	assert.equal(none.status, 1);
 	assert.match(none.stderr, /no record store/);
 });
+
+test("a harness's tools are checked out with it, and --current follows a tool revision as it does a harness one", () => {
+	const store = mkdtempSync(join(tmpdir(), "lib-tools-"));
+	const make = (body: string) => {
+		const dir = mkdtempSync(join(tmpdir(), "lib-tools-h-"));
+		writeFileSync(join(dir, "harness.json"), '{"flags": {}}');
+		mkdirSync(join(dir, "tools"));
+		writeFileSync(join(dir, "tools", "pole.py"), `def pole(o):\n    """Left or right."""\n    return ${body}\n`);
+		return snapshotLibrary(store, "harness", dir).record;
+	};
+	const [root, next] = [make("1"), make("0")];
+	const out = checkoutLibrary(store, next.id).dir;
+	assert.equal(readFileSync(join(out, "tools", "pole.py"), "utf8"), 'def pole(o):\n    """Left or right."""\n    return 0\n');
+	assert.equal(libraryDigest(out, "harness"), next.digest);
+	const r = propose(store, { kind: "tool", parent: root.id, candidate: next.id, gate: { type: "human" } });
+	judge(store, r.id, { accept: true, by: "a reviewer", reason: "read it" });
+	const script = fileURLToPath(new URL("../src/scripts/library.mjs", import.meta.url));
+	const cur = spawnSync(process.execPath, ["--experimental-strip-types", script, "checkout", root.id, "--current", "--store", store], { encoding: "utf8" });
+	assert.equal(cur.status, 0, cur.stderr);
+	assert.equal(cur.stdout.trim(), out);
+	assert.match(cur.stderr, new RegExp(`^current harness: ${next.id} \\(1 accepted revisions from ${root.id}\\)`));
+}); // biome-ignore format: long lines

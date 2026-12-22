@@ -31,6 +31,11 @@ PRIMITIVES ({{tier}} tier):
 HELPERS (pure numpy; they compute, they do not move the robot):
 {{helpers}}
 [/helpers]
+[tools]
+
+TOOLS (this harness's own functions, called like the primitives; they compute, they do not move the robot):
+{{tools}}
+[/tools]
 [notes]
 
 STATE:

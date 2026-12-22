@@ -79,6 +79,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
 import inspect
 import io
 import ipaddress
@@ -103,6 +104,7 @@ from typing import Any, Callable
 import numpy as np
 
 from pi_embodied_services.components import code_api as registry
+from pi_embodied_services.utils import tool_check
 from pi_embodied_services.utils.rpc.deadline import call_deadline
 
 #: ``code.api`` / ``code.run`` tiers: CaP-X's S2 (perception + high-level primitives), S3
@@ -592,6 +594,49 @@ def describe_helpers() -> list[dict]:
     ]
 
 
+def reserved_names(primitives) -> frozenset[str]:
+    """The names no tool of a harness may have (``utils/tool_check.py``), besides Python's own: the globals
+    every program has, the helpers, and ``primitives``, the names of a robot's primitives of every tier."""
+    return frozenset({"np", "math", "RESULT", *HELPERS, *primitives})
+
+
+def _load_tool(name: str, source: str) -> Callable[..., Any]:
+    """The function of tool ``name``, defined in a namespace of its own with ``np`` and ``math``: it sees no
+    primitive, no helper, no other tool and nothing of the program. Only the sandboxed child calls this."""
+    scope: dict[str, Any] = {"__name__": f"tool_{name}", "np": np, "math": math}
+    exec(compile(source, f"<tool {name}>", "exec"), scope, scope)  # noqa: S102
+    return scope[name]
+
+
+def _counted(fn: Callable[..., Any], counts: dict[str, int], name: str):
+    """``fn`` as the program gets it: every call of it is counted."""
+
+    @functools.wraps(fn)
+    def call(*args, **kwargs):
+        counts[name] += 1
+        return fn(*args, **kwargs)
+
+    return call
+
+
+#: The most calls of one tool a child is believed to have made.
+MAX_TOOL_CALLS = 2**53
+
+
+def _tool_calls(reported: Any, sent: list[str]) -> dict[str, int] | None:
+    """The calls of each tool that was sent, from a child's word for them; None unless it gives every one a
+    whole number of 0 or more. A name that was not sent is dropped."""
+    if not isinstance(reported, dict):
+        return None
+    out: dict[str, int] = {}
+    for name in sent:
+        n = reported.get(name)
+        if type(n) is not int or not 0 <= n <= MAX_TOOL_CALLS:
+            return None
+        out[name] = n
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Process isolation (Linux; best effort elsewhere)
 
@@ -947,6 +992,7 @@ def _child_entry(fd: int) -> None:
         setup["limits"],
         setup["cwd"],
         setup.get("uid"),
+        setup.get("tools"),
     )
 
 
@@ -958,9 +1004,12 @@ def _child_main(
     limits: dict,
     cwd: str,
     uid: int | None = None,
+    tools: list[dict] | None = None,
 ):
     """The child: stdin off, preloaded modules, rlimits, the sandbox uid, a temp cwd, stubs
-    for the tier's primitives, then the program; nothing else of the server is in its globals."""
+    for the tier's primitives, the harness's tools, then the program; nothing else of the server
+    is in its globals. A tool is loaded here, after the limits and the uid drop, and a tool that
+    does not load ends the run before the program starts, with an error that names it."""
     import importlib
     import resource
 
@@ -992,11 +1041,24 @@ def _child_main(
         g[name] = HELPERS[name]
     out, err = io.StringIO(), io.StringIO()
     tb: str | None = None
+    counts: dict[str, int] = {tool["name"]: 0 for tool in tools or []}
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        try:
-            exec(compile(code, "<run_code>", "exec"), g, g)
-        except BaseException:  # the program's own failure, whatever it raised
-            tb = traceback.format_exc()
+        for tool in tools or []:
+            try:
+                g[tool["name"]] = _counted(
+                    _load_tool(tool["name"], tool["source"]), counts, tool["name"]
+                )
+            except BaseException as exc:  # whatever its text raised as it was defined
+                tb = (
+                    f"{traceback.format_exc()}\ntool `{tool['name']}` failed to load "
+                    f"({type(exc).__name__}): no line of the program ran"
+                )
+                break
+        if tb is None:
+            try:
+                exec(compile(code, "<run_code>", "exec"), g, g)
+            except BaseException:  # the program's own failure, whatever it raised
+                tb = traceback.format_exc()
     result = jsonable(g.get("RESULT"))
     if len(json.dumps(result).encode("utf-8")) > OUTPUT_CAP:
         result = {"truncated": f"RESULT is over {OUTPUT_CAP} bytes; return less"}
@@ -1009,6 +1071,7 @@ def _child_main(
                 "stderr": _cap(err.getvalue()),
                 "traceback": None if tb is None else _cap(tb, tail=True),
                 "result": result,
+                **({} if tools is None else {"tools": counts}),
             },
         ],
     )
@@ -1096,6 +1159,8 @@ def _parse(msg: Any) -> tuple[str, Any]:
             "stderr": done.get("stderr", ""),
             "traceback": done.get("traceback"),
             "result": result,
+            # The child's word for how often each tool was called: CodeRunner.run believes what it can.
+            "tools": done.get("tools"),
         }
     if msg[0] == "call":
         if len(msg) != 4:
@@ -1217,6 +1282,14 @@ class CodeRunner:
             out.extend(describe_helpers())
         return out
 
+    def tools(self, tools: list[dict]) -> list[dict]:
+        """``code.tools``: ``[{name, signature, doc, sha256, kind}]`` of a harness's tools, a list of
+        ``{name, source, sha256}``, or a ValueError that says why one is refused
+        (``utils/tool_check.py``). A tool may not have the name of a primitive of any tier of this
+        robot. Nothing of a tool runs here."""
+        reserved = reserved_names(p.name for p in self._primitives)
+        return [{**d, "kind": "tool"} for d in tool_check.check_all(tools, reserved)]
+
     def remote_waiver(self) -> str | None:
         """Why this call may run a program although :func:`code_isolation_error` refuses, else
         None: the call comes from another host (the transport's peer address is neither loopback
@@ -1295,8 +1368,12 @@ class CodeRunner:
         max_move_m: float | None = None,
         helpers: bool = False,
         privileged: bool = False,
+        tools: list[dict] | None = None,
     ) -> dict:
         """Run ``code`` in a fresh subprocess; see the module docstring for the limits.
+
+        ``tools`` are a harness's (``[{name, source, sha256}]``, see :meth:`tools`): checked again
+        here, before anything starts, and bound in the program's globals beside the primitives.
 
         Result: ``status`` (``ran``, ``error``: the program raised, was stopped or broke the
         pipe protocol, ``timeout``), ``stdout``, ``stderr`` (8 KB each), ``traceback``,
@@ -1304,6 +1381,8 @@ class CodeRunner:
         ``calls`` (the primitive log), ``n_calls``, ``move_m``, ``limit`` (the budget that
         refused a call, if any), ``cancelled`` (a stop arrived), ``stop_issued`` (a timeout
         stopped the robot), ``ms``, plus ``finish``'s fields (always, whatever the child did).
+        Only with ``tools``: ``tools``, how often the program called each (``{name: n}``), which is
+        the sandboxed child's own word and null when it was killed before it gave it.
         """
         if not isinstance(code, str) or not code.strip():
             raise ValueError("code must be a non-empty string")
@@ -1312,6 +1391,7 @@ class CodeRunner:
             raise ValueError("timeout_s must be positive")
         if max_move_m is not None and not (float(max_move_m) >= 0):
             raise ValueError("max_move_m must be a non-negative number")
+        tool_names = None if tools is None else [d["name"] for d in self.tools(tools)]
         refusal = self._refusal()
         if refusal is not None:
             raise CodeIsolationError(refusal)
@@ -1348,6 +1428,8 @@ class CodeRunner:
             "cwd": cwd,
             "uid": uid,
         }
+        if tools is not None:
+            setup["tools"] = [{"name": t["name"], "source": t["source"]} for t in tools]
         if self._begin:
             self._begin()
         with self._lock:
@@ -1418,6 +1500,8 @@ class CodeRunner:
         }
         if state.limit:
             result["limit"] = state.limit
+        if tool_names is not None:
+            result["tools"] = _tool_calls(done.get("tools"), tool_names)
         if outcome.kind == "abandoned":
             result["status"] = "timeout"
             result["abandoned"] = outcome.reason
@@ -1762,8 +1846,10 @@ class CodeRunMixin:
         )
         self._rpc["code.run"] = self._code.run
         self._rpc["code.preflight"] = self._code.preflight
+        # It names the robot's primitives, so a manifest server serves it only once they are known.
+        self._rpc["code.tools"] = self._code.tools
         self._rpc["code.helpers"] = describe_helpers
-        self._readonly_methods.add("code.helpers")
+        self._readonly_methods.update({"code.helpers", "code.tools"})
         return self._code
 
     def _halt_for_abandoned(self, name: str) -> None:
@@ -1822,6 +1908,9 @@ class CodeRunMixin:
         self._rpc["code.preflight"] = lambda *a, **k: self._manifest_ready()[
             "code.preflight"
         ](*a, **k)
+        self._rpc["code.tools"] = lambda *a, **k: self._manifest_ready()["code.tools"](
+            *a, **k
+        )
         self._rpc["code.helpers"] = describe_helpers
         self._readonly_methods.update({"code.api", "code.helpers"})
 

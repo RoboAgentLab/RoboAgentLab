@@ -923,6 +923,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				manifest,
 				has,
 				vars: () => spec.vars?.() ?? {},
+				// The harness's tools (--harness, mounted below): what the start read.
+				harnessTools: () => ha.tools(),
 			})
 		: undefined;
 	/** `spec.motormind`'s callbacks as the mode gets them: they refuse to run outside the robot lock. */
@@ -1660,7 +1662,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 
 	// --harness: a harness's prompt after the robot's, and the check that the run has the flags it declares
 	// (./capabilities/harness.ts). Mounted before the sections below, so theirs follow it.
-	const ha = harness(pi);
+	const ha = harness(pi, { real: () => spec.code?.real === true });
 	// --demos, --demos-file: in-context examples appended to the robot's prompt (./capabilities/demos.ts).
 	const dm = demos(pi, { robot: name, task: () => task });
 	// --preferences, --preferences-write: a user's stored preferences as a section after the robot's prompt, and the

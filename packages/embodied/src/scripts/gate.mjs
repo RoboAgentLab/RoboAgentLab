@@ -15,6 +15,11 @@
  * environment --candidate <task or scene> --gate train_success --episodes <n> --threshold <rate>`, decided on the
  * report of a policy trained on it (rl-report.mjs --parent <task or scene>).
  *
+ * A harness folder's tools (`evo/tool`): `propose --kind tool --parent <harness> --candidate <harness>` for two folders
+ * that differ in tools/ alone, decided as a harness revision is, on reports of runs that read each folder; the
+ * candidate's must hold a scored episode that called a tool it adds or changes. `current --kind tool` and `current
+ * --kind harness` follow the accepted revisions of both kinds, as both change the one record a run reads.
+ *
  * Each prints the revision (or list) as JSON; a refusal goes to stderr with exit 1.
  */
 import { parseArgs } from "node:util";

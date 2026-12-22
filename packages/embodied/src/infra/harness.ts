@@ -5,12 +5,16 @@
  *
  *   harness.json   {"flags": {"<flag>": "<string>" | <number> | true | false}}
  *   prompt.md      the section, added to the prompt as written; left out by a harness that has none
+ *   tools/<name>.py  its tools (`evo/tool`): one Python function each, which a code-mode program calls by the file's
+ *                  name; the folder is left out by a harness that has none
  *
- * No flags and no prompt.md is a harness too: the root that stands for today's runs, which a first candidate is compared
- * with. A harness holds no code.
+ * No flags, no prompt.md and no tools is a harness too: the root that stands for today's runs, which a first candidate
+ * is compared with.
  *
  * The folder holds these files only, and harness.json this key only, so whatever is in its digest is something a run
- * reads. A flag that is not the harness's to choose is refused by name (`undeclarable`): the one that picks the episode,
+ * reads. Of a tool only what needs no Python is refused here: a name that is no `[a-z][a-z0-9_]*.py`, a folder inside
+ * tools/, text that is no UTF-8, more than MAX_TOOLS of them and more than MAX_TOOL_BYTES together. Its form (one public
+ * function, what it may import and name) is the services' to check (`utils/tool_check.py`), as a run starts. A flag that is not the harness's to choose is refused by name (`undeclarable`): the one that picks the episode,
  * judges it or ends it, or a harness could loosen what it is judged by; one that gives the planner the simulator's
  * answers; one that is the operator's to set; pi's own; a secret; and the deployment's, which says where things run (an
  * address, a port, a GPU) or where a machine keeps what its runs write. A file or folder that a run reads as its input
@@ -20,7 +24,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { type Dirent, readdirSync, readFileSync } from "node:fs";
+import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type Library, libraryError, readBlob } from "./libraries.ts";
 import { CELL_FLAGS, DEPLOYMENT, EVALUATION_FLAGS, PI_FLAGS } from "./params.ts";
@@ -31,13 +35,24 @@ export type Harness = {
 	flags: Record<string, string | number | boolean>;
 	/** prompt.md's text as written; null without the file. */
 	prompt: string | null;
+	/** tools/<name>.py, sorted by name: the text as written and the digest of its bytes. Empty without the folder. */
+	tools: HarnessTool[];
 	/** The digest of the folder's record, which a run records as `context_version.harness_digest`. */
 	digest: string;
 };
 /** A harness read from a folder, with the folder's absolute path. */
 export type HarnessFolder = Harness & { dir: string };
 
+export type HarnessTool = { name: string; source: string; sha256: string };
+
 const FILES: readonly string[] = ["harness.json", "prompt.md"];
+const TOOLS = "tools";
+export const MAX_TOOLS = 32;
+/** The most bytes of source all tools of a harness have together. */
+export const MAX_TOOL_BYTES = 64 * 1024;
+const HOLDS = "harness.json, prompt.md and tools/<name>.py";
+const tooMuch = (bytes: number) =>
+	`its tools are ${bytes} bytes of source together: a harness holds at most ${MAX_TOOL_BYTES}`;
 /** Says what harness.json holds, for the errors that refuse one. */
 const SHAPE = '{"flags": {"<flag>": "<string>" | <number> | true | false}}';
 
@@ -131,12 +146,38 @@ const decode = (bytes: Buffer) => new TextDecoder("utf-8", { fatal: true, ignore
 
 /** Why these are not the file names of a harness, or undefined. */
 function namesError(names: readonly string[]): string | undefined {
-	const extra = names.filter((name) => !FILES.includes(name));
-	return extra.length ? `it holds ${extra.join(", ")}: a harness is ${FILES.join(" and ")} only` : undefined;
+	const extra = names.filter((name) => !FILES.includes(name) && !name.startsWith(`${TOOLS}/`));
+	return extra.length ? `it holds ${extra.join(", ")}: a harness is ${HOLDS} only` : undefined;
+}
+
+const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+
+/** The tools among a harness's files (`tools/<name>.py`), sorted by name; throws `bad(why)`, naming the file. */
+function parseTools(files: ReadonlyMap<string, Buffer>, bad: (why: string) => Error): HarnessTool[] {
+	const rels = [...files.keys()].filter((rel) => rel.startsWith(`${TOOLS}/`)).sort();
+	const tools = rels.map((rel) => {
+		const file = rel.slice(TOOLS.length + 1);
+		if (file.includes("/")) throw bad(`${rel} is in a folder inside ${TOOLS}/, which holds <name>.py files only`);
+		if (!/^[a-z][a-z0-9_]*\.py$/.test(file))
+			throw bad(`${rel} is no tool: a tool's file is named [a-z][a-z0-9_]*.py, after its function`);
+		const bytes = files.get(rel) as Buffer;
+		try {
+			return { name: file.slice(0, -3), source: decode(bytes), sha256: sha256(bytes), bytes: bytes.length };
+		} catch {
+			throw bad(`${rel} is not UTF-8 text`);
+		}
+	});
+	if (tools.length > MAX_TOOLS) throw bad(`it has ${tools.length} tools: a harness holds at most ${MAX_TOOLS}`);
+	const size = tools.reduce((n, tool) => n + tool.bytes, 0);
+	if (size > MAX_TOOL_BYTES) throw bad(tooMuch(size));
+	return tools.map(({ name, source, sha256: hash }) => ({ name, source, sha256: hash }));
 }
 
 /** What a harness's files say; throws `bad(why)`, naming the file, the key or the flags that are wrong. */
-function parse(files: ReadonlyMap<string, Buffer>, bad: (why: string) => Error): Pick<Harness, "flags" | "prompt"> {
+function parse(
+	files: ReadonlyMap<string, Buffer>,
+	bad: (why: string) => Error,
+): Pick<Harness, "flags" | "prompt" | "tools"> {
 	const json = files.get("harness.json");
 	if (!json) throw bad("it has no harness.json");
 	let o: unknown;
@@ -165,7 +206,7 @@ function parse(files: ReadonlyMap<string, Buffer>, bad: (why: string) => Error):
 		}
 		if (!prompt.trim()) throw bad("prompt.md is blank: leave the file out for a harness without a prompt");
 	}
-	return { flags: flags as Harness["flags"], prompt };
+	return { flags: flags as Harness["flags"], prompt, tools: parseTools(files, bad) };
 }
 
 /**
@@ -184,19 +225,41 @@ export function readHarness(dir: string): HarnessFolder {
 		if (code(e) === "ENOENT") throw bad("no such folder");
 		throw bad(code(e) === "ENOTDIR" ? "not a folder" : `cannot be read (${code(e)})`);
 	}
-	const why = namesError(entries.map((e) => e.name));
+	const why = namesError(entries.map((e) => (e.name === TOOLS ? `${TOOLS}/` : e.name)));
 	if (why) throw bad(why);
 	const files = new Map<string, Buffer>();
-	for (const e of entries) {
+	const take = (rel: string, e: Dirent) => {
 		// Regular files only, as a library record holds: a pipe would never end.
-		if (!e.isFile()) throw bad(`${e.name} is not a regular file`);
+		if (!e.isFile()) throw bad(`${rel} is not a regular file`);
 		try {
-			files.set(e.name, readFileSync(join(abs, e.name)));
+			files.set(rel, readFileSync(join(abs, ...rel.split("/"))));
 		} catch (err) {
-			throw bad(`${e.name} cannot be read (${code(err)})`);
+			throw bad(`${rel} cannot be read (${code(err)})`);
 		}
+	};
+	for (const e of entries) {
+		if (e.name !== TOOLS) {
+			take(e.name, e);
+			continue;
+		}
+		if (!e.isDirectory()) throw bad(`${TOOLS} is not a folder: a harness's tools are ${TOOLS}/<name>.py`);
+		let inside: Dirent[];
+		try {
+			inside = readdirSync(join(abs, TOOLS), { withFileTypes: true });
+		} catch (err) {
+			throw bad(`${TOOLS}/ cannot be read (${code(err)})`);
+		}
+		// A library record holds files, so an empty folder would be a harness whose record is another's.
+		if (!inside.length) throw bad(`${TOOLS}/ is empty: leave the folder out for a harness without tools`);
+		// Before any file is read: a folder with a thousand files is refused by their number.
+		if (inside.length > MAX_TOOLS) throw bad(`it has ${inside.length} tools: a harness holds at most ${MAX_TOOLS}`);
+		for (const f of inside)
+			if (f.isDirectory()) throw bad(`${TOOLS}/${f.name} is a folder: ${TOOLS}/ holds <name>.py files only`);
+		// By their sizes before any is read: a file of gigabytes is refused, not loaded.
+		const size = inside.reduce((n, f) => n + (f.isFile() ? statSync(join(abs, TOOLS, f.name)).size : 0), 0);
+		if (size > MAX_TOOL_BYTES) throw bad(tooMuch(size));
+		for (const f of inside) take(`${TOOLS}/${f.name}`, f);
 	}
-	const sha256 = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 	return {
 		dir: abs,
 		...parse(files, bad),
@@ -216,6 +279,16 @@ export function readHarnessRecord(store: string, id: string): Harness | null {
 	if (why) throw new Error(`${id}: ${why}`);
 	const bytes = Object.entries(record.body.files).map(([rel, hash]) => [rel, readBlob(store, rel, hash)] as const);
 	return { ...parse(new Map(bytes), (w) => new Error(`${id}: ${w}`)), digest: record.digest };
+}
+
+/** The tools two harnesses do not hold alike: the ones `b` has that `a` lacks or has with other bytes, and the ones only `a` has. */
+export function changedTools(a: Harness, b: Harness): { changed: string[]; removed: string[] } {
+	const of = (h: Harness) => new Map(h.tools.map((tool) => [tool.name, tool.sha256]));
+	const [before, after] = [of(a), of(b)];
+	return {
+		changed: [...after].filter(([name, hash]) => before.get(name) !== hash).map(([name]) => name),
+		removed: [...before.keys()].filter((name) => !after.has(name)),
+	};
 }
 
 /** The flags two harnesses do not declare alike (one of them alone, or each at its own value), sorted. */

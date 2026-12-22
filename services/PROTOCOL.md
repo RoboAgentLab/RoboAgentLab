@@ -372,11 +372,15 @@ env step back as `transitions` and a refusal as `refused`. Each motion stops at 
 
 | method | args | result |
 |---|---|---|
-| `code.run` | kw `code` str, `timeout_s=60`, `tier="high"` (`high`, `low`, `low-noexamples`, `privileged`), `max_calls=50`, `max_move_m=null`, `helpers=false` | `{"status": "ran" | "error" | "timeout", "stdout", "stderr" (8 KB each), "traceback", "error", "result" (the program's `RESULT`, JSON-able), "calls": [{name, args, kwargs, ms, error?, refused?, move_m?, cancelled?}], "n_calls", "move_m", "limit"?, "cancelled"?, "stop_issued"?, "timeout_s", "ms"}` plus the server's run fields (libero-env: `steps`, `success_step` (within the run, or null), `terminated`, `truncated`, `obs` (pi's `Obs`), `frames` (one agentview image per mutating primitive, at most 32)) |
+| `code.run` | kw `code` str, `timeout_s=60`, `tier="high"` (`high`, `low`, `low-noexamples`, `privileged`), `max_calls=50`, `max_move_m=null`, `helpers=false`, `tools=null` (a harness's tools, `[{"name", "source", "sha256"}]`: checked as `code.tools` checks them before anything starts, then callable by name in the program) | `{"status": "ran" | "error" | "timeout", "stdout", "stderr" (8 KB each), "traceback", "error", "result" (the program's `RESULT`, JSON-able), "calls": [{name, args, kwargs, ms, error?, refused?, move_m?, cancelled?}], "n_calls", "move_m", "limit"?, "cancelled"?, "stop_issued"?, "timeout_s", "ms"}` plus the server's run fields (libero-env: `steps`, `success_step` (within the run, or null), `terminated`, `truncated`, `obs` (pi's `Obs`), `frames` (one agentview image per mutating primitive, at most 32)) |
 | `code.helpers` | - | `[{"name", "signature", "doc", "kind": "helper"}]`: CaP-X's nine numpy helpers a run with `helpers=true` injects (pure computation) |
+| `code.tools` | kw `tools` `[{"name", "source", "sha256"}]` | `[{"name", "signature", "doc", "sha256", "kind": "tool"}]`, sorted by name: a harness's tools as `utils/tool_check.py` reads them from their text (nothing of a tool runs here). An error says why one is refused: its form, a digest that is not its text's, more than 32 or over 64 KiB together, or a name that is Python's, a program global's, a helper's or a primitive's of any tier of this robot. Read-only; a server before it answers `unknown RPC method`, which pi turns into a refused start |
 
 `code.run` starts a fresh Python process (`python -c`, not a re-import of the server) that
-holds no env object: its globals are `np`, `math`, `RESULT` and one stub per primitive of the
+holds no env object: its globals are `np`, `math`, `RESULT`, one function per tool it was sent
+(loaded after the limits and the uid drop, each in a namespace of its own with `np` and `math`,
+and counted per call: the result's `tools` `{name: calls}`, the child's own word, null when it
+was killed before it gave it, absent without `tools`) and one stub per primitive of the
 tier (positional arguments fill the declared parameters in order); a stub sends the call over a
 pipe and the parent resolves and executes it. Isolation: the child's environment is built for
 it (the server's minus secret-looking names; the server's own environment is never modified),

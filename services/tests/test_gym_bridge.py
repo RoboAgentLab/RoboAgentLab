@@ -741,6 +741,43 @@ def test_the_server_matches_its_manifest_and_describes_its_embodiment():
     manifests.self_check(f, m, lambda _c: False)
 
 
+def test_a_manifest_server_serves_code_tools_once_its_primitives_are_known():
+    """`code.tools` refuses a tool named like a primitive, so it waits for the manifest; and a server
+    that serves it still passes its own start check (it is a framework method, never a primitive)."""
+    import hashlib
+
+    def tool(name):
+        source = f'def {name}(o):\n    """Left or right."""\n    return 1\n'
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        return {"name": name, "source": source, "sha256": digest}
+
+    f = bridge()
+    assert "code.tools" in f._rpc and "code.tools" not in f._readonly_methods
+    # The first call builds the whitelist, as code.preflight does.
+    out = f._rpc["code.tools"](tools=[tool("pole_action")])
+    assert f._manifest_done and "code.tools" in f._readonly_methods
+    assert out == [
+        {
+            "name": "pole_action",
+            "signature": "pole_action(o)",
+            "doc": "Left or right.",
+            "sha256": tool("pole_action")["sha256"],
+            "kind": "tool",
+        }
+    ]
+    for taken in ("step", "chunk_step", "state"):
+        with pytest.raises(ValueError, match=f"tool `{taken}`: the name is taken"):
+            f._rpc["code.tools"](tools=[tool(taken)])
+    manifests.self_check(f, manifests.load_manifest("gym_bridge"), lambda _c: False)
+    assert "code.tools" in manifests.FRAMEWORK_RPC
+    assert "code.tools" in manifests.NEVER_PRIMITIVES
+    run = f._rpc["code.run"](
+        "RESULT = pole_action(state())\n", tier="low", tools=[tool("pole_action")]
+    )
+    assert run["status"] == "ran", run["error"]
+    assert run["result"] == 1 and run["tools"] == {"pole_action": 1}
+
+
 def test_a_program_steps_through_the_tools_methods_and_its_frames_go_to_the_video():
     f = bridge()
     f._manifest_ready()
