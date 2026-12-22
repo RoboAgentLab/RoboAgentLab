@@ -1021,7 +1021,10 @@ test("every module a run can record is in the registry, and the cell is the high
 test("loop/search is partial: its title names the rehearsal, where it runs and what is missing; a run that rehearsed lists it", () => {
 	const search = registry.find((m) => m.id === "loop/search");
 	assert.equal(search?.state, "partial");
-	assert.match(search?.title ?? "", /\(--code-rehearse, on Metaworld, robosuite and LIBERO; episode-level search not yet\)$/);
+	assert.match(
+		search?.title ?? "",
+		/\(--code-rehearse, on Metaworld, robosuite and LIBERO; episode-level search not yet\)$/,
+	);
 	const listed = (rehearsed?: boolean) => runModules(facts({ rehearsed })).filter((m) => m.startsWith("loop/search"));
 	assert.deepEqual([listed(true), listed(false), listed()], [["loop/search:rehearse"], [], []]);
 });
