@@ -48,6 +48,7 @@ import {
 } from "../../primitives/grasp.ts";
 import { ikArgs, type Reach, registerIkFlag } from "../../primitives/ik.ts";
 import { pointActive, pointTool, registerPointFlags } from "../../primitives/pointing.ts";
+import { scriptedArgs, scriptedOn, scriptedTools } from "../../primitives/scripted.ts";
 import {
 	registerTouchFlag,
 	TOUCH_MODULE,
@@ -246,6 +247,7 @@ export default function robosuite(pi: ExtensionAPI) {
 				unidepth: Boolean(String(pi.getFlag("depth") ?? "").trim()),
 				fingers: hasGripper(robot.task.task),
 				waypoints: pi.getFlag("waypoints") === true,
+				scripted: scriptedOn(pi),
 				// touch_state: one gripper's finger pads (the start refuses two arms and Wipe's sponge).
 				tactile: touchOn(pi) && !twoArm() && hasGripper(robot.task.task),
 			})[c] ?? false,
@@ -540,6 +542,15 @@ export default function robosuite(pi: ExtensionAPI) {
 		name: "set_gripper",
 		...motion(await call<Motion>("env.set_gripper", rec({ ...params, arm: armOf(params.arm) ?? null }), [], signal)),
 	}));
+
+	// --scripted (one-arm tasks with fingers): push, pull, pick and place, each run on the env server as move_delta
+	// and set_gripper calls (utils/primitives.py).
+	const scripted = scriptedTools(pi, (name) =>
+		tool(name, "", Type.Object({}), async (params: Json, signal) => {
+			if (success) return { error: "the task is already solved; call finish" };
+			return motion(await call<Motion>(`env.${name}`, rec(params), [], signal));
+		}),
+	);
 
 	// --waypoints (one-arm tasks with fingers): follow_waypoints, each segment as the server's move_to.
 	const waypoints = waypointsTool(
@@ -892,6 +903,8 @@ export default function robosuite(pi: ExtensionAPI) {
 			throw new Error(`--touch needs a one-arm task; ${task} has two arms`);
 		if (pi.getFlag("waypoints") === true && (TWO_ARM.includes(task as Task) || !hasGripper(task)))
 			throw new Error(`--waypoints needs a one-arm task with a gripper; ${task} is not one`);
+		if (scriptedOn(pi) && (TWO_ARM.includes(task as Task) || !hasGripper(task)))
+			throw new Error(`--scripted needs a one-arm task with a gripper; ${task} is not one`);
 		if (!hasGripper(task) && touchOn(pi))
 			throw new Error(`--touch reads the finger pads; ${task}'s wiping gripper has none`);
 		const why = touchConfigError(pi);
@@ -924,6 +937,7 @@ export default function robosuite(pi: ExtensionAPI) {
 					...detectionArgs(pi, { sam3: false }),
 					...(TWO_ARM.includes(task as Task) ? [] : geometryArgs(pi)),
 					...touchArgs(pi),
+					...scriptedArgs(pi),
 					// MotorMind mode: its home and its truth log.
 					...(mm ? ["--mm-home", mmHome()] : []),
 					...(truthLog ? ["--mm-truth", truthLog] : []),
@@ -961,6 +975,7 @@ export default function robosuite(pi: ExtensionAPI) {
 			// Grasping needs fingers: Wipe's sponge has none.
 			...(hasGripper(task) ? graspActive(pi) : []),
 			...(TWO_ARM.includes(task as Task) ? [] : geometry()),
+			...scripted(),
 			...waypoints(),
 			// touch_state's manifest entries require tactile: a run without --touch has none.
 			...(touchOn(pi) ? [TOUCH_TOOL] : []),

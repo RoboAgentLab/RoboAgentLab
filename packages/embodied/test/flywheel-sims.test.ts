@@ -387,6 +387,57 @@ test("Robosuite: the task's arms set the widths and the export space; the reset 
 	]);
 });
 
+test("Robosuite --scripted: a scripted path is recorded control step by control step", async (t) => {
+	const root = mkdtempSync(join(tmpdir(), "fly-robosuite-scripted-"));
+	const obs = (size: number) => ({
+		agentview: image(size),
+		wrist: image(size),
+		robot0_eef_pos: f32([0, 0, 1]),
+		robot0_eef_quat: f32([0, 0, 0, 1]),
+		robot0_gripper_qpos: f32([0.04, -0.04]),
+		robot0_gripper_width: 0.08,
+		robot0_gripper_command: "open",
+		success: false,
+		success_step: null,
+		truncated: false,
+		env_steps: 0,
+	});
+	const env = await fakeEnv((method, _args, kwargs) => {
+		if (method === "env.get_env_meta") return { task: "Lift", seed: 1, table_z: 0.8, max_move_m: 0.3 };
+		if (method === "env.reset") return [obs(8), {}];
+		if (method === "env.get_task_language") return "lift the cube";
+		if (method === "env.render_camera") return image(kwargs.height);
+		if (method === "env.pick")
+			return {
+				obs: obs(8),
+				info: {
+					status: "done",
+					frames: [],
+					...(kwargs.record
+						? { steps: [0, 1, 2].map(() => ({ ...obs(256), action: f32(new Array(7).fill(0.5)) })) }
+						: {}),
+				},
+			};
+	});
+	t.after(env.close);
+	const s = stubPi({
+		"env-url": env.url,
+		task: "Lift",
+		seed: "1",
+		scripted: true,
+		"collect-flywheel-data": true,
+		"flywheel-root": root,
+	});
+	robosuite(s.pi);
+	await s.emit("session_start");
+	process.exitCode = undefined;
+	const r = await s.run("pick", { point: [0, 0, 0.83] });
+	assert.equal(r.details.result.steps, undefined, "the recorded steps are not the model's");
+	await s.emit("session_shutdown");
+	const { arrays } = episode(join(root, "raw", "robosuite", "Lift", "seed_001"));
+	assert.equal(shape(arrays["actions.npy"]), "3, 7");
+});
+
 test("ManiSkill: each control step env.move_delta returns is a transition; the arm is the raw path's first part and the export space, and a wrist-less arm records the agentview alone", async (t) => {
 	const root = mkdtempSync(join(tmpdir(), "fly-maniskill-"));
 	for (const [arm, wrist] of [

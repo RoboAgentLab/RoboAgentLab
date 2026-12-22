@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import functools
 import io
 import os
 import random
@@ -66,7 +67,7 @@ import numpy as np
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
 from pi_embodied_services.robots.libero import motormind_rig as rig
 from pi_embodied_services.robots.robosuite import tasks
-from pi_embodied_services.utils import ground_truth, reach, sim_snapshot
+from pi_embodied_services.utils import ground_truth, primitives, reach, sim_snapshot
 from pi_embodied_services.utils.code_exec import CodeRunMixin
 from pi_embodied_services.utils.geometry import (
     GripGeometry,
@@ -223,6 +224,7 @@ MOTION_REPLIES = (
     "env.close_gripper",
     "env.move_to_joints",
     "env.move_along_trajectory",
+    *primitives.SCRIPTED_METHODS,
 )
 
 #: panda_hand -> robosuite's grip site: half a turn about the hand's z (wxyz).
@@ -270,11 +272,19 @@ def _slerp(a, b, t: float) -> np.ndarray:
 
 
 class RobosuiteEnvFacade(
-    MotorMindMixin, CodeRunMixin, MainThreadServeMixin, BaseEnvFacade
+    primitives.ScriptedMotions,
+    MotorMindMixin,
+    CodeRunMixin,
+    MainThreadServeMixin,
+    BaseEnvFacade,
 ):
     """One robosuite env; every call runs on the main thread (MuJoCo EGL)."""
 
     SERVICE_NAME = "robosuite-env"
+    #: ``--scripted``: push, pull, pick, place (utils/primitives.py, the registry's exec/primitive).
+    _scripted_on = False
+    #: The latest scripted call returns its control steps (``record=True``).
+    _path_record = False
 
     def __init__(
         self,
@@ -291,6 +301,7 @@ class RobosuiteEnvFacade(
         grasp: dict | None = None,
         geometry: bool = False,
         touch: bool = False,
+        scripted: bool = False,
         mm_home: str = "refuse",
         mm_truth: str | None = None,
     ):
@@ -308,6 +319,12 @@ class RobosuiteEnvFacade(
             raise ValueError(
                 f"--touch reads the finger pads; {task}'s wiping gripper has none"
             )
+        # --scripted moves one hand and its fingers: refused before the scene is built.
+        if scripted and (len(t.arms) != 1 or not t.gripper):
+            raise ValueError(
+                f"--scripted needs a one-arm task with a gripper; {task} is not one"
+            )
+        self._scripted_on = bool(scripted)
         self._seed = int(seed)
         self._size = int(camera_size)
         self._max_steps = int(max_episode_steps)
@@ -451,6 +468,8 @@ class RobosuiteEnvFacade(
                 **self._mm_rpc(),
             }
         )
+        if self._scripted_on:
+            self._register_scripted()
         grasp = getattr(self, "_grasp", None)
         geometry = getattr(self, "_geometry", None)
         if geometry is not None:
@@ -485,6 +504,7 @@ class RobosuiteEnvFacade(
             "geometry": getattr(self, "_geometry", None) is not None,
             "unidepth": "env.enhance_depth" in self._rpc,
             "fingers": self._task.gripper,
+            "scripted": self._scripted_on,
             "tactile": getattr(self, "_touch", False),
             "privileged": True,
         }.get(capability, False)
@@ -598,6 +618,12 @@ class RobosuiteEnvFacade(
         if method == "env.move_delta":
             d = np.asarray(kwargs["delta_xyz"], dtype=np.float64).reshape(3)
             return float(np.linalg.norm(d))
+        if method in primitives.SCRIPTED_METHODS:
+            # The path the call runs: the travel up, across, the motion and the way back.
+            start = self._eef(0)[0]
+            return primitives.path_length(
+                start, primitives.legs_for(method, start, kwargs)
+            )
         if method == "env.step":
             a = np.asarray(kwargs["action"], dtype=np.float64).reshape(-1)
             per = ARM_DIM + (1 if self._task.gripper else 0)
@@ -1137,6 +1163,93 @@ class RobosuiteEnvFacade(
                 **info,
                 "frames": list(self._motion_frames),
                 **({"steps": steps} if steps is not None else {}),
+            },
+        }
+
+    # ---- the scripted primitives (--scripted; utils/primitives.py) ----
+
+    def _register_scripted(self) -> None:
+        """The mixin's methods, taking ``record`` as the other motions do (the Flywheel's; a
+        program's call is refused it: the manifest does not declare it)."""
+        super()._register_scripted()
+
+        def recordable(fn):
+            @functools.wraps(fn)
+            def call(*args, record: bool = False, **kwargs):
+                self._path_record = bool(record)
+                return fn(*args, **kwargs)
+
+            return call
+
+        for m in primitives.SCRIPTED_METHODS:
+            self._rpc[m] = recordable(self._rpc[m])
+
+    def _check_path(self, name: str, legs) -> None:
+        """Refuse a path with a point that ``move_to`` would refuse, before anything moves."""
+        ws = self._workspace()
+        for leg in legs:
+            if leg.to is None:
+                continue
+            try:
+                tasks.check_move(
+                    leg.to,
+                    leg.to,
+                    max_move_m=self._max_move,
+                    box=tuple(ws["box"]),
+                    z_floor=ws["z_floor"],
+                    z_ceiling=ws["z_ceiling"],
+                )
+                if self._reach is not None:
+                    reach.require_reachable(self.preview_reach(leg.to), name)
+            except ValueError as exc:
+                raise ValueError(
+                    f"{name}'s {leg.name} point: {exc}; nothing commanded"
+                ) from None
+
+    def _scripted(self, method: str, kwargs: dict) -> dict:
+        """move_to's answer for a scripted path, its report in ``info``. Nothing moves when the
+        arguments or a point of the path are refused; a solved task runs nothing."""
+        name = method.removeprefix("env.")
+        arm = self._task.arms[0]
+        legs = primitives.legs_for(method, self._eef(0)[0], kwargs)
+        self._check_path(name, legs)
+        record = self._path_record
+        steps: list[dict] = []
+        obs = None
+
+        def ran(out: dict) -> dict:
+            nonlocal obs
+            obs = out["obs"]
+            steps.extend(out["info"].get("steps", []))
+            return out["info"]
+
+        out = primitives.run(
+            name,
+            legs,
+            primitives.Mover(
+                current=lambda: self._eef(0)[0],
+                move=lambda d, g: ran(self.move_delta(d, gripper=g, record=record)),
+                gripper=lambda g: ran(self.set_gripper(g, record=record)),
+                stop=self.stop_requested,
+                solved=lambda: self._success_step is not None,
+                # A hair under the cap: a leg split into equal moves of the cap may round over it.
+                max_step=self._max_move - 1e-6,
+            ),
+        )
+        used = out.pop("control_steps")
+        state = self._robot_state()
+        return {
+            "obs": self._pack() if obs is None else obs,
+            "info": {
+                **out,
+                "arm": arm,
+                "steps_used": used,
+                "gripper": state[f"{arm}_gripper_command"],
+                "gripper_width": round(float(state[f"{arm}_gripper_width"]), 4),
+                "final_eef_pos": [round(float(v), 4) for v in self._eef(0)[0]],
+                "cancelled": out["status"] == "stopped",
+                "success": self._success_step is not None,
+                **({"steps": steps} if record else {}),
             },
         }
 
@@ -1938,6 +2051,11 @@ def main():
         "tasks with fingers): env.touch_state, and a summary in every observation",
     )
     p.add_argument(
+        "--scripted",
+        action="store_true",
+        help="serve the scripted push, pull, pick and place (one-arm tasks with fingers)",
+    )
+    p.add_argument(
         "--cuda-device",
         type=int,
         default=None,
@@ -1983,6 +2101,7 @@ def main():
         grasp=urls_from_args(args),
         geometry=args.geometry,
         touch=args.touch,
+        scripted=args.scripted,
         mm_home=args.mm_home,
         mm_truth=args.mm_truth,
     )

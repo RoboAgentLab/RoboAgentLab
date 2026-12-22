@@ -328,6 +328,7 @@ test("a result from before --back-project or --scripted is not one of a run with
 	for (const [robot, names] of [
 		["maniskill", ["back-project", "scripted"]],
 		["robolab", ["back-project"]],
+		["robosuite", ["scripted"]],
 	] as const) {
 		const { pi, flags } = stubPi();
 		(await ROBOTS[robot]()).default(pi);

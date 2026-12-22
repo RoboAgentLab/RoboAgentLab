@@ -906,6 +906,18 @@
 			"use": "modules/mm_observe"
 		},
 		{
+			"use": "scripted/push"
+		},
+		{
+			"use": "scripted/pull"
+		},
+		{
+			"use": "scripted/pick"
+		},
+		{
+			"use": "scripted/place"
+		},
+		{
 			"use": "waypoints/follow_waypoints"
 		},
 		{
