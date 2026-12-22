@@ -1,0 +1,87 @@
+<style>
+.ral-muted {opacity:.42!important;cursor:default!important;pointer-events:none}
+.ral-note{font:12px/1.4 -apple-system,system-ui,sans-serif;padding:5px 11px;background:#17325adf;color:#f0f6ff;border-radius:5px;position:absolute;right:10px;bottom:10px;z-index:3}
+.ral-none{min-height:45px;display:grid;place-items:center;background:#1b2027;color:#c1cbd6;font:13px system-ui}
+</style>
+<script>
+const RAL=(()=>{
+ let packet,port,pending,init;
+ const ready=new Promise(resolve=>init=resolve),listeners=[];
+ // A connected channel can precede the first usable camera or point cloud.
+ let waiting=true;
+ function firstImage(image){
+  if(!waiting)return;
+  waiting=false;
+  const failed=()=>port?.postMessage({startupError:'首帧未能载入，请重试。'});
+  image.addEventListener('load',()=>{
+   image.removeEventListener('error',failed);
+   const rendered=()=>port.postMessage({ready:true});
+   if(document.hidden)rendered();
+   else requestAnimationFrame(()=>requestAnimationFrame(rendered));
+  },{once:true});
+  image.addEventListener('error',failed,{once:true});
+ }
+ function notify(){
+  for(const f of listeners)f(packet.state.frame,packet);
+ }
+ function error(e){
+  const message=typeof e==='string'?e:e?.message||'操作失败';
+  port?.postMessage({error:message});
+ }
+ window.addEventListener('message',e=>{
+  if(e.source!==parent||!e.ports[0]||port)return;
+  port=e.ports[0];packet=e.data;port.onmessage=event=>{
+   const cb=pending;pending=null;
+   if(event.data.sensor){cb?.resolve(event.data.sensor);return}
+   packet=event.data;
+   try{notify()}catch(err){error(err)}
+   if(cb){if(packet.error)cb.reject(new Error(packet.error));else cb.resolve(packet.state.frame)}
+  };
+  init(packet);
+  try{notify()}catch(err){port.postMessage({startupError:err.message})}
+ });
+ function sensor(name){
+  if(!packet||pending)return Promise.reject(new Error('传感器忙'));
+  return new Promise((resolve,reject)=>{
+   pending={resolve,reject};
+   port.postMessage({version:packet.state.version,sensor:name});
+  })
+ }
+ function move(action,panelState){
+  if(!packet||pending)return Promise.reject(new Error('上一条动作还在执行'));
+  return new Promise((resolve,reject)=>{
+   pending={resolve,reject};
+   port.postMessage({version:packet.state.version,action:{arm:packet.side,...action},panelState});
+  });
+ }
+ function observe(listener){listeners.push(listener);if(packet)listener(packet.state.frame,packet)}
+ function show(id,url){
+  const el=document.getElementById(id);
+  if(!el)return;
+  if(!url){
+   if(el.tagName==='IMG'){
+    el.removeAttribute('src');el.alt='此任务未提供此相机';el.style.color='#98a2b0';
+   }
+   return
+  }
+  if(el.tagName==='CANVAS'){
+    const im=new Image();im.onload=()=>{
+     el.width=im.width;el.height=im.height;
+     el.getContext('2d').drawImage(im,0,0);
+    };
+    if(url===packet.state.frame.rgb)firstImage(im);
+    im.src=url;
+  }else{
+   if(url===packet.state.frame.rgb)firstImage(el);
+   el.src=url;
+  }
+ }
+ function disable(el,reason){
+  if(el){el.disabled=true;el.classList.add('ral-muted');el.title=reason||'当前仿真不支持该操作';el.setAttribute('aria-disabled','true')}
+ }
+ function xy(e,el){let r=el.getBoundingClientRect();return [(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height]}
+ return {get frame(){return packet.state.frame},get packet(){return packet},get arm(){return packet.state.frame.arms[packet.side]},
+    get busy(){return !!pending},reset:()=>port.postMessage({reset:true,version:packet.state.version}),
+    move,sensor,act:action=>{if(!pending)move(action).catch(error)},error,ready,observe,show,firstImage,disable,xy};
+})();
+</script>

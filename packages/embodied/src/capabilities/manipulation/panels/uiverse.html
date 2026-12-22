@@ -1,0 +1,119 @@
+<style>
+/* Keep the upstream two-column arrangement usable inside the robot dashboard. */
+@media(min-width:1050px) {
+ body .app-header{min-height:44px;height:44px;padding:0 20px}
+ body main{padding:10px 21px;max-width:1650px}
+ .task-heading{margin-bottom:6px;align-items:center}
+ .task-heading .eyebrow{display:none}
+ .task-heading>div{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+ .task-heading h1{font-size:23px;margin:0}
+ body .notice{padding:6px 11px;min-height:31px;margin-bottom:10px}
+ .environment-column,.context-column{gap:10px}
+ body .panel-heading{padding:7px 13px;min-height:29px}
+ body .camera-layout{height:clamp(215px,37vh,405px);padding:8px}
+ .camera-layout.mono .wrist-cameras{display:none}
+ .camera-layout.mono{grid-template-columns:1fr}
+ .camera-layout .camera figcaption{padding:3px 9px}
+ body .arms{padding:0 13px 8px}
+ .control-help{margin:5px 13px}
+ .action-grid{gap:4px}
+ .action-button{min-height:33px;padding:4px 2px}
+ .action-footer{flex-wrap:wrap;align-items:center;gap:7px;padding:8px 13px}
+ .action-footer .parameters{gap:6px;align-items:end}
+ .action-footer .button{padding:6px 10px;min-height:32px}
+ .action-footer .commit-area{margin-left:auto;gap:5px}
+ #action-queue:empty{display:none}
+ #action-queue:not(:empty){order:9;flex-basis:100%}
+ body #batch-id{width:15ch}
+ .arms.single .action-grid{grid-template-columns:repeat(6,minmax(0,1fr))}
+ .action-gate{max-width:162px}
+}
+</style>
+<script>
+(()=>{
+ let receipt;
+ RAL.firstImage(document.getElementById('camera-head'));
+ function feedback(f){
+  const arms={};
+  for(const [side,a] of Object.entries(f.arms)){
+   arms[side==='arm'?'left':side]={
+    tcp_position:a.xyz,tcp_position_world_m:a.xyz,contact_status:a.pads.length?(a.pads.some(p=>p.force>.01)?'contact':'no contact'):'not_measured',
+    holding_status:'not_measured'
+   }
+  }
+  return {arms,coordinate_frame:'world',units:'m'}
+ }
+ function status(){
+  const {state:s}=RAL.packet;
+  return {run_id:s.id,task_id:s.profile.task,title:s.profile.label,instruction:s.profile.task+'  ·  '+s.profile.robot,
+   frame_id:String(s.version),steps:s.frame.step,status:s.frame.ended?'finished':'active',condition:'none',
+   robot_feedback:feedback(s.frame),action_batch:receipt,action_schema:{tokens:['STILL',...s.vocabulary],step_mm:{minimum:1,maximum:80,default:20},rotation_deg:{minimum:1,maximum:28,default:10}}}
+ }
+ function observation(){
+  const f=RAL.frame,images={};
+  for(const [k,url] of Object.entries({head:f.rgb,left_wrist:f.images.left||f.images.wrist,right_wrist:f.images.right}))if(url)images[k]=url.split(',')[1];
+  return {state:status(),frame_id:String(RAL.packet.state.version),images};
+ }
+ window.fetch=async(path,opt)=>{
+   await RAL.ready;
+   if(path==='/api/state')return Response.json(status());
+   if(path==='/api/observe')return Response.json(observation());
+   if(path==='/api/done'||path==='/api/giveup'){
+    await RAL.move({type:'end'});return Response.json(observation())
+   }
+   if(path==='/api/depth-map'||path==='/api/depth-point'){
+    const body=JSON.parse(opt.body);
+    if(body.frame_id!==String(RAL.packet.state.version))return Response.json({error:'stale_frame'},{status:409});
+    try{
+     const {depth,...c}=await RAL.sensor(body.camera),{width,height}=c;
+     const result={frame_id:body.frame_id,camera:body.camera,method:'simulator_axial_depth',measurement_source:'simulator_depth',physical_action:false,estimated:false,valid:true,
+      sensor_source:'native_camera_axial_depth',depth_convention:'optical_axis_m',units:'m',target_frame:'world',width,height,observation_tick:RAL.frame.step,
+      camera_calibration:{...c,available:true,convention:'opengl',units:'m'}};
+     if(path.endsWith('map'))return Response.json({...result,depth,encoding:'base64 f32le'});
+     const {row,col}=body;
+     if(!Number.isInteger(col)||!Number.isInteger(row)||row<0||col<0||row>=height||col>=width)throw Error('Pixel outside camera');
+     const view=new DataView(Uint8Array.from(atob(depth),c=>c.charCodeAt(0)).buffer);
+     return Response.json({...result,pixel:[row,col],depth_m:view.getFloat32(4*(row*width+col),true)});
+    }catch(e){return Response.json({frame_id:body.frame_id,valid:false,reason:e.message})}
+   }
+   if(path!=='/api/action')return Response.json({error:'not_ready'},{status:409});
+   const body=JSON.parse(opt.body);
+   if(body.frame_id!==String(RAL.packet.state.version))return Response.json({error:'stale_frame'},{status:409});
+   const actions=body.actions||[body];
+   let executed=0;
+   try{
+    for(const pair of actions){
+     const input=RAL.frame.arms.left?{left:pair.left,right:pair.right}:{unit:pair.left};
+     await RAL.move({type:'gumi',...input,mm:pair.step_mm,degrees:pair.rotation_deg});
+     executed++;
+     if(RAL.frame.ended)break;
+    }
+    receipt=body.actions?{batch_id:body.batch_id,status:executed===actions.length?'completed':'partial',executed}:undefined;
+    return Response.json({...observation(),action_batch:receipt,observation:observation()});
+   }catch(e){RAL.error(e);return Response.json({error:'invalid_action'},{status:400})}
+ };
+ RAL.ready.then(({state:s})=>{
+  if(!s.frame.arms.left){
+   document.getElementById('right-arm').style.display='none';
+   document.querySelector('.arms').classList.add('single');
+   document.querySelector('.controls-panel .subtle').textContent='选动作 → Commit';
+   document.querySelector('.control-help').textContent='选择动作和参数，再用 Commit 提交。可以先将多个动作加入队列。';
+   for(const n of document.querySelector('#left-arm legend').childNodes)if(n.nodeType===3)n.textContent='机械臂';
+   if(!s.frame.images.wrist)document.querySelector('.camera-layout').classList.add('mono');
+   else document.getElementById('camera-left_wrist').closest('figure').querySelector('figcaption').firstElementChild.textContent='腕部视角';
+   document.getElementById('left-arm').style.gridColumn='1/-1';
+   for(const name of ['right_wrist',...(!s.frame.images.wrist?['left_wrist']:[])]){
+    document.getElementById('camera-'+name).closest('figure').style.display='none'
+   }
+  }
+  // The dashboard forbids network form submissions. Deliver the event locally.
+  const commit=document.getElementById('commit');
+  commit.type='button';
+  commit.onclick=()=>commit.form.dispatchEvent(new Event('submit',{cancelable:true,bubbles:true}));
+  document.getElementById('rule-form').hidden=true;
+  document.getElementById('depth-camera')?.querySelectorAll('option').forEach(opt=>{
+   if(opt.value==='right_wrist'&&!s.frame.arms.right||opt.value==='left_wrist'&&!s.frame.images.left&&!s.frame.images.wrist)opt.remove()
+  })
+ });
+})();
+</script>

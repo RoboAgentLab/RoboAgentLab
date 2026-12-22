@@ -1,0 +1,160 @@
+<style>
+.cam-img{aspect-ratio:auto!important;object-fit:contain}
+#cam-agentview{cursor:crosshair}
+#cam-wrist,#cam-wrist2{cursor:default}
+#status-task{word-break:break-word}
+#ral-target{color:#becadd;font:11px/1.5 ui-monospace,monospace; padding:7px 2px 0}
+#ral-target span{display:block}
+#ral-target button{background:#202732;color:#fff;cursor:pointer;border:1px solid #394150;border-radius:4px;padding:4px 7px;margin:4px 4px 0 0}
+#ral-target button:hover{background:#344b6b}
+#btn-record:disabled{opacity:.35;pointer-events:none}
+</style>
+<script>
+/* Retain the pinned VIA / RoboARCade scene, pickers and waypoint editors. All
+   telemetry, mesh loading and actions stay on the parent channel. */
+(()=>{
+ const $=id=>document.getElementById(id);
+ const bytes=s=>Uint8Array.from(atob(s.split(',').at(-1)),c=>c.charCodeAt(0));
+ const xyToScene=([x,y,z])=>[x*10,(z-RAL.frame.table)*10,-y*10];
+ const qOf=e=>new THREE.Quaternion().setFromEuler(new THREE.Euler(e[0],e[2],-e[1],'YZX'));
+ const angle=v=>Math.atan2(Math.sin(v),Math.cos(v));
+ function pose(a){
+  let e=[0,0,0];
+  if(a.basis&&RAL.frame.controls.rotation){
+   const m=new THREE.Matrix4().set(...a.basis[0],0,...a.basis[1],0,...a.basis[2],0,0,0,0,1);
+   const o=new THREE.Euler().setFromRotationMatrix(m,'XYZ');e=[angle(o.x+Math.PI),o.y,o.z]
+  }
+  return {fingertip_pos_ui:xyToScene(a.xyz),ee_euler_ui:e,gripper_cmd_open:a.targetOpening>.5,gripper_open:a.opening,gripper_width_frac:a.opening,gripper_action:[Number(a.targetOpening<=.5)]}
+ }
+ function getPoses(f){return Object.fromEntries(Object.entries(f.arms).map(([k,a])=>[k,pose(a)]))}
+ let activeChannel,tip,pendingFrame=0;
+ async function project(view,f){
+  const {width:w,height:h,camera:c}=view;
+  const img=new Image();img.src=view.rgb;await img.decode();
+  const cvs=document.createElement('canvas');cvs.width=w;cvs.height=h;
+  const ctx=cvs.getContext('2d');ctx.drawImage(img,0,0);const rgb=ctx.getImageData(0,0,w,h).data;
+  const raw=bytes(view.depth),depth=new DataView(raw.buffer),p=[],v=[];
+  const point=[0,0,0];
+  const {origin,right,forward,up,focal}=c;
+  const center=f.camera.origin.map((n,i)=>n+f.view.distance*f.camera.forward[i]);
+  const radius=f.arms.left ? .54 : Math.max(.25,Math.min(.4,f.view.distance*.39));
+  let i=0;
+  for(let y=0;y<h;y+=3)for(let x=0;x<w;x+=3){
+   const z=depth.getUint16(2*i++,true)/1000;
+   if(z<.01||z>f.view.distance+1)continue;
+   for(let k=0;k<3;k++)point[k]=origin[k]+z*(forward[k]+((x-w/2)*right[k]+(h/2-y)*up[k])/focal);
+   if(point[2]<f.table-.04||point[2]>f.table+.54||Math.abs(point[0]-center[0])>radius||Math.abs(point[1]-center[1])>radius)continue;
+   p.push(...xyToScene(point));
+   const j=4*(y*w+x);
+   v.push(rgb[j]/255,rgb[j+1]/255,rgb[j+2]/255)
+  }
+  const E=[0,1,2].flatMap(i=>[right[i],-up[i],forward[i],origin[i]]).concat([0,0,0,1]);
+  const K=[focal,0,w/2,0,focal,h/2,0,0,1];
+  return {p,v,info:{img_size:w,img_height:h,K,E}};
+ }
+ async function pack(f){
+  const views={agentview:f,...f.views};
+  const projected=await Promise.all(Object.values(views).map(view=>project(view,f)));
+  const p=projected.flatMap(view=>view.p),v=projected.flatMap(view=>view.v);
+  const cam_info=Object.fromEntries(Object.keys(views).map((key,i)=>[key,projected[i].info]));
+  const imgs={...f.images};
+  for(const id of ['left','right','wrist'])if(views[id])imgs[id]=views[id].rgb;
+  if(cam_info[RAL.packet.side])cam_info.wrist=cam_info[RAL.packet.side];
+  const detail=imgs.wrist||imgs[RAL.packet.side]||imgs.detail;
+  const out={positions:new Uint8Array(new Float32Array(p).buffer),colors:new Uint8Array(new Float32Array(v).buffer),
+    cam_info,cam_images:{agentview:bytes(f.rgb)},
+    arm_poses:getPoses(f),...pose(RAL.arm),update_ui:true};
+  if(detail)out.cam_images.wrist=bytes(detail);
+  for(const arm of ['left','right'])if(imgs[arm])out.cam_images[arm]=bytes(imgs[arm]);
+  return out
+ }
+ async function receive(f){
+  if(!activeChannel)return;
+  const seq=++pendingFrame;
+  const data=await pack(f);
+  if(seq!==pendingFrame)return;
+  activeChannel.dispatchEvent(new MessageEvent('message',{data}));
+  $('btn-record').disabled=f.ended;
+  if(f.images.detail)$('cam-wrist').closest('.cam-feed').querySelector('.cam-label').textContent='End-effector · auxiliary';
+  if(!data.cam_images.wrist)$('cam-wrist').closest('.cam-feed').style.display='none';
+ }
+ async function send(message){
+  const item=JSON.parse(message)[0];
+  if(!item?.position||RAL.busy)return;
+  if(item.done){RAL.act({type:'end'});return}
+  const {x,y,z}=item.position,arm=item.arm||RAL.packet.side,f=RAL.frame;
+  if(!f.arms[arm])throw Error('请选择一个机械臂');
+  const act={type:'waypoint',arm,xyz:[x/10,-z/10,f.table+y/10]};
+  if(f.controls.grip)act.opening=Number(item.gripper_open??(!item.url?.includes('_closed')));
+  if(item.orientation){
+   const rot=item.orientation;
+   const dq=new THREE.Quaternion().setFromEuler(new THREE.Euler(rot.x,rot.y,rot.z,'YZX')).multiply(qOf(pose(f.arms[arm]).ee_euler_ui).invert());
+   if(dq.w<0)dq.set(-dq.x,-dq.y,-dq.z,-dq.w);
+   if(dq.w<.9999999){
+    if(!f.controls.rotation)throw Error('该任务锁定夹爪方向，请还原旋转后提交');
+    const rad=2*Math.acos(dq.w);
+    if(rad>28*Math.PI/180)throw Error('请分次调整，每次最多旋转 28°');
+    const factor=rad*180/Math.PI/Math.sin(rad/2);
+    act.deg=[dq.x,-dq.z,dq.y].map(n=>n*factor)
+   }
+  }
+  if(!act.deg)act.settle=true;
+  $('btn-record').disabled=true;
+  try{await RAL.move(act)}finally{$('btn-record').disabled=RAL.frame.ended}
+ }
+ class LocalChannel extends EventTarget{
+  static OPEN=1;
+  readyState=1;
+  constructor(url){super();if(!activeChannel)activeChannel=this;queueMicrotask(()=>this.dispatchEvent(new Event('open')))}
+  send(message){send(message).catch(RAL.error)}
+  close(){this.readyState=3}
+ }
+ function boot({state,panel,side}){
+  RAL.firstImage($('cam-agentview'));
+  const f=state.frame,arc=panel==='arc',arms=Object.keys(f.arms),isDual=arms.length>1;
+  const cfg={...pose(RAL.arm),ui_z_offset:f.table,num_point:0,gripper_name:arc&&isDual?'yam':'franka',gripper_scale:arc?1:6.85,arms,
+   wrist_arms:{left:'left',right:'right'},robot_bases:{left:[0,-1,0],right:[0,1,0]},home_poses:getPoses(f)};
+  window.UI_CONFIG=cfg;
+  window.BASE_PORT=8100;window.JSON_BASE='';window.MESH_BASE='';
+  window.WebSocket=LocalChannel;
+  window.fetch=async path=>{
+   let obj={};
+   if(String(path).endsWith('/env.json'))obj={task:state.profile.task,language:state.profile.work};
+   else if(String(path).endsWith('/success.json'))obj={success:RAL.frame.success===true};
+   else if(String(path).endsWith('/instance.json'))obj={id:state.id};
+   else return new Response('{}',{status:404});
+   return new Response(JSON.stringify(obj))
+  };
+  THREE.OBJLoader.prototype.load=function(url,ok){
+   const data=window.ralMeshes[url.split('/').pop().split('.')[0]];
+   if(!data)throw Error('Missing gripper mesh');
+   queueMicrotask(()=>ok(this.parse(data)))
+  };
+  const script=document.createElement('script');
+  // Align the cloud and RGB viewport. The upstream program fits the target
+  // to the first point cloud, but assumes an X-facing camera for every scene.
+  const [fx,fy,fz]=f.camera.forward,distance=f.view.distance*10;
+  const offset=[-fx*distance,-fz*distance,fy*distance];
+  script.textContent=$('ral-script').textContent
+   .replace('scene.add(pointCloud);','pointCloud.frustumCulled=false;scene.add(pointCloud);')
+   .replace('size: 0.1, vertexColors: true','size: 0.17, vertexColors: true')
+   .replace(/new THREE.Vector3\((1 \* )?[78], 7, 0\)/,'new THREE.Vector3('+offset.join(',')+')')
+   .replace(/camera\.position\.applyAxisAngle\([^\n;]+;/,'');
+  document.body.appendChild(script);
+  if(!arc)$('status-title').title=state.profile.task;
+  if(arc)$('status-task').textContent=state.profile.task;
+  tip=document.createElement('div');tip.id='ral-target';$('action-panel').append(tip);
+  tip.innerHTML='<span></span>';
+  const keys=['x','y','z'];
+  for(const [i,label] of keys.entries())for(const d of [-1,1]){
+   const b=document.createElement('button');b.textContent=label.toUpperCase()+(d>0?' +':' −');b.title='10 mm';b.setAttribute('aria-label',b.textContent);b.onclick=()=>window.ralNudge(i,d*.1);tip.append(b)
+  }
+  $('btn-record').disabled=true;
+  for(const id of ['cam-wrist','cam-wrist2'])if($(id)&&f.images.detail)$(id).title='View only · no calibrated wrist depth';
+  RAL.observe(frame=>receive(frame).catch(RAL.error));
+ }
+ window.ralPosition=p=>{if(!tip||!p)return;const s=[p.x,-p.z,p.y+RAL.frame.table*10].map(v=>(v*100).toFixed(1)).join('  ')+' mm';if(tip.firstChild.textContent!==s)tip.firstChild.textContent=s};
+ window.addEventListener('error',e=>RAL.error(e.message));
+ RAL.ready.then(boot).catch(RAL.error);
+})();
+</script>

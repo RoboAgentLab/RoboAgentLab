@@ -1,0 +1,42 @@
+<style>
+#stage{min-height:0;min-width:0;position:relative;display:grid;place-items:center}
+#stage #ral-scene{position:absolute;inset:0}
+.joint.grip .val:after{content:none}
+#cards .cam h3{cursor:default}
+#cards .cam img{margin:0}
+#log:empty::before{content:'Step · joint targets (rad)'}
+#log{font-size:.78rem;padding:8px}
+#status{padding-left:.4rem}
+</style>
+<script>
+(()=>{
+ const $=id=>document.getElementById(id);
+ document.documentElement.dataset.scheme='paper';
+ $('twin').outerHTML='<img id="ral-scene" alt="Robot in simulation">';
+ $('notice').remove();
+ $('mode').dataset.mode='server';$('mode').textContent='server';$('mode').title='RoboAgentLab · simulation';
+ $('robot-count').textContent='1';
+ $('cards').innerHTML='<div class="card picked"><h3 role="button" tabindex="0"><span id="fold">▾</span><span class="name" id="robot-name"></span><span class="tag sim">sim</span></h3><div class="body" id="joint-rows"></div></div><div class="card cam"><h3>Wrist</h3><div class="body"><img id="ral-wrist" alt="Wrist"></div></div>';
+ $('stop-all').title='Hold simulation controls (Shift + Escape)';
+ $('chatform').remove();
+ $('chat-head').innerHTML='<span>Command log</span>';
+ const tabs=$('tabs').querySelectorAll('button');
+ tabs[1].textContent='Log';
+ for(const tab of tabs)tab.onclick=()=>{
+   $('side').dataset.tab=tab.dataset.tab;
+   for(const b of tabs)b.setAttribute('aria-selected',String(b===tab));
+ };
+ const fold=$('cards').querySelector('h3');
+ fold.onclick=()=>{const group=$('joint-rows');group.hidden=!group.hidden;$('fold').textContent=group.hidden?'▸':'▾'};
+ fold.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();fold.click()}};
+ $('theme').onclick=()=>{const d=document.documentElement.dataset;d.scheme=d.scheme==='dark'?'paper':'dark'};
+ $('toggle').title='Robots + log (d)';
+ $('toggle').onclick=()=>{const d=$('app').dataset;d.side=d.side==='closed'?'open':'closed';$('toggle').setAttribute('aria-pressed',String(d.side==='open'))};
+ document.addEventListener('keydown',e=>{
+   if(!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.repeat){
+     if(e.key==='t')$('theme').click();
+     if(e.key==='d')$('toggle').click();
+   }
+ })
+})();
+</script>

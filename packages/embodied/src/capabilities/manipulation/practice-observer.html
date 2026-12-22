@@ -1,0 +1,30 @@
+<!-- RoboAgentLab integration. Read only the task instruction and active controls visible to the participant. -->
+<script>
+(()=>{
+ const node=id=>document.getElementById(id);
+ const report=()=>{
+  if(node('loading').hidden){
+   const active=!node('panel').hidden;
+   const order=node('target').hidden?'':node('target').innerText;
+   parent.postMessage({type:'practice',active,index:node('taskPicker').selectedIndex,
+    panel:node('xyzPanel').getAttribute('aria-pressed')==='true'?'rp-xyz':'rp-drag',
+    goal:active?[node('rule').innerText,order,node('helpText').innerText].filter(Boolean).join(' '):''},'*')
+  }else if(node('mode').innerText==='已停止'||node('mode').innerText==='Stopped'){
+   parent.postMessage({type:'error',reason:node('info').innerText},'*');
+  }
+ };
+ // The native setup hides its loader before the canvas has reached the
+ // compositor. Coalesce mutations and wait for a visible frame before
+ // announcing the selected panel to the host.
+ let pending=false;
+ function afterPaint(){
+  if(pending||document.hidden)return;
+  pending=true;
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{pending=false;report()}))
+ }
+ const observer=new MutationObserver(afterPaint);
+ for(const id of ['loading','rule','target','xyzPanel','panel','title','mode'])observer.observe(node(id),{attributes:true,childList:true,subtree:true});
+ document.addEventListener('visibilitychange',afterPaint);
+ afterPaint()
+})();
+</script>

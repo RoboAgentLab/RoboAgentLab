@@ -1,0 +1,183 @@
+{
+	"robot": "manipulation",
+	"embodiment": {
+		"kind": "arm",
+		"arms": [
+			"arm"
+		],
+		"grippers": "parallel",
+		"base": "none",
+		"cameras": [
+			"head"
+		],
+		"depth": "all",
+		"action": {
+			"step": "Cartesian target in metres and normalized gripper opening",
+			"motion": [
+				"pose"
+			]
+		},
+		"control_hz": null,
+		"variant_from": "configuration",
+		"variants": {
+			"locked": {
+				"grippers": "none",
+				"action": {
+					"step": "Cartesian target in metres with a locked gripper",
+					"motion": [
+						"pose"
+					]
+				}
+			},
+			"suite": {
+				"cameras": [
+					"head",
+					"wrist"
+				]
+			},
+			"act": {
+				"kind": "dual_arm",
+				"arms": [
+					"left",
+					"right"
+				],
+				"cameras": [
+					"head",
+					"left",
+					"right"
+				],
+				"action": {
+					"step": "Paired ViperX targets, six joint angles in radians and one gripper opening per arm",
+					"motion": [
+						"pose",
+						"joint"
+					]
+				}
+			},
+			"so101": {
+				"cameras": [
+					"head",
+					"wrist"
+				],
+				"action": {
+					"step": "Five joint angles in radians and one gripper opening",
+					"motion": [
+						"pose",
+						"joint"
+					]
+				}
+			},
+			"metaworld": {
+				"cameras": [
+					"head",
+					"wrist"
+				]
+			},
+			"libero": {
+				"cameras": [
+					"head",
+					"wrist"
+				]
+			},
+			"zoo": {
+				"cameras": [
+					"head",
+					"wrist"
+				]
+			},
+			"guided": {
+				"kind": "dual_arm",
+				"arms": [
+					"left",
+					"right"
+				],
+				"cameras": [
+					"head",
+					"left",
+					"right"
+				],
+				"action": {
+					"step": "Paired ViperX targets, six joint angles in radians and one gripper opening per arm",
+					"motion": [
+						"pose",
+						"joint"
+					]
+				}
+			},
+			"duo": {
+				"kind": "dual_arm",
+				"arms": [
+					"left",
+					"right"
+				],
+				"cameras": [
+					"head",
+					"left",
+					"right"
+				],
+				"action": {
+					"step": "Paired FR3 targets, seven joint angles in radians and one gripper opening per arm",
+					"motion": [
+						"pose",
+						"joint"
+					]
+				}
+			}
+		}
+	},
+	"internal": [
+		"env.step",
+		"env.chunk_step",
+		"env.gui_observe",
+		"env.gui_frames",
+		"env.get_task_language",
+		"env.get_camera_meta",
+		"env.render_camera"
+	],
+	"primitives": [
+		{
+			"name": "gui_observe",
+			"side": "ts",
+			"tier": "low",
+			"params": {
+				"cloud": {
+					"type": "boolean",
+					"description": "Include point cloud data in the local dashboard."
+				},
+				"wide_wrist": {
+					"type": "boolean",
+					"description": "ACT only. Use auxiliary 65 degree cameras mounted above the fingers."
+				},
+				"sensor": {
+					"type": "string",
+					"description": "Calibrated dashboard sensor, requires the current version."
+				},
+				"version": {
+					"type": "integer",
+					"minimum": 0
+				}
+			},
+			"doc": {
+				"tool": "Read a simulated scene, the arm poses, control capabilities and current observation version."
+			},
+			"result": "motion"
+		},
+		{
+			"name": "gui_action",
+			"side": "ts",
+			"tier": "low",
+			"module": "manipulation",
+			"mutating": true,
+			"doc": {
+				"tool": "Apply one structured GUI command to the current observation version."
+			},
+			"result": "motion"
+		},
+		{
+			"use": "sim/ground_truth_poses"
+		},
+		{
+			"use": "modules/finish"
+		}
+	]
+}

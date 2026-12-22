@@ -1,0 +1,89 @@
+<style>
+body{margin:0;min-height:100dvh;display:grid;place-items:center;overflow:hidden;background:#fff}
+/* Keep the upstream frame inside the image. The canvas and pointer must
+   share the same content box at every zoom level. */
+#video{display:block;position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none;border:0;outline:6px solid rgb(130,226,255);outline-offset:-6px;object-fit:fill}
+#display-port{width:min(98vw,147vh);height:auto;aspect-ratio:3/2}
+#button-container{width:max-content}
+#sub-button-container{max-height:calc(100dvh - 124px);overflow:auto;scrollbar-width:thin}
+#sub-button-container[hidden]{display:none}
+button:disabled{opacity:.54;cursor:default}
+button[aria-expanded=true]{background:#0655ae}
+.sub-button{overflow-wrap:anywhere}
+.click-animation{pointer-events:none}
+#motion-status{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);padding:5px 12px;border-radius:6px;color:white;background:#131d2acf;font:14px system-ui}
+#motion-status:empty{display:none}
+@media(max-width:950px){.large-button{padding:10px 15px;margin:3px;font-size:16px}#button-container{gap:6px}}
+@media(max-width:550px){.large-button{padding:8px;margin:0;font-size:14px}#button-container{gap:3px;top:8px}}
+</style>
+<output id="motion-status" aria-live="polite"></output>
+<script>
+(()=>{
+ const $=id=>document.getElementById(id),button=tool=>document.querySelector('[data-tool="'+tool+'"]');
+ const menu=$('sub-button-container'),note=$('motion-status'),video=$('video');
+ let point,version,acting=false;
+ const stage=Strokes.stroke(video,()=>point?[point]:[],'#27cfff');
+ const visible=show=>{menu.hidden=!show;button('move').setAttribute('aria-expanded',String(show))};
+ function refresh(){
+   const f=RAL.frame;
+   button('move').disabled=acting||f.ended;
+   for(const tool of ['pick','place']){
+     button(tool).disabled=acting||f.ended||!f.controls.grip||!point;
+     button(tool).title=f.controls.grip?(point?'':'先在画面中点选位置'):'夹爪锁定';
+   }
+ }
+ function clear(){point=undefined;visible(false);stage.draw();refresh()}
+ async function go(tool,object){
+   if(acting||RAL.busy||RAL.frame.ended||(!object&&!point))return;
+   if(!object&&version!==RAL.packet.state.version){clear();return}
+   acting=true;visible(false);refresh();
+   try{
+     let path;
+     if(object){
+       path=[{type:'skill',arm:RAL.packet.side,name:'approach',mm:85,object}];
+     }else{
+       const [p]=await Strokes.project([point],{pick:-.018,place:.03,move:Strokes.moveOffset()}[tool]);
+       if(tool==='pick')path=Strokes.plan([p],'grasp');
+       if(tool==='move')path=Strokes.plan([p],'move');
+       if(tool==='place'){
+         const above=[p[0],p[1],Math.max(p[2]+.1,RAL.arm.xyz[2])];
+         path=Strokes.plan([above,p,p,above],'move');
+         path[2].opening=1;path[3].opening=1
+       }
+     }
+     await Strokes.execute(path,(i,n)=>note.textContent=i+' / '+n)
+   }catch(e){RAL.error(e)}
+   finally{acting=false;note.textContent='';clear()}
+ }
+ video.onpointerdown=e=>{
+   if(acting||RAL.busy||RAL.frame.ended||e.button!==0)return;
+   const uv=stage.xy(e);if(!uv)return;
+   point=uv;version=RAL.packet.state.version;
+   const pulse=document.createElement('div');pulse.className='click-animation';
+   pulse.style.left=e.clientX+'px';pulse.style.top=e.clientY+'px';document.body.append(pulse);
+   pulse.onanimationend=()=>pulse.remove();
+   visible(false);stage.draw();refresh()
+ };
+ button('pick').onclick=()=>go('pick');button('place').onclick=()=>go('place');
+ button('move').title='机械臂移动到目标上方';
+ button('move').onclick=()=>{
+   if(!menu.hidden){visible(false);return}
+   menu.replaceChildren();
+   for(const name of [null,...Object.keys(RAL.frame.objects)]){
+     const b=document.createElement('button');b.textContent=name||'Selected point';b.className='sub-button';
+     b.disabled=!name&&!point;b.onclick=()=>go('move',name);menu.append(b)
+   }
+   visible(true)
+ };
+ for(const tool of ['ask','open','close']){
+   button(tool).disabled=true;button(tool).title=tool==='ask'?'未接入视觉问答':'当前仿真不提供家具开关技能'
+ }
+ window.addEventListener('keydown',e=>{
+   if(e.key==='Escape'){Strokes.cancel();clear()}
+ });
+ RAL.observe((f,{state})=>{
+   if(!acting&&version!==state.version)clear();
+   stage.update(f.rgb);refresh()
+ });
+})();
+</script>

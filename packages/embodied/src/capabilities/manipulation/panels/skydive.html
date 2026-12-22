@@ -1,0 +1,193 @@
+<style>
+#mainView,#wristView{object-fit:contain;background:#10151b;display:block}
+#sceneChoice{pointer-events:none}
+#sceneChoice svg:last-child,.focus-tip,#api,#focusTip,.brand-star{display:none!important}
+.brand {pointer-events:none} .brand * {max-height:28px}
+.ral-coordinates{font:11px ui-monospace,monospace;overflow:auto}
+.ral-locked{opacity:.41}
+#readings input {font-family:ui-monospace,monospace}
+#viewport{position:relative} #touchSource:disabled{opacity:1}
+#mainView{touch-action:none;cursor:grab}
+</style>
+<script>
+(()=>{
+const $=s=>document.querySelector(s),byId=s=>document.getElementById(s);
+const on=(id,handler)=>{if(byId(id))byId(id).onclick=handler};
+const text=(id,str)=>{if(byId(id))byId(id).textContent=str};
+let swap=false,tool=false,tactile,init=false,chord=[0,0,0,0,0,0];
+const btn=(label,sign,cb,cls='')=>{
+ const b=document.createElement('button');b.type='button';b.className=cls;
+ b.setAttribute("aria-label",label+(sign>0?' 增加':' 减少'));
+ b.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16'+(sign>0?'M12 4v16':'')+'"/></svg>';
+ b.onclick=cb;return b
+};
+function groupToggle(sel,mode){
+ const section=$(sel);
+ section.classList.toggle('closed');
+ $('#buttons').classList.toggle(mode+'-hidden',section.classList.contains('closed'))
+}
+function setMode(axis){
+ document.body.classList.toggle('axis-mode',axis);
+ $('#axisMode').setAttribute('aria-pressed',axis);$('#buttonMode').setAttribute('aria-pressed',!axis)
+}
+const renderCameras=()=>{
+ const f=RAL.frame;
+ let detail=f.images[RAL.packet.side]||f.images.wrist||f.images.detail;
+ const label=f.images.detail?'末端辅助视角':'腕部相机';
+ RAL.show('mainView',swap?detail:f.rgb);RAL.show('wristView',swap?f.rgb:detail);
+ text('mainLabel',swap?label:'主视角');text('wristLabel',swap?'主视角':label)
+};
+function limit(v,min,max){return Math.max(min,Math.min(max,v))}
+function grip(x){
+ if(!RAL.frame.controls.grip)return;
+ RAL.act({type:'grip',opening:limit(x,0,1)})
+}
+function orient(v){
+ const m=RAL.arm.basis;
+ return !tool||!m?v:m.map(row=>row.reduce((sum,k,j)=>sum+k*v[j],0))
+}
+async function flush(){
+ if(RAL.busy)return;
+ const delta=chord;chord=[0,0,0,0,0,0];
+ const mm=orient(delta.slice(0,3)).map(x=>limit(x,-145,145));
+ const msg={type:'jog',mm};
+ if(delta.slice(3).some(x=>x!==0)){
+   if(!RAL.frame.controls.rotation){RAL.error('此任务固定了末端方向');return}
+   msg.deg=orient(delta.slice(3)).map(x=>limit(x,-28,28));
+ }
+ if(!mm.some(Boolean)&&!msg.deg)return;
+ try{await RAL.move(msg)}catch(e){RAL.error(e)}
+ if(chord.some(Boolean))queueMicrotask(flush)
+}
+const push=d=>{chord=chord.map((v,i)=>v+d[i]);queueMicrotask(flush)};
+function nudge(i,sign){
+ const input=byId(i<3?'transStep':'rotStep');
+ const degrees=i>=3;
+ const step=Number(input.value);
+ if(!Number.isFinite(step)||step<=0||step>(degrees?28:100)){RAL.error(degrees?'旋转步长为 0–28°':'平移步长为 0–100 mm');return}
+ push(chord.map((_,j)=>j===i?sign*step:0));
+}
+const readings=['X','Y','Z','Rx','Ry','Rz'].map((name,i)=>{
+ const field=document.createElement('div');field.className='reading axis'+i%3;
+ field.innerHTML='<label>'+name+'</label><strong>–</strong><small>'+(i<3?'mm':'°')+'</small>';$('#readings').append(field);
+ const pair=document.createElement('div');pair.className='pair axis'+i%3;
+ const label=document.createElement('span');label.textContent=name;
+ pair.append(btn(name,-1,()=>nudge(i,-1)),label,btn(name,1,()=>nudge(i,1)));
+ $(i<3?'#trans .keypad':'#rot .keypad').append(pair);
+ return field.querySelector('strong')
+});
+function setup(f,data){
+ const arm=RAL.arm;
+ text('instruction',data.state.profile.task);text('sceneTitle',data.state.profile.label);
+ text('sceneRef',data.state.profile.robot);
+ if(!f.controls.rotation){$('#rot').classList.add('ral-locked');$('#rot').querySelectorAll('button,input').forEach(el=>RAL.disable(el));$('#turnPad').style.opacity='.3'}
+ if(!f.controls.grip)document.querySelectorAll('.grip button,.grip input,#padOpen,#padClose').forEach(el=>RAL.disable(el));
+ const isPanda=data.state.profile.robot.includes("Panda")&&!['hil'].includes(data.state.profile.driver);
+ const scale=isPanda?80:100;
+ for(const id of ['gripper'])byId(id).max=scale;
+ const track=byId('gripper');
+ track.oninput=()=>text('width',Math.round(track.value)+(isPanda?' mm':' %'));
+ track.onchange=()=>grip(Number(track.value)/scale);
+ for(const selector of ['openGrip','padOpen'])on(selector,()=>grip(1));
+ for(const selector of ['closeGrip','padClose'])on(selector,()=>grip(0));
+ on('lessGrip',()=>grip(RAL.arm.targetOpening-1/scale));on('moreGrip',()=>grip(RAL.arm.targetOpening+1/scale));
+ on('reset',()=>RAL.reset());on('swap',()=>{swap=!swap;renderCameras()});
+ on('buttonMode',()=>setMode(false));on('axisMode',()=>setMode(true));
+ on('focusMode',()=>{document.body.classList.toggle('focus-mode');setMode(document.body.classList.contains('focus-mode'))});
+ on('exitFocus',()=>{document.body.classList.remove('focus-mode');setMode(false)});
+ on('fullscreen',()=>$('#viewport').classList.toggle('fullview'));
+ on('grid',()=>$('#viewport').classList.toggle('ral-grid'));
+ on('copyPose',()=>{
+   let area=$('.ral-coordinates');if(!area){area=document.createElement('input');area.className='ral-coordinates';$('#readings').after(area)}
+   area.value=RAL.arm.xyz.map(x=>(1000*x).toFixed(2)).join(', ');area.focus();area.select();
+ });
+ on('recenter',()=>RAL.act({type:'view',...RAL.frame.viewDefault}));
+ on('jointEye',()=>groupToggle('.joints','joint'));on('eeEye',()=>groupToggle('.cartesian','ee'));
+ if(f.controls.joints)groupToggle('.joints','joint');
+ const joints=arm.q.map((v,i)=>{
+   const row=document.createElement('div');row.className='joint';
+   const name='J'+(i+1);const bounds=arm.ranges[i]||[-Math.PI,Math.PI];
+   row.innerHTML='<label>'+name+'</label><input type="range" aria-label="'+name+' 关节角滑杆" step="any"><span class="angle"><input type="text" aria-label="'+name+' 关节角">°</span>';
+   const [r,field]=row.querySelectorAll('input');
+   r.min=bounds[0]*180/Math.PI;r.max=bounds[1]*180/Math.PI;
+   const move=deg=>{
+    if(!Number.isFinite(deg))return;
+    const q=RAL.arm.q.slice();q[i]=limit(deg*Math.PI/180,...bounds);
+    RAL.act({type:'joints',radians:q})
+   };
+   r.oninput=()=>field.value=Number(r.value).toFixed(1);
+   r.onchange=()=>move(Number(r.value));
+   field.onchange=()=>move(Number(field.value));
+   field.onkeydown=e=>{if(e.key==='Enter')field.blur()};
+   for(const sign of [-1,1])row.append(btn(name,sign,()=>move(Number(r.value)+sign*Number($('#jointStep').value)),'nudge'));
+   if(!f.controls.joints)row.querySelectorAll('button,input').forEach(el=>RAL.disable(el,'只读关节位置'));
+   $('#joints').append(row);return {r,field}
+ });
+ for(const id of ['world','tool','padWorld','padTool']){
+   on(id,()=>{
+    tool=id.toLowerCase().includes('tool');
+    for(const key of ['world','tool','padWorld','padTool'])byId(key)?.setAttribute('aria-pressed',String(key.toLowerCase().includes('tool')===tool));
+   });
+ }
+ if(byId('tactile')){
+  const pad=byId('tactile'),switcher=byId('touchSource');switcher.value='sim';switcher.disabled=true;
+  pad.hidden=false;
+  if(data.state.profile.driver==='so101'){
+   for(const [out,canvas,label] of [['leftForce','touchLeft','固定指'],['rightForce','touchRight','活动指']]){
+    byId(out).previousSibling.textContent=label+' ';
+    byId(canvas).setAttribute('aria-label',label+'触觉图像')
+   }
+  }
+  if(arm.pads.length){
+   if(arm.peakPads){
+    pad.querySelector('strong').textContent='动作峰值';
+    pad.title='显示最近一次运动中，两指法向力之和最大时的同一帧。';
+   }
+   tactile=window.createTactile(()=>{
+    const [left,right]=RAL.arm.peakPads||RAL.arm.pads;
+    return {left:left.contacts,right:right.contacts};
+   });
+  }else{
+   text('touchStatus','此仿真没有可用的左右指接触数据');
+   byId('touchStatus').hidden=false;byId('touchScale').hidden=true;
+   text('leftForce','—');text('rightForce','—');
+  }
+  on('toggleTouch',()=>{pad.hidden=!pad.hidden;tactile?.update(true)})
+ }
+ const keys=['sw','da','qe','ki','lj','ou'];
+ document.addEventListener('keydown',e=>{
+  if(e.target.matches('input,textarea,select')||e.metaKey||e.altKey||e.ctrlKey||e.repeat)return;
+  const key=e.key.toLowerCase(),axis=keys.findIndex(v=>v.includes(key));
+  if(axis>=0){e.preventDefault();nudge(axis,keys[axis][0]===key?-1:1)}
+ });
+ let drag;
+ $('#mainView').onpointerdown=e=>{
+  if(swap)return;
+  drag=[e.clientX,e.clientY];e.target.setPointerCapture(e.pointerId)
+ };
+ $('#mainView').onpointerup=e=>{
+  if(!drag)return;
+  const dx=e.clientX-drag[0],dy=e.clientY-drag[1];drag=null;
+  if(Math.abs(dx)+Math.abs(dy)<4)return;
+  const v=RAL.frame.view;
+  RAL.act({type:'view',yaw:(v.yaw-dx*.4)%360,pitch:limit(v.pitch-dy*.3,-88,-6),distance:v.distance})
+ };
+ window.makeGizmo({api:{moveEE:push},getFrame:()=>tool?'tool':'world',stopKeys:()=>{}});
+ return {joints,scale,isPanda}
+}
+RAL.observe((f,data)=>{
+ init=init||setup(f,data);
+ renderCameras();
+ const a=RAL.arm,m=a.basis;
+ const angles=m?[Math.atan2(m[2][1],m[2][2]),Math.asin(limit(-m[2][0],-1,1)),Math.atan2(m[1][0],m[0][0])].map(v=>v*180/Math.PI):[];
+ const values=[...a.xyz.map(v=>v*1000),...angles];
+ readings.forEach((r,i)=>r.textContent=values[i]?.toFixed(2)||'—');
+ init.joints.forEach(({r,field},i)=>{r.value=a.q[i]*180/Math.PI;field.value=Number(r.value).toFixed(1)});
+ const measured=a.opening*init.scale;
+ byId('gripper').value=measured;
+ text('width',measured.toFixed(1)+(init.isPanda?' mm':' %'));
+ tactile?.update(true);
+});
+})();
+</script>
+<style>.ral-grid:after{content:"";position:absolute;inset:0;background-image:linear-gradient(#ffffff54 1px,transparent 1px),linear-gradient(90deg,#ffffff54 1px,transparent 1px);background-size:10% 10%;pointer-events:none}</style>

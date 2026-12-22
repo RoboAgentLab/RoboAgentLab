@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sharpa D01-S · RoboAgentLab</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="data:,">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell bar">
+      <a class="brand" href="http://127.0.0.1:18741/gallery" aria-label="返回 RoboAgentLab 图谱">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><g transform="rotate(-12 16 16)">
+          <rect x="3" y="3" width="11.5" height="11.5" rx="3" fill="#214eb9"/>
+          <rect x="17" y="3" width="11.5" height="11.5" rx="3" fill="#245ddc"/>
+          <rect x="3" y="17" width="11.5" height="11.5" rx="3" fill="#2044a4"/>
+          <rect x="17" y="17" width="11.5" height="11.5" rx="3" fill="#4a9cae"/>
+        </g></svg>RoboAgentLab<span>图谱</span>
+      </a>
+      <span class="separator"></span>
+      <h1>Sharpa D01-S <span>/</span> W01</h1>
+      <div class="header-tools">
+        <a class="icon-text" id="playback" aria-label="查看回放" href="/" target="_blank" rel="noopener" hidden><svg viewBox="0 0 24 24"><path d="M6 4 20 12 6 20Z" fill="currentColor"/></svg><span>查看回放</span></a>
+        <button class="icon-text" id="save" disabled>
+          <svg viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="3"/><path d="m16 10 5-3v10l-5-3"/></svg>
+          <span class="save-text">保存录像</span>
+        </button>
+        <div class="copy-group">
+          <button id="copy" class="icon-text" disabled><svg viewBox="0 0 24 24"><rect x="8" y="7" width="12" height="14" rx="2.5"/><path d="M15 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>复制 Prompt</button>
+          <button id="preview" title="查看 Skydive 提示词" aria-label="查看 Skydive 提示词" disabled><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+        </div>
+      </div>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="setup" aria-label="仿真设置">
+      <div class="pick">
+        <select aria-label="任务" id="task" disabled><option>蓝杯套入白杯</option></select>
+        <p id="goal">正在连接 MuJoCo…</p>
+      </div>
+      <div class="run-tools">
+        <div class="toggle" id="modes" role="group" aria-label="观测模式">
+          <button data-mode="touch" aria-pressed="true" disabled>视觉 + 触觉</button>
+          <button data-mode="vision" aria-pressed="false" disabled>仅视觉</button>
+        </div>
+        <label class="seed">Seed <input type="number" id="seed" min="0" max="2147483647" value="0" step="1" disabled></label>
+        <button class="icon-text" id="reset" disabled><svg viewBox="0 0 24 24"><path d="M3 4v6h6M4 10a8.4 8.4 0 1 1 .7 6"/></svg>重置</button>
+      </div>
+    </section>
+    <div class="studio">
+      <div class="monitor">
+        <section class="viewport panel" aria-label="仿真视角">
+          <div class="feed">
+            <img id="camera" alt="D01-S 仿真右手" width="896" height="544">
+            <div id="status" role="status" data-status="loading">连接中</div>
+            <div id="compass" hidden>↑ X+　← Y+</div>
+            <button class="icon-text" id="retry" hidden>重新连接</button>
+          </div>
+          <div class="under-feed">
+            <div id="views" class="tabs" role="group" aria-label="相机">
+              <button data-view="side" aria-pressed="true">近景</button>
+              <button data-view="top" aria-pressed="false">俯视</button>
+              <button data-view="back" aria-pressed="false">手背</button>
+              <button data-view="wide" aria-pressed="false">全身</button>
+              <button data-view="x" aria-pressed="false" hidden>X 微距</button>
+              <button data-view="y" aria-pressed="false" hidden>Y 微距</button>
+            </div>
+            <div class="clock"><span id="steps">第 0 步</span><span id="clock">0.000 s</span></div>
+          </div>
+        </section>
+        <section class="touch panel" id="touch" aria-label="五指触觉">
+          <div class="row">
+            <h2>指尖触觉</h2>
+            <div class="legend">压入深度 <span>0</span><i></i><span>0.8+ mm</span></div>
+          </div>
+          <div id="pads"></div>
+        </section>
+      </div>
+      <aside>
+        <fieldset id="wrist" class="panel" disabled>
+          <div class="row">
+            <h2>右手腕</h2>
+            <button id="wait" class="icon-text"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>等待 0.5 s</button>
+          </div>
+          <div class="row sizes">
+            <span>步长</span>
+            <div class="toggle" id="increments" role="group" aria-label="步长">
+              <button data-mm="0.5" hidden>0.5</button><button data-mm="1" hidden>1</button><button data-mm="5">5</button><button data-mm="10">10</button><button data-mm="20">20</button><button data-mm="40" aria-pressed="true">40</button>
+            </div>
+            <span>mm</span>
+          </div>
+          <div id="xyz">
+            <button data-axis="0" data-sign="1">X+ <span>前</span></button>
+            <button data-axis="1" data-sign="1">Y+ <span>左</span></button>
+            <button data-axis="2" data-sign="1">Z+ <span>上</span></button>
+            <button data-axis="0" data-sign="-1">X− <span>后</span></button>
+            <button data-axis="1" data-sign="-1">Y− <span>右</span></button>
+            <button data-axis="2" data-sign="-1">Z− <span>下</span></button>
+          </div>
+          <div class="coords" id="coords" aria-label="手腕相对起点位移，单位毫米" title="实际位移，单位毫米"><span>X 0</span><span>Y 0</span><span>Z 0</span></div>
+        </fieldset>
+        <section class="panel hand">
+          <div class="row">
+            <h2>右手</h2>
+            <div class="toggle" id="tabs" role="group" aria-label="手部控制">
+              <button data-tab="curl" aria-pressed="true">五指</button>
+              <button data-tab="joint" aria-pressed="false">22 关节</button>
+            </div>
+          </div>
+          <fieldset id="fingers" disabled>
+            <div class="presets">
+              <button data-percent="0">张开 <span>0%</span></button>
+              <button data-percent="50">轻握 <span>50%</span></button>
+              <button data-percent="80">合握 <span>80%</span></button>
+            </div>
+            <div id="synergies"></div>
+          </fieldset>
+          <div id="joints" hidden>
+            <div id="digits" class="tabs" role="group" aria-label="选择手指"></div>
+            <div class="joint-key"><span>关节</span><span>目标角度</span><span>实测</span></div>
+            <fieldset id="angles" disabled></fieldset>
+          </div>
+        </section>
+      </aside>
+    </div>
+    <footer><span>MuJoCo <span>·</span> RoboAgentLab 仿真判定</span><span id="id"></span></footer>
+  </main>
+  <dialog id="prompt">
+    <div class="row"><h2>Skydive Prompt</h2><form method="dialog"><button aria-label="关闭" class="cross">×</button></form></div>
+    <textarea readonly aria-label="Skydive 提示词"></textarea>
+    <button class="primary" id="copyAgain">复制 Prompt</button>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

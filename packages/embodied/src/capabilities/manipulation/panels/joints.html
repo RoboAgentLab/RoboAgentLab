@@ -1,0 +1,256 @@
+<style>
+.joint.xyz .val::after{content:' mm'}
+#ral-scene{display:block;width:100%;height:100%;object-fit:contain;user-select:none;cursor:grab;touch-action:none}
+#ral-scene:active{cursor:grabbing}
+</style>
+<script>
+(()=>{
+ const $=id=>document.getElementById(id);
+ const clamp=(x,lo,hi)=>Math.min(hi,Math.max(lo,x));
+ const fmt=(v,k)=>v.toFixed(k).replace(/^-0\.00$/,'0.00');
+ let rows=[],wanted=[],home,layout,stopped=false,immediate=true,scheduled=false,pending=false,lock=false;
+ let gizmo,mode,cartesian=false;
+ const measured=index=>index===-1?RAL.arm.opening:cartesian?RAL.arm.xyz[index]*1000:RAL.arm.q[index];
+ const target=index=>index===-1?RAL.arm.targetOpening:measured(index);
+ function allowed(index){
+   if(stopped||RAL.frame.ended)return false;
+   if(!mode)return true;
+   return index===-1 ? RAL.frame.controls.grip && mode.value!=='viz' : mode.value==='joint'
+ }
+ function followArm(){
+   wanted=rows.map(({index,low,high})=>clamp(target(index),low,high))
+ }
+ function setupYam(){
+   gizmo=bindGizmo();mode=$('arm-mode');stopped=true;
+   const align=$('align'),toggle=$('arm-enable'),canJoint=RAL.frame.controls.joints;
+   mode.querySelector('[value="joint"]').disabled=!canJoint;
+   $('joint-folder').hidden=!canJoint;
+   $('grip-folder').hidden=!RAL.frame.controls.grip;
+   align.onchange=()=>toggle.disabled=!align.checked;
+   toggle.onclick=()=>{
+     if(!align.checked||RAL.frame.ended)return;
+     stopped=!stopped;align.disabled=!stopped;
+     if(stopped){align.checked=false;mode.value='viz';toggle.disabled=true}
+     mode.disabled=stopped;
+     toggle.textContent=stopped?'Enable Robot':'Disable Robot';
+     $('arm-status').textContent=stopped?'DISABLED (read-only)':'ENABLED';
+     mode.onchange()
+   };
+   mode.onchange=()=>{
+     pending=false;
+     followArm();paint();
+     $('tools').hidden=mode.value!=='ik';
+     gizmo.sync(!stopped&&mode.value==='ik')
+   }
+ }
+ function paint(){
+   rows.forEach(({index,range,out,actual,gain},i)=>{
+     const value=fmt(wanted[i]*gain,cartesian&&index>=0?1:gain===1?(mode?2:3):1);
+     if(document.activeElement!==range)range.value=wanted[i];
+     if(out.tagName==='INPUT'){if(document.activeElement!==out&&out.validity.valid)out.value=value}
+     else out.textContent=gain===100?value+' %':value;
+     if(actual)actual.textContent=fmt(measured(index),cartesian&&index>=0?1:3);
+     range.disabled=out.disabled=!allowed(index);
+   });
+   if($('bm-send'))$('bm-send').disabled=stopped||RAL.frame.ended||lock;
+   if($('bm-home'))$('bm-home').disabled=stopped||RAL.frame.ended||lock;
+ }
+ function schedule(){
+   if(scheduled)return;
+   scheduled=true;
+   requestAnimationFrame(()=>{scheduled=false;send()})
+ }
+ async function send(){
+   if(stopped||RAL.frame.ended||mode?.value==='viz')return;
+   const invalid=rows.find(r=>r.out.tagName==='INPUT'&&!r.out.validity.valid);
+   if(layout==='insp'&&invalid){invalid.out.reportValidity();return}
+   if(lock||RAL.busy){pending=true;return}
+   lock=true;pending=false;paint();
+   try{
+     const values=wanted.slice(0,cartesian?3:RAL.arm.q.length);
+     let action;
+     if(cartesian){
+       action={type:'waypoint',xyz:values.map(x=>x/1000),settle:true};
+       if(RAL.frame.controls.grip)action.opening=wanted[3];
+     }else if(mode?.value==='ik')action={type:'grip',opening:wanted.at(-1)};
+     else action={type:'joints',radians:values,opening:wanted[values.length]};
+     const frame=await RAL.move(action);
+     if($('log')){
+       const div=document.createElement('div');div.className='msg tool';
+       div.textContent='step '+frame.step+(cartesian?' · XYZ mm [':' · q [')+values.map(v=>v.toFixed(2)).join(', ')+']';
+       $('log').append(div);$('log').scrollTop=$('log').scrollHeight;
+     }
+   }catch(e){pending=false;RAL.error(e)}
+   finally{lock=false;paint();if(pending)schedule()}
+ }
+ function change(i,v){
+   const r=rows[i];
+   if(!allowed(r.index)||!Number.isFinite(v))return;
+   if(layout==='insp')r.out.setCustomValidity('');
+   wanted[i]=clamp(v,r.low,r.high);paint();
+   if(immediate)schedule()
+ }
+ function create(index,low,high,label){
+   const i=rows.length,grip=index===-1;
+   const el=document.createElement('label'),gain=layout==='yam'?(grip?1:180/Math.PI):layout==='strands'&&grip?100:1;
+   el.className=layout==='insp'?'ms-row':layout==='yam'?'yr':'joint'+(grip?' grip':cartesian?' xyz':'');
+   const title=document.createElement('span');title.className='ms-j';title.textContent=label;el.append(title);
+   const range=document.createElement('input');range.type='range';range.min=low;range.max=high;
+   range.step=cartesian&&!grip?'1':layout==='yam'?(grip?'0.01':String(Math.PI/1800)):'0.001';
+   range.setAttribute('aria-label',grip?'Gripper':cartesian?label+' (mm)':'Joint '+(index+1));
+   const out=document.createElement(layout==='strands'?'output':'input');
+   const cell=document.createElement('span');cell.className='ms-x';let actual;
+   if(layout==='insp'){
+     // Keep the upstream target / measured pair. The target also accepts
+     // typed values. A row pasted at j00 is checked as a whole before use.
+     out.type='text';out.inputMode='decimal';out.spellcheck=false;
+     out.setAttribute('aria-label',label+' target');
+     out.title=cartesian&&!grip?(i===0?'世界坐标 X（mm），也可粘贴整组目标':'目标位置（mm）'):i===0?'关节角（rad），也可以粘贴全部关节角和夹爪开度':grip?'夹爪开度（0–1）':'目标关节角（rad）';
+     out.onfocus=()=>out.select();
+     out.oninput=()=>out.setCustomValidity('');
+     out.onchange=()=>{
+       const src=out.value.trim().replace(/^\[(.*)\]$/,'$1').trim();
+       const values=src?src.split(/\s*,\s*|\s+/).map(v=>v===''?NaN:Number(v)):[];
+       const whole=i===0&&values.length===rows.length;
+       if((!whole&&values.length!==1)||values.some((v,j)=>!Number.isFinite(v)||v<rows[i+j].low||v>rows[i+j].high)){
+         out.setCustomValidity(whole?'整组目标有数值超出可用范围':'请输入范围内的单个数值'+(i===0?'或 '+rows.length+' 个目标值':''));
+         out.reportValidity();return
+       }
+       if(!allowed(index))return;
+       if(whole){
+         wanted=values;
+         paint();if(immediate)schedule()
+       }else change(i,values[0]);
+       out.value=fmt(wanted[i],cartesian&&!grip?1:3)
+     };
+     out.onkeydown=e=>{
+       if(e.key==='Escape'){out.setCustomValidity('');out.value=fmt(wanted[i],3);out.blur()}
+       if(e.key==='Enter'){e.preventDefault();out.blur()}
+     };
+     actual=document.createElement('span');actual.className='ms-current';
+     const sep=document.createElement('span');sep.className='ms-sep';sep.textContent=' / ';
+     cell.append(out,sep,actual);el.append(range,cell)
+   }else{
+     if(layout==='yam'){
+       out.type='number';out.min=Math.ceil(low*gain*10)/10;out.max=Math.floor(high*gain*10)/10;out.step=grip?'0.01':'0.1';
+       out.setAttribute('aria-label',label+(grip?'':' degrees'));
+       out.onchange=()=>{
+         change(i,out.valueAsNumber/gain);
+         out.value=fmt(wanted[i]*gain,grip?2:1)
+       };
+       out.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();out.blur()}}
+     }else out.className='val';
+     el.append(range,out);
+   }
+   (grip&&$('grip-rows')?$('grip-rows'):$('joint-rows')).append(el);
+   rows.push({index,range,out,actual,gain,low,high});
+   range.oninput=()=>change(i,Number(range.value));
+   range.onkeydown=e=>{
+     if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;
+     e.preventDefault();const dir=e.key==='ArrowRight'||e.key==='ArrowUp'?1:-1;
+     const increment=layout==='yam'?Number(range.step):(grip?.05:cartesian?1:Math.PI/90);
+     change(i,wanted[i]+dir*increment*(e.shiftKey?5:1));range.value=wanted[i]
+   };
+   wanted.push(clamp(target(index),low,high));
+ }
+ function latch(){
+   stopped=!stopped;pending=false;
+   if($('bm-connect')){
+     $('bm-connect').textContent=stopped?'CONNECT':'DISCONNECT';
+     $('manual-conn').textContent=stopped?'PAUSED':'SIM CONNECTED';
+     $('t-tx').textContent=stopped?'OFF':'SIM'
+   }
+   if($('stop-all')){
+     $('stop-all').textContent=stopped?'RESUME':'STOP ALL';$('safety-say').textContent=stopped?'HOLD':''
+   }
+   paint();
+ }
+ function orbit(){
+   const scene=$('ral-scene');let from,timer;
+   scene.draggable=false;
+   scene.onpointerdown=e=>{
+     if(e.button!==0)return;
+     scene.setPointerCapture(e.pointerId);from=[e.clientX,e.clientY]
+   };
+   scene.onpointerup=e=>{
+     if(!from)return;
+     const dx=e.clientX-from[0],dy=e.clientY-from[1];from=null;
+     if(Math.hypot(dx,dy)<3||RAL.busy)return;
+     const v=RAL.frame.view;
+     RAL.act({type:'view',...v,yaw:(v.yaw-dx*.35)%360,pitch:clamp(v.pitch-dy*.3,-89,-5)})
+   };
+   scene.onpointercancel=()=>from=null;
+   scene.ondblclick=()=>RAL.act({type:'view',...RAL.frame.viewDefault});
+   let zoom=0;
+   scene.onwheel=e=>{
+     e.preventDefault();zoom+=e.deltaY;clearTimeout(timer);
+     timer=setTimeout(()=>{
+       const v=RAL.frame.view;RAL.act({type:'view',...v,distance:clamp(v.distance*Math.exp(zoom/650),.18,3)});zoom=0
+     },80)
+   };
+ }
+ RAL.observe((f,{state,side,applied})=>{
+   if(!layout){
+     layout=$('bm-send')?'insp':$('stop-all')?'strands':'yam';
+     immediate=layout!=='insp';
+     const names=state.profile.driver==='so101'
+       ? ['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll']
+       : state.profile.driver==='duo'
+         ? RAL.arm.ranges.map((_,i)=>'fr3_joint'+(i+1))
+         : ['waist','shoulder','elbow','forearm_roll','wrist_angle','wrist_rotate'];
+     cartesian=layout!=='yam'&&!f.controls.joints;
+     if(cartesian){
+       // The task only accepts end-effector targets. Keep the panel's send
+       // semantics while exposing the actual controller and its units.
+       for(const [i,label] of ['X','Y','Z'].entries()){
+         const origin=Math.round(measured(i));
+         create(i,origin-500,origin+500,label);
+       }
+       if(layout==='insp'){
+         $('gb-hint').textContent='XYZ · mm'+(f.controls.grip?' · gripper 0–1':'');
+         for(const heading of document.querySelectorAll('#view-manual .panel-h'))if(heading.textContent.includes('QPOS'))heading.textContent='TARGET / CURRENT XYZ (mm)';
+         document.querySelector('.panel.manual-only .panel-h').textContent='MANUAL · XYZ (mm)';
+       }else{
+         $('log').textContent='XYZ · world position (mm)';
+         document.querySelector('#cards .cam h3').textContent=f.images.wrist?'Wrist':'Detail';
+       }
+     }else RAL.arm.ranges.forEach(([lo,hi],i)=>create(i,lo,hi,layout==='insp'?'j0'+i:layout==='yam'?'j'+(i+1):names[i]));
+     if(f.controls.grip)create(-1,0,1,layout==='insp'?'grip':layout==='yam'?'Position':'gripper');
+     home=wanted.slice();
+     if(layout==='insp'){
+       $('bm-send').onclick=send;$('bm-home').onclick=()=>{for(const row of rows)row.out.setCustomValidity('');wanted=home.slice();paint();send()};
+       $('bm-connect').onclick=latch;$('bm-live').onchange=e=>immediate=e.target.checked;
+       $('t-robot').textContent=state.profile.robot;$('t-tx').textContent='SIM';
+       $('gb-msg').textContent=state.profile.task;
+     }else if(layout==='strands'){
+       $('stop-all').onclick=latch;$('safety').hidden=false;
+       $('robot-name').textContent=state.profile.robot+(side==='arm'?'':' / '+side);
+       document.addEventListener('keydown',e=>{if(e.key==='Escape'&&e.shiftKey&&!stopped)latch()});
+     }else setupYam();
+     if(!mode)orbit()
+   }
+   // Replay and manual submissions show the same target beside the measured q.
+   if(cartesian&&applied?.type==='waypoint'){
+     wanted=applied.xyz.map(x=>x*1000);
+     if(f.controls.grip)wanted.push(applied.opening??RAL.arm.targetOpening);
+   }else if(applied?.type==='joints'){
+     wanted=[...applied.radians,applied.opening??RAL.arm.targetOpening]
+   }
+   if(mode){
+     if(mode.value!=='joint'&&!lock&&!pending)followArm();
+     RAL.show('scene',f.rgb);
+     gizmo.sync(!stopped&&mode.value==='ik');
+     if(f.ended){$('align').disabled=$('arm-enable').disabled=mode.disabled=true;$('arm-status').textContent='ENDED'}
+   }else{
+     RAL.show('ral-scene',f.rgb);RAL.show('ral-wrist',f.images[side]||f.images.wrist||f.images.detail)
+   }
+   if(layout==='insp'){
+     if(cartesian)document.querySelector('.rail-wrist figcaption').textContent=f.images.wrist?'WRIST':'DETAIL';
+     $('t-step').textContent=f.step;$('t-state').textContent=f.ended?'ENDED':'READY';
+     $('scene-caption').textContent=f.engine+'   /   '+state.profile.task;
+   }
+   if(layout==='strands')$('status').textContent=state.profile.task+'  ·  step '+f.step;
+   paint();if(pending&&!lock)schedule()
+ });
+})();
+</script>

@@ -1,0 +1,93 @@
+<style>
+body {margin:0;background:#0b1120;color:#e2e8f0;display:block;overflow-x:hidden;padding:clamp(10px,2.2vw,32px);overflow:auto}
+.rail{max-width:1580px;margin:auto}
+.rail .leisaac-stage{min-height:0;height:clamp(280px, min(41vw,69dvh),74dvh);overflow:hidden}
+.rail .leisaac-stage img{min-height:0;width:100%;height:100%;object-fit:contain;user-select:none}
+.rail #leisaacStreamHost{cursor:grab;touch-action:none}
+.rail #leisaacStreamHost:focus{outline:2px solid var(--brand,#2a74ec);outline-offset:2px}
+.rail .leisaac-stage kbd{cursor:pointer;display:inline-block;pointer-events:auto}
+.rail .leisaac-stage kbd.on{background:deepskyblue;color:#0b1d33}
+.rail .leisaac-stage kbd[aria-disabled=true]{opacity:.4;pointer-events:none}
+.rail .leisaac-head {margin-bottom:16px;display:flex;gap:15px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.rail .leisaac-head p{margin:5px 0 0;color:#cbd5e1}
+.rail .leisaac-head,.rail .leisaac-head strong,.rail .leisaac-viewport-label,.rail .leisaac-viewport-label strong,.rail label{color:#e2e8f0}
+.rail .leisaac-live-grid.is-single .leisaac-stage{height:72dvh}
+.rail .leisaac-viewport-shell {min-width:0}
+@media(max-width:850px){.rail .leisaac-stage{height:clamp(280px,55vw,69dvh)}}
+.rail .leisaac-actions{display:flex;gap:9px;align-items:center}
+#ral-size{width:72px;min-width:0}
+.rail .leisaac-panel{margin-bottom:16px}
+</style>
+<script>
+(()=>{
+ const $=id=>document.getElementById(id),host=$('leisaacStreamHost'),grid=$('leisaacLiveGrid');
+ const container=document.createElement('div');container.className='rail';grid.before(container);
+ container.innerHTML='<div class="leisaac-head"><div><strong>LeIsaac · Teleoperation</strong><p class="hint" id="ral-task"></p></div><div class="leisaac-actions"><label>Step <input id="ral-size" type="number" min="1" max="100" value="20"> mm</label><button class="btn" id="ral-cams">Primary only</button><button class="btn btn-primary" id="ral-focus">Focus workspace</button></div></div>';
+ container.appendChild(grid);
+ host.tabIndex=0;host.setAttribute('aria-disabled','false');host.setAttribute('aria-label','Interactive primary');
+ $('leisaacLiveDot').classList.add('is-ready');
+ $('leisaacFrame').alt='Interactive camera';$('leisaacFrame').hidden=false;
+ $('leisaacSecondaryFrame').alt='Second camera';$('leisaacSecondaryFrame').hidden=false;
+ for(const el of grid.querySelectorAll('canvas,video,audio'))el.remove();
+ const bindings={W:[0,1],S:[0,-1],A:[1,1],D:[1,-1],Q:[2,1],E:[2,-1],J:[5,1],L:[5,-1],K:[4,-1],I:[4,1],U:[6,1],O:[6,0]};
+ let count=0,down;
+ const txt=(id,v)=>{if($(id))$(id).textContent=v};
+ const focus=()=>host.focus({preventScroll:true});
+ async function key(k){
+  if(!bindings[k]||RAL.busy)return;
+  const [axis,sign]=bindings[k];
+  const el=[...grid.querySelectorAll('kbd')].find(el=>el.textContent===k);
+  if(el?.getAttribute('aria-disabled')==='true')return;
+  const v=[0,0,0];
+  v[axis%3]=sign*(axis<3?Math.max(1,Math.min(100,Number($('ral-size').value))):5);
+  const act=axis===6?{type:'grip',opening:sign}:axis>2?{type:'jog',deg:v}:{type:'jog',mm:v};
+  const start=performance.now();el?.classList.add('on');
+  try{
+    await RAL.move(act);count++;
+    txt('leisaacInputStatus','Keyboard events sent: '+count+' · last '+k);
+    txt('leisaacLatencyStatus','Latency: '+Math.round(performance.now()-start)+' ms')
+  }catch(e){RAL.error(e)}finally{el?.classList.remove('on')}
+ }
+ $('ral-cams').onclick=()=>{
+  const single=grid.classList.toggle('is-single');
+  grid.querySelector('.leisaac-secondary-shell').hidden=single;
+  txt('ral-cams',single?'Dual view':'Primary only');focus()
+ };
+ $('ral-focus').onclick=focus;
+ host.onkeydown=e=>{
+  const k=e.key.toUpperCase();
+  if(e.ctrlKey||e.metaKey||e.altKey||!bindings[k])return;
+  e.preventDefault();if(!e.repeat)key(k)
+ };
+ host.onpointerdown=e=>{
+  focus();if(e.target.closest('kbd'))return;
+  down=[e.clientX,e.clientY];host.setPointerCapture(e.pointerId)
+ };
+ host.onpointerup=e=>{
+  if(!down)return;
+  const dx=e.clientX-down[0],dy=e.clientY-down[1];down=null;
+  const v=RAL.frame.view;if(Math.abs(dx)+Math.abs(dy)<4)return;
+  RAL.act({type:'view',...v,yaw:(v.yaw-dx*.4)%360,pitch:Math.max(-88,Math.min(-6,v.pitch-dy*.3))})
+ };
+ RAL.ready.then(({state})=>{
+  for(const el of grid.querySelectorAll('kbd')){
+   const k=el.textContent.trim();if(!bindings[k])continue;
+   const a=bindings[k][0];
+   if((a===6&&!state.frame.controls.grip)||(a>2&&a<6&&!state.frame.controls.rotation)){RAL.disable(el);continue}
+   el.setAttribute('role','button');el.setAttribute('aria-label',k);
+   el.onclick=()=>{focus();key(k)}
+  }
+  txt('leisaacLatencyStatus','Latency: —');
+  txt('leisaacTransportStatus','RoboAgentLab · local simulation');
+  txt('ral-task',state.profile.robot+' / '+state.profile.task);
+  txt('leisaacSecondaryStatus',state.frame.images.detail?'End-effector · auxiliary':'Wrist camera');
+  document.querySelector('.leisaac-secondary-shell .leisaac-viewport-label').innerHTML='<strong>Secondary</strong><span>Same simulation step</span>';
+  focus()
+ });
+ RAL.observe(f=>{
+  RAL.show('leisaacFrame',f.rgb);
+  RAL.show('leisaacSecondaryFrame',f.images[RAL.packet.side]||f.images.wrist||f.images.detail);
+  txt('leisaacStreamStatus',f.engine+' · step '+f.step)
+ });
+})();
+</script>

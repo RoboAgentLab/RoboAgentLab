@@ -28,6 +28,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { manipulationPython } from "../capabilities/manipulation/profiles.ts";
 import { auxModels, python as cfgPython, type ServiceKey, service, servicesDir } from "./config.ts";
 import { parseEndpoint } from "./rpc.ts";
 
@@ -79,6 +80,8 @@ export type RobotCheckSpec = {
 	python: { venv: string; env: string[] };
 	/** Modules imported with PYTHONPATH=<services>, as the env server imports them. */
 	imports: string[];
+	/** Robot-specific sandbox and interpreter selected by the task. */
+	launch?: (services: string, flags: Flags) => { python: string; args: string[] };
 	/** Packages only located (importlib.util.find_spec), where importing needs a running app (Isaac Sim). */
 	find?: string[];
 	/** Environment the robot gives its env server. */
@@ -173,6 +176,14 @@ export const SPECS: Record<string, RobotCheckSpec> = {
 	},
 	// The environment's own Python: the services' env server and gymnasium (a classic-gym or module:callable
 	// environment may run without it; this checks the installed default, setup.sh gym-bridge).
+	manipulation: {
+		python: PY("manipulation"),
+		imports: [ENV_SERVER("gym_bridge.manipulation"), "mujoco"],
+		launch: (services, flags) => manipulationPython(services, str(flags.task) ?? "panda"),
+		variant: (flags) =>
+			flags.task === "bullet" ? { imports: [ENV_SERVER("gym_bridge.manipulation"), "pybullet"] } : undefined,
+		gpu: false,
+	},
 	gym_bridge: {
 		python: PY("gym_bridge", "PI_EMBODIED_GYM_PYTHON"),
 		imports: [ENV_SERVER("gym_bridge"), "gymnasium"],
@@ -379,7 +390,6 @@ type ImportReport = {
 
 async function pythonRows(spec: RobotCheckSpec, flags: Flags, timeoutMs: number): Promise<Row[]> {
 	const cfg = configPi(flags);
-	const python = cfgPython(cfg, spec.python.venv, spec.python.env);
 	const services = servicesDir(cfg);
 	if (!existsSync(join(services, "pi_embodied_services")))
 		return [{ status: "FAIL", check: "services", detail: `${services} has no pi_embodied_services package` }];
@@ -389,10 +399,21 @@ async function pythonRows(spec: RobotCheckSpec, flags: Flags, timeoutMs: number)
 		PYTHONPATH: [services, process.env.PYTHONPATH].filter(Boolean).join(":"),
 		...spec.pyEnv,
 	};
+	let command: ReturnType<NonNullable<typeof spec.launch>> | undefined;
+	try {
+		command = spec.launch?.(services, flags);
+	} catch (error) {
+		return [
+			...rows,
+			{ status: "FAIL", check: "python", detail: error instanceof Error ? error.message : String(error) },
+		];
+	}
+	const python = command?.python ?? cfgPython(cfg, spec.python.venv, spec.python.env);
 	const files = spec.packageFiles?.(flags) ?? [];
 	const r = await run(
 		python,
 		[
+			...(command?.args ?? []),
 			"-c",
 			IMPORT_CHECK,
 			JSON.stringify(spec.imports),

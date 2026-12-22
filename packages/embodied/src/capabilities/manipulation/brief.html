@@ -1,0 +1,160 @@
+<style>
+#promptBar{display:inline-flex;flex:none;border-radius:9px;background:var(--blue);color:white}
+#promptBar button{height:35px;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 10px;border:0;background:transparent;color:inherit;font-size:13px;font-weight:600;line-height:1;white-space:nowrap}
+#promptBar button:hover:enabled{background:#0002}
+#promptBar button:focus-visible{outline:2px solid #74aeff;outline-offset:2px}
+#promptBar:has(:disabled){background:#7793c8}
+#promptBar #quickPrompt{border-radius:9px 0 0 9px;min-width:111px}
+#promptBar #briefButton{border-radius:0 9px 9px 0;border-left:1px solid #ffffff59;padding:0 8px}
+body.playing #promptBar{display:none}
+@media(max-width:1040px){#promptBar button{font-size:12px;padding:0 8px}#promptBar #quickPrompt{min-width:99px}}
+#retry{margin-top:18px}
+#brief{width:min(94vw,560px);max-height:91dvh;border-radius:17px;border:1px solid var(--hair);padding:22px;color:var(--ink);background:white;box-shadow:0 24px 96px #17294833}
+#brief::backdrop{background:#11234080;backdrop-filter:blur(3px)}
+#brief .row{justify-content:space-between}
+#brief small{display:block;font:12px/1.55 ui-monospace,monospace;color:var(--muted);overflow-wrap:anywhere}
+#brief label{display:flex;margin-block:18px 8px;align-items:center;gap:7px;font-size:13px;font-weight:550}
+#brief :is(textarea,pre){width:100%;margin:0;padding:11px 13px;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere}
+#brief textarea{font:inherit;resize:vertical;border:1px solid #cdd6e6;color:inherit}
+#brief input{margin:0;accent-color:var(--blue)}
+#brief pre{max-height:44dvh;overflow:auto;font:inherit;line-height:1.7;background:#f3f6fb;color:#344662}
+#brief footer{border:0;padding:16px 0 0;justify-content:flex-end}
+#briefCopyNote{flex:1;min-width:140px}
+</style>
+<dialog id="brief" aria-labelledby="briefHeading">
+ <div class="row"><h2 id="briefHeading">Skydive 指令</h2><button id="briefClose">返回</button></div>
+ <small id="briefContext"></small>
+ <label for="briefGoal">任务目标</label>
+ <textarea id="briefGoal" rows="2" spellcheck="false"></textarea>
+ <label><input type="checkbox" id="includeGuide" checked>附上当前界面的操作说明</label>
+ <pre id="briefText" tabindex="0"></pre>
+ <footer><span id="briefCopyNote" role="status"></span><button class="primary" id="briefCopy">复制 Prompt</button></footer>
+</dialog>
+<script>
+function controlGuide(id,f,side){
+ if(id==='rp-xyz')return '点左臂或右臂，选毫米步长，点 X、Y、Z 的正负键。俯视时 X+ 向下，Y+ 向右，Z+ 抬高。点张开或夹紧。滑杆可调手腕角度。';
+ if(id==='rp-drag')return '选择左臂或右臂。拖动主画面或指尖小窗平移，拖主画面右缘的竖条升降。横向拖动夹爪滑杆开合，其他滑杆调整手腕。微调会缩小位移。';
+ const dual=!!f.arms.left,{grip,rotation,joints}=f.controls;
+ const jog='主视角和末端近景可以互换。设定步长后点击 X、Y、Z 的 − 或 +，按毫米即时移动。'+
+  (rotation?'Rx、Ry、Rz 按角度微调。':'')+(joints?'关节面板用角度设置各关节。':'')+(grip?'用夹爪按钮控制开合。':'');
+ const waypoint='在点云里拖动目标夹爪或点 X、Y、Z 的 + / − 调整航点。'+
+  (grip?'按 G 切换目标夹爪的开合状态。':'')+(rotation?'按 R 进入旋转模式，Esc 退出。':'')+
+  '检查目标预览，再点 Execute Waypoint 下发。不要点 End Episode。';
+ const opening=grip?'夹爪开度 0 表示合拢，1 表示张开。':'';
+ const sliders=joints?'关节目标用弧度。':'XYZ 适配模式。滑杆设置末端在世界坐标系中的绝对位置，单位为毫米。先对照底部 XYZ，每次改动 5 到 20 mm。';
+ const instructions={
+  gumi:'若界面显示 IDLE，先点 START。'+(dual?
+   '上排中间看两臂和物体，左、右两侧分别看左腕和右腕。下排左右两组按钮各控制一只手臂。左右臂分别用 WASD 和 IJKL 控制前左后右，Q/E 和 U/O 控制升降。GRASP 合拢，RELEASE 张开，STILL 保持。动作先暂存，点中间的 COMMIT 或按 Enter 同步执行。':
+   '左侧 AGENT VIEW 看全局，右侧近景看指尖和物体的相对位置。点方向键立即执行。W/S、A/D、R/F 分别控制 X、Y、Z 的正负方向，每次约 20 mm。长按会重复。'+
+   (grip?'GRIPPER 显示当前状态。大按钮显示下一次动作，Release 张开，Grasp 合拢，Space 也可切换。':'')+
+   (rotation?'Z/X 控制旋转。':'')),
+  ui:(dual?'给左右臂分别选动作。':'在左侧为机械臂选动作。')+'点 Add 将动作加入队列，确认队列后点 Commit 执行。可以先调步长。',
+  sky:jog,
+  touch:jog+(grip?'触觉面板显示两侧指尖接触力，注意观察数值和画面。':'触觉图显示上次运动中两指法向力之和最大时的读数。结合画面判断是否碰到物体。'),
+  bigym:(dual?'左右两侧分别控制左臂和右臂。':'单臂模式，用 Arm 区控制。')+'先选 1、2 或 3 cm。点 Fwd、Back、Left、Right，或拖动圆摇杆并松开。Up、Down 控制高度。'+(grip?'Open 张开，Grab 合拢。':'')+(rotation?'Yaw、Tip、Roll 每次转 15°。':''),
+  roboclock:'点主画面聚焦。'+(dual?'按 1 选左臂，2 选右臂，3 双臂同步。':'单臂模式，直接操作。')+'W/S 前后、A/D 左右、R/F 上下，每次 20 mm。按住 Shift 缩小到 5 mm。'+(grip?'Space 切换夹爪开合。':'')+'也可点击右侧键帽。'+(rotation?'Q/E 转向，单臂 I/K 和 J/L 控制俯仰与滚转。':''),
+  nebius:'点 Focus workspace 或主画面，再按键或点击键帽。W/S、A/D、Q/E 分别控制 X、Y、Z 正负方向，Step 控制移动步长。'+(grip?'U 张开，O 闭合。':''),
+  via:waypoint,
+  arc:(dual?'按 Tab 切换左右臂，确认左栏 Commanding 指向要操作的手臂。':'')+waypoint,
+  rss:'用 Move 拖动彩色坐标轴，松开后提交。空白处拖动调节相机。'+(rotation?'Rotate 用于旋转目标。':'')+(grip?'Open 和 Close 控制夹爪。':''),
+  urai:(grip?'「两点抓放」从物体拖到放置点。「画线抓取」沿物体画短线，在中点闭爪并抬起。':'')+
+   '「轨迹画笔」在主画面点选或按住鼠标画路径，可调离表面高度。自动执行开启时，松开后等待动作完成。关闭时先检查预览，再点执行。',
+  tidy:'选择操作模式后，在画面中点选位置。0 为移动，'+(grip?'1 为依次选拾取点、放置点，':'')+'Enter 发送，Esc 清除选点。',
+  butler:'在画面中点击目标位置，Move 菜单中的 Selected point 会移动到选点上方。'+(grip?'Pick 和 Place 分别对当前选点执行拾取和放置。':''),
+  moss:'有对象列表时，先选择目标，再点击可用的动作按钮。'+(grip?'PICK 抓取，CARRY 搬运，LOWER 放低，RELEASE 松开。':'')+'每次检查画面和执行记录。手动区可微调。对象技能使用仿真器提供的物体位置。',
+  rpent:'在原语列表中选择操作，按表单标明的单位填写参数，再点 Execute。move_delta 的平移单位是毫米。'+opening+'对象技能会使用仿真器提供的物体位置。',
+  yam:'仅在本页仿真中勾选 Alignment Confirmed，点 Enable Robot。用 IK control 拖动彩色坐标轴。'+(joints?'Joint sliders 可按角度设置关节。':'')+opening,
+  insp:sliders+'用滑杆或左侧输入框修改目标，右侧是实测值。关闭 LIVE 时点 SEND TO SIM 执行整组目标，开启 LIVE 时调整会立即生效。'+opening,
+  strands:sliders+'拖动滑杆直接执行。选中后按方向键微调，Shift 加大步长。'+(grip?'夹爪用百分比，0% 合拢，100% 张开。':'')
+ };
+ const hand=dual&&!['gumi','ui','bigym','roboclock'].includes(id)?'双臂任务，顶部「操作臂」为'+(side==='left'?'左臂':'右臂')+'。操作前核对界面选中的手臂。':'';
+ return hand+(instructions[id]||'按面板可用控件操作。')+(!grip?'此任务的夹爪已锁定。':'')+(!rotation?'末端方向固定。':'');
+}
+function promptGoal(task,frame){
+ const base=task.goal||task.label,goal=frame?.assignment;
+ if(!goal)return base;
+ if(goal.kind==='puzzle'){
+  const pattern=goal.pattern.map(row=>row.map(x=>x?'蓝':'红').join('')).join(' / ');
+  return base+'本轮目标为 '+pattern+'。从靠近机械臂底座的一排起，沿 X 正向逐排读。每排从 Y 负侧到 Y 正侧。按下一颗会同时翻转它和上、下、左、右相邻按钮的颜色。'
+ }
+ if(goal.kind==='scene'){
+  const handle=(open,free)=>(open?'打开':'关闭')+'、把手为'+(free?'白色（解锁）':'红色（锁定）');
+  return base+(goal.inDrawer?'方块放入抽屉。':'方块与半透明目标重合。')+
+   '最终抽屉'+handle(goal.drawerOpen,goal.unlocked[0])+'，窗户'+handle(goal.windowOpen,goal.unlocked[1])+'。按对应按钮切换锁定状态。'
+ }
+ if(goal.kind==='cube'){
+  const action=goal.stack?'本轮需要将两个方块叠起来。':goal.swap?'本轮需要互换两个方块的位置。':'';
+  return base+action+'将实心方块对准同色半透明目标。'
+ }
+ return base
+}
+function composeBrief(task,gui,frame,side,goal=promptGoal(task,frame),guide=true){
+ const practice=task.driver==='robopanda';
+ const budget=frame?.budget;
+ const result=frame?.success===true?(budget?.extra&&!budget.successWithinLimit?'练习成功':'原生判定成功'):'';
+ const stop=result||frame?.ended;
+ const arm=side==='arm'?'':side==='left'?'左臂':'右臂';
+ const grip=frame?.controls.grip?'，'+arm+'夹爪开度 '+(frame.arms[side].opening*100).toFixed(1)+'%':'';
+ const status=practice?'':(stop?'仅在新回合开始后操作。若仍显示'+(result||'回合结束')+'，请停手并报告当前结果。':
+  '当前 STEP '+frame.step+grip+'。'+(frame.step?'从当前姿态接着做。':''))+
+  (budget?.adaptive?'练习模式会自动续步。原版限 '+budget.native+' 步，超出后只报告练习结果。':
+   budget?'本回合最多 '+budget.limit+' 步。':'');
+ return [
+  '请在当前 RoboAgentLab 仿真页使用 '+gui.name+' 操作 '+task.robot+'。\n'+task.work+' · '+task.task+'\n'+goal.trim(),
+  '只看屏幕，用鼠标和键盘操作。保持当前界面、任务和种子，不重置、不复跑，不读取 DOM、代码、文件或后台接口。',
+  status,
+  guide?'操作说明\n'+controlGuide(gui.id,frame,side):'',
+  practice?'每次操作后观察画面变化。完成后点「结束并验收」和「确认结束」。如实报告本轮分数与原因。':
+   '每次提交后等画面和底部 STEP 更新再决定下一步。一次操作可推进多个仿真步。'+
+   '看到'+(guide&&gui.id==='gumi'?' TASK DONE ✓、':'')+'成功提示或回合结束就停手。报告最后的 STEP 和成功依据。未成功时说明最后观察到的状态。'
+ ].filter(Boolean).join('\n\n')
+}
+function disableBrief(disabled){
+ $('#quickPrompt').disabled=$('#briefButton').disabled=disabled;
+ if(disabled)$('#quickPrompt span').textContent='复制 Prompt'
+}
+function setupBrief(current){
+ const quick=$('#quickPrompt'),label=quick.querySelector('span');
+ const dialog=$('#brief'),goal=$('#briefGoal'),guide=$('#includeGuide'),text=$('#briefText'),note=$('#briefCopyNote'),copy=$('#briefCopy');
+ let timer;
+ function open(context){
+  const [task,gui,frame,side]=context;
+  $('#briefContext').textContent=[gui.name,task.work,task.task,task.robot].join(' · ');
+  goal.value=promptGoal(task,frame);
+  goal.rows=frame?.assignment?4:2;
+  guide.checked=true;
+  const compose=()=>{
+   note.textContent='复制后粘贴到 Skydive';
+   copy.disabled=!goal.value.trim();
+   text.textContent=composeBrief(task,gui,frame,side,goal.value,guide.checked)
+  };
+  goal.oninput=guide.onchange=compose;
+  compose();dialog.showModal()
+ }
+ async function save(prompt,context){
+  try{
+   await navigator.clipboard.writeText(prompt)
+  }catch{
+   if(!dialog.open)open(context);
+   text.focus();
+   const range=document.createRange();range.selectNodeContents(text);
+   const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
+   note.textContent='已选中提示词，按 ⌘C 或 Ctrl+C 复制';
+   return
+  }
+  if(dialog.open)dialog.close();
+  label.textContent='已复制';
+  clearTimeout(timer);
+  timer=setTimeout(()=>label.textContent='复制 Prompt',1800);
+  if(!busy)$('iframe').focus()
+ }
+ quick.onclick=()=>{
+  const context=current();
+  return save(composeBrief(...context),context)
+ };
+ $('#briefButton').onclick=()=>open(current());
+ $('#briefClose').onclick=()=>dialog.close();
+ dialog.onclose=()=>{if(!busy)$('iframe').focus()};
+ copy.onclick=()=>save(text.textContent,current())
+}
+</script>
