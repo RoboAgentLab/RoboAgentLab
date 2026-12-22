@@ -10,6 +10,11 @@
  * usage carries the sum of their costs and the last call's tokens (ensemble's convention), and a
  * `motormind_turn` entry lists every call.
  *
+ * With `--mm-monitor=true` one more role runs beside them (./monitor.ts): the mission does not wait for
+ * its calls, so one can start in a turn and end while the robot moves. A turn therefore reports every call
+ * that ended since the turn before it, and a monitor's call takes an API slot of its own (--max-api-concurrency),
+ * where the others run in the turn's.
+ *
  * Reentrancy (DESIGN §1.4 step 1): the pending tool call's id keys the turn. A result already
  * answered (pi retrying that turn) gets the message it was answered with, the mission does not
  * advance; a turn of the session's own loop that is neither the opening user message nor the pending
@@ -22,10 +27,11 @@
  * after which the same call is reissued; `episode_over` reaches the generator, which finishes.
  *
  * Fail-closed (DESIGN §1.7, provider side): at session start the model is `motormind/<base>` but
- * `--mm` is not true, or `<base>` (or a `--mm-role-models` entry) is not in the registry → the
- * tools are cleared and a non-UI run exits 1. Compaction is cancelled while this provider plays
- * (`session_before_compact`). agent_end aborts the in-flight role calls and writes `motormind_end`;
- * the mode's result block takes the mission's state (`result()`).
+ * `--mm` is not true, or `<base>` (or a `--mm-role-models` entry) is not in the registry, or
+ * `--mm-monitor` is neither true nor false → the tools are cleared and a non-UI run exits 1.
+ * Compaction is cancelled while this provider plays (`session_before_compact`). agent_end aborts the
+ * in-flight role calls and writes `motormind_end`; the mode's result block takes the mission's state
+ * (`result()`).
  *
  * A turn pi aborts (`--time-limit`, the user) cuts off the role call in flight, which the executor
  * and the mission can only read as an error; that is not the episode's ending (DESIGN §7.3), so
@@ -49,6 +55,8 @@ import {
 	type Usage,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { acquire, release } from "../../planner/api-gate.ts";
+import { watchGate } from "../../planner/fan-out.ts";
 import {
 	type Ask,
 	type Describers,
@@ -80,8 +88,9 @@ import {
 	subgoalSummary,
 } from "./mission.ts";
 import { findModel, makeAsk, roleModels } from "./models.ts";
+import { noLooks } from "./monitor.ts";
 import { capabilityText, legend } from "./observe.ts";
-import { promptHashes } from "./prompts.ts";
+import { promptFile, promptHashes } from "./prompts.ts";
 
 /** The executor half's modules, injectable for tests (the defaults are ./executor.ts and ./observe.ts). */
 export type ProviderDeps = { runSubgoal: (input: SubgoalInput) => Executor; describers: Describers };
@@ -197,6 +206,15 @@ export function motormindProvider(
 		default: "",
 		description: `MotorMind: role=provider/id,... overriding <base> per role (${["planner", "verify", "executor", "locate", "supervise", "monitor", "memory"].join(", ")}); empty = every role on <base>`,
 	});
+	pi.registerFlag("mm-monitor", {
+		type: "string",
+		default: "false",
+		description:
+			"MotorMind: a vision model (the role monitor) looks at the new camera frames while a subgoal runs and can stop the attempt at the next segment boundary (true / false)",
+	});
+	const monitorValue = () => String(pi.getFlag("mm-monitor") ?? "false").trim();
+	const monitoring = () => monitorValue() === "true";
+	const gate = watchGate(pi);
 
 	let registry: ModelRegistry | undefined;
 	let ctx: ExtensionContext | undefined;
@@ -211,6 +229,8 @@ export function motormindProvider(
 		cache: FrameCache;
 		turns: number;
 		calls: RoleCallRecord[];
+		/** How many of `calls` the turns have reported: a monitor's call can end between two turns. */
+		reported: number;
 		models: Record<Role, string>;
 		answered: Set<string>;
 		pending?: Pending;
@@ -267,6 +287,8 @@ export function motormindProvider(
 				`--model ${MM_PROVIDER}/${base} plays the MotorMind mission, which needs --mm=true (or --preset motormind)`,
 				c,
 			);
+		if (monitorValue() !== "true" && monitorValue() !== "false")
+			return failClosed(`--mm-monitor must be true or false, not "${monitorValue()}"`, c);
 		let models: Record<Role, string>;
 		try {
 			models = roleModels(base, String(pi.getFlag("mm-role-models") ?? ""));
@@ -292,16 +314,19 @@ export function motormindProvider(
 	pi.on("session_before_compact", (_event, c) => (c.model?.provider === MM_PROVIDER ? { cancel: true } : undefined));
 
 	/** The wrap-up (DESIGN §7.3): abort the in-flight calls, record how the mission stands. Registered before the robot's report. */
-	pi.on("agent_end", () => {
-		if (!run) return;
-		run.episode.abort();
+	pi.on("agent_end", async () => {
+		const r = run;
+		if (!r) return;
+		r.episode.abort();
+		// A look cut off here still counts its end and its call, which the robot's row (written next) lists.
+		await r.mission.endWatch();
 		pi.appendEntry(END_ENTRY, {
-			status: run.end?.status ?? run.mission.state().status ?? null,
-			ended_on: run.end?.ended_on ?? run.mission.state().ended_on ?? null,
-			turns: run.turns,
-			finished: run.finished,
-			aborted: run.aborted === true,
-			calls: run.calls.length,
+			status: r.end?.status ?? r.mission.state().status ?? null,
+			ended_on: r.end?.ended_on ?? r.mission.state().ended_on ?? null,
+			turns: r.turns,
+			finished: r.finished,
+			aborted: r.aborted === true,
+			calls: r.calls.length,
 		});
 	});
 
@@ -312,6 +337,7 @@ export function motormindProvider(
 		const r = {
 			turns: 0,
 			calls: [],
+			reported: 0,
 			models,
 			answered: new Set(),
 			answers: new Map(),
@@ -324,9 +350,31 @@ export function motormindProvider(
 			r.answered.add(reply.model);
 			r.calls.push(recordOf(role, reply));
 		});
+		/** The monitor's call, which can outlast the turn it began in: under the gate it waits for a slot of its own. */
+		const askBeside: Ask = async (role, prompt, images, o) => {
+			const g = gate();
+			let slot: string | undefined;
+			try {
+				if (g) slot = await acquire(g.dir, g.n, 250, o?.signal);
+				return await baseAsk(role, prompt, images, o);
+			} catch (err) {
+				// No slot, so no call was made and none is recorded.
+				return {
+					ok: false,
+					error: err instanceof Error ? err.message : String(err),
+					error_kind: o?.signal?.aborted ? "aborted" : "transport",
+					model: models[role],
+					usage: { cost_usd: 0, tokens_in: 0, tokens_out: 0, latency_s: 0 },
+					attempts: 0,
+				};
+			} finally {
+				if (slot) release(slot);
+			}
+		};
 		const ask: Ask = (role, prompt, images: ImageContent[], o) => {
 			const signals = [episode.signal, ...(turnSignal ? [turnSignal] : []), ...(o?.signal ? [o.signal] : [])];
-			return baseAsk(role, prompt, images, { ...o, signal: AbortSignal.any(signals) });
+			const asked = { ...o, signal: AbortSignal.any(signals) };
+			return role === "monitor" ? askBeside(role, prompt, images, asked) : baseAsk(role, prompt, images, asked);
 		};
 		const clock = missionClock((c) => (c ? handle?.cancel(c.reason) : handle?.clearCancel()));
 		r.mission = runMission({
@@ -340,6 +388,8 @@ export function motormindProvider(
 			describers: deps.describers,
 			runSubgoal: deps.runSubgoal,
 			log: (entry, data) => pi.appendEntry(entry, data),
+			monitor: monitoring(),
+			acting: () => handle?.acting?.() ?? false,
 		});
 		const setSignal = (s: AbortSignal | undefined) => {
 			turnSignal = s;
@@ -432,7 +482,6 @@ export function motormindProvider(
 			message.content.push({ type: "text", text: STATIC_TEXT });
 			return say(message);
 		}
-		const before = r.calls.length;
 		let reply: MmReply | undefined;
 		// what this turn answers: the pending result's id, or "" for the opening message
 		const answering =
@@ -450,11 +499,11 @@ export function motormindProvider(
 				// reconciled: the world is known again; the refused call goes out as it was
 				const call = r.reissue;
 				r.reissue = undefined;
-				return emit(call, [], undefined);
+				return emit(call, undefined);
 			}
 			if (!reply.ok && reply.error && isClosedLoopRefusal(reply.error)) {
 				r.reissue = r.pending!.call;
-				return emit({ tool: "mm_observe", args: {}, why: "reconcile" }, [], undefined);
+				return emit({ tool: "mm_observe", args: {}, why: "reconcile" }, undefined);
 			}
 		}
 		r.setSignal(options?.signal);
@@ -471,7 +520,6 @@ export function motormindProvider(
 		}
 		r.setSignal(undefined);
 		handle?.setDeadline(r.clock.deadline_at);
-		const calls = r.calls.slice(before);
 		if (options?.signal?.aborted) {
 			r.aborted = true;
 			return fail("aborted", true);
@@ -487,24 +535,22 @@ export function motormindProvider(
 						summary: `${next.value.status} (${next.value.ended_on}): ${next.value.summary}`,
 					},
 				},
-				calls,
 				next.value,
 			);
 		}
-		return emit(next.value, calls, undefined);
+		return emit(next.value, undefined);
 
-		function emit(
-			call: MmCall | { tool: "finish"; args: Json },
-			calls: RoleCallRecord[],
-			end: MissionEnd | undefined,
-		) {
+		function emit(call: MmCall | { tool: "finish"; args: Json }, end: MissionEnd | undefined) {
+			const calls = r.calls.slice(r.reported);
+			r.reported = r.calls.length;
 			r.turns++;
 			const tc = toolCallOf(call, r.turns);
 			const text = textOf(calls, tc, end);
 			message.content.push({ type: "text", text }, tc);
 			message.stopReason = "toolUse";
-			// ensemble's convention: the turn's cost is every call's; its tokens are the last call's.
-			const last = calls.at(-1);
+			// ensemble's convention: the turn's cost is every call's; its tokens are the last call's (of the mission's own
+			// calls: when a look ends has nothing to do with the turn).
+			const last = calls.findLast((c) => c.role !== "monitor");
 			const usage = zeroUsage();
 			usage.input = last?.tokens_in ?? 0;
 			usage.output = last?.tokens_out ?? 0;
@@ -542,6 +588,8 @@ export function motormindProvider(
 	);
 
 	return {
+		/** `--mm-monitor` is on. */
+		monitoring,
 		/** The mission's part of `robot_result.motormind` (DESIGN §7.3); merged over the mode's block by ../../robot.ts. */
 		result: (): Json => {
 			const s: MissionState | undefined = run?.mission.state();
@@ -556,7 +604,7 @@ export function motormindProvider(
 					configured: run?.models ?? roleModels(base, String(pi.getFlag("mm-role-models") ?? "")),
 					answered: [...(run?.answered ?? [])],
 				},
-				prompts: promptHashes(),
+				prompts: { ...promptHashes(), ...(monitoring() ? { monitor: promptFile("monitor").sha } : {}) },
 				turns: run?.turns ?? 0,
 				plans: s?.plans ?? 0,
 				replans: s?.replans ?? 0,
@@ -571,6 +619,7 @@ export function motormindProvider(
 				mission_actions: s?.actions ?? 0,
 				observes: s ? { total: s.observes.length, yielded: s.observes.filter((o) => o.yielded).length } : null,
 				...(s?.replan_refused_for_price ? { replan_refused_for_price: s.replan_refused_for_price } : {}),
+				...(monitoring() ? { monitor: s?.monitor ?? noLooks() } : {}),
 				by_role: roleTotals(run?.calls ?? []),
 				cost_usd: r3((run?.calls ?? []).reduce((a, c) => a + c.cost_usd, 0)),
 			};

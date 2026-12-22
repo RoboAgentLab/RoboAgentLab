@@ -9,7 +9,10 @@
 	},
 	"taxonomy": {
 		"role": "actor",
-		"cell": "O2/A1"
+		"cell": "O2/A1",
+		"also": [
+			"the original runs its monitor by default; the preset leaves it off (--mm-monitor turns loop/monitor on), and a run without it says so in its variant list"
+		]
 	},
 	"mode": "native",
 	"compose": {

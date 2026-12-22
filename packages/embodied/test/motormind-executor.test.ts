@@ -1336,6 +1336,122 @@ test("executor: a cancel is read before every mm_act; a cancelled batch is not y
 	assert.equal(run2.cycles.length, 0);
 });
 
+/** What the mode answers when a cancel reached the robot before the action's first segment. */
+const skipped = (label: string, frame: Frame, reason: string): MmReply => ({
+	ok: true,
+	body: {},
+	frame,
+	segments: [
+		{
+			label: `${label} [1/1]`,
+			kind: "translate",
+			outcome: "skipped",
+			moved_mm: 0,
+			along_axis_mm: 0,
+			lateral_mm: 0,
+			turned_deg: 0,
+			ticks: 0,
+			elapsed_s: 0,
+			cancel_reason: reason,
+		},
+	],
+	cancelled: { reason, at_segment: 0 },
+	episode_over: false,
+});
+
+test("executor: an open the code asks for ends the attempt CANCELLED when a cancel skipped it, with the cancel's reason; nothing was let go", async () => {
+	const reason = "the monitor stopped the attempt (obstacle): the mug is in the way";
+	const press = {
+		assessment: "",
+		done: false,
+		command: { actions: [{ type: "move", direction: "down", distance_mm: 10 }] },
+		expect: "",
+		confidence: 0.8,
+	};
+	// The code lets go from two places: when no proposal comes, and after two cycles that did not move.
+	for (const [executor, cycles] of [
+		[[], 1],
+		[[press, press], 2],
+	] as const)
+		for (const stop of [false, true]) {
+			const m = scripted({ executor: [...executor] });
+			const clock = missionClock();
+			const robot = fakeRobot({ blockDescent: true });
+			// 20 mm over the plate, with the bowl in the jaws.
+			const [x, y] = robot.state.pose.position_m;
+			robot.state.pose = { ...robot.state.pose, position_m: [x, y, TABLE_Z + 0.02] };
+			Object.assign(robot.state, { holding: true, opening: 63, commanded: "close" });
+			const act = robot.reply;
+			robot.reply = (call) => {
+				if (!stop || call.tool !== "mm_act" || call.args.type !== "gripper") return act(call);
+				robot.calls.push(call);
+				clock.cancel({ by: "monitor", reason });
+				return skipped(call.label, robot.frame(), reason);
+			};
+			const cache: FrameCache = { stale: true };
+			const run = await drive(
+				runSubgoal(
+					input({
+						ask: m.ask,
+						cache,
+						clock,
+						subgoal: {
+							name: "put",
+							subgoal: "Release the akita black bowl over the plate",
+							criterion: "the bowl rests on the plate, jaws open",
+						},
+						carry: {
+							payload: { width_mm: 63, span_mm: 63, edge: false, bumped: false, tracking: true },
+							target: "akita black bowl",
+						},
+					}),
+				),
+				robot,
+				cache,
+			);
+			const what = `${cycles} cycle(s), ${stop ? "stopped" : "let go"}`;
+			assert.equal((robot.calls.at(-1) as { args: Json }).args.open_to_mm, 71, what);
+			assert.equal(run.cycles.length, cycles, what);
+			const last = run.cycles.at(-1)!;
+			if (stop) {
+				assert.deepEqual([run.ending, run.ending_text], ["CANCELLED", reason], what);
+				assert.deepEqual([last.release, last.stopped_by], [undefined, undefined], what);
+			} else {
+				assert.equal(run.ending, "RELEASED_IN_CODE", what);
+				assert.equal(last.release?.payload_width_mm, 63, what);
+			}
+			assert.equal((run.carry as Json).payload.tracking, stop, `${what}: the next step still carries the bowl`);
+		}
+});
+
+test("executor: a batch the monitor cut short is no frozen cycle for the retry to inherit; one a watchdog cut short still is", async () => {
+	const forward = {
+		assessment: "",
+		done: false,
+		command: { actions: [{ type: "move", direction: "forward", distance_mm: 40 }] },
+		expect: "",
+		confidence: 0.8,
+	};
+	for (const [by, frozen] of [
+		["monitor", 0],
+		["release_watchdog", 1],
+	] as const) {
+		const m = scripted({ executor: [forward] });
+		const clock = missionClock();
+		const robot = fakeRobot();
+		const look = robot.reply;
+		robot.reply = (call) => {
+			if (call.tool !== "mm_act") return look(call);
+			clock.cancel({ by, reason: "stop" });
+			return skipped(call.label, robot.frame(), "stop");
+		};
+		const cache: FrameCache = { stale: true };
+		const run = await drive(runSubgoal(input({ ask: m.ask, cache, clock })), robot, cache);
+		assert.equal(run.ending, "CANCELLED");
+		assert.equal((run.carry as Json).same.frozen, frozen, by);
+	}
+});
+
 test("executor: a close after a blocked descent that reports holding ends the subgoal HELD in code; an empty close is refused until the tool recovers", async () => {
 	// Holding wanted and the top unmeasured: at proposal time the close-depth gate arranges a re-look and
 	// passes; the descent is blocked (M1 C6) so the close is allowed at execution; the re-look asks the wrist.

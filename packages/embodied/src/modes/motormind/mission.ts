@@ -9,6 +9,9 @@
  * It is an async generator (./contract.ts `Mission`): it yields one robot call at a time and is
  * resumed with the result; the provider (./provider.ts) plays it one call per pi turn. It never
  * touches pi: the entries it wants written go through `log`.
+ *
+ * With `monitor` on, each attempt is watched by ./monitor.ts from beside the executor: the only role call that is
+ * not awaited where it is made. The attempt awaits its end before it is judged.
  */
 
 import {
@@ -53,6 +56,7 @@ import {
 } from "./contract.ts";
 import { EvidenceLog } from "./evidence.ts";
 import { labelDirection } from "./frames.ts";
+import { type MonitorCounts, noLooks, type Watch, watchAttempt } from "./monitor.ts";
 import {
 	acts,
 	describePlan,
@@ -95,8 +99,12 @@ export type MissionInput = {
 	describers: Describers;
 	/** The executor half's generator for one subgoal attempt. */
 	runSubgoal: (input: SubgoalInput) => Executor;
-	/** Entries for the session (`motormind_plan`, `motormind_verdict`, `motormind_cycle`). */
+	/** Entries for the session (`motormind_plan`, `motormind_verdict`, `motormind_cycle`, `motormind_alert`). */
 	log: (entry: string, data: Json) => void;
+	/** Watch every attempt (`--mm-monitor`). */
+	monitor?: boolean;
+	/** Whether an `mm_act` is running on the robot now (an alert's `during_act`); without it, whether one was yielded and not yet answered. */
+	acting?: () => boolean;
 	/** The memory note's current text (M3); "" without memory. */
 	note?: () => string;
 	/** After every verdict: ask the summarizer (M3). */
@@ -110,6 +118,7 @@ export type AttemptRecord = {
 	ending: string;
 	verdict?: { status: string; because: string; gate: string; replan: boolean };
 	never_moved: boolean;
+	/** The monitor's stop ended the attempt, not one that came as it ended by itself. */
 	stopped_by_monitor: boolean;
 	elapsed_s: number;
 	obs_id?: number;
@@ -135,6 +144,8 @@ export type MissionState = {
 	backtracked: string[];
 	observes: { why: ObserveWhy; yielded: boolean }[];
 	replan_refused_for_price?: Json;
+	/** What the monitor did; absent without one. */
+	monitor?: MonitorCounts;
 };
 
 type Verdicts = Map<string, { status: string; because: string; attempt: number }>;
@@ -173,7 +184,13 @@ function howItEnded(run: SubgoalRun, neverMoved: boolean): string {
 	}
 }
 
-export function runMission(m: MissionInput): Mission & { state: () => MissionState } {
+export type RunningMission = Mission & {
+	state: () => MissionState;
+	/** Cut off the look that is out and wait for its end: pi aborted, and the generator is not resumed to do it. */
+	endWatch: () => Promise<void>;
+};
+
+export function runMission(m: MissionInput): RunningMission {
 	const state: MissionState = {
 		plans: 0,
 		replans: 0,
@@ -190,9 +207,12 @@ export function runMission(m: MissionInput): Mission & { state: () => MissionSta
 		no_new_steps: 0,
 		backtracked: [],
 		observes: [],
+		...(m.monitor ? { monitor: noLooks() } : {}),
 	};
+	/** The running attempt's watch, or the last one's. */
+	let watching: Watch | undefined;
 	const gen = play();
-	return Object.assign(gen, { state: () => state }) as Mission & { state: () => MissionState };
+	return Object.assign(gen, { state: () => state, endWatch: async () => watching?.end() }) as RunningMission;
 
 	async function* play(): Mission {
 		const evidence = new EvidenceLog();
@@ -410,6 +430,7 @@ export function runMission(m: MissionInput): Mission & { state: () => MissionSta
 			const watch = (f: Frame | undefined) => {
 				if (!f) return;
 				before ??= f;
+				watching?.see(f);
 				if (!(holdStep || releaseStep)) return;
 				if (f.grasp.holding !== null && holdingAtStart === undefined) holdingAtStart = f.grasp.holding;
 				if (
@@ -443,6 +464,28 @@ export function runMission(m: MissionInput): Mission & { state: () => MissionSta
 				}
 			};
 			m.clock.clear();
+			let acting = false;
+			// Only this attempt's lines: on a retry the earlier attempt's moves are not its last actions.
+			const began = evidence.lines.length;
+			if (state.monitor)
+				watching = watchAttempt({
+					ask: m.ask,
+					clock: m.clock,
+					task: m.task,
+					subgoal,
+					recent: () => evidence.recent(subgoal.name, 3, began),
+					legend: m.describers.legend,
+					// The host knows when the action itself ended; this generator only when pi's next turn resumes it.
+					acting: () => (m.acting ? m.acting() : acting),
+					counts: state.monitor,
+					onAlert: (a) => {
+						evidence.add("alert", subgoal.name, `${a.level}/${a.finding}: ${a.because}`, {
+							level: a.level,
+							finding: a.finding,
+						});
+						m.log("motormind_alert", { subgoal: subgoal.name, attempt: attemptNo, ...a });
+					},
+				});
 			// The watchdogs see the frame the executor starts from (the original's tee sees its first observe).
 			watch(before);
 			const ex = m.runSubgoal({
@@ -458,14 +501,21 @@ export function runMission(m: MissionInput): Mission & { state: () => MissionSta
 			});
 			let reply: MmReply | undefined;
 			let run: SubgoalRun;
-			for (;;) {
-				const next = reply === undefined ? await ex.next() : await ex.next(reply);
-				if (next.done) {
-					run = next.value;
-					break;
+			try {
+				for (;;) {
+					const next = reply === undefined ? await ex.next() : await ex.next(reply);
+					if (next.done) {
+						run = next.value;
+						break;
+					}
+					acting = next.value.tool === "mm_act";
+					reply = yield next.value;
+					acting = false;
+					watch(reply.frame);
 				}
-				reply = yield next.value;
-				watch(reply.frame);
+			} finally {
+				// A late reply must not cancel the next attempt, and what the look cost belongs to this turn.
+				await watching?.end();
 			}
 			watch(before);
 			state.observes.push(...run.observes);
@@ -487,7 +537,7 @@ export function runMission(m: MissionInput): Mission & { state: () => MissionSta
 				cycles: run.cycles.length,
 				ending: run.ending,
 				never_moved: neverMoved,
-				stopped_by_monitor: m.clock.cancelled()?.by === "monitor",
+				stopped_by_monitor: run.ending === "CANCELLED" && m.clock.cancelled()?.by === "monitor",
 				elapsed_s: r1(elapsed_s),
 				net_motion: {
 					label: { move_mm: r1(norm(localNet.move)), turn_deg: r1(localNet.turn) },
@@ -499,6 +549,7 @@ export function runMission(m: MissionInput): Mission & { state: () => MissionSta
 				Math.abs(localNet.turn - localStructured.turn) > 5
 			)
 				state.net_motion_disagreements++;
+			if (state.monitor && record.stopped_by_monitor) state.monitor.stopped_attempts++;
 			state.subgoals.push(record);
 			m.log("motormind_cycle", {
 				subgoal: subgoal.name,
@@ -561,6 +612,7 @@ export function runMission(m: MissionInput): Mission & { state: () => MissionSta
 				before,
 				now,
 				claim,
+				alert: watching?.alert(),
 				note: note(),
 				planText,
 				robotText: robotText(now),

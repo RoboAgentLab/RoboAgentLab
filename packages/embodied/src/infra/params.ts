@@ -272,6 +272,9 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	preferences: { introduced: "", default: "" },
 	// Nor does a run with --harness: a result written before the flag read no harness folder.
 	harness: { introduced: "", default: "" },
+	// Nor a MotorMind run with --mm-monitor: before the flag, nothing watched an attempt. Only that mode's provider
+	// registers it (../modes/motormind/provider.ts).
+	"mm-monitor": { introduced: "false", default: "false" },
 };
 
 const tracked = new WeakMap<object, Tracked>();

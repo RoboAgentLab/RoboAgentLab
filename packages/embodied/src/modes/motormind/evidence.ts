@@ -2,7 +2,7 @@
  * The mission's evidence log (spec-planner §2.7, §8): one line per thing that happened, append-only
  * except that a cycle's line takes the measurements of its later `step_end` and `reached` events.
  * Lines render as `[kind] subgoal: text (cycle=3 along_axis_mm=48 ...)`. The verifier's claim, the
- * memory summarizer (M3) and the monitor's "last 3 lines" (M3) read it.
+ * memory summarizer (M3) and the monitor (./monitor.ts, the last 3 lines) read it.
  */
 
 import type { ExecutorEvent, SegmentReport } from "./contract.ts";
@@ -56,9 +56,10 @@ export class EvidenceLog {
 		return this.lines.slice(from).map(renderLine);
 	}
 
-	/** The last `n` cycle/supervision lines of `subgoal` (the monitor's recent context). */
-	recent(subgoal: string, n = 3): string[] {
+	/** The last `n` cycle/supervision lines of `subgoal` among those from line `from` on (the monitor's recent context). */
+	recent(subgoal: string, n = 3, from = 0): string[] {
 		return this.lines
+			.slice(from)
 			.filter((l) => l.subgoal === subgoal && (l.kind === "cycle" || l.kind === "supervision"))
 			.slice(-n)
 			.map(renderLine);

@@ -363,7 +363,7 @@ export async function* runSubgoal(input: SubgoalInput): Executor {
 				cycleMotion += r.motion;
 				motion += r.motion;
 				closeCycle();
-				if (r.ending) return finish(r.ending, r.error ? { error: r.error } : {});
+				if (r.ending) return finish(r.ending, { error: r.error, text: r.text });
 			}
 			cycle.error = proposed.error ?? "no proposal";
 			onEvent({ type: "step_error", error: cycle.error });
@@ -653,12 +653,14 @@ export async function* runSubgoal(input: SubgoalInput): Executor {
 		// The jaws "changed" by what this cycle COMMANDED against the batch-start frame (spec-executor
 		// §13.7): a close the depth gate stopped before it ran still counts, as in the original.
 		const motionCheck = noMotion(cycle.steps, deltas, jawsChanged(deltas, batchStartFrame));
-		if (motionCheck.frozen) {
-			if (s.atTheWall && holdingNow) s.wall++;
-			else s.frozen++;
-		} else {
+		// A batch the monitor cut short was stopped, not frozen: the retry must not inherit it as a frozen cycle.
+		const cut = cancelledMid && clock.cancelled()?.by === "monitor";
+		if (!motionCheck.frozen) {
 			s.frozen = 0;
 			s.wall = 0;
+		} else if (!cut) {
+			if (s.atTheWall && holdingNow) s.wall++;
+			else s.frozen++;
 		}
 		closeCycle();
 
@@ -685,7 +687,7 @@ export async function* runSubgoal(input: SubgoalInput): Executor {
 			if (width !== undefined && !clock.cancelled()) {
 				const r = yield* letGo(width, frame, caps, cycle);
 				motion += r.motion;
-				if (r.ending) return finish(r.ending, r.error ? { error: r.error } : {});
+				if (r.ending) return finish(r.ending, { error: r.error, text: r.text });
 			}
 			const positional = isPositional(sg.criterion);
 			const a = positional ? arrived(s, caps, frame.pose) : undefined;
@@ -713,13 +715,13 @@ export async function* runSubgoal(input: SubgoalInput): Executor {
 
 	// ---- helpers that yield ----------------------------------------------------------------
 
-	/** The code lets go (spec-executor §11.5): one open to `width`, then RELEASED_IN_CODE. */
+	/** The code lets go (spec-executor §11.5): one open to `width`, then RELEASED_IN_CODE; CANCELLED when it was skipped. */
 	async function* letGo(
 		width: number,
 		frame: Frame,
 		caps: Caps,
 		cycle: Cycle,
-	): AsyncGenerator<MmCall, { ending?: Ending; error?: string; motion: number }, MmReply> {
+	): AsyncGenerator<MmCall, { ending?: Ending; error?: string; text?: string; motion: number }, MmReply> {
 		const label = actionLabel({ type: "gripper", state: "open", width_mm: width, frame: "base" });
 		onEvent({ type: "letting_go", text: `opening to ${width.toFixed(0)} mm over the receiver` });
 		const reply: MmReply = yield {
@@ -740,6 +742,9 @@ export async function* runSubgoal(input: SubgoalInput): Executor {
 			m += st.elapsed_s;
 			onEvent({ type: "step_end", cycle: cycle.index, step: st });
 		}
+		if (reply.episode_over) episodeOver = true;
+		// A gripper action is one segment, so a cancelled one never opened the jaws.
+		if (reply.cancelled) return { ending: "CANCELLED", text: clock.cancelled()?.reason, motion: m };
 		const off = payloadOffset(s, frame.pose.position_m);
 		cycle.release = {
 			...(s.payload.width_mm !== undefined ? { payload_width_mm: s.payload.width_mm } : {}),
@@ -750,7 +755,6 @@ export async function* runSubgoal(input: SubgoalInput): Executor {
 		};
 		s.releasedInCode = { width_mm: width };
 		noteOpened(s);
-		if (reply.episode_over) episodeOver = true;
 		cycle.stopped_by = `released in code: opened to ${width.toFixed(0)} mm`;
 		return { ending: "RELEASED_IN_CODE", motion: m };
 	}

@@ -92,6 +92,11 @@ export type RunFacts = {
 	/** `--critic` was on. */
 	critic?: boolean;
 	/**
+	 * `--mm-monitor` was on (../../modes/motormind/monitor.ts): a model looked at the frames while a subgoal ran, whether
+	 * or not it saw one or stopped anything, so every episode of one configuration lists the same modules.
+	 */
+	monitor?: boolean;
+	/**
 	 * `--listen` was on, in this mode (../../observation/listen.ts): the operator's speech as text, whether or not
 	 * anything was said, so every episode of one configuration lists the same modules.
 	 */
@@ -146,6 +151,7 @@ export function runModules(f: RunFacts): string[] {
 	}
 	if (f.verified) out.add("loop/verifier");
 	if (f.critic) out.add("loop/critic");
+	if (f.monitor) out.add("loop/monitor");
 	// The operator's words as text; as corrections into the running session they are a person in the loop too.
 	if (f.listen) out.add("obs/audio:asr");
 	if (f.listen === "correction") out.add("loop/human");
