@@ -1061,3 +1061,45 @@ def test_not_finite_names_the_first_number_of_a_training_that_is_none():
     nan = float("nan")
     assert ppo.not_finite({"vf_b1": np.array([nan])}, [{"steps": 1, "mean_return": nan}], {"mean_length": nan}) == "the policy's vf_b1"  # fmt: skip
     assert ppo.not_finite({}, [{"steps": 1, "mean_return": nan}], {"mean_length": nan}) == "the curve's mean_return after 1 steps"  # fmt: skip
+
+
+def test_the_documentation_is_the_environments_own_without_its_reward():
+    from pi_embodied_services.rl import describe
+
+    said = describe.describe("Pendulum-v1", [])["documentation"]
+    assert "cos(theta)" in said and "sin(theta)" in said
+    assert "reward" not in said.lower() and "16.27" not in said
+    assert len(said) <= describe.MAX_DOCUMENTATION
+
+    class Plain:
+        pass
+
+    class Child(Plain):
+        """A box.
+
+        ## Observation
+        Two numbers.
+
+        ## Rewards
+        Minus the distance.
+
+        Squared, it is 0.1 * d**2.
+
+        ## Episode End
+        After 5 steps.
+
+        The return is high when it is near.
+        """
+
+    class Grandchild(Child):
+        pass
+
+    got = describe.documentation(Child)
+    assert got == (
+        "A box.\n\n## Observation\nTwo numbers.\n\n## Episode End\nAfter 5 steps."
+    )
+    # A class says nothing for the one it comes from: its numbers may mean another thing.
+    assert describe.documentation(Plain) is None
+    assert describe.documentation(Grandchild) is None
+    long = type("Long", (), {"__doc__": "\n\n".join(["a" * 999] * 10)})
+    assert describe.documentation(long) == "\n\n".join(["a" * 999] * 5)
