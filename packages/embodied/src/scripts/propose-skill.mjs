@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * propose-skill.mjs <eval dir> --harness <folder> --out <dir> (--model <provider/id> | --replies <dir>)
- *                   [--kind skill|tool] [--samples 1] [--thinking <level>] [--pi <exe>] [--python <exe>] [--suite <id>] [--store <dir>] [--text]
+ *                   [--kind skill|tool] [--samples 1] [--corrections 1] [--thinking <level>] [--pi <exe>] [--python <exe>]
+ *                   [--suite <id>] [--store <dir>] [--text]
  *
  * Skills from episodes that succeeded (src/infra/propose-skill.ts). <eval dir> holds the episodes of code-mode runs with
  * --harness <folder>; the proposer reads the programs of the succeeded ones and writes one function that calls the
@@ -11,6 +12,10 @@
  * (`utils/tool_check.py`; --python, else $PI_EMBODIED_PYTHON, else python3, with numpy). Every candidate is
  * `<out>/<k>/harness/`, the parent with the skill in tools/; its reply stands beside it, and a refused skill's text is
  * in that reply. The programs go to the model's provider.
+ *
+ * A reply that is refused (its form, its size, a primitive it may not call) goes back to the proposer with the reason,
+ * --corrections times for each candidate (0 to 3); the replies are `<k>/reply.md`, `<k>/reply-1.md`, ... A folder of
+ * replies holds a correction as `<k>-1.md`, ..., and none is no error.
  *
  * <out> must not hold a propose.json yet. That account is printed at the end (--text: a few lines). With a record store
  * (--store, else $PI_EMBODIED_DIRS_RECORDS) the parent harness, the dir's eval_report (--suite: the suite's) and every
@@ -31,7 +36,7 @@ import { readHarness } from "../infra/harness.ts";
 import { snapshotLibrary } from "../infra/libraries.ts";
 import { loadSuites } from "../infra/modules/suites.ts";
 import { requireParent } from "../infra/propose-harness.ts";
-import { KINDS, parseSkill, promptDigest, skillError, skillPrompt, skillText, systemPrompt, writeSkill } from "../infra/propose-skill.ts";
+import { correctionPrompt, KINDS, parseSkill, promptDigest, skillError, skillPrompt, skillText, systemPrompt, writeSkill } from "../infra/propose-skill.ts";
 import { writeArtifact } from "../infra/records.ts";
 
 const USAGE =
@@ -65,6 +70,7 @@ try {
 			model: { type: "string" },
 			replies: { type: "string" },
 			samples: { type: "string" },
+			corrections: { type: "string" },
 			thinking: { type: "string" },
 			pi: { type: "string" },
 			python: { type: "string" },
@@ -79,6 +85,8 @@ try {
 	if (values.thinking !== undefined && values.model === undefined) throw new Error("--thinking is the model's: it needs --model");
 	const samples = values.samples ?? "1";
 	if (!/^[1-8]$/.test(samples)) throw new Error(`--samples must be a whole number from 1 to 8, not ${samples}`);
+	const corrections = values.corrections ?? "1";
+	if (!/^[0-3]$/.test(corrections)) throw new Error(`--corrections must be a whole number from 0 to 3, not ${corrections}`);
 	const kind = values.kind ?? "skill";
 	if (!KINDS.includes(kind)) throw new Error(`--kind is ${KINDS.join(" or ")}, not ${kind}`);
 	let suite;
@@ -127,42 +135,58 @@ try {
 		candidates: [],
 	};
 	const save = () => writeFileSync(account, `${JSON.stringify(a, null, 2)}\n`);
+	/** The proposer's reply to `ask`; `n` counts the corrections. Null where the folder of replies has none. */
+	const answer = (ask, k, n) => {
+		if (!values.replies)
+			return askPi({ pi, model: values.model, system: systemPrompt(kind), prompt: ask, thinking: values.thinking, who: "the proposer" });
+		const file = join(resolve(values.replies), n ? `${k}-${n}.md` : `${k}.md`);
+		if (existsSync(file)) return readFileSync(file, "utf8");
+		if (k === 0 && n === 0) throw new Error(`${file}: no such reply`);
+		return null;
+	};
+	/** What a reply holds, and why it cannot be a candidate (`error`). */
+	const judge = (reply) => {
+		const got = parseSkill(reply, parent);
+		if ("error" in got) return { error: got.error };
+		const described = describe(python, got.tool);
+		return {
+			error: described.error ?? skillError(described.uses, primitives, kind) ?? null,
+			reading: got.reading,
+			skill: got.tool.name,
+			uses: described.uses ?? null,
+			replaces: parent.tools.some((t) => t.name === got.tool.name),
+			tool: got.tool,
+		};
+	};
 	for (let k = 0; k < Number(samples); k++) {
-		let reply;
-		if (values.replies) {
-			const file = join(resolve(values.replies), `${k}.md`);
-			if (!existsSync(file)) {
-				if (k === 0) throw new Error(`${file}: no such reply`);
-				break;
-			}
-			reply = readFileSync(file, "utf8");
-		} else {
-			reply = askPi({ pi, model: values.model, system: systemPrompt(kind), prompt, thinking: values.thinking, who: "the proposer" });
-		}
+		let reply = answer(prompt, k, 0);
+		if (reply === null) break;
 		const here = join(dir, String(k));
 		mkdirSync(here, { recursive: true });
 		writeFileSync(join(here, "reply.md"), reply);
+		let { tool, ...read } = judge(reply);
+		const corrected = [];
+		while (read.error && corrected.length < Number(corrections)) {
+			const next = answer(correctionPrompt(prompt, reply, read.error), k, corrected.length + 1);
+			if (next === null) break;
+			corrected.push(read.error);
+			reply = next;
+			writeFileSync(join(here, `reply-${corrected.length}.md`), reply);
+			({ tool, ...read } = judge(reply));
+		}
 		/** @type {import("../infra/propose-skill.ts").SkillCandidate} */
-		const c = { index: k, status: "refused", error: null, reading: null, skill: null, uses: null, replaces: false, harness: null, digest: null, record: null }; // biome-ignore format: one record
-		const got = parseSkill(reply, parent);
-		if ("error" in got) c.error = got.error;
-		else {
-			Object.assign(c, { reading: got.reading, skill: got.tool.name, replaces: parent.tools.some((t) => t.name === got.tool.name) });
-			const described = describe(python, got.tool);
-			c.uses = described.uses ?? null;
-			c.error = described.error ?? skillError(described.uses, primitives, kind);
-			if (!c.error) {
-				const made = writeSkill(join(here, "harness"), parent, got.tool);
-				const same = a.candidates.find((x) => x.digest === made.digest);
-				if (same) c.error = `the same harness as candidate ${same.index}`;
-				else {
-					Object.assign(c, { status: "proposed", harness: `${k}/harness`, digest: made.digest });
-					if (from)
-						c.record = snapshotLibrary(store, "harness", made.dir, {
-							pipeline: `evo/${kind}`,
-							parents: [from.parent, from.report],
-						}).record.id;
-				}
+		const c = { index: k, status: "refused", error: null, corrected, reading: null, skill: null, uses: null, replaces: false, harness: null, digest: null, record: null, ...read }; // biome-ignore format: one record
+		if (!c.error) {
+			const made = writeSkill(join(here, "harness"), parent, tool);
+			const same = a.candidates.find((x) => x.digest === made.digest);
+			if (same) c.error = `the same harness as candidate ${same.index}`;
+			else {
+				Object.assign(c, { status: "proposed", harness: `${k}/harness`, digest: made.digest });
+				if (from)
+					c.record = snapshotLibrary(store, "harness", made.dir, {
+						pipeline: `evo/${kind}`,
+						parents: [from.parent, from.report],
+					}).record.id;
 			}
 		}
 		a.candidates.push(c);
