@@ -749,8 +749,13 @@ export function code(
 		},
 		/** The env server's `code.preflight`, once per session; a real robot calls it before it confirms or resets. */
 		preflight,
-		/** After the robot is up: fetch this tier's registry (and the helpers) and register `run_code`; the tools to activate. */
-		start: async (): Promise<string[]> => {
+		/**
+		 * After the robot is up: fetch this tier's registry (and the helpers) and register `run_code`; the tools to
+		 * activate. `answered` gives the entries whose servers answer: the prompt and `run_code` name no other.
+		 */
+		start: async (
+			answered: (entries: ManifestEntry[]) => Promise<ManifestEntry[]> = async (e) => e,
+		): Promise<string[]> => {
 			if (!mode()) return [];
 			const client = spec.rpc();
 			api = await fetchCodeApi(client as RpcClient, tier() as CodeApiTier);
@@ -772,6 +777,13 @@ export function code(
 			if (!primitives.length)
 				throw new Error(
 					`this robot has no ${tier()}-tier code primitives this run; its tiers are ${manifestTiers().join(", ") || "none"}`,
+				);
+			entries = await answered(entries);
+			const up = new Set(entries.map((e) => e.name));
+			primitives = primitives.filter((p) => up.has(p.name));
+			if (!primitives.length)
+				throw new Error(
+					`every ${tier()}-tier code primitive needs a perception server that does not answer: ${mine.join(", ")}`,
 				);
 			// Unless the robot asked before its reset and operator confirmation (a real robot does).
 			await preflight(client as RpcClient);

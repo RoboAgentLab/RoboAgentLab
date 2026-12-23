@@ -1086,7 +1086,18 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			}
 			pi.events.emit(CODE_API_EVENT, api);
 			// Code mode fetches its tier of the registry once the robot is up and registers run_code.
-			const coded = (await co?.start()) ?? [];
+			// A primitive whose perception server does not answer is left out of its prompt, as its tool is of the tools.
+			const coded =
+				(await co?.start(async (entries) => {
+					const up = () => entries.filter((e) => !needsOffServer(e, perceptionOff));
+					// A server the tools' probe found off is not waited for again.
+					const asked = await probePerception(
+						pi,
+						up().map((e) => e.name),
+					);
+					perceptionOff = { ...perceptionOff, ...asked.off };
+					return up();
+				})) ?? [];
 			// A tier without the simulator's ground truth refuses a primitive of its own tier that gives the programs the
 			// simulator's object coordinates (./infra/tiers.ts `groundTruthConflict`). The tier's primitives follow the
 			// robot's capabilities, read after its start, so this is the first point that knows them.
@@ -1587,19 +1598,19 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		// The modules the run used (./infra/modules/run.ts): from the fields above and the manifest entries it exposed.
 		if (failed === undefined) {
 			const done = r as Json;
-			// An entry counts when it is the one behind what ran, not when it shares a name with it: each activated
-			// tool's is the entry it was registered from (its privileged twin under --privileged), and code mode's are
-			// the primitives of the run's tier, whatever their side, except one that needs a perception server the
-			// start's probe found off (skills_off): no program's call of it could be served, and tool mode activates no
-			// such tool. The units' own tools stand for act/units, and the point plugin's point also for what the
-			// robot's point spec says its locate provides and, from the plugins the units mode reports as run, for
-			// obs/keypoints; the shared entry named point is Molmo's, which LIBERO mounts as molmo_point beside the
-			// units' point. --code=both exposes a primitive both ways; it counts once.
+			// An entry counts when it is the one behind what ran, not when it shares a name with it: each activated tool's
+			// is the entry it was registered from (its privileged twin under --privileged), and code mode's are the
+			// primitives of the run's tier its prompt names, whatever their side: not one that needs a perception server
+			// the start's probe found off (skills_off), as tool mode activates no such tool. The units' own tools stand
+			// for act/units, and the point plugin's point also for what the robot's point spec says its locate provides
+			// and, from the plugins the units mode reports as run, for obs/keypoints; the shared entry named point is
+			// Molmo's, which LIBERO mounts as molmo_point beside the units' point. --code=both exposes a primitive both
+			// ways; it counts once.
 			const unitTools = un?.mode() ? un.tools() : [];
 			const exposed = [
 				...new Set([
 					...activated.flatMap((t) => (unitTools.includes(t) ? [] : (manifestTool(t) ?? []))),
-					...(co?.entries() ?? []).filter((e) => !needsOffServer(e, perceptionOff)),
+					...(co?.entries() ?? []),
 				]),
 			];
 			const pointed = unitTools.includes("point") ? (spec.units?.point?.provides ?? []) : [];
