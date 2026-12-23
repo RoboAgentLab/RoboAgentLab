@@ -4,7 +4,8 @@
  * result the planner sees. The model is `--aux-model` / the deployment's `aux.verify`, else the session's.
  *
  * A failed call is one that ran and ended in an error, or whose details say the call failed: an `error` (a text or an
- * object) or `ok: false`, at the top or in the method's `result`, or the robot's own reading (`failedCall`). A
+ * object) or `ok: false`, at the top or in the method's `result`, a program of code mode that raised or ran out of
+ * time (its `run`'s status), or the robot's own reading (`failedCall`). A
  * `success` field is not read: most robots report the task's success there (false until the task is done), and a
  * robot whose tools report the call's own outcome in it says so with `failedCall`. A call a gate refused never ran and
  * is not criticised. The diagnosis is a model's reading, marked as such; nothing is refused or retried on it. A critic
@@ -14,7 +15,8 @@
  * `after_action` also judges the calls that reported no failure, for what no error says (a grasp that closed on nothing,
  * a place that missed): after each call that moves the robot, the model gets the camera views from before and after it
  * and says whether it did what it was for. Only "did not work" is appended to the result; "worked" and "unclear" are
- * recorded and not shown. A scene reset is not judged, and neither is a call without views on both sides (counted as
+ * recorded and not shown. A program that took no simulator step and moved nothing (it looked, or computed) is not
+ * judged (`critic_still`). A scene reset is not judged, and neither is a call without views on both sides (counted as
  * `critic_unseen`), such as the one after a motion that returned none: the last views are older than that motion, and
  * its effect would be read as this call's. At most MAX_JUDGED judgements run per episode, beside the MAX_CRITIQUES diagnoses.
  *
@@ -79,7 +81,14 @@ export function failed(
 	const d = event.details;
 	if (!record(d)) return false;
 	const r = record(d.result) ? d.result : {};
-	return said(d.error) || said(r.error) || d.ok === false || r.ok === false || own?.(d) === true;
+	const program = record(d.run) && (d.run.status === "error" || d.run.status === "timeout");
+	return said(d.error) || said(r.error) || d.ok === false || r.ok === false || program || own?.(d) === true;
+}
+
+/** Whether a call was a program that says it moved nothing: no step of the simulator, and no distance. */
+export function still(details: unknown): boolean {
+	if (!record(details) || !record(details.run) || !record(details.result)) return false;
+	return details.run.move_m === 0 && details.result.env_steps === 0;
 }
 
 const clip = (s: string) => (s.length > MAX_TEXT ? `${s.slice(0, MAX_TEXT)} ... (cut)` : s);
@@ -143,6 +152,8 @@ export function critic(pi: ExtensionAPI, o: CriticOptions) {
 	/** Judgements asked for, and motions not judged for want of views. */
 	let judged = 0;
 	let unseen = 0;
+	/** Programs not judged because they moved nothing. */
+	let stills = 0;
 	/** Whether `images` were taken after the last motion: one that carried no views leaves them out of date. */
 	let current = false;
 	let hooked = false;
@@ -160,6 +171,10 @@ export function critic(pi: ExtensionAPI, o: CriticOptions) {
 		} else {
 			const judges = mode() === "after_action" && o.moves(event.toolName);
 			if (!judges || (RESETS as readonly string[]).includes(event.toolName)) return undefined;
+			if (still(event.details)) {
+				stills++;
+				return undefined;
+			}
 			if (!seen || before.length !== shown.length) {
 				unseen++;
 				return undefined;
@@ -229,7 +244,7 @@ export function critic(pi: ExtensionAPI, o: CriticOptions) {
 
 	pi.on("session_start", () => {
 		images = [];
-		calls = errors = cost = judged = unseen = 0;
+		calls = errors = cost = judged = unseen = stills = 0;
 		verdicts.worked = verdicts.failed = verdicts.unclear = 0;
 		if (on() && !hooked) {
 			hooked = true;
@@ -254,7 +269,12 @@ export function critic(pi: ExtensionAPI, o: CriticOptions) {
 						critic: mode(),
 						critic_calls: calls,
 						...(mode() === "after_action"
-							? { critic_judged: judged, critic_verdicts: { ...verdicts }, critic_unseen: unseen }
+							? {
+									critic_judged: judged,
+									critic_verdicts: { ...verdicts },
+									critic_unseen: unseen,
+									critic_still: stills,
+								}
 							: {}),
 						critic_errors: errors,
 						critic_cost_usd: Number(cost.toFixed(6)),
