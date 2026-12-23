@@ -45,6 +45,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { askPi } from "../infra/ask-pi.ts";
 import { archiveOf, archiveRecord, keepCount, topK } from "../infra/archive.ts";
 import { reportRecord } from "../infra/eval-report.ts";
 import { shellLine } from "../infra/gen-scene.ts";
@@ -74,7 +75,6 @@ import { checkpointRecord, jobAt, jobPython, readTraining } from "../infra/rl-tr
 
 const USAGE = "usage: morph.mjs <dir> (--model <provider/id> | --proposals <dir>) [--rounds 3] [--samples 4] [--keep 3] ...";
 /** How long one proposal may take. */
-const PROPOSE_MS = 10 * 60_000;
 /** The rate the printed gate command asks for: the share of evaluation episodes that reached --min-dx. */
 const GATE_THRESHOLD = 0.8;
 
@@ -175,15 +175,9 @@ try {
 			} else {
 				mkdirSync(here, { recursive: true });
 				writeFileSync(join(here, "prompt.md"), `${prompt}\n`);
-				const args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files",
-					"--model", values.model, "--system-prompt", SYSTEM_PROMPT]; // biome-ignore format: one list
-				if (values.thinking) args.push("--thinking", values.thinking);
-				const asked = spawnSync(pi, [...args, prompt], { encoding: "utf8", timeout: PROPOSE_MS, maxBuffer: 16 << 20 });
-				if (asked.error) throw new Error(`${pi}: ${asked.error.message}`);
-				if (asked.status !== 0)
-					throw new Error(`the proposer exited ${asked.status ?? asked.signal}: ${(asked.stderr || "").trim().slice(-400)}`);
-				writeFileSync(join(here, "reply.md"), asked.stdout);
-				const got = extractParams(asked.stdout);
+				const answer = askPi({ pi, model: values.model, system: SYSTEM_PROMPT, prompt, thinking: values.thinking, who: "the proposer" });
+				writeFileSync(join(here, "reply.md"), answer);
+				const got = extractParams(answer);
 				if ("error" in got) c.error = got.error;
 				else proposal = Buffer.from(got.text);
 			}

@@ -40,6 +40,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { askPi } from "../infra/ask-pi.ts";
 import { parseKwargs } from "../infra/env-kwargs.ts";
 import {
 	checkerRecord,
@@ -55,7 +56,6 @@ import { checkpointRecord, readTraining, rewardRecord } from "../infra/rl-train.
 
 const USAGE =
 	"usage: curriculum.mjs <dir> --env <id> --task <text> (--model <provider/id> | --proposal <file.md>) [--stage-steps 20000] ...";
-const PROPOSE_MS = 10 * 60_000;
 
 const count = (name, v, min) => {
 	if (v === undefined) return undefined;
@@ -143,14 +143,7 @@ try {
 		if (described.status !== 0) throw new Error(described.stderr.trim() || `rl.describe exited ${described.status}`);
 		const prompt = curriculumPrompt(task, JSON.parse(described.stdout));
 		writeFileSync(join(dir, "prompt.md"), `${prompt}\n`);
-		const args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files",
-			"--model", values.model, "--system-prompt", SYSTEM_PROMPT]; // biome-ignore format: one list
-		if (values.thinking) args.push("--thinking", values.thinking);
-		const asked = spawnSync(pi, [...args, prompt], { encoding: "utf8", timeout: PROPOSE_MS, maxBuffer: 16 << 20 });
-		if (asked.error) throw new Error(`${pi}: ${asked.error.message}`);
-		if (asked.status !== 0)
-			throw new Error(`the proposer exited ${asked.status ?? asked.signal}: ${(asked.stderr || "").trim().slice(-400)}`);
-		reply = asked.stdout;
+		reply = askPi({ pi, model: values.model, system: SYSTEM_PROMPT, prompt, thinking: values.thinking, who: "the proposer" });
 	}
 	writeFileSync(join(dir, "reply.md"), reply);
 	const got = extractCurriculum(reply);

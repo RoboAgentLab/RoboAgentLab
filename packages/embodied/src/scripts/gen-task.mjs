@@ -29,13 +29,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { askPi } from "../infra/ask-pi.ts";
 import { parseKwargs } from "../infra/env-kwargs.ts";
 import { admissionLine, extractTask, readAdmission, SYSTEM_PROMPT, taskPrompt, taskRecords } from "../infra/gen-task.ts";
 import { writeArtifact } from "../infra/records.ts";
 import { jobReason } from "../infra/reward-loop.ts";
 
 const USAGE = "usage: gen-task.mjs <dir> --env <id> (--model <provider/id> | --proposals <dir>) [--idea <text>] [--samples 4] ...";
-const PROPOSE_MS = 10 * 60_000;
 const count = (name, v, min) => {
 	if (v === undefined) return undefined;
 	if (!/^\d+$/.test(v) || Number(v) < min) throw new Error(`--${name} must be a whole number >= ${min}, not ${v}`);
@@ -123,14 +123,7 @@ try {
 			mkdirSync(here, { recursive: true });
 			const prompt = taskPrompt(env, gen.idea, admitted);
 			writeFileSync(join(here, "prompt.md"), `${prompt}\n`);
-			const args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files",
-				"--model", values.model, "--system-prompt", SYSTEM_PROMPT]; // biome-ignore format: one list
-			if (values.thinking) args.push("--thinking", values.thinking);
-			const asked = spawnSync(pi, [...args, prompt], { encoding: "utf8", timeout: PROPOSE_MS, maxBuffer: 16 << 20 });
-			if (asked.error) throw new Error(`${pi}: ${asked.error.message}`);
-			if (asked.status !== 0)
-				throw new Error(`the proposer exited ${asked.status ?? asked.signal}: ${(asked.stderr || "").trim().slice(-400)}`);
-			reply = asked.stdout;
+			reply = askPi({ pi, model: values.model, system: SYSTEM_PROMPT, prompt, thinking: values.thinking, who: "the proposer" });
 			writeFileSync(join(here, "reply.md"), reply);
 		}
 		const sample = { index: k, instruction: null, status: "refused", error: null, admission: null, records: null };

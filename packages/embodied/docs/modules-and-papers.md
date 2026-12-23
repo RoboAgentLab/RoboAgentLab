@@ -1895,6 +1895,10 @@ and counted, never cut. It also gets the documentation of the primitives those p
 (the session keeps its system prompt), and the source of the tools the harness has. It gets no images. This text goes to the
 model's provider.
 
+This script and every other one that asks a model with `--model` (`gen-*.mjs`, `propose-harness.mjs`, `morph.mjs`,
+`reward-loop.mjs`, `curriculum.mjs`, `symbolic.mjs`, `preferences-*.mjs`) waits 10 minutes for an answer, the preference
+scripts 5. `PI_EMBODIED_ASK_TIMEOUT_S` sets another limit in seconds, for a slow or self-hosted model that thinks long.
+
 The reply is a reading, a name and one Python file of at most 8 KiB. The services check its form as they check any
 tool's (`utils/tool_check.py`, with `--python`, else `$PI_EMBODIED_PYTHON`, else `python3`; it needs numpy), and nothing
 of it runs here. It is refused, with the reason, when the check refuses it, when it takes no `robot`, and when it calls
