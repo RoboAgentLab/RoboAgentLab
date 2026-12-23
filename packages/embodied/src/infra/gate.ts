@@ -168,6 +168,8 @@ export type Gate = {
 	episodes: number | null;
 	threshold: number | null;
 	regressions_suite: string | null;
+	/** Only when given (so a gate without it keeps its bytes): the highest `chanceOf` a parent_vs_candidate gate accepts. */
+	max_chance?: number;
 };
 
 export type Revision = {
@@ -211,7 +213,7 @@ export function gateError(
 	if (!(GATES as readonly string[]).includes(g.type)) return `gate ${g.type} is not one of ${GATES.join(", ")}`;
 	const given = (k: keyof Gate) => g[k] !== undefined && g[k] !== null;
 	if (g.type === "none" || g.type === "human") {
-		const extra = (["suite", "episodes", "threshold", "regressions_suite"] as const).filter(given);
+		const extra = (["suite", "episodes", "threshold", "regressions_suite", "max_chance"] as const).filter(given);
 		return extra.length ? `a ${g.type} gate takes no ${extra.join(", ")}` : undefined;
 	}
 	if (g.type === "parent_vs_candidate" && !hasParent) return "a parent_vs_candidate gate needs the parent";
@@ -227,6 +229,12 @@ export function gateError(
 	const [lo, hi] = g.type === "parent_vs_candidate" ? [-1, 1] : [0, 1];
 	if (typeof t !== "number" || !Number.isFinite(t) || t < lo || t > hi)
 		return `a ${g.type} gate needs a threshold from ${lo} to ${hi}${g.type === "parent_vs_candidate" ? " (the candidate's rate minus the parent's)" : " (the candidate's rate)"}`;
+	if (given("max_chance")) {
+		const c = g.max_chance;
+		if (g.type !== "parent_vs_candidate")
+			return `a ${g.type} gate takes no max_chance: it compares no episodes with a parent's`;
+		if (typeof c !== "number" || !(c > 0 && c < 1)) return "max_chance is a probability above 0 and below 1";
+	}
 	return undefined;
 }
 
@@ -318,6 +326,7 @@ export function propose(store: string, p: Proposal, o: { suites?: string[]; now?
 		episodes: p.gate.episodes ?? null,
 		threshold: p.gate.threshold ?? null,
 		regressions_suite: p.gate.regressions_suite ?? null,
+		...(p.gate.max_chance === undefined || p.gate.max_chance === null ? {} : { max_chance: p.gate.max_chance }),
 	};
 	const bad = gateError(gate, parent !== null, o.suites);
 	if (bad) throw new Error(bad);
@@ -577,6 +586,32 @@ function comparable(r: Revision, p: Report, c: Report, terms: Terms): string[] {
 const pct = (v: number) => `${(100 * v).toFixed(1)}%`;
 
 /**
+ * How often a fair coin gives `won` or more heads in `won + lost` throws: the one-sided sign test over the episodes
+ * only one of the two solved. 1 when there is none.
+ */
+export function chanceOf(won: number, lost: number): number {
+	const n = won + lost;
+	// The logarithm of C(n, k) / 2^n, from k = n down: neither factor fits a number for a thousand episodes.
+	let log = -n * Math.LN2;
+	let sum = 0;
+	for (let k = n; k >= won; k--) {
+		sum += Math.exp(log);
+		log += Math.log(k) - Math.log(n - k + 1);
+	}
+	return Math.min(1, sum);
+}
+
+/** The scored episodes (with a suite, those its splits claim) that only the candidate and only the parent solved. */
+function split(p: Report, c: Report): { won: number; lost: number } {
+	const parent = new Map(p.report.episodes.map((e) => [e.id, e.success]));
+	const counted = c.report.episodes.filter((e) => c.report.suite === null || e.split !== null);
+	return {
+		won: counted.filter((e) => e.success === true && parent.get(e.id) === false).length,
+		lost: counted.filter((e) => e.success === false && parent.get(e.id) === true).length,
+	};
+}
+
+/**
  * Decide a pending revision from the evidence (eval_report ids). Accepted or rejected, the decision, its reason and
  * the reports it read are stored and final; when the evidence cannot decide it, this throws and the revision stays
  * pending.
@@ -638,6 +673,14 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 				reasons.push(
 					`${on}: candidate ${pct(cr)} vs parent ${pct(pr)}, ${accepted ? "at least" : "less than"} the margin ${t >= 0 ? "+" : ""}${pct(t)}`,
 				);
+				const { won, lost } = split(par, cand);
+				const chance = chanceOf(won, lost);
+				const most = g.max_chance;
+				const rare = most === undefined || chance <= most + 1e-12;
+				reasons.push(
+					`only the candidate solved ${won}, only the parent ${lost} (by chance ${chance < 0.0005 ? "under 0.1%" : pct(chance)}${most === undefined ? "" : `, ${rare ? "at most" : "more than"} the ${pct(most)} allowed`})`,
+				);
+				accepted &&= rare;
 			} else {
 				accepted = cr >= t - 1e-12;
 				reasons.push(

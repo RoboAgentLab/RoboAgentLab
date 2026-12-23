@@ -10,6 +10,7 @@ import { buildReport, type Composition, type EvalReport, reportRecord } from "..
 import {
 	ALLOWED_DIFF,
 	BODY_DIFF,
+	chanceOf,
 	current,
 	decide,
 	HARNESS_DIFF,
@@ -252,6 +253,69 @@ test("evidence that cannot decide leaves the revision pending and says why", () 
 	pending();
 });
 
+test("a parent_vs_candidate decision counts the episodes only one side solved, and --max-chance rejects a likely accident", () => {
+	const { dir, ids } = store();
+	const [m0, m1] = ids;
+	const [t, f] = [true, false];
+	// Won 4, lost 1, and three both solved or both failed: 6 of the 32 ways five coins fall.
+	const parent = report(dir, [m0], [f, f, f, f, t, t, f, f]);
+	const cand = report(dir, [m1], [t, t, t, t, f, t, f, f]);
+	const gate = (max_chance?: number, more: object = {}) =>
+		propose(
+			dir,
+			proposal(
+				m1,
+				{ type: "parent_vs_candidate", suite: "libero", episodes: 8, threshold: 0.2, max_chance, ...more },
+				{ parent: m0 },
+			),
+		);
+	const said =
+		"libero: candidate 62.5% vs parent 25.0%, at least the margin +20.0%; only the candidate solved 4, only the parent 1";
+	const free = gate();
+	assert.ok(!("max_chance" in free.gate));
+	const plain = decide(dir, free.id, [parent, cand]);
+	assert.deepEqual([plain.decision, plain.reason], ["accepted", `${said} (by chance 18.8%)`]);
+	const strict = decide(dir, gate(0.05).id, [parent, cand]);
+	assert.deepEqual(
+		[strict.decision, strict.reason],
+		["rejected", `${said} (by chance 18.8%, more than the 5.0% allowed)`],
+	);
+	// 0.1875 itself is allowed, and a margin that is not reached rejects whatever the chance.
+	const loose = decide(dir, gate(0.1875).id, [parent, cand]);
+	assert.deepEqual(
+		[loose.decision, loose.reason],
+		["accepted", `${said} (by chance 18.8%, at most the 18.8% allowed)`],
+	);
+	assert.equal(decide(dir, gate(0.9, { threshold: 0.5 }).id, [parent, cand]).decision, "rejected");
+	// An episode no split of the suite claims is in neither rate, and in neither count.
+	const stray = { each: (i: number) => (i === 7 ? { suite: "elsewhere", split: "elsewhere" } : {}) };
+	const one = report(dir, [m0], [f, f, f, f, t, t, t, f], stray);
+	const two = report(dir, [m1], [t, t, t, t, f, t, t, t], stray);
+	assert.match(
+		decide(dir, gate(0.3).id, [one, two]).reason ?? "",
+		/; only the candidate solved 4, only the parent 1 /,
+	);
+	for (const bad of [0, 1, -0.1, Number.NaN]) assert.throws(() => gate(bad), /max_chance is a probability/);
+	assert.throws(() => gate(0.05, { type: "train_success" }), /a train_success gate takes no max_chance/);
+	assert.throws(
+		() => propose(dir, proposal(m1, { type: "human", max_chance: 0.05 }, { parent: m0 })),
+		/a human gate takes no max_chance/,
+	);
+});
+
+test("chanceOf: the one-sided sign test, for as many episodes as an eval has", () => {
+	const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
+	near(chanceOf(0, 0), 1);
+	near(chanceOf(0, 5), 1);
+	near(chanceOf(1, 1), 0.75);
+	near(chanceOf(5, 0), 1 / 32);
+	near(chanceOf(10, 2), 79 / 4096);
+	// Past where 2^n fits a number: half of the coins or more, a little over one half.
+	const many = chanceOf(1000, 1000);
+	assert.ok(many > 0.5 && many < 0.51, String(many));
+	assert.ok(chanceOf(1200, 800) < 1e-15);
+});
+
 test("parent_vs_candidate: the same episodes under the same composition but for what the kind changes, by the margin", () => {
 	const { dir, ids } = store();
 	const [m0, m1] = ids;
@@ -268,10 +332,16 @@ test("parent_vs_candidate: the same episodes under the same composition but for 
 		);
 	const yes = decide(dir, gate(0).id, [parent, cand]);
 	assert.deepEqual([yes.decision, [...yes.evidence].sort()], ["accepted", [parent, cand].sort()]);
-	assert.equal(yes.reason, "libero: candidate 75.0% vs parent 50.0%, at least the margin +0.0%");
+	assert.equal(
+		yes.reason,
+		"libero: candidate 75.0% vs parent 50.0%, at least the margin +0.0%; only the candidate solved 1, only the parent 0 (by chance 50.0%)",
+	);
 	const no = decide(dir, gate(0.5).id, [parent, cand]);
 	assert.equal(no.decision, "rejected");
-	assert.equal(no.reason, "libero: candidate 75.0% vs parent 50.0%, less than the margin +50.0%");
+	assert.equal(
+		no.reason,
+		"libero: candidate 75.0% vs parent 50.0%, less than the margin +50.0%; only the candidate solved 1, only the parent 0 (by chance 50.0%)",
+	);
 	// Other episodes: no comparison.
 	const elsewhere = report(dir, [m1], [true, true, true, true], { ids: ["a", "b", "c", "d"] });
 	assert.throws(() => decide(dir, gate(-0.1).id, [parent, elsewhere]), /ran different episodes/);
@@ -304,7 +374,10 @@ test("parent_vs_candidate: the same episodes under the same composition but for 
 	const nd = decide(dir, nb.id, [bare(m0, [false, true]), bare(m1, [true, true])]);
 	assert.deepEqual(
 		[nd.decision, nd.reason],
-		["accepted", "without a suite: candidate 100.0% vs parent 50.0%, at least the margin +0.0%"],
+		[
+			"accepted",
+			"without a suite: candidate 100.0% vs parent 50.0%, at least the margin +0.0%; only the candidate solved 1, only the parent 0 (by chance 50.0%)",
+		],
 	);
 	// Another code version is a difference too.
 	const later = report(dir, [m1], [true, true, true, true], {
@@ -645,7 +718,7 @@ test("a regressions suite rejects a candidate that scores below its parent there
 	assert.equal(d.decision, "rejected");
 	assert.equal(
 		d.reason,
-		"libero: candidate 100.0% vs parent 50.0%, at least the margin +0.0%; libero-pro (regressions): candidate 50.0% vs parent 100.0%, a regression",
+		"libero: candidate 100.0% vs parent 50.0%, at least the margin +0.0%; only the candidate solved 1, only the parent 0 (by chance 50.0%); libero-pro (regressions): candidate 50.0% vs parent 100.0%, a regression",
 	);
 	assert.deepEqual([...d.evidence].sort(), [...evidence].sort());
 	// The same rate there is no regression.
@@ -924,7 +997,10 @@ test("the judge's clause is an environment revision's alone: other decisions rea
 	]);
 	assert.deepEqual(
 		[compared.decision, compared.reason],
-		["accepted", "libero: candidate 100.0% vs parent 50.0%, at least the margin +0.0%"],
+		[
+			"accepted",
+			"libero: candidate 100.0% vs parent 50.0%, at least the margin +0.0%; only the candidate solved 1, only the parent 0 (by chance 50.0%)",
+		],
 	);
 	// An environment revision of a record that is no generated task or scene: no clause either.
 	const assets = store("asset", 1);
@@ -1128,7 +1204,7 @@ test("a body against its parent: the same job on each one's own model, compositi
 		[kept.decision, kept.reason, kept.evidence],
 		[
 			"accepted",
-			`without a suite: candidate 80.0% vs parent 50.0%, at least the margin +30.0%; ${FLAG("0.5 m")}`,
+			`without a suite: candidate 80.0% vs parent 50.0%, at least the margin +30.0%; only the candidate solved 3, only the parent 0 (by chance 12.5%); ${FLAG("0.5 m")}`,
 			[cb, pa],
 		],
 	);
@@ -1136,7 +1212,10 @@ test("a body against its parent: the same job on each one's own model, compositi
 	const low = decide(dir, rev(0.4).id, [pa, cb]);
 	assert.deepEqual(
 		[low.decision, low.reason],
-		["rejected", `without a suite: candidate 80.0% vs parent 50.0%, less than the margin +40.0%; ${FLAG("0.5 m")}`],
+		[
+			"rejected",
+			`without a suite: candidate 80.0% vs parent 50.0%, less than the margin +40.0%; only the candidate solved 3, only the parent 0 (by chance 12.5%); ${FLAG("0.5 m")}`,
+		],
 	);
 	// Anything else that differs between the two jobs is refused: the seed, the budget, the distance that counts.
 	const r = rev(0);
@@ -1222,7 +1301,7 @@ test("what a morphology revision may change is its alone, and an asset that is n
 		);
 		assert.equal(readRevision(dir, pair.id).decision, "pending");
 		// On the same file their reports compare as they always did, and the revision may still allow the field itself.
-		assert.equal(decide(dir, pair.id, [pm, swum(dir, candidate, BODY_A, W(8))]).reason, "without a suite: candidate 80.0% vs parent 50.0%, at least the margin +0.0%"); // biome-ignore format: one line
+		assert.equal(decide(dir, pair.id, [pm, swum(dir, candidate, BODY_A, W(8))]).reason, "without a suite: candidate 80.0% vs parent 50.0%, at least the margin +0.0%; only the candidate solved 3, only the parent 0 (by chance 12.5%)"); // biome-ignore format: one line
 		const allowed = propose(dir, { kind: "morphology", parent, candidate, allowed_diff: ["assets"], gate: { type: "parent_vs_candidate", episodes: 5, threshold: 0.1 } }); // biome-ignore format: one line
 		assert.equal(decide(dir, allowed.id, [pm, cm]).decision, "accepted");
 	}
@@ -1302,14 +1381,17 @@ test("a harness folder is kept on the reports of runs that read it, and the reas
 	assert.deepEqual([d.decision, d.evidence], ["accepted", [cand, parent]]);
 	assert.equal(
 		d.reason,
-		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; the candidate changes the prompt, --max-turns 30 (not declared) -> 100; the reports differ in params, harness",
+		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; only the candidate solved 1, only the parent 0 (by chance 50.0%); the candidate changes the prompt, --max-turns 30 (not declared) -> 100; the reports differ in params, harness",
 	);
 	assert.equal(current(dir, "harness", root.id).head, next.id);
 	// The same reports under a higher margin: rejected, with the same account of the change.
 	const more = propose(dir, { kind: "harness", parent: root.id, candidate: next.id, gate: { ...PAIR, threshold: 0.75 } }); // biome-ignore format: one line
 	const no = decide(dir, more.id, [parent, cand]);
 	assert.equal(no.decision, "rejected");
-	assert.match(no.reason ?? "", /less than the margin \+75\.0%; the candidate changes the prompt, --max-turns 30/);
+	assert.match(
+		no.reason ?? "",
+		/less than the margin \+75\.0%; only the candidate solved 1, only the parent 0 \(by chance 50\.0%\); the candidate changes the prompt, --max-turns 30/,
+	);
 });
 
 test("two harness folders' reports may differ in what the folders declare, and in nothing else", () => {
@@ -1369,7 +1451,7 @@ test("two harness folders' reports may differ in what the folders declare, and i
 	// A prompt alone.
 	assert.equal(
 		decided(prompt, {})().reason,
-		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; the candidate changes the prompt; the reports differ in harness",
+		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; only the candidate solved 1, only the parent 0 (by chance 50.0%); the candidate changes the prompt; the reports differ in harness",
 	);
 	// Of the flags, those declared differently and no other, whether the folders' flags differ or not.
 	assert.throws(
@@ -1439,7 +1521,7 @@ test("a harness revision's regressions pair is held to the folders too", () => {
 	assert.deepEqual([d.decision, d.evidence.length], ["accepted", 4]);
 	assert.equal(
 		d.reason,
-		`libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; libero-pro (regressions): candidate 100.0% vs parent 50.0%, no regression; ${why}`,
+		`libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; only the candidate solved 1, only the parent 0 (by chance 50.0%); libero-pro (regressions): candidate 100.0% vs parent 50.0%, no regression; ${why}`,
 	);
 	// A regression rejects it.
 	const worse = [pro(root, [true, true], was), pro(next, [true, false], now)];
@@ -1541,7 +1623,7 @@ test("a harness record that is no folder reads as before, and is not compared wi
 	);
 	assert.equal(
 		decide(dir, mixed(["harness"]), [parent, cand]).reason,
-		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%",
+		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; only the candidate solved 1, only the parent 0 (by chance 50.0%)",
 	);
 	// The folder's own report still has to be of runs that read it.
 	const alone = propose(dir, { kind: "harness", candidate: next.id, gate: { ...PAIR, type: "train_success" } });
@@ -1612,7 +1694,7 @@ test("a tool revision is kept on runs that read the folder and called a tool it 
 	assert.equal(done.decision, "accepted");
 	assert.equal(
 		done.reason,
-		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; the candidate changes neither the prompt nor a flag; the reports differ in harness; the candidate's tools: aim (0 calls in 0 of 2 scored episodes), pole (6 calls in 2 of 2 scored episodes), without gone",
+		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; only the candidate solved 1, only the parent 0 (by chance 50.0%); the candidate changes neither the prompt nor a flag; the reports differ in harness; the candidate's tools: aim (0 calls in 0 of 2 scored episodes), pole (6 calls in 2 of 2 scored episodes), without gone",
 	);
 	// The calls decide whether there is evidence, never the verdict: a candidate that called its tool and lost is rejected.
 	const worse = tooled(dir, { pole: PY("pole", "return 0"), gone: PY("gone") });
@@ -1686,7 +1768,7 @@ test("a harness revision whose folders differ in tools names them and asks for n
 	const c = report(dir, [both.id], [true, true], { over: ranOn(both, called({ pole: 0 })) });
 	assert.equal(
 		decide(dir, two.id, [b, c], { now: T(2) }).reason,
-		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; the candidate changes the prompt; the reports differ in harness; the candidate's tools: pole (0 calls in 0 of 2 scored episodes)",
+		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; only the candidate solved 1, only the parent 0 (by chance 50.0%); the candidate changes the prompt; the reports differ in harness; the candidate's tools: pole (0 calls in 0 of 2 scored episodes)",
 	);
 	// One line of both kinds, whichever the question names: a checkout asks with the record's kind.
 	for (const kind of ["harness", "tool"] as const)
