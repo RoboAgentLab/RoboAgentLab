@@ -57,6 +57,11 @@ export type Candidate = {
 	records: { reward: string; checkpoint: string } | null;
 };
 
+/** The environment's own reward trained as every candidate is: what a program has to beat. */
+export type Baseline = Pick<Candidate, "sha256" | "error" | "score" | "evaluation" | "checker_rate" | "train">;
+/** The best program and the environment's own reward trained again on seeds the loop did not choose it by. */
+export type Confirmation = { seeds: number[]; best: (number | null)[]; own: (number | null)[] };
+
 export type Loop = {
 	env: string;
 	/** The environment's keyword arguments as --kwargs gave them (each training's account says which were files). */
@@ -74,6 +79,8 @@ export type Loop = {
 	fitness: "success_rate" | "mean_task_return";
 	/** How many of the best programs the loop keeps (--keep), when more than one; an account without it kept one. */
 	keep?: number;
+	/** Left out of an account without one (--no-baseline). */
+	baseline?: Baseline;
 	candidates: Candidate[];
 	best: { round: number; index: number; sha256: string; score: number } | null;
 	/**
@@ -81,6 +88,8 @@ export type Loop = {
 	 * store.
 	 */
 	archive?: { round: number; elites: string[]; record: string | null }[];
+	/** With --confirm, once the rounds are over: the scores by seed, null where a training failed. */
+	confirm?: Confirmation;
 };
 
 /** The longest program a reply may hold (the job's own cap). */
@@ -95,6 +104,19 @@ export const SYSTEM_PROMPT = [
 	"The program may import math and numpy only, and nothing else; keep the reward's scale moderate (roughly within [-10, 10] per step).",
 	"Before the block, at most a few sentences on the idea.",
 ].join("\n");
+
+/** The environment's own reward as a program: a loop's baseline. */
+export const OWN_REWARD = 'def reward(obs, action, next_obs, info):\n    return float(info["task_reward"])\n';
+
+/** What a prompt says of the baseline, after the task. */
+export const baselineText = (feedback: string) =>
+	[
+		"",
+		"",
+		"The environment's own reward, info['task_reward'] returned as it is, trained in the same way:",
+		feedback,
+		"Your program is only of use when its policy does better than that one, and returning info['task_reward'] alone gives that policy again.",
+	].join("\n");
 
 const fmt = (v: number | null | undefined) => (v === null || v === undefined ? "n/a" : Number(v.toFixed(3)).toString());
 
@@ -266,10 +288,32 @@ export function loopText(l: Loop): string {
 	}
 	const last = l.archive?.at(-1);
 	if (l.keep && last) lines.push(`archive: the best ${l.keep} kept, ${last.elites.length} after round ${last.round}`);
+	const own = l.baseline;
+	if (own)
+		lines.push(
+			`the environment's own reward: ${own.score === null ? `not trained: ${own.error}` : `${measure} ${fmt(own.score)}`}`,
+		);
 	lines.push(
 		l.best
 			? `best: round ${l.best.round} candidate ${l.best.index}, ${measure} ${fmt(l.best.score)} (reward ${l.best.sha256.slice(0, 12)})`
 			: "best: none trained",
 	);
+	if (own && own.score !== null && l.best)
+		lines.push(
+			l.best.score > own.score
+				? "the best scored higher than the environment's own reward, on one seed each"
+				: "no program scored higher than the environment's own reward",
+		);
+	if (l.confirm) {
+		const mean = (v: (number | null)[]) => {
+			const got = v.filter((x): x is number => x !== null);
+			return got.length
+				? `${fmt(got.reduce((a, b) => a + b, 0) / got.length)} (${got.map(fmt).join(", ")}${got.length < v.length ? `; ${v.length - got.length} not trained` : ""})`
+				: "not trained";
+		};
+		lines.push(
+			`on the new seeds ${l.confirm.seeds.join(", ")}: mean ${mean(l.confirm.best)} for the best, ${mean(l.confirm.own)} for the environment's own reward`,
+		);
+	}
 	return lines.join("\n");
 }
