@@ -30,12 +30,14 @@ import {
 	jobReason,
 	type Loop,
 	loopText,
+	OWN_REWARD,
 	PROGRAM_BYTES,
 	refusedProgram,
 	roundPrompt,
 	SYSTEM_PROMPT,
 	score,
 	scoreRule,
+	sha256,
 } from "../src/infra/reward-loop.ts";
 import type { Training } from "../src/infra/rl-train.ts";
 
@@ -194,7 +196,8 @@ test("a job's reason is its own last line; a refusal of the program is the model
 
 /**
  * A stand-in `python`: `-m ...rl.describe` prints CartPole; `-m ...rl.isolated` scores a program by its
- * `# score=<n>` comment (its success rate is the percentage of a `# success=<n>` comment, none without one), refuses
+ * `# score=<n>` comment (`# lucky`: 40 less on any seed but 0; the environment's own reward: 20 and the seed). Its
+ * success rate is the percentage of a `# success=<n>` comment, none without one. It refuses
  * one with `# refuse`, fails on `# fail`, exits 3 on `# unisolated`, and writes what the job writes. Given --checker it
  * accounts for that checker's judgement (it passes the first of two episodes; a program marked `# unjudged` gets the
  * account of a job that had none, `# misjudged` that of another checker). `--check` refuses a checker marked
@@ -227,7 +230,10 @@ if (a.includes("--checker") && src.includes("# stalls")) { console.error("rl.iso
 if (src.includes("# unisolated")) { console.error("rl.isolated: a program from a model is refused: no sandbox uid"); process.exit(3); }
 if (src.includes("# refuse")) { console.error("rl.isolated: the reward program imports 'os' (line 1): it may import math and numpy only"); process.exit(1); }
 if (src.includes("# fail")) { console.error("rl.isolated: training exited 1: RewardError: \`reward\` returned str, not a number"); process.exit(1); }
-const s = Number(/# score=(\\d+)/.exec(src)[1]);
+const own = src === ${JSON.stringify(OWN_REWARD)};
+if (own && process.env.OWN_FAILS) { console.error("rl.isolated: training did not finish within 30 s"); process.exit(1); }
+const seed = a.includes("--seed") ? Number(arg("--seed")) : 0;
+const s = own ? 20 + seed : Number(/# score=(\\d+)/.exec(src)[1]) - (src.includes("# lucky") && seed ? 40 : 0);
 const ok = /# success=(\\d+)/.exec(src);
 const out = arg("--out"); fs.mkdirSync(out, { recursive: true });
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
@@ -264,11 +270,14 @@ process.stdout.write(fs.readFileSync(path.join(dir, n + ".md"), "utf8"));
 	return { python, pi };
 }
 
-const run = (args: string[], env: Record<string, string> = {}) =>
+/** The command as it is. */
+const runOwn = (args: string[], env: Record<string, string> = {}) =>
 	spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, ...args], {
 		encoding: "utf8",
 		env: { ...process.env, PI_EMBODIED_DIRS_RECORDS: "", PI_EMBODIED_RL_PYTHON: "", PI_EMBODIED_PI: "", ...env },
 	});
+/** The command without the training of the environment's own reward: what most tests here are about. */
+const run = (args: string[], env: Record<string, string> = {}) => runOwn([...args, "--no-baseline"], env);
 const prog = (body: string) => `def reward(obs, action, next_obs, info):\n    return 1.0  ${body}\n`;
 
 test("reward-loop.mjs: programs from files, each trained by the isolated job, the best kept with its lineage", () => {
@@ -1019,6 +1028,96 @@ test("reward-loop.mjs --keep takes a whole number from 1 to 8", () => {
 			(JSON.parse(ended.stdout) as Loop).archive?.map((a) => [a.round, a.elites.length, a.record]),
 			[[0, 1, null]],
 		);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("reward-loop.mjs: the environment's own reward is trained first, every prompt says what it reached, and the summary compares", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python, pi } = standIns(work);
+		for (const [i, n] of [7, 12].entries())
+			writeFileSync(join(work, "replies", `${i}.md`), `\`\`\`python\n${prog(`# score=${n}`)}\`\`\``);
+		const dir = join(work, "loop");
+		const base = ["--env", "CartPole-v1", "--task", "Balance the pole.", "--rounds", "2", "--samples", "1",
+			"--python", python]; // biome-ignore format: one list
+		const store = join(work, "store");
+		const r = runOwn([dir, ...base, "--model", "m", "--store", store, "--text"], { PI_EMBODIED_PI: pi });
+		assert.equal(r.status, 0, r.stderr);
+		const loop: Loop = JSON.parse(readFileSync(join(dir, "loop.json"), "utf8"));
+		assert.equal(loop.baseline?.score, 20);
+		assert.equal(loop.baseline?.train, join("baseline", "train"));
+		assert.equal(loop.baseline?.sha256, sha256(OWN_REWARD));
+		assert.deepEqual(
+			loop.candidates.map((c) => c.score),
+			[7, 12],
+		); // no candidate
+		assert.equal(loop.best?.score, 12);
+		for (const n of [0, 1]) {
+			const prompt = readFileSync(join(dir, `round-${n}`, "0", "prompt.md"), "utf8");
+			assert.match(
+				prompt,
+				/own reward, info\['task_reward'\] returned as it is, trained in the same way:\n.*20 \(min 20\)/,
+			);
+		}
+		assert.match(r.stdout, /own reward: mean task return 20\n/);
+		assert.match(r.stdout, /\nno program scored higher than the environment's own reward\n/);
+		assert.equal(readFileSync(join(work, "calls"), "utf8").match(/rl\.isolated/g)?.length, 3);
+
+		// An own reward that cannot be trained is said, is in no prompt, and does not stop the loop.
+		const props = join(work, "props");
+		mkdirSync(props);
+		writeFileSync(join(props, "r0-0.py"), prog("# score=30"));
+		const failed = runOwn([join(work, "f"), ...base, "--proposals", props], { OWN_FAILS: "1" });
+		assert.equal(failed.status, 0, failed.stderr);
+		const f: Loop = JSON.parse(failed.stdout);
+		assert.equal(f.baseline?.error, "training did not finish within 30 s");
+		assert.equal(f.baseline?.score, null);
+		assert.match(loopText(f), /own reward: not trained: training did not finish/);
+		assert.doesNotMatch(loopText(f), /scored higher/);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("reward-loop.mjs --confirm: the best and the environment's own reward are trained again on the seeds after the loop's", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python } = standIns(work);
+		const props = join(work, "props");
+		mkdirSync(props);
+		writeFileSync(join(props, "r0-0.py"), prog("# score=50 # lucky"));
+		const base = ["--env", "CartPole-v1", "--task", "t", "--proposals", props, "--rounds", "1", "--samples", "1",
+			"--steps", "100", "--python", python]; // biome-ignore format: one list
+		const r = runOwn([join(work, "a"), ...base, "--confirm", "2"]);
+		assert.equal(r.status, 0, r.stderr);
+		const loop: Loop = JSON.parse(r.stdout);
+		assert.deepEqual(loop.confirm, { seeds: [1, 2], best: [10, 10], own: [21, 22] });
+		assert.equal(loop.best?.score, 50); // what the loop chose it by stays
+		assert.match(loopText(loop), /the best scored higher than the environment's own reward, on one seed each/);
+		assert.match(loopText(loop), /new seeds 1, 2: mean 10 \(10, 10\) for the best, 21\.5 \(21, 22\) for the/);
+		const calls = readFileSync(join(work, "calls"), "utf8")
+			.trim()
+			.split("\n")
+			.map((l) => JSON.parse(l) as string[]);
+		assert.equal(calls.length, 1 + 2 + 4);
+		for (const c of calls.slice(3)) assert.equal(c[c.indexOf("--steps") + 1], "100");
+
+		// From the loop's own --seed, and without the baseline; a training that fails is null.
+		const s = runOwn([join(work, "b"), ...base, "--seed", "6", "--no-baseline", "--confirm", "1"], {
+			OWN_FAILS: "1",
+		});
+		assert.equal(s.status, 0, s.stderr);
+		const b: Loop = JSON.parse(s.stdout);
+		assert.equal(b.baseline, undefined);
+		assert.deepEqual(b.confirm, { seeds: [7], best: [10], own: [null] });
+		assert.match(loopText(b), /mean 10 \(10\) for the best, not trained for the environment's own reward/);
+		for (const n of ["0", "21"]) {
+			const bad = runOwn([join(work, "c"), ...base, "--confirm", n]);
+			assert.equal(bad.status, 1);
+			assert.match(bad.stderr, /--confirm must be/);
+		}
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}

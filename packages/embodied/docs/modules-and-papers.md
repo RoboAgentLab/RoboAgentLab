@@ -271,6 +271,12 @@ environment. A candidate is ranked by its success rate when the environment repo
 return (`--fitness`). `<dir>/loop.json` is the account; with a store every trained candidate is a `reward` record
 whose parent is the best reward of the rounds before it, with its `checkpoint`.
 
+Before the first round the environment's own reward (`info["task_reward"]` as it is) is trained in the same way. Every
+prompt says what it reached, `loop.json` has it as `baseline`, and the summary says whether the best program scored
+higher; `--no-baseline` leaves it out. It is no candidate and no record. The best is the highest of many scores, each
+of one training, so part of its lead is luck. `--confirm <n>` trains it and the environment's own reward again on n
+new seeds and writes both rows of scores to `loop.json`.
+
 `--keep <k>` keeps the k best programs so far instead of one (`mem/archive`, `src/infra/archive.ts`; 1 to 8, default
 1). The next round's prompt then carries these elites best first, each with its evaluation and curve as the single
 best has. They are ranked as the best is: the higher score first, the earlier candidate on a tie. A program proposed

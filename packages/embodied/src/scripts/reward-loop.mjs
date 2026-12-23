@@ -4,7 +4,7 @@
  *                 [--rounds 3] [--samples 4] [--fitness success_rate|mean_task_return] [--steps <n>] [--seed <n>]
  *                 [--keep 1] [--eval-episodes <n>] [--timeout <s>] [--import <module>]... [--kwargs <json object>]
  *                 [--checker <check.py> [--horizon <n>]] [--set <name>=<value>]... [--python <exe>] [--pi <exe>]
- *                 [--thinking <level>] [--store <dir>] [--text]
+ *                 [--thinking <level>] [--store <dir>] [--no-baseline] [--confirm <n>] [--text]
  *
  * `infra/reward_loop` (src/infra/reward-loop.ts): every round, the proposer writes --samples reward programs for the
  * gymnasium environment --env and the task in words --task; each is trained by the isolated job
@@ -15,6 +15,12 @@
  * loop's proposals; for a replay, or a run without a model). --kwargs is a JSON object of the keyword arguments the
  * environment is made with (src/infra/env-kwargs.ts), checked here first and given to the description and to every
  * training; each train.json records them, a file among them by its SHA-256 (`assets`), and loop.json as given.
+ *
+ * Before the first round the environment's own reward is trained as a candidate is (`<dir>/baseline/`). Every prompt says
+ * what it reached, loop.json has it as `baseline`, and the summary says whether the best program scored higher. It is no
+ * candidate and no record. --no-baseline leaves it out. The best program is the highest of many scores, each of one
+ * training, so part of its lead is luck: --confirm <n> (1 to 20) trains it and the environment's own reward again on n
+ * seeds after the loop's (`<dir>/confirm/`), and loop.json has both rows of scores as `confirm`.
  *
  * --keep <k> (1 to 8, default 1) keeps the k best programs so far instead of one (`mem/archive`, src/infra/archive.ts):
  * the next round's prompt carries them best first, each with its curve (ranked as the best is: the higher score, the
@@ -54,6 +60,7 @@ import { askPi } from "../infra/ask-pi.ts";
 import { archiveOf, archiveRecord, keepCount, topK } from "../infra/archive.ts";
 import { parseKwargs } from "../infra/env-kwargs.ts";
 import {
+	baselineText,
 	bestOf,
 	CHECKER_FAULT,
 	describeTask,
@@ -62,6 +69,7 @@ import {
 	fitting,
 	jobReason,
 	loopText,
+	OWN_REWARD,
 	refusedProgram,
 	roundPrompt,
 	SYSTEM_PROMPT,
@@ -108,6 +116,8 @@ try {
 			pi: { type: "string" },
 			thinking: { type: "string" },
 			store: { type: "string" },
+			"no-baseline": { type: "boolean" },
+			confirm: { type: "string" },
 			text: { type: "boolean" },
 		},
 	});
@@ -120,6 +130,8 @@ try {
 	const rounds = count("rounds", values.rounds, 1) ?? 3;
 	const samples = count("samples", values.samples, 1) ?? 4;
 	const keep = keepCount(values.keep);
+	const confirm = count("confirm", values.confirm, 1) ?? 0;
+	if (confirm > 20) throw new Error(`--confirm must be at most 20, not ${confirm}`);
 	count("steps", values.steps, 1);
 	count("seed", values.seed, 0);
 	count("eval-episodes", values["eval-episodes"], 1);
@@ -172,7 +184,7 @@ try {
 	});
 	if (described.error) throw new Error(`${python}: ${described.error.message}`);
 	if (described.status !== 0) throw new Error(described.stderr.trim() || `rl.describe exited ${described.status}`);
-	const head = describeTask(values.task, JSON.parse(described.stdout));
+	let head = describeTask(values.task, JSON.parse(described.stdout));
 
 	mkdirSync(dir, { recursive: true });
 	/** @type {import("../infra/reward-loop.ts").Loop} */
@@ -196,6 +208,51 @@ try {
 	const sources = new Map(); // sha256 -> {source, feedback, reward record id}
 	const shown = new Map(); // "<round>/<index>" of a trained candidate -> {source, feedback}, for the elites
 	const at = (c) => `${c.round}/${c.index}`;
+	const rel = (p) => p.slice(dir.length + 1);
+	/** Train the program in `file` into `out`. Its account, or why there is none; throws when no program can be trained. */
+	const trained = (file, out, seed, who) => {
+		const job = ["-m", "pi_embodied_services.rl.isolated", "--env", values.env, "--reward", file, "--out", out, ...imports, ...kwargs]; // biome-ignore format: one list
+		for (const [k, v] of Object.entries({ steps: values.steps, seed, "eval-episodes": values["eval-episodes"], timeout: values.timeout }))
+			if (v !== undefined) job.push(`--${k}`, v); // biome-ignore format: one list
+		if (checker) job.push("--checker", checker.file, ...(horizon === undefined ? [] : ["--horizon", String(horizon)]));
+		for (const s of sets) job.push(...s);
+		const ran = spawnSync(python, job, { env: pyEnv, encoding: "utf8", maxBuffer: 16 << 20 });
+		if (ran.error) throw new Error(`${python}: ${ran.error.message}`);
+		// The checker's fault, not the program's: no candidate is recorded as refused or failed for it, and the
+		// loop cannot go on, since every later job would be judged by the same checker.
+		if (checker && ran.status === CHECKER_FAULT)
+			throw new Error(`--checker ${checker.file}: ${jobReason(ran.stderr)} (${who}; its program is not at fault and is not recorded)`);
+		if (ran.status !== 0) {
+			// 3: this host cannot isolate a program and isolation was not waived; no program will run here.
+			if (ran.status === 3) throw new Error(jobReason(ran.stderr));
+			return { error: jobReason(ran.stderr) };
+		}
+		const { training } = readTraining(out);
+		// The account says a checker judged the policy only when the job's own account says this one did.
+		if (checker && training.checker?.sha256 !== checker.sha256)
+			throw new Error(`${join(out, "train.json")} holds no judgement by the checker ${checker.file}`);
+		return { training };
+	};
+	/** A program's training as the account has it. */
+	const scored = (training, out) => ({
+		...(checker ? { checker_rate: training.checker.checker_rate } : {}),
+		evaluation: training.evaluation,
+		score: score(training.evaluation, fitness),
+		train: rel(out),
+	});
+	const own = join(dir, "baseline", "reward.py");
+	if (!values["no-baseline"] || confirm) {
+		mkdirSync(join(dir, "baseline"), { recursive: true });
+		writeFileSync(own, OWN_REWARD);
+	}
+	if (!values["no-baseline"]) {
+		const out = join(dir, "baseline", "train");
+		const got = trained(own, out, values.seed, "the environment's own reward");
+		loop.baseline = { sha256: sha256(OWN_REWARD), error: got.error ?? null, score: null, evaluation: null, train: null, ...(got.training ? scored(got.training, out) : {}) }; // biome-ignore format: one object
+		if (got.training) head += baselineText(feedback(got.training));
+		save(); // from here on the directory is this loop's: its trainings are never overwritten
+		console.error(`the environment's own reward: ${got.error ?? `score ${loop.baseline.score}`}`);
+	}
 	let archived = null; // the archive record of the round before
 	let ended = false;
 	for (let r = 0; r < rounds && !ended; r++) {
@@ -213,7 +270,6 @@ try {
 		const prompt = roundPrompt(head, r, carried, failed);
 		for (let k = 0; k < samples; k++) {
 			const here = join(dir, `round-${r}`, String(k));
-			const rel = (p) => p.slice(dir.length + 1);
 			/** @type {import("../infra/reward-loop.ts").Candidate} */
 			const c = { round: r, index: k, status: "refused", sha256: null, error: null, score: null, evaluation: null, train: null, records: null };
 			let source;
@@ -243,35 +299,13 @@ try {
 			c.sha256 = sha256(source);
 			writeFileSync(join(here, "reward.py"), source);
 			const train = join(here, "train");
-			const job = ["-m", "pi_embodied_services.rl.isolated", "--env", values.env, "--reward", join(here, "reward.py"), "--out", train, ...imports, ...kwargs]; // biome-ignore format: one list
-			for (const k2 of ["steps", "seed", "eval-episodes", "timeout"]) if (values[k2] !== undefined) job.push(`--${k2}`, values[k2]);
-			if (checker) job.push("--checker", checker.file, ...(horizon === undefined ? [] : ["--horizon", String(horizon)]));
-			for (const s of sets) job.push(...s);
-			const ran = spawnSync(python, job, { env: pyEnv, encoding: "utf8", maxBuffer: 16 << 20 });
-			if (ran.error) throw new Error(`${python}: ${ran.error.message}`);
-			// The checker's fault, not the program's: no candidate is recorded as refused or failed for it, and the
-			// loop cannot go on, since every later job would be judged by the same checker.
-			if (checker && ran.status === CHECKER_FAULT)
-				throw new Error(
-					`--checker ${checker.file}: ${jobReason(ran.stderr)} (round ${r} candidate ${k}; its program is not at fault and is not recorded)`,
-				);
-			if (ran.status !== 0) {
-				c.error = jobReason(ran.stderr);
+			const got = trained(join(here, "reward.py"), train, values.seed, `round ${r} candidate ${k}`);
+			if (got.error !== undefined) {
+				c.error = got.error;
 				c.status = refusedProgram(c.error) ? "refused" : "failed";
-				// 3: this host cannot isolate a program and isolation was not waived; no program will run here.
-				if (ran.status === 3) throw new Error(c.error);
 			} else {
-				const { training } = readTraining(train);
-				if (checker) {
-					// The account says a checker judged the policy only when the job's own account says this one did.
-					if (training.checker?.sha256 !== checker.sha256)
-						throw new Error(`${join(train, "train.json")} holds no judgement by the checker ${checker.file}`);
-					c.checker_rate = training.checker.checker_rate;
-				}
-				c.status = "trained";
-				c.evaluation = training.evaluation;
-				c.score = score(training.evaluation, fitness);
-				c.train = rel(train);
+				const { training } = got;
+				Object.assign(c, { status: "trained", ...scored(training, train) });
 				let record = null;
 				if (store) {
 					const rw = writeArtifact(store, rewardRecord(source, values.env, parent ? [parent] : []));
@@ -296,6 +330,19 @@ try {
 			loop.archive.push({ round: r, elites: body.elites.map((e) => e.sha256), record: store ? archived : null });
 			save();
 		}
+	}
+	if (confirm && loop.best) {
+		const best = join(dir, `round-${loop.best.round}`, String(loop.best.index), "reward.py");
+		const seeds = Array.from({ length: confirm }, (_, i) => Number(values.seed ?? 0) + 1 + i);
+		const again = (name, file) =>
+			seeds.map((seed) => {
+				const out = join(dir, "confirm", `${name}-${seed}`);
+				mkdirSync(join(dir, "confirm"), { recursive: true });
+				const got = trained(file, out, String(seed), `${name}, seed ${seed}`);
+				if (got.error) console.error(`${name}, seed ${seed}: ${got.error}`);
+				return got.training ? score(got.training.evaluation, fitness) : null;
+			});
+		loop.confirm = { seeds, best: again("best", best), own: again("own", own) };
 	}
 	save();
 	console.log(values.text ? loopText(loop) : JSON.stringify(loop, null, 2));
