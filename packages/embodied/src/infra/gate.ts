@@ -512,7 +512,7 @@ function harnessChange(
 		...(parent.prompt === candidate.prompt ? [] : ["the prompt"]),
 		...flags.map((f) => `--${f} ${value(parent, f, 0)} -> ${value(candidate, f, 1)}`),
 	];
-	return `the candidate changes ${what.join(", ") || "nothing a run reads"}`;
+	return `the candidate changes ${what.join(", ") || "neither the prompt nor a flag"}`;
 }
 
 /** Whether `kind` changes a harness record: the two kinds whose folders, reports and accepted line are read alike. */

@@ -1415,7 +1415,7 @@ test("two harness folders' reports may differ in what the folders declare, and i
 	const same = folder(dir, { "max-turns": "30" }, undefined, root);
 	assert.match(
 		decided(same, {})().reason ?? "",
-		/; the candidate changes nothing a run reads; the reports differ in harness$/,
+		/; the candidate changes neither the prompt nor a flag; the reports differ in harness$/,
 	);
 });
 
@@ -1612,7 +1612,7 @@ test("a tool revision is kept on runs that read the folder and called a tool it 
 	assert.equal(done.decision, "accepted");
 	assert.equal(
 		done.reason,
-		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; the candidate changes nothing a run reads; the reports differ in harness; the candidate's tools: aim (0 calls in 0 of 2 scored episodes), pole (6 calls in 2 of 2 scored episodes), without gone",
+		"libero: candidate 100.0% vs parent 50.0%, at least the margin +50.0%; the candidate changes neither the prompt nor a flag; the reports differ in harness; the candidate's tools: aim (0 calls in 0 of 2 scored episodes), pole (6 calls in 2 of 2 scored episodes), without gone",
 	);
 	// The calls decide whether there is evidence, never the verdict: a candidate that called its tool and lost is rejected.
 	const worse = tooled(dir, { pole: PY("pole", "return 0"), gone: PY("gone") });
