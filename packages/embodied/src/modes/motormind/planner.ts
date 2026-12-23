@@ -106,9 +106,15 @@ export const wantsHolding = (criterion: string, target = "") => {
 	return HOLD_WORDS.test(t) && !RELEASE_WORDS.test(t);
 };
 export const wantsRelease = (criterion: string, target = "") => RELEASE_WORDS.test(stripPlace(criterion, target));
-/** The step moves a hand (spec-planner §4.3 `act`, §3.5 `acts`): it names an action on an object, not only a look. */
-export const acts = (s: Pick<Subgoal, "subgoal" | "criterion">) =>
-	ACT_WORDS.test(s.subgoal) && !/^\s*(look|observe|inspect|check|view|see)\b/i.test(s.subgoal);
+/**
+ * The step moves a hand (spec-planner §4.3 `act`, §3.5 `acts`): it names an action on an object, not only a look, or
+ * it raises the arm with the object still held. The prompt's own lift ("raise the gripper straight up ... without
+ * letting go") names no action word, so a plan written word for word was sent back twice for its "lifted" clause, and
+ * a replan with only the lift left counted as nothing to do.
+ */
+export const acts = (s: Pick<Subgoal, "subgoal" | "criterion"> & { target?: string }) =>
+	!/^\s*(look|observe|inspect|check|view|see)\b/i.test(s.subgoal) &&
+	(ACT_WORDS.test(s.subgoal) || (/\brais(?:e|es|ing)\b/i.test(s.subgoal) && wantsHolding(s.criterion, s.target)));
 /** Not written by the model: a gripper-only step mentions the jaws and a jaw verb, no movement word, and does not want holding. */
 export const gripperOnly = (s: Pick<Subgoal, "subgoal" | "criterion">) =>
 	GRIPPER_NOUNS.test(s.subgoal) &&
@@ -223,12 +229,16 @@ export type ReplanInput = PlanInput & {
 	replans: number;
 };
 
+/**
+ * Without the pictures' size in pixels: with "768x768 px as sent" here, a model asked for 0..1000 drew its boxes in
+ * those pixels, which are valid numbers in 0..1000 and put the target 10 cm away.
+ */
 const cameraLines = (f: Frame, fixed: readonly CameraName[]) =>
 	f.camera_names
-		.map((n) => {
-			const c = f.cameras[n];
-			return `- ${n}: ${c ? `${c.width}x${c.height} px as sent` : "no image"}${fixed.includes(n) ? " (fixed; boxes go here)" : " (moving; no boxes)"}`;
-		})
+		.map(
+			(n) =>
+				`- ${n}${f.cameras[n] ? "" : ": no image"}${fixed.includes(n) ? " (fixed; boxes go here)" : " (moving; no boxes)"}`,
+		)
 		.join("\n");
 
 /** The plan as the replanner and verifier read it: each step with its verdict (spec-planner §4.1 describe_plan). */
@@ -404,7 +414,11 @@ export function complaints(
 						!steps.some(
 							(s) =>
 								Number(s.clause) === i &&
-								acts({ subgoal: String(s.subgoal ?? ""), criterion: String(s.criterion ?? "") }),
+								acts({
+									subgoal: String(s.subgoal ?? ""),
+									criterion: String(s.criterion ?? ""),
+									target: String(s.target ?? ""),
+								}),
 						),
 				);
 			if (lookOnly.length)
