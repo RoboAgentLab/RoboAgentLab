@@ -46,6 +46,10 @@ const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 
+/** The bounds of a geom's numbers and of the free text, as a prompt states them (the services' `scenes/spec.py`). */
+export const LIMITS =
+	"Limits: every size, radius and length is from 0.002 to 10 (nothing is thinner than 2 mm); mass is from 0.0001 to 10000, density from 1 to 30000 and friction from 0 to 10; a geom gives a mass or a density, not both; the numbers of rgba are from 0 to 1; a quat has length 1. No name is world or starts with pi_. description is at most 400 letters, digits, spaces and . , ; : ( ) + = % _ - (no quotes, apostrophes or slashes).";
+
 export const SYSTEM_PROMPT = [
 	"You design scenes for a physics simulator (MuJoCo) out of primitive shapes.",
 	"Reply with one fenced ```json block holding one scene spec, and nothing the spec does not need:",
@@ -55,6 +59,8 @@ export const SYSTEM_PROMPT = [
 	"Lengths are metres and whole dimensions (a box's size is its edge lengths, not half of them); a cylinder and a capsule lie along their own z axis.",
 	"The world is a box of the given size centred on the origin in x and y, standing on the ground plane z = 0: every geom must lie inside it, so an object resting on the ground has its centre half its height above z = 0.",
 	`Names are lower-case letters, digits and underscores, start with a letter and are unique; there are at most ${MAX_BODIES} bodies of at most 8 geoms each. No meshes, textures, joints or files: any other key is refused.`,
+	LIMITS,
+	"Each edge of the world is from 0.1 to 20.",
 	"The scene is kept only when it loads, no two bodies overlap at the start by more than a millimetre, and nothing leaves the world while it settles.",
 ].join("\n");
 

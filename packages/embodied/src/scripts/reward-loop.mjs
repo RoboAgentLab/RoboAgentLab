@@ -26,7 +26,7 @@
  *
  * --checker <check.py> has every trained policy's evaluation episodes judged by that `check(observations, actions,
  * infos)` as well, in the job's own sandboxed child, over episodes of --horizon steps (left out: the environment's
- * time limit, else 500). A generated task's checker and horizon (gen-task.mjs: `<k>/admission/checker.py`, the task
+ * time limit, else 500). A generated task's checker and horizon (gen-task.mjs: checker.py in the sample's `admission.dir`, the task
  * record's `horizon`) make each training a job on that task, which rl-report.mjs --parent <task record> reports to
  * the gate (`evo/environment`). loop.json then names the checker by path and SHA-256 with the horizon given, and each
  * trained candidate its `checker_rate`; the candidates are ranked by --fitness as without it. Without --checker

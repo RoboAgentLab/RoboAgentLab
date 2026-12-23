@@ -54,6 +54,7 @@ def test_a_task_whose_checker_passes_the_expert_and_fails_a_random_policy_is_adm
 ):
     out, status, t = admit(tmp_path, BALANCED, EXPERT)
     assert status == 0 and t["admitted"] is True and t["reasons"] == []
+    assert "traces" not in t
     assert t["expert"]["verdicts"] == [True] * 4 and t["expert"]["lengths"] == [100] * 4
     assert t["random"]["checker_rate"] == 0.0 and max(t["random"]["lengths"]) < 100
     assert (
@@ -89,6 +90,46 @@ def test_a_checker_that_passes_anything_or_an_expert_that_fails_is_not_admitted_
     _, status, t = admit(tmp_path / "b", BALANCED, lazy)
     assert status == 0 and t["admitted"] is False
     assert t["reasons"] == ["the checker passes 0% of the expert's episodes, below 80%"]
+
+
+def test_a_task_that_is_not_admitted_shows_steps_of_the_episodes_that_say_why(
+    tmp_path, waived
+):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    # Passes only the random policy's: both rates are wrong, so both have an episode to show.
+    torque = "def check(observations, actions, infos):\n    return bool(abs(actions).max() < 1.999)\n"
+    push = "def act(obs, step):\n    return [2.0]\n"
+    _, status, t = admit(tmp_path / "a", torque, push, env="Pendulum-v1")
+    assert status == 0 and t["admitted"] is False and len(t["reasons"]) == 2
+    expert, chance = t["traces"]
+    assert (expert["who"], expert["episode"], chance["who"]) == ("expert", 0, "random")
+    assert t["random"]["verdicts"][chance["episode"]] is True
+    steps = expert["steps"]
+    assert len(steps) == gen_task.TRACE_STEPS
+    assert [steps[0]["step"], steps[-1]["step"]] == [0, 100]
+    assert all(len(s["observation"]) == 3 for s in steps)
+    assert all(s["action"] == [2.0] and s["reward"] <= 0 for s in steps[:-1])
+    assert steps[-1]["action"] is None and steps[-1]["reward"] is None
+    # One wrong rate shows one episode, and a short one shows each of its steps once.
+    _, _, t = admit(tmp_path / "b", BALANCED, "def act(obs, step):\n    return 0\n")
+    (only,) = t["traces"]
+    n = t["expert"]["lengths"][0]
+    assert only["who"] == "expert" and [s["step"] for s in only["steps"]] == list(
+        range(n + 1)
+    )
+    # The reward beside a step is that step's, and numbers stay few and finite.
+    episode = {
+        "obs": np.arange(120.0).reshape(3, 40),
+        "act": np.array([4, 5]),
+        "rewards": [0.123456, float("inf")],
+    }
+    episode["obs"][0, 1] = np.nan
+    got = gen_task.trace("random", 7, episode)
+    assert [s["step"] for s in got["steps"]] == [0, 1, 2] and got["episode"] == 7
+    assert got["steps"][0]["observation"][:3] == [0.0, None, 2.0]
+    assert len(got["steps"][0]["observation"]) == gen_task.TRACE_NUMBERS
+    assert [(s["action"], s["reward"]) for s in got["steps"]] == [([4.0], 0.1235), ([5.0], None), (None, None)]  # fmt: skip
 
 
 def test_the_expert_cannot_tell_the_checker_what_it_did(tmp_path, waived):

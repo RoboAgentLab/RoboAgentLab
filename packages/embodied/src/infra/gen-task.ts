@@ -25,6 +25,13 @@ export type Side = {
 	env_success_rate: number | null;
 	lengths: number[];
 };
+/** A few steps of one episode of a task that was not admitted: null for a number that is not finite, and for the action
+ * and the reward of the observation the episode ended on. */
+export type Trace = {
+	who: "expert" | "random";
+	episode: number;
+	steps: { step: number; observation: (number | null)[]; action: (number | null)[] | null; reward: number | null }[];
+};
 /** An admission's `task.json`, as the job writes it. */
 export type Admission = {
 	env: string;
@@ -45,6 +52,8 @@ export type Admission = {
 	random: Side;
 	admitted: boolean;
 	reasons: string[];
+	/** Episodes that show the reasons, when it was not admitted; jobs before them lack it. */
+	traces?: Trace[];
 	isolation: { uid: number | null; waiver: string | null };
 };
 /** What a reply proposes. */
@@ -62,16 +71,76 @@ export const SYSTEM_PROMPT = [
 
 const fmt = (v: number) => Number(v.toFixed(3)).toString();
 
-/** The prompt of one proposal: the environment, the idea if one was given, and the tasks already admitted. */
-export function taskPrompt(d: EnvDescription, idea: string | null, admitted: string[]): string {
+/** A task of this run that was not admitted, as a later proposal's prompt names it. */
+export type Rejected = { instruction: string; reason: string };
+/** How many of them a prompt names, the last ones. */
+const REJECTED = 3;
+
+/** The prompt of one proposal: the environment, the idea if one was given, the tasks already admitted and the last that were not. */
+export function taskPrompt(
+	d: EnvDescription,
+	idea: string | null,
+	admitted: string[],
+	rejected: Rejected[] = [],
+): string {
 	const head = describeTask(idea?.trim() || "propose a new task for this environment.", d);
 	const parts = [head];
 	if (d.info_keys)
 		parts.push(`Numbers each step's info reports: ${d.info_keys.length ? d.info_keys.join(", ") : "none"}`);
 	if (admitted.length)
 		parts.push("", "Tasks already admitted (propose a different one):", ...admitted.map((t) => `- ${t}`));
+	if (rejected.length)
+		parts.push(
+			"",
+			"Tasks proposed before that were not admitted:",
+			...rejected.slice(-REJECTED).map((r) => `- ${r.instruction} (${r.reason})`),
+		);
 	parts.push("", "Write the instruction, the checker and the expert.");
 	return parts.join("\n");
+}
+
+/** The longest reply a correction quotes: the prompt is one argument of a command, which Linux caps at 128 KiB. */
+const QUOTED = 64 << 10;
+const numbers = (v: (number | null)[]) => `[${v.map((x) => x ?? "not finite").join(", ")}]`;
+
+/** What the simulator saw of a task that was not admitted: both policies' return, and the episodes that show the reasons. */
+export function evidence(a: Admission): string {
+	const lines = [
+		`Mean return by the environment's own reward: ${fmt(a.expert.mean_task_return)} for your expert, ${fmt(a.random.mean_task_return)} for a random policy.`,
+	];
+	for (const t of a.traces ?? []) {
+		lines.push(
+			"",
+			t.who === "expert"
+				? "An episode of your expert that your checker failed, a few of its steps:"
+				: "An episode of a random policy that your checker passed, a few of its steps:",
+			...t.steps.map(
+				(s) =>
+					`step ${s.step}: observation ${numbers(s.observation)}${s.action ? `, action ${numbers(s.action)}, reward ${s.reward ?? "not finite"}` : " (the end)"}`,
+			),
+		);
+	}
+	return lines.join("\n");
+}
+
+/** The prompt that asks for a reply again: the first prompt, the reply, and why it did not stand. */
+export function taskCorrection(prompt: string, reply: string, reason: string, seen: string | null): string {
+	return [
+		prompt,
+		"",
+		"# Your last reply",
+		...(Buffer.byteLength(reply) <= QUOTED ? [reply.trim(), ""] : ["(It is too long to be shown here.)", ""]),
+		// Last, after the reply: a model that reads the reply last copies it.
+		`It was not admitted. Reason: ${reason}`,
+		...(seen === null
+			? []
+			: [
+					seen,
+					"",
+					"First work out from these numbers what each observation means and which states the environment rewards, and whether your expert ever reaches the state your checker asks for: either program may be wrong, and both may share one wrong assumption.",
+				]),
+		"Write all three blocks again, whole. The checker must still decide what the instruction says; an easier task is fine when the instruction says so too.",
+	].join("\n");
 }
 
 const defines = (block: string, name: string) => new RegExp(`^def\\s+${name}\\s*\\(`, "m").test(block);
@@ -120,6 +189,23 @@ const isSide = (s: unknown): s is Side => {
 	);
 };
 
+const isNumbers = (v: unknown) => Array.isArray(v) && v.every((x) => x === null || Number.isFinite(x));
+const isTrace = (t: unknown): t is Trace => {
+	const v = t as Trace;
+	return (
+		(v?.who === "expert" || v?.who === "random") &&
+		Number.isInteger(v.episode) &&
+		Array.isArray(v.steps) &&
+		v.steps.every(
+			(s) =>
+				Number.isInteger(s?.step) &&
+				isNumbers(s.observation) &&
+				(s.action === null || isNumbers(s.action)) &&
+				(s.reward === null || Number.isFinite(s.reward)),
+		)
+	);
+};
+
 /** What is wrong with a `task.json`'s content, or undefined. */
 export function admissionError(t: unknown): string | undefined {
 	const a = t as Admission;
@@ -135,6 +221,8 @@ export function admissionError(t: unknown): string | undefined {
 	if (!isSide(a.random) || a.random.verdicts.length !== a.episodes) return "random is not one verdict per episode";
 	if (typeof a.admitted !== "boolean" || !Array.isArray(a.reasons)) return "admitted or reasons is missing";
 	if (a.admitted !== (a.reasons.length === 0)) return "admitted disagrees with its reasons";
+	if (a.traces !== undefined && !(Array.isArray(a.traces) && a.traces.every(isTrace)))
+		return "traces is not a list of episodes";
 	return accountKwargsError(a as unknown as Record<string, unknown>);
 }
 

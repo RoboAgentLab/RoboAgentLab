@@ -41,6 +41,7 @@ import {
 	unfinished,
 	verdictOf,
 } from "../src/infra/gen-asset.ts";
+import { LIMITS, SYSTEM_PROMPT as SCENE_PROMPT } from "../src/infra/gen-scene.ts";
 import { artifactError, digestOf, listArtifacts, readArtifact } from "../src/infra/records.ts";
 
 const SCRIPT = fileURLToPath(new URL("../src/scripts/gen-asset.mjs", import.meta.url));
@@ -116,6 +117,19 @@ test("the numbers and the tests named here are the services'", () => {
 	assert.match(spec_, new RegExp(`^MAX_LINKS = ${MAX_LINKS}$`, "m"));
 	assert.match(spec_, /^ASSET_BYTES = 64 << 10$/m);
 	assert.equal(ASSET_BYTES, 64 << 10);
+	// The limits a prompt states are the ones the validation holds a spec to: a number it does not state costs a round.
+	const scene = readFileSync(join(SERVICES, "spec.py"), "utf8");
+	for (const [name, text] of [["DIMENSION", "(0.002, 10.0)"], ["MASS", "(1e-4, 1e4)"], ["DENSITY", "(1.0, 3e4)"], ["FRICTION", "(0.0, 10.0)"], ["WORLD_SIZE", "(0.1, 20.0)"]])
+		assert.ok(scene.includes(`\n${name} = ${text}\n`), name); // biome-ignore format: one list
+	assert.ok(scene.includes('TEXT = re.compile(r"[A-Za-z0-9 .,;:()+=%_-]{0,400}\\Z")'));
+	assert.ok(spec_.includes('JOINTS = {"hinge": (-math.pi, math.pi), "slide": (-2.0, 2.0)}'));
+	for (const said of ["from 0.002 to 10 ", "mass is from 0.0001 to 10000, density from 1 to 30000 and friction from 0 to 10", "at most 400 letters"])
+		assert.ok(LIMITS.includes(said), said); // biome-ignore format: one list
+	for (const p of [SYSTEM_PROMPT, SCENE_PROMPT]) assert.ok(p.includes(LIMITS));
+	assert.match(SCENE_PROMPT, /Each edge of the world is from 0\.1 to 20\./);
+	assert.match(SYSTEM_PROMPT, /the lowest below the highest and never equal/);
+	assert.match(SYSTEM_PROMPT, /inside -3\.14 to 3\.14 and a slide's inside -2 to 2, the low end below the high end/);
+	assert.match(SYSTEM_PROMPT, /a case or a box that something goes into is not one box/);
 	assert.match(job, new RegExp(`^EXIT_REFUSED = ${EXIT_REFUSED}$|import .*EXIT_REFUSED`, "m"));
 	const table = check.slice(check.indexOf("\nTESTS = {"), check.indexOf("\nTHRESHOLDS"));
 	const named = [...table.matchAll(/"(\w+)": \("(\w+)", "\w+"\)/g)].map((m) => [m[1], m[2]]);
