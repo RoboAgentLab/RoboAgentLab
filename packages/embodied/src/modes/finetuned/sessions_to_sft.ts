@@ -39,7 +39,8 @@ import {
 	toolSchema,
 	type Vars,
 } from "../../primitives/manifest.ts";
-import { CODE_API_ENTRY, type CodeApiTier, codePrimitives } from "../../primitives/registry.ts";
+import { sessionPrimitives } from "../../primitives/prompt-primitives.ts";
+import { CODE_API_ENTRY, type CodeApiTier, codeEntries, codePrimitives } from "../../primitives/registry.ts";
 import { RESULT_ENTRY, TASK_ENTRY } from "../../robot.ts";
 import { codeTier, renderPrimitives } from "../code/index.ts";
 import { formatPrompt } from "./index.ts";
@@ -263,15 +264,23 @@ export function codeSamples(
 	return out;
 }
 
-/** The code API the session's programs saw: `--code-api` (else the result's `code_api`) over the manifest, bounded by the `code_api` entry's available set. */
+/**
+ * The code API the session's programs saw: `--code-api` (else the result's `code_api`) over the manifest, bounded by the
+ * primitives of the session's own system prompt. A session of another tier, or without that prompt, is bounded by the
+ * `code_api` entry's available set, and only where that entry speaks: it is of one tier (the privileged one under
+ * --privileged), and a primitive outside that tier is not absent for not being in it.
+ */
 export function sessionCodeApi(entries: SessionEntry[], m: Manifest, vars: Vars, explicit: string) {
 	const result = custom(entries, RESULT_ENTRY).pop() ?? {};
 	const recorded = custom(entries, CODE_API_ENTRY).pop();
 	const tier = explicit || String(result.code_api ?? "") || codeTier("", m, false);
+	const seen = tier === String(result.code_api ?? "") ? sessionPrimitives(entries) : null;
 	const available = Array.isArray(recorded?.available) ? new Set(recorded.available as string[]) : undefined;
-	const prims = codePrimitives(m, tier as CodeApiTier, () => true, vars).filter(
-		(p) => !available || available.has(p.name),
+	const spoken = new Set(
+		codeEntries(m, (recorded?.tier ?? undefined) as CodeApiTier | undefined, () => true).map((e) => e.name),
 	);
+	const had = (name: string) => (seen ? seen.has(name) : !available || available.has(name) || !spoken.has(name));
+	const prims = codePrimitives(m, tier as CodeApiTier, () => true, vars).filter((p) => had(p.name));
 	return { tier, api: renderPrimitives(prims) || "(none)" };
 }
 

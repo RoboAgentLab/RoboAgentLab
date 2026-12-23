@@ -6,7 +6,7 @@
  * (./gate.ts, a `tool` revision) to compare on episodes run with each.
  *
  * What the model gets of an episode is its programs that ran to their end, in full, with the primitives each one called
- * and what it reported. The environment's verdict is in there (the episode succeeded), so the eval dir is a development
+ * and what it reported, and the documentation of those primitives as the planner read it (the session's own system prompt). The environment's verdict is in there (the episode succeeded), so the eval dir is a development
  * set: the gate's evidence should come from other seeds.
  *
  * Asked for a tool (`evo/tool`) in place of a skill, it writes a function that computes and gets no `robot`; the rest is
@@ -20,6 +20,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { sessionPrimitives } from "../primitives/prompt-primitives.ts";
 import { type Harness, type HarnessFolder, type HarnessTool, readHarness } from "./harness.ts";
 import { type Block, clip, excerpt, type Message, PROMPT_BYTES, part, writeHarness } from "./propose-harness.ts";
 import { sessionFiles } from "./session-files.ts";
@@ -105,7 +106,21 @@ export function programs(path: string): Program[] {
 }
 
 type Cell = { id: string; result: Record<string, unknown> };
-type Shown = { id: string; text: string; primitives: string[] };
+type Shown = { id: string; text: string; primitives: string[]; docs: Map<string, string> };
+
+/** The documentation of the primitives a session's planner had, by name; empty for a session that recorded no prompt. */
+function primitiveDocs(path: string): Map<string, string> {
+	const entries = readFileSync(path, "utf8")
+		.split("\n")
+		.flatMap((line) => {
+			try {
+				return [JSON.parse(line)];
+			} catch {
+				return [];
+			}
+		});
+	return sessionPrimitives(entries) ?? new Map();
+}
 
 /** A succeeded episode as text, or null when it ran no program: a planner of tool mode, or a program of the operator's. */
 function episode(out: string, cell: Cell): Omit<Shown, "id"> | null {
@@ -130,7 +145,7 @@ function episode(out: string, cell: Cell): Omit<Shown, "id"> | null {
 			`Its RESULT: ${p.result}`,
 		);
 	const primitives = shown.flatMap((p) => p.calls.filter((c) => c.ok).map((c) => c.name));
-	return { text: lines.join("\n"), primitives };
+	return { text: lines.join("\n"), primitives, docs: primitiveDocs(session) };
 }
 
 /** The succeeded episodes with a program, at most MAX_EPISODES: one of each task in turn. */
@@ -164,10 +179,16 @@ export function skillPrompt(
 			`${out}: ${succeeded ? `none of the ${succeeded} succeeded episodes has a program of the planner's that ran (run_code, --code)` : "no episode succeeded"}: there is nothing to make a ${kind} of`,
 		);
 	const used = (n: number) => [...new Set(picked.slice(0, n).flatMap((e) => e.primitives))].sort();
+	const docs = (n: number) =>
+		used(n).flatMap((name) => {
+			const from = picked.slice(0, n).find((e) => e.docs.has(name));
+			return from ? [from.docs.get(name) as string] : [];
+		});
 	const make = (n: number) =>
 		[
 			`${succeeded} of ${cells.length} episodes succeeded.`,
 			`${kind === "skill" ? "Primitives a skill may call" : "Primitives the programs called, which a tool may not"}: ${used(n).join(", ") || "none"}`,
+			...(docs(n).length ? ["", "# What the planner was told of these primitives", docs(n).join("\n\n")] : []),
 			"",
 			"# The functions its programs may call already",
 			...(parent.tools.length ? parent.tools.map((t) => `## ${t.name}\n${t.source.trim()}`) : ["(none yet)"]),
