@@ -65,3 +65,32 @@ test("deadlineMs bounds the whole call; the caller's abort and a reply in time a
 		mock.timers.reset();
 	}
 });
+
+test("a side call reasons at the session's level: off is off where the model has it, else the lowest it has", async () => {
+	const asked = async (model: Record<string, unknown>, level: string) => {
+		let sent: Record<string, unknown> = {};
+		const ctx = {
+			model: { provider: "p", id: "m", ...model },
+			modelRegistry: {
+				find: () => undefined,
+				streamSimple: (_m: unknown, _c: unknown, o: Record<string, unknown>) => {
+					sent = o;
+					return { result: () => says("x") };
+				},
+			},
+		} as unknown as ExtensionContext;
+		await askVlm(ctx, "", level, "q", []);
+		return "reasoning" in sent ? sent.reasoning : "none sent";
+	};
+	const can = { reasoning: true };
+	const always = { reasoning: true, thinkingLevelMap: { off: null } };
+	const high = { reasoning: true, thinkingLevelMap: { off: null, minimal: null, low: null } };
+	assert.equal(await asked(can, "off"), "none sent");
+	assert.equal(await asked(can, "high"), "high");
+	assert.equal(await asked(can, ""), "low");
+	assert.equal(await asked(always, "off"), "minimal");
+	assert.equal(await asked(high, "off"), "medium");
+	assert.equal(await asked({ reasoning: false }, "off"), "none sent");
+	assert.equal(await asked({ reasoning: false }, "high"), "none sent");
+	assert.equal(await asked({ reasoning: false }, ""), "none sent");
+});

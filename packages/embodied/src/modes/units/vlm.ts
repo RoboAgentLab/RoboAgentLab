@@ -18,12 +18,13 @@ import { promisify } from "node:util";
 import type {
 	AssistantMessage,
 	ImageContent,
+	ModelThinkingLevel,
 	SimpleStreamOptions,
 	TextContent,
 	ThinkingContent,
-	ThinkingLevel,
 	Usage,
 } from "@earendil-works/pi-ai";
+import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const run = promisify(execFile);
@@ -72,6 +73,9 @@ export async function askVlm(
 	const timer = deadlineMs ? setTimeout(() => late.abort(), deadlineMs) : undefined;
 	const expired = () => late.signal.aborted && !signal?.aborted;
 	const missed = () => new Error(`no answer within ${Math.round((deadlineMs ?? 0) / 1000)} s`);
+	// "off" is off where the model can turn reasoning off; one that cannot gets its lowest level (e.g. under
+	// replay/session). A caller that names no level gets "low" of a reasoning model, as before.
+	const level = clampThinkingLevel(model, (reasoning || (model.reasoning ? "low" : "off")) as ModelThinkingLevel);
 	let reply: AssistantMessage;
 	try {
 		reply = await ctx.modelRegistry
@@ -83,13 +87,8 @@ export async function askVlm(
 				},
 				{
 					signal: timer ? (signal ? AbortSignal.any([signal, late.signal]) : late.signal) : signal,
-					// A reasoning model that cannot turn reasoning off gets the lowest level (e.g. under replay/session);
-					// a caller's `onPayload` (MotorMind's faithful sampling) rewrites the request body after that.
-					...(reasoning && reasoning !== "off"
-						? { reasoning: reasoning as ThinkingLevel }
-						: model.reasoning
-							? { reasoning: "low" as ThinkingLevel }
-							: {}),
+					// A caller's `onPayload` (MotorMind's faithful sampling) rewrites the request body after this.
+					...(level === "off" ? {} : { reasoning: level }),
 					...stream,
 				},
 			)

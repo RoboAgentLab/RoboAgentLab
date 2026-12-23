@@ -1231,16 +1231,19 @@ requests that are no turn.
 deployment's `aux.verify`, else the session's). `--critic after_failure` diagnoses a call that failed, at most 5 per
 episode. `--critic after_action` does that too, and judges every call that moves the robot and reported no failure, as
 the works that compare the pictures before and after each action do: a grasp that closed on nothing is no error to the
-robot. The model gets the call, its result and the camera views from before and after it, and answers WORKED, FAILED or
-UNCLEAR. Only FAILED reaches the planner, appended to the call's result with the reason and marked as a model's reading;
-nothing is refused or retried on it. A call whose result carries no full set of views, or that comes after a motion
-which returned none (the last views are then out of date), is not judged (a robot that declares no camera views refuses
-the mode at start), a scene reset never is, and at most 40 calls are per episode. In code mode one call is a whole
-program, judged as one step. The planner waits for each judgement, up to 90 s. The result has `critic_judged`,
-`critic_verdicts` `{worked, failed, unclear}` and `critic_unseen` (motions without views on both sides) beside
-`critic_calls` (the diagnoses), `critic_errors` and `critic_cost_usd`, and each reply is a `robot_critic` entry of the
-session. How often the verdicts are right depends on the model and is not measured here. A review before a motion is
-`--approval reviewed`.
+robot. The model gets the call, its result and the camera views from before and after it, and answers WORKED, FAILED
+or UNCLEAR. Only FAILED reaches the planner, appended to the call's result with the reason and marked as a model's
+reading; nothing is refused or retried on it. A call whose result carries no full set of views, or that comes after a
+motion which returned none (the last views are then out of date), is not judged (a robot that declares no camera views
+refuses the mode at start), a scene reset never is, and at most 40 calls are per episode. In code mode one call is a
+whole program, judged as one step; one that raised or ran out of time is a failed call, and one that took no simulator
+step and moved nothing is not judged. The planner waits for each judgement, up to 90 s. The model reasons at the
+session's `--thinking` level, as every side call does: `off` is off, and a model that cannot turn reasoning off gets
+its lowest level. The result has `critic_judged`, `critic_verdicts` `{worked, failed, unclear}`, `critic_unseen`
+(motions without views on both sides) and `critic_still` (programs that moved nothing) beside `critic_calls` (the
+diagnoses), `critic_errors` and `critic_cost_usd`, and each reply is a `robot_critic` entry of the session. How often
+the verdicts are right depends on the model and is not measured here. A review before a motion is `--approval
+reviewed`.
 
 `mem/episodes` and `mem/retrieval` (`src/infra/episodes.ts`) keep finished episodes and retrieve them by task, as the
 works that show a planner its own earlier solutions do (retrieved in-context examples):

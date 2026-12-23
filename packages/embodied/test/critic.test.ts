@@ -15,6 +15,7 @@ import {
 	MAX_CRITIQUES,
 	MAX_JUDGED,
 	readVerdict,
+	still,
 	TIMEOUT_S,
 } from "../src/planner/critic.ts";
 
@@ -107,6 +108,14 @@ test("a result is a failure when the call ended in an error or its details say t
 		{ result: { error: "the task is already solved; call finish" }, step: 3, success: true },
 		{ result: { ok: false }, success: false },
 		{ error: ["no path"] },
+		// A program of code mode that raised, or was stopped at its time limit.
+		{
+			result: { status: "error", env_steps: 0 },
+			success: false,
+			status: "error",
+			run: { status: "error", move_m: 0 },
+		},
+		{ status: "timeout", run: { status: "timeout", move_m: 0.1 } },
 	])
 		assert.equal(failed({ isError: false, details }), true, JSON.stringify(details));
 	for (const details of [
@@ -127,6 +136,7 @@ test("a result is a failure when the call ended in an error or its details say t
 		// The task's success, not the call's: a ManiSkill step that moved as asked, and a VLA run that has not solved it.
 		{ result: { commanded_m: [0, 0, -0.05], moved_m: [0, 0, -0.0497] }, step: 15, success: false, terminated: false },
 		{ result: { tool: "pi0", chunks: 3, success: false } },
+		{ result: { status: "ran", env_steps: 58 }, success: false, status: "ran", run: { status: "ran", move_m: 0.3 } },
 		{ success: false },
 		{ success: true },
 	])
@@ -354,6 +364,7 @@ test("after_action judges each motion that reported no failure from the views be
 		critic_judged: 6,
 		critic_verdicts: { worked: 1, failed: 2, unclear: 1 },
 		critic_unseen: 0,
+		critic_still: 0,
 		critic_errors: 2,
 		critic_cost_usd: 2.5,
 	});
@@ -373,6 +384,32 @@ test("after_action judges each motion that reported no failure from the views be
 	assert.equal(await pick(1), undefined);
 	assert.deepEqual([f.c.result().critic_judged, f.c.result().critic_unseen], [0, 1]);
 	assert.deepEqual(f.c.result().critic_verdicts, { worked: 0, failed: 0, unclear: 0 });
+});
+
+test("after_action: a program that moved nothing is not judged, and one that raised is diagnosed", async () => {
+	const ran = (status: string, move_m: number, env_steps?: number) => ({
+		result: { name: "run_code", status, ...(env_steps === undefined ? {} : { env_steps }) },
+		status,
+		run: { status, move_m },
+	});
+	assert.equal(still(ran("ran", 0, 0)), true);
+	// A gripper that closed took steps; a robot that counts none does not say it stood still; a primitive is no program.
+	for (const d of [ran("ran", 0, 12), ran("ran", 0.2, 0), ran("ran", 0), { result: { env_steps: 0 } }, undefined])
+		assert.equal(still(d), false, JSON.stringify(d));
+	const f = setup({ critic: "after_action" }, ["the service is down", "WORKED"]);
+	await f.emit("session_start");
+	await f.result({ toolName: "look", content: VIEWS[0] });
+	assert.equal(await f.result({ content: VIEWS[1], details: ran("ran", 0, 0) }), undefined);
+	assert.equal(f.asked.length, 0);
+	const out = await f.result({ content: [txt("RpcError"), ...VIEWS[1]], details: ran("error", 0, 0) });
+	assert.deepEqual(out?.content.at(-1), txt(`${HEADER}\nthe service is down`));
+	// What the look-only program saw is what the next motion is compared with.
+	await f.result({ content: VIEWS[2], details: ran("ran", 0.2, 40) });
+	assert.deepEqual(f.asked[1].images, ["a2", "w2", "a3", "w3"]);
+	const r = f.c.result();
+	assert.deepEqual([r.critic_calls, r.critic_judged, r.critic_still, r.critic_unseen], [1, 1, 1, 0]);
+	await f.emit("session_start");
+	assert.equal(f.c.result().critic_still, 0);
 });
 
 test("after_action does not judge a reset or a motion without views on both sides, and diagnoses a failed call as after_failure does", async () => {
