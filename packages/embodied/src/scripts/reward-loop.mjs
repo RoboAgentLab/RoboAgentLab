@@ -50,6 +50,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { askPi } from "../infra/ask-pi.ts";
 import { archiveOf, archiveRecord, keepCount, topK } from "../infra/archive.ts";
 import { parseKwargs } from "../infra/env-kwargs.ts";
 import {
@@ -75,7 +76,6 @@ const USAGE =
 	"usage: reward-loop.mjs <dir> --env <id> --task <text> (--model <provider/id> | --proposals <dir>) [--rounds 3] [--samples 4] ...";
 const FITNESS = ["success_rate", "mean_task_return"];
 /** How long one proposal may take (a thinking model writes a few hundred lines at most). */
-const PROPOSE_MS = 10 * 60_000;
 
 const count = (name, v, min) => {
 	if (v === undefined) return undefined;
@@ -228,15 +228,9 @@ try {
 			} else {
 				mkdirSync(here, { recursive: true });
 				writeFileSync(join(here, "prompt.md"), `${prompt}\n`);
-				const args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files",
-					"--model", values.model, "--system-prompt", SYSTEM_PROMPT]; // biome-ignore format: one list
-				if (values.thinking) args.push("--thinking", values.thinking);
-				const asked = spawnSync(pi, [...args, prompt], { encoding: "utf8", timeout: PROPOSE_MS, maxBuffer: 16 << 20 });
-				if (asked.error) throw new Error(`${pi}: ${asked.error.message}`);
-				if (asked.status !== 0)
-					throw new Error(`the proposer exited ${asked.status ?? asked.signal}: ${(asked.stderr || "").trim().slice(-400)}`);
-				writeFileSync(join(here, "reply.md"), asked.stdout);
-				const got = extractProgram(asked.stdout);
+				const answer = askPi({ pi, model: values.model, system: SYSTEM_PROMPT, prompt, thinking: values.thinking, who: "the proposer" });
+				writeFileSync(join(here, "reply.md"), answer);
+				const got = extractProgram(answer);
 				if ("error" in got) {
 					c.error = got.error;
 					loop.candidates.push(c);

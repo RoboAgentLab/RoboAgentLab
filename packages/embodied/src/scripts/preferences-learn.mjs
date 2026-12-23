@@ -12,15 +12,15 @@
  * how many entries the file has and its digest). A rule the store refuses is an error, and nothing is written. Exit 1 on
  * an error.
  */
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { askPi } from "../infra/ask-pi.ts";
 import { appendPreference, readPreferences, userError } from "../infra/preferences.ts";
 import { LEARN_SYSTEM, learnPrompt, readExamples, ruleOf } from "../infra/preferences-learn.ts";
 
 const USAGE =
 	"usage: preferences-learn.mjs <examples.json> --user <name> (--model <provider/id> | --reply <file>) [--write] [--dir <store>] [--thinking <level>] [--pi <bin>]";
-const ASK_MS = 300_000;
+const ASK_S = 300;
 try {
 	const { values, positionals } = parseArgs({
 		allowPositionals: true,
@@ -47,14 +47,7 @@ try {
 	if (values.reply !== undefined) reply = readFileSync(values.reply, "utf8");
 	else {
 		const pi = values.pi?.trim() || process.env.PI_EMBODIED_PI?.trim() || "pi";
-		const args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files",
-			"--model", model, "--system-prompt", LEARN_SYSTEM]; // biome-ignore format: one list
-		if (values.thinking) args.push("--thinking", values.thinking);
-		const asked = spawnSync(pi, [...args, learnPrompt(examples)], { encoding: "utf8", timeout: ASK_MS, maxBuffer: 16 << 20 });
-		if (asked.error) throw new Error(`${pi}: ${asked.error.message}`);
-		if (asked.status !== 0)
-			throw new Error(`the model's call exited ${asked.status ?? asked.signal}: ${(asked.stderr || "").trim().slice(-400)}`);
-		reply = asked.stdout;
+		reply = askPi({ pi, model, system: LEARN_SYSTEM, prompt: learnPrompt(examples), thinking: values.thinking, who: "the model's call", seconds: ASK_S });
 	}
 	const rule = ruleOf(reply);
 	if ("error" in rule) throw new Error(`${rule.error} (the reply: ${JSON.stringify(reply.trim().slice(0, 400))})`);

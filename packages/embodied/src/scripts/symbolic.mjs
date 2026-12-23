@@ -40,6 +40,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { askPi } from "../infra/ask-pi.ts";
 import {
 	attemptOf,
 	attemptReason,
@@ -53,7 +54,6 @@ import {
 import { addTampResult, newTampAccount, TAMP_FLAGS, tampJobArgs, tampText } from "../infra/tamp.ts";
 
 const USAGE = "usage: symbolic.mjs <dir> --world <name|dir> (--model <provider/id> | --proposals <dir> | --tamp) [--write goal|problem] ...";
-const ASK_MS = 10 * 60_000;
 
 try {
 	const { values, positionals } = parseArgs({
@@ -160,14 +160,7 @@ try {
 		} else {
 			mkdirSync(here, { recursive: true });
 			writeFileSync(join(here, "prompt.md"), `${prompt}\n`);
-			const args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files",
-				"--model", values.model, "--system-prompt", SYSTEM_PROMPT]; // biome-ignore format: one list
-			if (values.thinking) args.push("--thinking", values.thinking);
-			const asked = spawnSync(pi, [...args, prompt], { encoding: "utf8", timeout: ASK_MS, maxBuffer: 16 << 20 });
-			if (asked.error) throw new Error(`${pi}: ${asked.error.message}`);
-			if (asked.status !== 0)
-				throw new Error(`the writer exited ${asked.status ?? asked.signal}: ${(asked.stderr || "").trim().slice(-400)}`);
-			reply = asked.stdout;
+			reply = askPi({ pi, model: values.model, system: SYSTEM_PROMPT, prompt, thinking: values.thinking, who: "the writer" });
 			writeFileSync(join(here, "reply.md"), reply);
 		}
 		const got = unwritten ? { pddl: null } : extractPddl(reply);

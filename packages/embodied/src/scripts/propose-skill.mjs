@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { askPi } from "../infra/ask-pi.ts";
 import { buildReport, readResults, reportRecord } from "../infra/eval-report.ts";
 import { readHarness } from "../infra/harness.ts";
 import { snapshotLibrary } from "../infra/libraries.ts";
@@ -35,7 +36,6 @@ import { writeArtifact } from "../infra/records.ts";
 
 const USAGE =
 	"usage: propose-skill.mjs <eval dir> --harness <folder> --out <dir> (--model <provider/id> | --replies <dir>) [--samples 1] ...";
-const PROPOSE_MS = 10 * 60_000;
 const CHECK_MS = 60_000;
 const CHECK = "pi_embodied_services.utils.tool_check";
 const services = fileURLToPath(new URL("../../../../services/", import.meta.url));
@@ -137,14 +137,7 @@ try {
 			}
 			reply = readFileSync(file, "utf8");
 		} else {
-			const args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files",
-				"--model", values.model, "--system-prompt", systemPrompt(kind)]; // biome-ignore format: one list
-			if (values.thinking) args.push("--thinking", values.thinking);
-			const asked = spawnSync(pi, [...args, prompt], { encoding: "utf8", timeout: PROPOSE_MS, maxBuffer: 16 << 20 });
-			if (asked.error) throw new Error(`${pi}: ${asked.error.message}`);
-			if (asked.status !== 0)
-				throw new Error(`the proposer exited ${asked.status ?? asked.signal}: ${(asked.stderr || "").trim().slice(-400)}`);
-			reply = asked.stdout;
+			reply = askPi({ pi, model: values.model, system: systemPrompt(kind), prompt, thinking: values.thinking, who: "the proposer" });
 		}
 		const here = join(dir, String(k));
 		mkdirSync(here, { recursive: true });

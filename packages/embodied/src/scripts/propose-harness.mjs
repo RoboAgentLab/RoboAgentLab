@@ -16,10 +16,10 @@
  * compares a candidate with its parent, on episodes that are not the ones shown here. Exit 1 on a usage error, an eval
  * dir whose runs did not read the folder, no failed episode, a proposer that does not answer, or no candidate at all.
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { askPi } from "../infra/ask-pi.ts";
 import { diagnose, diagnosisRecord } from "../infra/diagnose.ts";
 import { buildReport, readResults, reportRecord } from "../infra/eval-report.ts";
 import { readHarness } from "../infra/harness.ts";
@@ -38,7 +38,6 @@ import { writeArtifact } from "../infra/records.ts";
 
 const USAGE =
 	"usage: propose-harness.mjs <eval dir> --harness <folder> --out <dir> (--model <provider/id> | --replies <dir>) [--samples 1] ...";
-const PROPOSE_MS = 10 * 60_000;
 
 try {
 	const { values, positionals } = parseArgs({
@@ -112,14 +111,7 @@ try {
 			}
 			reply = readFileSync(file, "utf8");
 		} else {
-			const args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files",
-				"--model", values.model, "--system-prompt", SYSTEM_PROMPT]; // biome-ignore format: one list
-			if (values.thinking) args.push("--thinking", values.thinking);
-			const asked = spawnSync(pi, [...args, prompt], { encoding: "utf8", timeout: PROPOSE_MS, maxBuffer: 16 << 20 });
-			if (asked.error) throw new Error(`${pi}: ${asked.error.message}`);
-			if (asked.status !== 0)
-				throw new Error(`the proposer exited ${asked.status ?? asked.signal}: ${(asked.stderr || "").trim().slice(-400)}`);
-			reply = asked.stdout;
+			reply = askPi({ pi, model: values.model, system: SYSTEM_PROMPT, prompt, thinking: values.thinking, who: "the proposer" });
 		}
 		const here = join(dir, String(k));
 		mkdirSync(here, { recursive: true });

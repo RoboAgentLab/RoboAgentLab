@@ -29,10 +29,10 @@
  * (gen-scene.mjs). Exit 1 on a usage error, a proposer that does not answer, a job that cannot run, or no asset that was
  * verified.
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { askPi } from "../infra/ask-pi.ts";
 import {
 	ASSET_BYTES,
 	assetLine,
@@ -51,7 +51,6 @@ import { writeArtifact } from "../infra/records.ts";
 import { jobAt, jobPython } from "../infra/rl-train.ts";
 
 const USAGE = "usage: gen-asset.mjs <dir> (--model <provider/id> --task <text> [--rounds 3] [--samples 1] | --proposals <dir>) ...";
-const PROPOSE_MS = 10 * 60_000;
 const count = (name, v, fallback) => {
 	if (v === undefined) return fallback;
 	if (!/^\d+$/.test(v) || Number(v) < 1) throw new Error(`--${name} must be a whole number >= 1, not ${v}`);
@@ -125,15 +124,9 @@ try {
 				else proposal = readFileSync(file);
 			} else {
 				writeFileSync(join(here, "prompt.md"), `${prompt}\n`);
-				const args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files",
-					"--model", values.model, "--system-prompt", SYSTEM_PROMPT]; // biome-ignore format: one list
-				if (values.thinking) args.push("--thinking", values.thinking);
-				const asked = spawnSync(pi, [...args, prompt], { encoding: "utf8", timeout: PROPOSE_MS, maxBuffer: 16 << 20 });
-				if (asked.error) throw new Error(`${pi}: ${asked.error.message}`);
-				if (asked.status !== 0)
-					throw new Error(`the proposer exited ${asked.status ?? asked.signal}: ${(asked.stderr || "").trim().slice(-400)}`);
-				writeFileSync(join(here, "reply.md"), asked.stdout);
-				const got = extractSpec(asked.stdout);
+				const answer = askPi({ pi, model: values.model, system: SYSTEM_PROMPT, prompt, thinking: values.thinking, who: "the proposer" });
+				writeFileSync(join(here, "reply.md"), answer);
+				const got = extractSpec(answer);
 				if ("error" in got) sample.error = got.error;
 				else proposal = Buffer.from(got.text);
 			}
