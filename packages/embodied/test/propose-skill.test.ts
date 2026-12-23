@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,6 +21,7 @@ import { readLibraryRecord } from "../src/infra/libraries.ts";
 import { PROMPT_BYTES } from "../src/infra/propose-harness.ts";
 import {
 	chosen,
+	correctionPrompt,
 	MAX_EPISODES,
 	MAX_PROGRAMS,
 	PROGRAM_BYTES,
@@ -21,6 +31,7 @@ import {
 	SKILL_BYTES,
 	skillError,
 	skillPrompt,
+	skillText,
 	systemPrompt,
 	writeSkill,
 } from "../src/infra/propose-skill.ts";
@@ -350,6 +361,52 @@ console.log(JSON.stringify([{ name, ...(source.includes("PLAIN") ? {} : { uses }
 		/--kind is skill or tool, not x/,
 	);
 
+	// A refused reply goes back with the reason: once unless told otherwise, and the first good one ends it.
+	const turns = join(dir, "turns");
+	const inTurn = (...texts: string[]) => {
+		rmSync(turns, { recursive: true, force: true });
+		mkdirSync(turns);
+		for (const [i, text] of texts.entries()) writeFileSync(join(turns, `r${i}`), text);
+	};
+	const pi2 = join(dir, "pi2");
+	writeFileSync(pi2, `#!/bin/bash\ncd "${turns}"; n=$(ls | grep -c ^q); printf '%s' "\${@: -1}" > q$n; cat r$n\n`);
+	chmodSync(pi2, 0o755);
+	const fix = (name: string, ...more: string[]) => {
+		const r = run(...base, "--out", join(dir, name), "--model", "p/m", "--pi", pi2, ...more);
+		return { status: r.status, err: r.stderr, c: JSON.parse(readFileSync(join(dir, name, "propose.json"), "utf8")).candidates[0], asked: readdirSync(turns).filter((f) => f.startsWith("q")).length }; // biome-ignore format: one line
+	};
+	inTurn(reply("BAD"), reply(), "unused");
+	const fixed = fix("c1", "--store", store);
+	assert.deepEqual([fixed.status, fixed.c.status, fixed.c.corrected, fixed.asked], [0, "proposed", ["tool `fetch` does not parse"], 2]); // biome-ignore format: one line
+	assert.equal(readFileSync(join(dir, "c1", "0", "reply.md"), "utf8"), reply("BAD"));
+	assert.equal(readFileSync(join(dir, "c1", "0", "reply-1.md"), "utf8"), reply());
+	assert.equal(fixed.c.digest, first.digest);
+	const [q0, q1] = ["q0", "q1"].map((f) => readFileSync(join(turns, f), "utf8"));
+	assert.equal(q1, correctionPrompt(q0, reply("BAD"), "tool `fetch` does not parse"));
+	assert.ok(q1.startsWith(q0) && q1.includes(reply("BAD").trim()));
+	assert.match(
+		q1,
+		/<\/skill>\n\nIt was refused\. Reason: tool `fetch` does not parse\nWrite all three parts again, [^\n]+$/,
+	);
+	const long = "x".repeat(16 * 1024 + 1);
+	assert.ok(!correctionPrompt("p", long, "why").includes(long));
+	inTurn(reply("BAD"), "nothing", reply());
+	const still = fix("c2");
+	assert.deepEqual([still.status, still.c.status, still.c.corrected.length, still.asked, still.c.skill], [1, "refused", 1, 2, null]); // biome-ignore format: one line
+	assert.match(still.c.error, /exactly one <reading>/);
+	inTurn(reply("BAD"), "nothing", reply());
+	const more = fix("c3", "--corrections", "3", "--text");
+	assert.deepEqual([more.c.status, more.c.corrected.length, more.asked], ["proposed", 2, 3]);
+	inTurn(reply("BAD"), reply());
+	assert.deepEqual([fix("c4", "--corrections", "0").c.corrected, readdirSync(turns).includes("q1")], [[], false]);
+	assert.match(skillText({ ...a, candidates: [{ ...first, corrected: ["x", "y"] }] }), /0 \(after 2 corrections\): /);
+	const folderOf = join(dir, "folder");
+	mkdirSync(folderOf);
+	writeFileSync(join(folderOf, "0.md"), reply("BAD"));
+	writeFileSync(join(folderOf, "0-1.md"), reply());
+	const replayed = run(...base, "--out", join(dir, "c5"), "--replies", folderOf, "--text");
+	assert.match(replayed.stdout, /0 \(after 1 correction\): 0\/harness: adds fetch/);
+
 	// A Python that cannot check is found before the model is asked, and nothing is written.
 	rmSync(join(dir, "argv"));
 	const blind = run(...base, "--out", join(dir, "x"), "--model", "p/m", "--pi", pi, "--python", join(dir, "nowhere"));
@@ -367,6 +424,7 @@ console.log(JSON.stringify([{ name, ...(source.includes("PLAIN") ? {} : { uses }
 		[["--out", "x", "--replies", "r", "--model", "p/m"], /name one proposer/],
 		[["--out", "x", "--replies", "r", "--thinking", "low"], /--thinking is the model's/],
 		[["--out", "x", "--replies", "r", "--samples", "9"], /from 1 to 8, not 9/],
+		[["--out", "x", "--replies", "r", "--corrections", "4"], /from 0 to 3, not 4/],
 		[["--replies", "r"], /usage/],
 	] as const) {
 		const r = run(...base, ...args);

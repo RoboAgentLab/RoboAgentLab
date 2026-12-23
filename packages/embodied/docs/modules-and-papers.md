@@ -1905,6 +1905,10 @@ of it runs here. It is refused, with the reason, when the check refuses it, when
 a primitive that no program shown called without an error: no episode tells how that one behaves. A primitive of the
 privileged tier can be among those, and a skill that calls one starts only in runs with `--privileged`.
 
+A refused reply goes back to the model with the reason, once for each candidate; `--corrections <0 to 3>` sets another
+number. The replies are `<k>/reply.md`, then `<k>/reply-1.md` and so on, and `propose.json` has the reasons under
+`corrected`. A folder of replies holds a correction as `<k>-1.md`.
+
 A candidate (`<dir>/<k>/harness/`) is the parent with the skill in `tools/`, in place of the tool of that name if there
 is one. Every other file has the parent's bytes, so the gate takes it as a `tool` revision. `propose.json` has each
 reading, a model's words and no measurement. With a record store the parent, the eval report and the candidates are
