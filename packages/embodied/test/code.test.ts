@@ -190,6 +190,8 @@ async function toyRobot(
 		/** The fixture manifest (default toy: high and low tiers). */
 		manifest?: string;
 		/** RobotSpec.capabilities (default: none). */
+		/** The robot's tools (default move_to and segment). */
+		start?: string[];
 		has?: (capability: string) => boolean;
 	} = {},
 ) {
@@ -205,7 +207,7 @@ async function toyRobot(
 		manifest: o.manifest ?? "toy",
 		task: [],
 		keepImages: 2,
-		start: async () => ["move_to", "segment"],
+		start: async () => o.start ?? ["move_to", "segment"],
 		prompt: () => "ROBOT PROMPT",
 		result: () => ({}),
 		...(o.has ? { capabilities: o.has } : {}),
@@ -835,6 +837,30 @@ test("a code run counts no primitive that needs a perception server the probe fo
 			[sam, undefined],
 		],
 	);
+});
+
+test("code mode's prompt names no primitive whose perception server does not answer", async () => {
+	const has = (c: string) => c === "sam3" || c === "detections";
+	/** What the prompt and run_code say of each primitive, and the session's skills_off. */
+	const said = async (sam3?: string, caps = has, start = ["segment"]) => {
+		const f = await toyRobot(
+			{ code: true, ...(sam3 ? { sam3 } : {}) },
+			{ manifest: "toyperception", has: caps, start, codeApi: () => codeApiReply("toyperception", "low", caps) }, // biome-ignore format: one line
+		);
+		const prompt = (await f.emit("before_agent_start")).systemPrompt as string;
+		const names = ["segment", "detect", "locate", "home"];
+		return {
+			prompt: names.filter((n) => prompt.includes(`def ${n}(`)),
+			tool: names.filter((n) => new RegExp(`\\b${n}\\b`).test(f.tools.get("run_code").description)),
+			off: Object.keys((await result(f)).skills_off ?? {}),
+		};
+	};
+	const all = ["segment", "detect", "locate", "home"];
+	assert.deepEqual(await said(), { prompt: all, tool: all, off: [] });
+	const down = { prompt: ["home"], tool: ["home"], off: ["sam3"] };
+	assert.deepEqual(await said("http://127.0.0.1:9"), down);
+	// Without a tool of that server the start did not probe it: code mode asks for its own primitives.
+	assert.deepEqual(await said("http://127.0.0.1:9", has, []), down);
 });
 
 test("an oracle's tier hint names flags --code-api accepts", () => {

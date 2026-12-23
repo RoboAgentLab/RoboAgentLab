@@ -23,6 +23,14 @@
 			"params": { "prompt": { "type": "string", "required": true, "description": "What to locate" } },
 			"doc": { "code": "World xyz of what a phrase names, from SAM 3 masks and depth." }
 		},
+		{
+			"name": "home",
+			"side": "code",
+			"method": "env.home",
+			"tier": "low",
+			"mutating": true,
+			"doc": { "code": "Go to the home pose." }
+		},
 		{ "use": "modules/run_code" }
 	]
 }
