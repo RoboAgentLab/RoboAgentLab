@@ -1891,7 +1891,8 @@ node $S/propose-skill.mjs <out>/parent --harness <the parent's folder> --out <di
 The eval dir must hold code-mode runs with `--harness <that folder>`, unchanged since. The proposer gets up to 6
 succeeded episodes, one of each task in turn: the request and the task, and the last 6 programs that ran to their end,
 each in full with its primitive calls, their arguments and errors, and its `RESULT`. A program over 8 KiB is left out
-and counted, never cut. It also gets the source of the tools the harness has. It gets no images. This text goes to the
+and counted, never cut. It also gets the documentation of the primitives those programs called, as the planner read it
+(the session keeps its system prompt), and the source of the tools the harness has. It gets no images. This text goes to the
 model's provider.
 
 The reply is a reading, a name and one Python file of at most 8 KiB. The services check its form as they check any
@@ -2026,7 +2027,8 @@ outside code mode, and search over whole episodes.
 ## User preferences
 
 `mem/preferences` has its first provider: a preference store read into the prompt, and a tool that adds to it. The
-module is `partial`: what a user asked for is kept and shown, and nothing yet summarises examples into the store.
+module is `partial`: what a user asked for is kept and shown, and `preferences-learn.mjs` has a model summarise example
+placements into one entry.
 
 The store is a directory with one file per user (`src/infra/preferences.ts`). The deployment names it as
 `dirs.preferences` (`PI_EMBODIED_DIRS_PREFERENCES` for a script). It has no default, so a deployment that names none

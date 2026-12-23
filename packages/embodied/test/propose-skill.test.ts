@@ -24,6 +24,8 @@ import {
 	systemPrompt,
 	writeSkill,
 } from "../src/infra/propose-skill.ts";
+import { sessionFiles } from "../src/infra/session-files.ts";
+import { SYSTEM_PROMPT_ENTRY } from "../src/robot.ts";
 import { result } from "./helpers/results.ts";
 
 const SCRIPT = fileURLToPath(new URL("../src/scripts/propose-skill.mjs", import.meta.url));
@@ -104,6 +106,25 @@ test("programs: the ones that ran, each with its own calls and result", (t) => {
 	assert.match(got[1].result, /^"r{499} \.\.\. \(cut\)$/);
 });
 
+const PROMPT = `TASK: go
+
+PRIMITIVES (low tier):
+def look():
+    Look.
+
+def pick(p: number[]):
+    Pick at p.
+
+    Moves the robot.
+
+def push():
+    Push.
+
+SKILLS (these):
+def pick(other):
+    Not a primitive.
+`;
+
 test("chosen: succeeded episodes with a program, one of each task in turn", (t) => {
 	const dir = temp(t);
 	const one = { messages: ran("a", "one()") };
@@ -153,6 +174,17 @@ test("the prompt: whole programs, the primitives they called, the tools there ar
 	assert.match(systemPrompt("skill"), /Its first parameter is `robot`/);
 	assert.match(systemPrompt("tool"), /It only computes/);
 	assert.doesNotMatch(systemPrompt("tool"), /robot\.<primitive>|read from the robot/);
+	// The documentation of the primitives that were called, from the session's own system prompt; of no other.
+	assert.doesNotMatch(prompt, /What the planner was told/);
+	const told = { type: "custom", customType: SYSTEM_PROMPT_ENTRY, data: { text: PROMPT } };
+	const [file] = sessionFiles(join(out, "c")).slice(-1);
+	writeFileSync(file, `${readFileSync(file, "utf8")}\n${JSON.stringify(told)}\n`);
+	const documented = skillPrompt(out, cells, h).prompt;
+	assert.match(
+		documented,
+		/may call: pick, push\n\n# What the planner was told of these primitives\ndef pick\(p: number\[\]\):\n {4}Pick at p\.\n\n {4}Moves the robot\.\n\ndef push\(\):\n {4}Push\.\n\n# The functions/,
+	);
+	assert.doesNotMatch(documented, /def look|def pick\(other/);
 	// A tool that fills the prompt leaves out the last episodes first, and then there is no prompt.
 	const wide = (bytes: number) => ({ ...h, tools: [{ name: "w", source: "é".repeat(bytes / 2), sha256: "" }] });
 	const room = PROMPT_BYTES - Buffer.byteLength(skillPrompt(out, cells, wide(2)).prompt) + 2;
