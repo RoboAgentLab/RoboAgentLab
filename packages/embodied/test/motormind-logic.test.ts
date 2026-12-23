@@ -2739,15 +2739,19 @@ test("planner: step 4 defect 5 — the prompts carry the step vocabulary; a six-
 		[false, false, false, false, true, false],
 	);
 	// The take, carry and put-down act on the object (so clause 0 is acted on, not only looked at); the hover moves
-	// the gripper over it; a lift and a retreat that raise the arm act on nothing, as in the original.
+	// the gripper over it; the lift raises what is held; a retreat acts on nothing.
 	assert.deepEqual(
 		out.plan.subgoals.map((s) => acts(s)),
-		[true, true, false, true, true, false],
+		[true, true, true, true, true, false],
 	);
+	assert.ok(!acts({ subgoal: "look at the raised lid", criterion: "still holding it" }));
 	assert.ok(out.plan.subgoals.slice(0, 5).every((s) => s.target === bowl && Object.keys(s.target_boxes).length === 2));
 	// The prompt carries the vocabulary: the hover step a palm above the object, six steps per object, the kinds.
 	const text = `${calls[0].prompt.system}\n${calls[0].prompt.text}`;
 	assert.match(text, /hover over it/);
+	// The boxes are asked for in 0..1000: a size in pixels beside that is answered in pixels.
+	assert.match(text, /^- scene \(fixed; boxes go here\)$/m);
+	assert.doesNotMatch(text, /\d+x\d+/);
 	assert.match(text, /palm's height above the object/);
 	assert.match(text, /SIX steps per object/);
 	assert.match(text, /take it .*lift it .*carry it .*put it down .*retreat/s);
@@ -3196,4 +3200,37 @@ test("planner: round 3 defect 6 — the side complaint is for a tilt or a close 
 		side?.text ?? "",
 		/grasp_handle .*"take the handle of <the drawer or door> from the side and close on it"/,
 	);
+});
+
+test("planner: a clause served by the lift step alone is acted on; one served by raising an empty gripper is not", async () => {
+	const step = (name: string, subgoal: string, criterion: string, clause: number) => ({
+		name, subgoal, criterion, target: "the red cube", target_boxes: { scene: [390, 530, 510, 670] }, clause, max_cycles: 5,
+	}); // biome-ignore format: one object
+	const answer = (criterion: string) => ({
+		clauses: ["the red cube is held", "the red cube is lifted"],
+		rationale: "one cube",
+		subgoals: [
+			step("take_cube", "descend until the red cube is between the jaws, and close.", "The robot reports that it is HOLDING the red cube.", 0),
+			step("lift_cube", "raise the gripper straight up by about 15 cm.", criterion, 1),
+		],
+	}); // biome-ignore format: one object
+	const asked = async (criterion: string) => {
+		const f = frame(GOAL.C6.blocked);
+		const { ask } = scriptedAsk({ planner: [answer(criterion), answer(criterion), answer(criterion)] });
+		const r = await plan(ask, {
+			task: "lift the red cube",
+			frame: f,
+			robotText: "R",
+			capabilities: "C",
+			legend: "L",
+			budget: 10,
+		});
+		assert.ok(r.plan, r.error);
+		return r.reasks;
+	};
+	assert.deepEqual(
+		await asked("The tool has risen at least 120 mm and the robot still reports holding the red cube."),
+		{},
+	);
+	assert.deepEqual(await asked("The tool has risen at least 120 mm since this step began."), { act: 2 });
 });
