@@ -149,6 +149,9 @@ SECRET_ENV_PATTERN = re.compile(
 RLIMIT_AS_BYTES = 4 << 30
 #: Elements above which an array in RESULT or the call log is replaced by its shape.
 ARRAY_CAP = 4096
+#: Values above which an argument in the call log is cut to its length and its first item. The planner reads the log:
+#: the 5,112 pixels of one ``back_project`` call came to 176 KB and overran a model's context.
+LOG_VALUES = 64
 #: Characters above which a string in the call log is cut.
 LOG_STR_CAP = 200
 #: Array dtypes the pipe carries (no object arrays: nothing on the pipe may hold code).
@@ -339,6 +342,30 @@ def jsonable(value: Any, cap: int = ARRAY_CAP, str_cap: int | None = None) -> An
     if isinstance(value, (list, tuple)):
         return [jsonable(v, cap, str_cap) for v in value]
     return repr(value)[:LOG_STR_CAP]
+
+
+def _values(value: Any) -> int:
+    """How many plain values ``value`` holds, at any depth (an empty container counts as one)."""
+    if isinstance(value, dict):
+        return max(1, sum(_values(v) for v in value.values()))
+    if isinstance(value, (list, tuple)):
+        return max(1, sum(_values(v) for v in value))
+    return 1
+
+
+def logged(value: Any) -> Any:
+    """An argument as the call log shows it: ``jsonable``, and past :data:`LOG_VALUES` values a
+    list becomes its length and first item and a dict keeps its first keys, each value cut so."""
+    if isinstance(value, dict):
+        out = {str(k): logged(v) for k, v in list(value.items())[:LOG_VALUES]}
+        if len(value) > LOG_VALUES:
+            out["..."] = f"{len(value) - LOG_VALUES} more keys"
+        return out
+    if isinstance(value, (list, tuple)):
+        if _values(value) > LOG_VALUES:
+            return {"list": len(value), "first": logged(value[0])}
+        return [logged(v) for v in value]
+    return jsonable(value, LOG_VALUES, LOG_STR_CAP)
 
 
 def _cap(text: str, tail: bool = False) -> str:
@@ -1812,8 +1839,8 @@ class CodeRunner:
     ):
         entry: dict[str, Any] = {
             "name": name[:LOG_STR_CAP],
-            "args": jsonable(list(args), 64, LOG_STR_CAP),
-            "kwargs": jsonable(dict(kwargs), 64, LOG_STR_CAP),
+            "args": [logged(a) for a in args],
+            "kwargs": logged(dict(kwargs)),
         }
         state.log.append(entry)
         prim = by_name.get(name)

@@ -2001,6 +2001,13 @@ is just behind the wall's top edge, within the 4 cm the program blocks round eve
 `every target cell is blocked` before anything moved. The two programs were written before the ten seeds were run and
 not changed after.
 
+With a model (Qwen3.8-27B, thinking off, the same task, seeds, tier and `--privileged`, the goal's pose read from the
+simulator): the run with the map solved 9 of 10 and the run without it 10 of 10, so this task shows no gain from the
+map. The tenth was no attempt at the task: one program's call log, 5,112 pixels passed to `back_project`, overran the
+model's context (the log now shortens such arguments). The model called `value_map` in 5 of the 10 episodes. In all
+five it wrote the obstacles down from its guess of the wall's size, none from the depth, and in two it then followed
+the path that `plan` returned; in the other three it moved by its own waypoints.
+
 ## Rehearsals
 
 `loop/search:rehearse` is a program run in the simulator before it is run for good. `--code-rehearse N` (1 to 64) gives

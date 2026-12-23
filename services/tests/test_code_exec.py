@@ -180,6 +180,35 @@ def test_an_exception_is_an_error_with_its_traceback_and_a_primitive_error_reach
     assert out["calls"][0]["error"] == "ValueError: bad thing"
 
 
+def test_the_call_log_cuts_a_long_argument_and_the_primitive_still_gets_all_of_it():
+    got = {}
+
+    def points(pixels, **kw):
+        got.update(kw, pixels=pixels)
+        return len(pixels)
+
+    r = CodeRunner([Primitive("points", points, ("high",))], on_timeout=lambda: None)
+    out = r.run(
+        "px = [[i, 1] for i in range(5112)]\n"
+        "a = points(px)\n"
+        "b = points(pixels=px, camera='wrist')\n"
+        "c = points([[1, 2], [3, 4]], names={str(i): i for i in range(100)})\n"
+        "d = points([list(range(100))])\n"
+        "RESULT = [a, b, c, d]\n",
+        timeout_s=20,
+    )
+    assert out["result"] == [5112, 5112, 2, 1], out
+    assert got["pixels"] == [list(range(100))] and len(got["names"]) == 100
+    long = {"list": 5112, "first": [0, 1]}
+    first, second, third, fourth = out["calls"]
+    assert first["args"] == [long]
+    assert second["kwargs"] == {"pixels": long, "camera": "wrist"}
+    assert third["args"] == [[[1, 2], [3, 4]]], "a short one is logged as it is"
+    names = third["kwargs"]["names"]
+    assert len(names) == 65 and names["..."] == "36 more keys"
+    assert fourth["args"] == [{"list": 1, "first": {"list": 100, "first": 0}}]
+
+
 def test_an_infinite_loop_is_killed_at_the_timeout_and_the_robot_is_stopped():
     toy = Toy()
     out = runner(toy).run("while True:\n    pass\n", timeout_s=0.5)
