@@ -280,6 +280,11 @@ flag. A prompt is one argument of the proposer's command, so it carries at most 
 then the next while they fit, and the loop says on stderr when it left some out. With `--proposals` no prompt is
 sent, so nothing is left out and nothing is said.
 
+The model is told of the environment what `rl.describe` prints: its spaces, its limits, a first observation, and the
+documentation in its class (at most 6000 characters), which says what the numbers of an observation mean. A paragraph
+that speaks of a reward, a return or a cost is left out, so the environment's own reward is not given away.
+`gen-task.mjs` and `curriculum.mjs` tell their model the same.
+
 ```bash
 node packages/embodied/src/scripts/reward-loop.mjs <dir> --env CartPole-v1 --task "..." --model <provider/id> \
   --keep 3 --store <dir>

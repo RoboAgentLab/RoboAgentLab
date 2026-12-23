@@ -6,7 +6,10 @@ Prints one JSON object: the environment's id, its observation and action spaces 
 prints them, the trainer's reading of them (``ppo.spaces_of``: obs_dim, kind, act_dim and the
 action bounds), the episode step limit and reward threshold its registration states (null when it
 states none), the first observation of a reset from seed 0, and the keys of the numbers the info of
-one random step reports (what a generated task's checker sees). ``--kwargs`` are the keyword
+one random step reports (what a generated task's checker sees). ``documentation`` is the environment
+class's own docstring, which says what the numbers of an observation mean, without every paragraph
+that speaks of its reward: the reward is what some callers have a model write. It is null for a
+class with none, and ends at a paragraph once it is long. ``--kwargs`` are the keyword
 arguments the environment is made with (``rl/env_kwargs.py``), so the description is of the
 environment the jobs will train on. No program of a model's is involved.
 """
@@ -15,7 +18,9 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import inspect
 import json
+import re
 import sys
 
 import numpy as np
@@ -23,6 +28,30 @@ import numpy as np
 from pi_embodied_services.rl import ppo
 from pi_embodied_services.rl.env_kwargs import EnvKwargs
 from pi_embodied_services.rl.gen_task import info_numbers
+
+#: Characters of an environment's docstring that a model is shown at most.
+MAX_DOCUMENTATION = 6000
+_HEADING = re.compile(r"#+\s")
+_REWARD = re.compile(r"reward|\breturns?\b|\bpenal|\bcost\b", re.IGNORECASE)
+_SKIPPED = re.compile(
+    r"#+\s*(rewards?|version|credits?|references?|arguments?)\b", re.IGNORECASE
+)
+
+
+def documentation(cls: type) -> str | None:
+    """The class's own docstring, by paragraphs, without what it says of rewards."""
+    kept: list[str] = []
+    size, skipping = 0, False
+    for text in re.split(r"\n\s*\n", inspect.cleandoc(cls.__doc__ or "")):
+        if _HEADING.match(text):
+            skipping = bool(_SKIPPED.match(text))
+        if skipping or not text.strip() or _REWARD.search(text):
+            continue
+        size += len(text) + 2
+        if size > MAX_DOCUMENTATION:
+            break
+        kept.append(text.rstrip())
+    return "\n\n".join(kept) or None
 
 
 def describe(env_id: str, imports: list[str], kwargs: str | None = None) -> dict:
@@ -49,6 +78,7 @@ def describe(env_id: str, imports: list[str], kwargs: str | None = None) -> dict
             "reward_threshold": getattr(spec, "reward_threshold", None),
             "first_observation": first,
             "info_keys": sorted(info_numbers(info)),
+            "documentation": documentation(type(env.unwrapped)),
         }
     finally:
         env.close()

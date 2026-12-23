@@ -36,6 +36,8 @@ export type EnvDescription = {
 	first_observation: number[];
 	/** The keys of the numbers one step's info reports (what a generated task's checker sees). */
 	info_keys?: string[];
+	/** The environment's own documentation, without what it says of its reward; null when it has none. */
+	documentation?: string | null;
 };
 
 export type Candidate = {
@@ -108,6 +110,7 @@ export function describeTask(task: string, d: EnvDescription): string {
 	if (d.max_episode_steps !== null) lines.push(`Episodes end after at most ${d.max_episode_steps} steps.`);
 	if (d.reward_threshold !== null) lines.push(`The environment counts a return of ${d.reward_threshold} as solved.`);
 	lines.push(`A first observation (reset from seed 0): [${d.first_observation.join(", ")}]`);
+	if (d.documentation) lines.push("", "The environment's own documentation:", d.documentation);
 	return lines.join("\n");
 }
 

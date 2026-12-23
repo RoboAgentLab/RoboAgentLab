@@ -90,6 +90,9 @@ test("the prompt states the task, the spaces and the program's form; later round
 		reward_threshold: null,
 	});
 	assert.match(box, /\(1 numbers within \[-2\] \.\. \[2\]\)/);
+	assert.doesNotMatch(box, /documentation/);
+	assert.ok(describeTask("x", { ...CARTPOLE, documentation: "obs[0] is x." }).endsWith("]\n\nThe environment's own documentation:\nobs[0] is x.")); // biome-ignore format: one line
+	assert.equal(describeTask("x", { ...CARTPOLE, documentation: null }), describeTask("x", CARTPOLE));
 	assert.doesNotMatch(box, /solved|at most/);
 	assert.match(SYSTEM_PROMPT, /def reward\(obs, action, next_obs, info\):/);
 	assert.match(SYSTEM_PROMPT, /math and numpy only/);
