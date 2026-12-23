@@ -1535,7 +1535,7 @@ def test_a_compiled_file_that_is_not_the_specs_gets_no_account(mujoco, tmp_path,
     assert "is not the compiler's model" in capsys.readouterr().err
 
 
-def test_an_overlap_at_rest_says_where_both_shapes_are_in_the_roots_frame():
+def test_an_overlap_at_rest_says_where_both_shapes_are_in_the_roots_frame(mujoco):
     asset = validate(
         {
             "version": 1,
@@ -1560,7 +1560,7 @@ def test_an_overlap_at_rest_says_where_both_shapes_are_in_the_roots_frame():
     )
 
 
-def test_what_a_joint_moves_is_held_to_two_centimetres_of_the_rest():
+def test_what_a_joint_moves_is_held_to_two_centimetres_of_the_rest(mujoco):
     def apart(value) -> dict:
         return asset_check._apart(validate(value))
 
