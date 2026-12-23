@@ -3,7 +3,8 @@
  * gate.mjs: the revision gate (src/infra/gate.ts) over a record store (--store, else $PI_EMBODIED_DIRS_RECORDS).
  *
  *   gate.mjs propose --kind <kind> --candidate <record> [--parent <record>] --gate <type> [--suite <id>]
- *                    [--episodes <n>] [--threshold <x>] [--regressions-suite <id>] [--feedback <run>]... [--allow <field>]...
+ *                    [--episodes <n>] [--threshold <x>] [--max-chance <p>] [--regressions-suite <id>] [--feedback <run>]...
+ *                    [--allow <field>]...
  *   gate.mjs decide <revision> [--evidence <eval_report>]...      exit 0 accepted, 2 rejected, 1 not decided
  *   gate.mjs judge <revision> (--accept | --reject) --by <name> --reason <text> [--evidence <record>]...
  *   gate.mjs show <revision>
@@ -47,6 +48,7 @@ try {
 			suite: { type: "string" },
 			episodes: { type: "string" },
 			threshold: { type: "string" },
+			"max-chance": { type: "string" },
 			"regressions-suite": { type: "string" },
 			feedback: { type: "string", multiple: true },
 			allow: { type: "string", multiple: true },
@@ -82,6 +84,7 @@ try {
 							suite: o.suite,
 							episodes: number("episodes", o.episodes),
 							threshold: number("threshold", o.threshold),
+							max_chance: number("max-chance", o["max-chance"]),
 							regressions_suite: o["regressions-suite"],
 						},
 					},

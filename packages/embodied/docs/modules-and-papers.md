@@ -1350,10 +1350,15 @@ Only what the revision's kind changes may differ: the memory library and the use
 the model for `weights`; the code, flags, modules, prompts, code-mode API, limits file, in-context examples (`demos`)
 and robot profile for `harness` (less between two harness folders, below); the robot profile for `environment`; nothing
 for the others, unless the revision names the field (`--allow`). With
-`--regressions-suite` the candidate must also not score below its parent there. A decision is stored with its reason
-and evidence and is final (`decide` exits 0 accepted, 2 rejected, 1 when the evidence cannot decide). `current` gives
-the record a run of that kind reads: the accepted candidates followed from the parent (where two were accepted on one
-parent, the one decided last). Revisions are kept under `revisions/<id>.json` in the store.
+`--regressions-suite` the candidate must also not score below its parent there. The reason of a `parent_vs_candidate`
+decision counts the episodes only one of the two solved, and gives how often a fair coin would favour the candidate at
+least that much: `only the candidate solved 4, only the parent 1 (by chance 18.8%)`. By default this decides nothing.
+`--max-chance 0.05` also rejects a candidate above that. The number is right for one comparison whose episodes were
+chosen beforehand: with many candidates, or episodes added after a look at the result, luck passes more often. A
+decision is stored with its reason and evidence and is final (`decide` exits 0 accepted, 2 rejected, 1 when the
+evidence cannot decide). `current` gives the record a run of that kind reads: the accepted candidates followed from
+the parent (where two were accepted on one parent, the one decided last). Revisions are kept under
+`revisions/<id>.json` in the store.
 
 `evo/reward` (`src/infra/rl-report.ts`, `src/scripts/rl-report.mjs`) makes a training job's evaluation the evidence of
 a `reward` revision. Each policy is trained under its reward program (`rl-train.mjs`, `reward-loop.mjs`) and reported
@@ -1712,13 +1717,13 @@ their reports may differ in `harness` and, if the two declare the same flags, in
 differ, `params` may differ in exactly those, and so may the fields that a declared flag moves: `modules`, `prompts`,
 `code_api`, `demos`, `aux_models`, `memory`, `skills`, `preferences` and `planner`. Another flag, another version of the
 code, another model, robot profile or limits file is refused unless the revision names the field. The reason ends with
-what was compared, as in `without a suite: candidate 100.0% vs parent 0.0%, at least the margin +50.0%; the candidate
-changes the prompt, --max-turns 0 (not declared) -> 100; the reports differ in params, harness`. Where the runs on the
-regressions suite had another value of a flag their folder does not declare, the reason has both and names that suite
-for the second. A `harness` record that is no such folder (one written by hand, without a `harness.json`) is read as
-before, a difference in the code included.
+what was compared, as in `without a suite: candidate 100.0% vs parent 0.0%, at least the margin +50.0%; only the
+candidate solved 5, only the parent 0 (by chance 3.1%); the candidate changes the prompt, --max-turns 0 (not declared)
+-> 100; the reports differ in params, harness`. Where the runs on the regressions suite had another value of a flag
+their folder does not declare, the reason has both and names that suite for the second. A `harness` record that is no
+such folder (one written by hand, without a `harness.json`) is read as before, a difference in the code included.
 
-The limits. The gate compares two success rates and tests no significance: on few episodes a difference can be noise,
+The limits. Without `--max-chance` the gate decides on two success rates: on few episodes a difference can be noise,
 and a section can raise the rate by gaming the robot's success rule. The record holds the path of a file a flag names (a
 demos file), not its contents. When the declared flags differ, the fields that hold such files' digests may differ as
 well, so a file edited in place between the two runs is not refused, and shows only among the fields the reason lists.
