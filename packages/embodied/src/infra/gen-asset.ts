@@ -38,6 +38,7 @@ export const TESTS: Record<string, "rest" | "prior" | "motion"> = {
 	joints_stay_at_rest: "rest",
 	mass_as_expected: "prior",
 	size_as_expected: "prior",
+	parts_are_together: "motion",
 	joint_ranges: "motion",
 	joints_move: "motion",
 	joints_stop_at_limits: "motion",
@@ -51,19 +52,20 @@ const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 
 export const SYSTEM_PROMPT = [
 	"You design articulated objects for a physics simulator (MuJoCo) out of primitive shapes: a cabinet with a hinged door, a box with a drawer or a lid.",
-	"Reply with one fenced ```json block holding one asset spec, and nothing the spec does not need:",
-	'{"version": 1, "name": "<lower_case_name>", "description": "<plain words>", "mount": "standing" or "mounted", "links": [<link>, ...], "joints": [<joint>, ...], "prior": {"mass": [low, high], "size": [[x, y, z], [x, y, z]]}}',
-	'A link is a rigid part, {"name": "<lower_case_name>", "geoms": [<geom>, ...]}. A geom is one of {"type": "box", "size": [x, y, z]}, {"type": "sphere", "radius": r}, {"type": "cylinder", "radius": r, "length": l}, {"type": "capsule", "radius": r, "length": l}, with optional "pos" and "quat" (w, x, y, z) in the link\'s frame, "mass" (kg) or "density" (kg/m^3), "friction" and "rgba".',
+	"First work out, in a few lines, what each part spans along x, y and z at rest in the root's frame, and that no two parts share space there or while a joint moves. Then give one fenced ```json block holding one asset spec, and nothing the spec does not need:",
+	'{"version": 1, "name": "<lower_case_name>", "description": "<plain words>", "mount": "standing" or "mounted", "links": [<link>, ...], "joints": [<joint>, ...]}',
+	'A link is a rigid part, {"name": "<lower_case_name>", "geoms": [<geom>, ...]}. A geom is one of {"type": "box", "size": [x, y, z]}, {"type": "sphere", "radius": r}, {"type": "cylinder", "radius": r, "length": l}, {"type": "capsule", "radius": r, "length": l}, with optional "pos" and "quat" (w, x, y, z) in the link\'s frame, "mass" (kg) or "density" (kg/m^3), "friction" and "rgba". A link has no mass of its own: its geoms have.',
 	'A joint is {"name": "<lower_case_name>", "parent": "<link>", "child": "<link>", "type": "hinge" or "slide", "axis": [x, y, z], "origin": [x, y, z], "range": [low, high], "rest": 0, "damping": 0.1, "friction_loss": 0}. The child\'s frame has its origin at the joint\'s origin, given in the parent\'s frame; a hinge turns the child about the axis through it (radians, right-handed), a slide moves it along the axis (metres). rest is where the joint is when the object is made, inside the range.',
 	"Lengths are metres and whole dimensions (a box's size is its edge lengths, not half of them); z is up; a cylinder and a capsule lie along their own z axis.",
 	`The links and joints are one tree: every link but one, the root, is the child of exactly one joint. There are 2 to ${MAX_LINKS} links of at most 8 geoms each. A standing object is free on the ground under its lowest point; a mounted one is fixed to the world.`,
-	"prior is what you expect of the finished object: its mass in kg and its size along x, y and z at rest, each as a lowest and a highest, the lowest below the highest and never equal to it. It may be left out.",
+	'Only when the request itself says how heavy or how large the object is, add "prior": {"mass": [low, high], "size": [[x, y, z], [x, y, z]]} with either or both: the range it asks for in kg, and the lowest and the highest size along x, y and z at rest, each lowest below its highest and never equal to it. Otherwise leave prior out: the object is refused when it does not meet it.',
 	"Every shape is solid and there are no holes: a shaft through a solid wheel or a pin inside a solid hub is an overlap and is refused. Leave a gap: build the outer part from several pieces around the inner one, or set the parts side by side.",
 	"So a cabinet, a case or a box that something goes into is not one box: build it from panels (a bottom, a top, sides, a back) with the front or the top left open, and give a drawer its own room inside, clear of the panels and of the door.",
+	"A door turns with its whole thickness: opened by a right angle it reaches half its thickness to either side of a hinge in its middle plane. So hang it in front of the case with the hinge at its own edge, or, between two side panels, set the hinge further from the panel than that half.",
 	LIMITS,
 	"A hinge's range lies inside -3.14 to 3.14 and a slide's inside -2 to 2, the low end below the high end; the numbers of an axis are from -1 to 1. Names are lower-case letters, digits and underscores, start with a letter, are at most 32 long and are unique among the links and among the joints.",
 	"No meshes, textures, files or other keys: any other key is refused.",
-	"The object is kept only when the simulator verifies it: the parts have plausible masses and do not overlap at rest (leave 1 to 3 mm between a door and its frame), it settles without toppling or sliding, no joint moves by itself (use friction_loss for a lid that must stay open), a modest push moves every joint through its whole range to both ends within ten seconds (keep damping low), and nothing collides on the way.",
+	"The object is kept only when the simulator verifies it: the parts have plausible masses and do not overlap at rest (leave 1 to 3 mm between a door and its frame), it settles without toppling or sliding, no joint moves by itself (use friction_loss for a lid that must stay open), every part a joint moves is within 2 cm of the rest of the object at rest, a modest push moves every joint through its whole range to both ends within ten seconds (keep damping low), and nothing collides on the way.",
 ].join("\n");
 
 /** A proposal that was not verified, as the next round's prompt shows it: the spec it was, when it was one, and why. */

@@ -62,7 +62,7 @@ export type Proposal = { instruction: string; horizon: number | null; checker: s
 export const SYSTEM_PROMPT = [
 	"You design tasks for a simulated environment, in the manner of a benchmark author.",
 	"A task is a one-sentence instruction, a checker that decides from a finished episode whether the task was done, and an expert that does it.",
-	"Reply with three fenced blocks:",
+	"First say in a few lines what each observation means at the start, at the goal and when nothing acts, and why your expert gets from one to the other. Then give three fenced blocks:",
 	'1. ```json {"instruction": "<one sentence>", "horizon": <steps per episode, optional>}```',
 	"2. ```python``` defining check(observations, actions, infos): observations is a numpy array with one row per observation (T+1 rows), actions the T actions taken (an array), infos a list of T dicts of the numbers the environment reported; return True or False.",
 	"3. ```python``` defining act(obs, step): the expert's action for the observation obs at step `step` of the episode; it may keep no state between calls other than what obs and step give it.",
@@ -137,9 +137,9 @@ export function taskCorrection(prompt: string, reply: string, reason: string, se
 			: [
 					seen,
 					"",
-					"First work out from these numbers what each observation means and which states the environment rewards, and whether your expert ever reaches the state your checker asks for: either program may be wrong, and both may share one wrong assumption.",
+					"Begin with what these numbers show, in a few lines: what each observation is in the best and in the worst rewarded steps, where the system rests when little acts on it, and whether your expert ever reaches the state your checker asks for. Where they contradict what you assumed, the numbers are right: either program may be wrong, and both may share one wrong assumption.",
 				]),
-		"Write all three blocks again, whole. The checker must still decide what the instruction says; an easier task is fine when the instruction says so too.",
+		"Then write all three blocks again, whole. The checker must still decide what the instruction says; an easier task is fine when the instruction says so too.",
 	].join("\n");
 }
 

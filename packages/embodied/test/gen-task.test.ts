@@ -58,6 +58,10 @@ test("the prompt states the environment, the idea and the tasks already admitted
 	assert.doesNotMatch(taskPrompt(CARTPOLE, null, []), /already admitted/);
 	assert.match(SYSTEM_PROMPT, /check\(observations, actions, infos\)/);
 	assert.match(SYSTEM_PROMPT, /act\(obs, step\)/);
+	assert.match(
+		SYSTEM_PROMPT,
+		/First say in a few lines what each observation means .* Then give three fenced blocks:/,
+	);
 });
 
 test("a reply is an instruction in JSON and the last Python blocks that define check and act", () => {
@@ -475,9 +479,9 @@ test("a correction's prompt ends with the reason and what the simulator saw, and
 		);
 		const asked = taskCorrection("PROMPT", " REPLY \n", "why", seen);
 		assert.ok(
-			asked.startsWith(`PROMPT\n\n# Your last reply\nREPLY\n\nIt was not admitted. Reason: why\n${seen}\n\nFirst`),
+			asked.startsWith(`PROMPT\n\n# Your last reply\nREPLY\n\nIt was not admitted. Reason: why\n${seen}\n\nBegin`),
 		);
-		assert.doesNotMatch(taskCorrection("PROMPT", "REPLY", "why", null), /First work out/);
+		assert.doesNotMatch(taskCorrection("PROMPT", "REPLY", "why", null), /what these numbers show/);
 		assert.ok(!taskCorrection("PROMPT", "y".repeat(70_000), "why", null).includes("yyy"));
 		// An admission of a job before there were traces says the returns alone.
 		assert.equal(evidence(admission(join(work, "old"), over)).split("\n").length, 1);

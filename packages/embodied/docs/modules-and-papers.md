@@ -510,7 +510,7 @@ The checks run in MuJoCo and none stops another, so an asset gets every reason i
 | `loads` | `does_not_load` | MuJoCo refuses the model |
 | `link_mass` | `implausible_mass` | a link weighs under 1 g, or is under 5 or over 25,000 kg/m³ for its geoms' volume |
 | `link_inertia` | `implausible_inertia` | a principal inertia of a link is under 1e-9 kg m² |
-| `no_overlap_at_rest` | `interpenetrates` | two links overlap by more than 1 mm at rest |
+| `no_overlap_at_rest` | `interpenetrates` | two links overlap by more than 1 mm at rest; the finding gives both shapes' extents in the root's frame |
 | `state_finite` | `not_finite` | a simulation goes unstable, left alone or pushed |
 | `settles` | `does_not_settle` | left alone for 2 s, something still moves faster than 0.05 m/s or rad/s in the last 0.25 s |
 | `stays_upright` | `topples` | a standing asset leans by more than 0.1 rad |
@@ -518,6 +518,7 @@ The checks run in MuJoCo and none stops another, so an asset gets every reason i
 | `joints_stay_at_rest` | `opens_by_itself` | a joint leaves its rest by more than 0.05 rad or 5 mm with nothing pushing it |
 | `mass_as_expected` | `mass_outside_prior` | the mass is outside the prior's |
 | `size_as_expected` | `size_outside_prior` | the size at rest is outside the prior's along an axis |
+| `parts_are_together` | `floats_free` | what a joint moves is more than 2 cm from everything else of the asset at rest, by the shapes' boxes |
 | `joint_ranges` | `range_too_small` | a joint's whole range is under 0.05 rad or 5 mm |
 | `joints_move` | `falls_short` | a joint pushed for 10 s stays short of an end by more than 5% of its range |
 | `joints_stop_at_limits` | `passes_limit` | the push takes it more than 0.1 rad or 1 cm past the end |
@@ -537,7 +538,8 @@ contact by its two geoms. What acted with the push, as a weight does that shuts 
 are named each way and the rest is summed up. It does not say which of them to change. The thresholds are this
 platform's own choices and nobody's published numbers; every report carries them with the version of the checks. The
 verdict is `failed` when a test down to `joints_stay_at_rest` fails or could not be run, `partial` when only a prior or
-a motion test does (it can stand in a scene, and its joints are no working mechanism), and `verified` otherwise.
+a motion test does (it can stand in a scene, and its joints are no working mechanism), and `verified` otherwise. It says that the object
+stands and its joints work, not that it is what was asked for: look at it before relying on its shape.
 
 Overlap is measured from the shapes and poses alone (`scenes/overlap.py`), for every two geoms of different links and
 every geom against the ground: MuJoCo 3.3.0 lists no contact for a cylinder that shares its centre with another shape,
@@ -559,7 +561,8 @@ take one or two, but many shapes deep in each other can take the simulator minut
 finish is refused. So is one with more contacts than the checks have memory for (some 1,400). A model is asked for
 `--rounds` (3) rounds of `--samples` (1): each round's prompt carries the last round's proposals (three at most, and a
 spec only up to 8,000 characters) with the reasons they were refused or failed, and the first round with a verified
-asset is the last. `gen.json` lists every proposal as `verified`, `partial`, `failed` or `refused`.
+asset is the last. A model is told to give a `prior` only when `--task` states a mass or a size: one that nobody asked
+for is its own guess, and an object that works would fail for missing it. `gen.json` lists every proposal as `verified`, `partial`, `failed` or `refused`.
 
 With a store a verified asset becomes an `asset` record (`src/infra/asset.ts`): `asset` is `articulated`, with the spec
 as it was written, its digest, the digest of the model, the compiler's and MuJoCo's versions, and the thresholds and
