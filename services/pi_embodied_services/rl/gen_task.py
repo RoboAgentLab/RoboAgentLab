@@ -32,7 +32,10 @@ names the same thing there, and the admission fails when the child's first obser
 
 ``<dir>`` gets ``task.json`` (the admission: rates, verdicts, task returns, reasons; the programs'
 SHA-256; the environment's ``kwargs`` and ``assets``), ``checker.py``, ``expert.py`` and
-``expert_actions.npz`` (the replayed actions, per episode).
+``expert_actions.npz`` (the replayed actions, per episode). A task that was not admitted also gets
+``traces`` there: an episode of the expert's that the checker failed, one of the random policy's that
+it passed, or both, as a few of its steps (observation, action, the environment's own reward), so
+that whoever wrote the programs can see what they did.
 ``<dir>`` must not already hold a ``task.json``. The last line printed is its path. Exit 0 also for a
 task that was not admitted (``admitted`` says so); 3 when the host cannot isolate the programs; 1 on
 any other refusal or failure.
@@ -63,6 +66,9 @@ ACTIONS_BYTES = 32 << 20
 VERDICTS_BYTES = 1 << 20
 #: The longest info array kept per key (longer ones are dropped from the checker's infos).
 INFO_ARRAY = 64
+#: A trace's size: its steps, evenly spaced with the first and the last, and the numbers kept of each observation or action.
+TRACE_STEPS = 12
+TRACE_NUMBERS = 32
 
 
 def _load(source: str, name: str, signature: tuple[str, ...], what: str):
@@ -246,7 +252,7 @@ def rollout(
     (None when it reports none)."""
     obs, _ = env.reset(seed=seed)
     observations = [np.asarray(obs, dtype=np.float64).reshape(-1)]
-    taken, infos, total, flag = [], [], 0.0, None
+    taken, infos, rewards, flag = [], [], [], None
     if actions is None and policy is None:
         env.action_space.seed(seed)
     steps = len(actions) if actions is not None else horizon
@@ -261,7 +267,7 @@ def rollout(
         observations.append(np.asarray(obs, dtype=np.float64).reshape(-1))
         taken.append(a)
         infos.append(info_numbers(info))
-        total += float(r)
+        rewards.append(float(r))
         flag = next(
             (bool(info[k]) for k in ("is_success", "success") if k in info), flag
         )
@@ -276,7 +282,8 @@ def rollout(
         "obs": np.stack(observations),
         "act": acts,
         "infos": infos,
-        "return": total,
+        "rewards": rewards,
+        "return": sum(rewards, 0.0),
         "success": flag,
     }
 
@@ -331,6 +338,32 @@ def _summary(episodes: list[dict], verdicts: list[bool]) -> dict:
     }
 
 
+def _numbers(values) -> list:
+    """The first numbers of an observation or an action to four significant digits; null for one that is not finite."""
+    flat = np.asarray(values, dtype=np.float64).reshape(-1)[:TRACE_NUMBERS]
+    return [float(f"{v:.4g}") if math.isfinite(v) else None for v in flat]
+
+
+def trace(who: str, index: int, episode: dict) -> dict:
+    """Some steps of one episode: what was seen, what was done there and what the environment paid for it.
+    The last one is the observation the episode ended on, with no action."""
+    n = len(episode["act"])
+    at = sorted({round(i * n / (TRACE_STEPS - 1)) for i in range(TRACE_STEPS)})
+    return {
+        "who": who,
+        "episode": index,
+        "steps": [
+            {
+                "step": t,
+                "observation": _numbers(episode["obs"][t]),
+                "action": _numbers(episode["act"][t]) if t < n else None,
+                "reward": _numbers(episode["rewards"][t])[0] if t < n else None,
+            }
+            for t in at
+        ],
+    }
+
+
 def run(args) -> dict:
     out = Path(args.out)
     if (out / "task.json").exists():
@@ -380,12 +413,16 @@ def run(args) -> dict:
         _summary(replayed, verdicts[: args.episodes]),
         _summary(randoms, verdicts[args.episodes :]),
     )
-    reasons = []
+    reasons, traces = [], []
     if ex["checker_rate"] < args.min_expert:
+        i = ex["verdicts"].index(False)
+        traces.append(trace("expert", i, replayed[i]))
         reasons.append(
             f"the checker passes {ex['checker_rate']:.0%} of the expert's episodes, below {args.min_expert:.0%}"
         )
     if rnd["checker_rate"] > args.max_random:
+        i = rnd["verdicts"].index(True)
+        traces.append(trace("random", i, randoms[i]))
         reasons.append(
             f"the checker passes {rnd['checker_rate']:.0%} of a random policy's episodes, above {args.max_random:.0%}"
         )
@@ -415,6 +452,7 @@ def run(args) -> dict:
         "random": rnd,
         "admitted": not reasons,
         "reasons": reasons,
+        **({"traces": traces} if traces else {}),
         "isolation": where,
     }
     (out / "task.json").write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")

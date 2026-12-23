@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 /**
  * gen-task.mjs <dir> --env <id> (--model <provider/id> | --proposals <dir>) [--idea <text>] [--samples 4]
- *              [--episodes 10] [--horizon <n>] [--seed <n>] [--min-expert 0.8] [--max-random 0.2] [--timeout <s>]
+ *              [--corrections 2] [--episodes 10] [--horizon <n>] [--seed <n>] [--min-expert 0.8] [--max-random 0.2] [--timeout <s>]
  *              [--import <module>]... [--kwargs <json object>] [--python <exe>] [--pi <exe>] [--thinking <level>] [--store <dir>] [--text]
  *
  * `infra/gen_task` with `infra/gen_checker` and `infra/gen_expert` (src/infra/gen-task.ts): --samples times the proposer
  * writes a task for the gymnasium environment --env (an instruction, a checker and an expert), about --idea when one is
- * given and unlike the tasks admitted before it in this run; the admission job (`python -m
+ * given, unlike the tasks admitted before it in this run and told the last that were not; the admission job (`python -m
  * pi_embodied_services.rl.gen_task`) runs the expert and the checker each in its own sandboxed child and admits the task
  * only when the checker passes at least --min-expert of the expert's episodes and at most --max-random of a random
- * policy's. The proposer is a planner model (--model, asked through pi in print mode without tools, extensions, skills or
+ * policy's. A reply that is no task, whose program fails or whose task is not admitted goes back to the proposer at most
+ * --corrections times (0 to 3) with the reason and, when it ran, both policies' returns and some steps of an episode that
+ * shows it; a correction is admitted on the next --episodes seeds, not on those it was shown. The proposer is a planner model (--model, asked through pi in print mode without tools, extensions, skills or
  * context files: --pi, else $PI_EMBODIED_PI, else pi), or a folder of replies (--proposals: `<k>.md`, read as a model's
- * reply; a missing one ends the run). --kwargs is a JSON object of the keyword arguments the environment is made with
+ * reply, a correction as `<k>-1.md`, ...; a missing `<k>.md` ends the run, a missing correction only that sample). --kwargs is a JSON object of the keyword arguments the environment is made with
  * (src/infra/env-kwargs.ts), checked here first and given to the description and to every admission; each task.json
  * records them, a file among them by its SHA-256 (`assets`), and gen.json as given.
  *
@@ -19,7 +21,8 @@
  * PI_EMBODIED_CODE_ALLOW_UNISOLATED=1 says it is isolated another way; the run then stops.
  *
  * <dir> must not hold a gen.json yet; per sample it gets `<k>/` with `prompt.md` and `reply.md` (a model's) and the
- * admission's directory `<k>/admission/`. gen.json is printed at the end (--text: one line per sample). With a record
+ * admission's directory `<k>/admission/`, and a correction's as `prompt-1.md`, `reply-1.md`, `admission-1/`. A sample's
+ * `admission.dir` in gen.json is its last one, and `corrected` lists why the ones before it did not stand. gen.json is printed at the end (--text: one line per sample). With a record
  * store (--store, else $PI_EMBODIED_DIRS_RECORDS) every admitted task is stored as a `task` record whose parents are
  * its `checker` and `expert` records. Exit 1 on a usage error, a proposer or environment that does not answer, or no
  * admitted task.
@@ -31,11 +34,13 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { askPi } from "../infra/ask-pi.ts";
 import { parseKwargs } from "../infra/env-kwargs.ts";
-import { admissionLine, extractTask, readAdmission, SYSTEM_PROMPT, taskPrompt, taskRecords } from "../infra/gen-task.ts";
+import { admissionLine, evidence, extractTask, readAdmission, SYSTEM_PROMPT, taskCorrection, taskPrompt, taskRecords } from "../infra/gen-task.ts";
 import { writeArtifact } from "../infra/records.ts";
 import { jobReason } from "../infra/reward-loop.ts";
 
 const USAGE = "usage: gen-task.mjs <dir> --env <id> (--model <provider/id> | --proposals <dir>) [--idea <text>] [--samples 4] ...";
+/** The admission job's own --episodes (rl/gen_task.py). */
+const EPISODES = 10;
 const count = (name, v, min) => {
 	if (v === undefined) return undefined;
 	if (!/^\d+$/.test(v) || Number(v) < min) throw new Error(`--${name} must be a whole number >= ${min}, not ${v}`);
@@ -55,6 +60,7 @@ try {
 			model: { type: "string" },
 			proposals: { type: "string" },
 			samples: { type: "string" },
+			corrections: { type: "string" },
 			episodes: { type: "string" },
 			horizon: { type: "string" },
 			seed: { type: "string" },
@@ -77,6 +83,9 @@ try {
 	const dir = resolve(positionals[0]);
 	if (existsSync(join(dir, "gen.json"))) throw new Error(`${join(dir, "gen.json")} already exists: a run never overwrites another's`);
 	const samples = count("samples", values.samples, 1) ?? 4;
+	if (values.corrections !== undefined && !/^[0-3]$/.test(values.corrections))
+		throw new Error(`--corrections must be a whole number from 0 to 3, not ${values.corrections}`);
+	const corrections = Number(values.corrections ?? 2);
 	count("episodes", values.episodes, 1);
 	count("horizon", values.horizon, 1);
 	count("seed", values.seed, 0);
@@ -111,66 +120,83 @@ try {
 	};
 	const save = () => writeFileSync(join(dir, "gen.json"), `${JSON.stringify(gen, null, 2)}\n`);
 	const admitted = [];
-	for (let k = 0; k < samples; k++) {
-		const here = join(dir, String(k));
-		let reply;
+	const rejected = [];
+	const episodes = Number(values.episodes ?? EPISODES);
+	/** The proposer's reply to `prompt`; `n` counts the corrections. Null where the folder of replies has none. */
+	const answer = (prompt, k, n) => {
+		const [here, tail] = [join(dir, String(k)), n ? `-${n}` : ""];
 		if (values.proposals) {
-			const file = join(resolve(values.proposals), `${k}.md`);
-			if (!existsSync(file)) break;
-			reply = readFileSync(file, "utf8");
-			mkdirSync(here, { recursive: true });
-		} else {
-			mkdirSync(here, { recursive: true });
-			const prompt = taskPrompt(env, gen.idea, admitted);
-			writeFileSync(join(here, "prompt.md"), `${prompt}\n`);
-			reply = askPi({ pi, model: values.model, system: SYSTEM_PROMPT, prompt, thinking: values.thinking, who: "the proposer" });
-			writeFileSync(join(here, "reply.md"), reply);
+			const file = join(resolve(values.proposals), `${k}${tail}.md`);
+			return existsSync(file) ? readFileSync(file, "utf8") : null;
 		}
-		const sample = { index: k, instruction: null, status: "refused", error: null, admission: null, records: null };
+		mkdirSync(here, { recursive: true });
+		writeFileSync(join(here, `prompt${tail}.md`), `${prompt}\n`);
+		const reply = askPi({ pi, model: values.model, system: SYSTEM_PROMPT, prompt, thinking: values.thinking, who: "the proposer" });
+		writeFileSync(join(here, `reply${tail}.md`), reply);
+		return reply;
+	};
+	/** What became of one reply, as a sample's fields; `seen` is what the simulator saw of a task it rejected. */
+	const judge = (reply, k, n) => {
+		const [here, tail] = [join(dir, String(k)), n ? `-${n}` : ""];
+		const out = { instruction: null, status: "refused", error: null, admission: null, records: null, seen: null };
 		const got = extractTask(reply);
-		if ("error" in got) {
-			sample.error = got.error;
-		} else {
-			sample.instruction = got.instruction;
-			writeFileSync(join(here, "check.py"), got.checker);
-			writeFileSync(join(here, "act.py"), got.expert);
-			const out = join(here, "admission");
-			const job = ["-m", "pi_embodied_services.rl.gen_task", "--env", values.env, "--checker", join(here, "check.py"),
-				"--expert", join(here, "act.py"), "--out", out, ...imports, ...kwargs]; // biome-ignore format: one list
-			const horizon = values.horizon ?? (got.horizon === null ? undefined : String(got.horizon));
-			if (horizon !== undefined) job.push("--horizon", horizon);
-			for (const o of ["episodes", "seed", "min-expert", "max-random", "timeout"]) if (values[o] !== undefined) job.push(`--${o}`, values[o]);
-			const ran = spawnSync(python, job, { env: pyEnv, encoding: "utf8", maxBuffer: 16 << 20 });
-			if (ran.error) throw new Error(`${python}: ${ran.error.message}`);
-			if (ran.status !== 0) {
-				sample.error = jobReason(ran.stderr);
-				// 3: this host cannot isolate the programs and isolation was not waived; none will run here.
-				if (ran.status === 3) throw new Error(sample.error);
-				sample.status = "failed";
-			} else {
-				const read = readAdmission(out);
-				sample.status = read.admission.admitted ? "admitted" : "rejected";
-				sample.admission = {
-					dir: join(String(k), "admission"),
-					expert_rate: read.admission.expert.checker_rate,
-					random_rate: read.admission.random.checker_rate,
-					reasons: read.admission.reasons,
-				};
-				if (read.admission.admitted) {
-					admitted.push(got.instruction);
-					if (store) {
-						const recs = taskRecords(out, got.instruction, read, { env: values.env });
-						writeArtifact(store, recs.checker);
-						writeArtifact(store, recs.expert);
-						writeArtifact(store, recs.task);
-						sample.records = { task: recs.task.id, checker: recs.checker.id, expert: recs.expert.id };
-					}
-				}
-				console.error(`sample ${k}: ${admissionLine(read.admission)}`);
-			}
+		if ("error" in got) return { ...out, error: got.error };
+		out.instruction = got.instruction;
+		mkdirSync(here, { recursive: true });
+		writeFileSync(join(here, `check${tail}.py`), got.checker);
+		writeFileSync(join(here, `act${tail}.py`), got.expert);
+		const to = join(here, `admission${tail}`);
+		const job = ["-m", "pi_embodied_services.rl.gen_task", "--env", values.env, "--checker", join(here, `check${tail}.py`),
+			"--expert", join(here, `act${tail}.py`), "--out", to, ...imports, ...kwargs]; // biome-ignore format: one list
+		const horizon = values.horizon ?? (got.horizon === null ? undefined : String(got.horizon));
+		if (horizon !== undefined) job.push("--horizon", horizon);
+		// A correction has seen one of the last admission's episodes, so it is judged on others.
+		const seed = n ? String(Number(values.seed ?? 0) + n * episodes) : values.seed;
+		for (const [o, v] of Object.entries({ episodes: values.episodes, seed, "min-expert": values["min-expert"], "max-random": values["max-random"], timeout: values.timeout }))
+			if (v !== undefined) job.push(`--${o}`, v); // biome-ignore format: one list
+		const ran = spawnSync(python, job, { env: pyEnv, encoding: "utf8", maxBuffer: 16 << 20 });
+		if (ran.error) throw new Error(`${python}: ${ran.error.message}`);
+		if (ran.status !== 0) {
+			const error = jobReason(ran.stderr);
+			// 3: this host cannot isolate the programs and isolation was not waived; none will run here.
+			if (ran.status === 3) throw new Error(error);
+			return { ...out, status: "failed", error };
 		}
-		if (sample.status === "refused" || sample.status === "failed") console.error(`sample ${k}: ${sample.status}: ${sample.error}`);
-		gen.samples.push(sample);
+		const read = readAdmission(to);
+		const a = read.admission;
+		console.error(`sample ${k}${n ? `, correction ${n}` : ""}: ${admissionLine(a)}`);
+		out.status = a.admitted ? "admitted" : "rejected";
+		out.admission = { dir: join(String(k), `admission${tail}`), expert_rate: a.expert.checker_rate, random_rate: a.random.checker_rate, reasons: a.reasons }; // biome-ignore format: one object
+		if (!a.admitted) return { ...out, seen: evidence(a) };
+		if (store) {
+			const recs = taskRecords(to, got.instruction, read, { env: values.env });
+			writeArtifact(store, recs.checker);
+			writeArtifact(store, recs.expert);
+			writeArtifact(store, recs.task);
+			out.records = { task: recs.task.id, checker: recs.checker.id, expert: recs.expert.id };
+		}
+		return out;
+	};
+	for (let k = 0; k < samples; k++) {
+		const prompt = taskPrompt(env, gen.idea, admitted, rejected);
+		let reply = answer(prompt, k, 0);
+		if (reply === null) break;
+		let got = judge(reply, k, 0);
+		const corrected = []; // why each reply before the last one did not stand
+		for (;;) {
+			const why = got.error ?? got.admission?.reasons.join("; ");
+			if (got.error) console.error(`sample ${k}${corrected.length ? `, correction ${corrected.length}` : ""}: ${got.status}: ${got.error}`);
+			if (got.status === "admitted" || corrected.length >= corrections) break;
+			const next = answer(taskCorrection(prompt, reply, why, got.seen), k, corrected.length + 1);
+			if (next === null) break;
+			corrected.push(why);
+			reply = next;
+			got = judge(reply, k, corrected.length);
+		}
+		const { seen: _, ...last } = got;
+		if (got.status === "admitted") admitted.push(got.instruction);
+		else if (got.instruction !== null) rejected.push({ instruction: got.instruction, reason: got.error ?? got.admission.reasons.join("; ") });
+		gen.samples.push({ index: k, ...last, corrected });
 		save();
 	}
 	save();

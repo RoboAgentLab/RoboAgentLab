@@ -10,9 +10,12 @@ import {
 	type Admission,
 	admissionError,
 	admissionLine,
+	evidence,
 	extractTask,
 	readAdmission,
 	SYSTEM_PROMPT,
+	type Trace,
+	taskCorrection,
 	taskPrompt,
 	taskRecords,
 } from "../src/infra/gen-task.ts";
@@ -88,6 +91,15 @@ test("a reply is an instruction in JSON and the last Python blocks that define c
 	const big = extractTask(reply("x").replace(CHECK, `${CHECK}${"#".repeat(70_000)}\n`));
 	assert.ok("error" in big && /the checker is \d+ bytes; at most 65536/.test(big.error));
 });
+
+const TRACE: Trace = {
+	who: "random",
+	episode: 1,
+	steps: [
+		{ step: 0, observation: [0.5, null], action: [1], reward: -2.5 },
+		{ step: 1, observation: [0.25, 3], action: null, reward: null },
+	],
+};
 
 /** An admission's directory as the job writes it. */
 function admission(dir: string, over: Partial<Admission> = {}) {
@@ -189,7 +201,8 @@ fs.writeFileSync(path.join(out, "checker.py"), check); fs.writeFileSync(path.joi
 fs.writeFileSync(path.join(out, "expert_actions.npz"), "actions");
 const side = (r) => ({ verdicts: [r > 0.5, r > 0.5], checker_rate: r, mean_task_return: 9, env_success_rate: null, lengths: [5, 5] });
 const reasons = lax ? ["the checker passes 100% of a random policy's episodes, above 20%"] : [];
-fs.writeFileSync(path.join(out, "task.json"), JSON.stringify({ env: arg("--env"), imports: [], gymnasium: "1.4.0",
+const traces = lax ? { traces: ${JSON.stringify([TRACE])} } : {};
+fs.writeFileSync(path.join(out, "task.json"), JSON.stringify({ ...traces, env: arg("--env"), imports: [], gymnasium: "1.4.0",
 	horizon: Number(a.includes("--horizon") ? arg("--horizon") : 500), seed: 0, episodes: 2, checker_sha256: sha(check), expert_sha256: sha(act),
 	actions: { file: "expert_actions.npz", sha256: sha("actions") }, thresholds: { min_expert: 0.8, max_random: 0.2 },
 	expert: side(1), random: side(lax ? 1 : 0), admitted: !lax, reasons, isolation: { uid: null, waiver: "W=1" } }));
@@ -233,7 +246,7 @@ test("gen-task.mjs: a model proposes through pi without tools; admitted tasks ar
 		const dir = join(work, "gen");
 		const r = run(
 			[dir, "--env", "CartPole-v1", "--idea", "balance", "--model", "selfhost/qwen", "--samples", "4", "--episodes", "2",
-				"--python", python, "--store", store],
+				"--corrections", "0", "--python", python, "--store", store],
 			{ PI_EMBODIED_PI: pi },
 		); // biome-ignore format: one call
 		assert.equal(r.status, 0, r.stderr);
@@ -256,6 +269,10 @@ test("gen-task.mjs: a model proposes through pi without tools; admitted tasks ar
 		assert.deepEqual(asked(0).slice(0, 8), ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills",
 			"--no-context-files", "--model", "selfhost/qwen"]); // biome-ignore format: one list
 		assert.doesNotMatch(asked(0).at(-1) as string, /already admitted/);
+		assert.match(
+			asked(3).at(-1) as string,
+			/Tasks proposed before that were not admitted:\n- Anything\. \(the checker passes 100% of a random policy's episodes, above 20%\)\n\n/,
+		);
 		assert.match(asked(3).at(-1) as string, /Tasks already admitted \(propose a different one\):\n- Balance\.\n\n/);
 		const calls = readFileSync(join(work, "calls"), "utf8")
 			.trim()
@@ -430,6 +447,97 @@ test("gen-task.mjs: --kwargs is checked first, then given to the description and
 			assert.match(refused.stderr, why);
 		}
 		assert.ok(!existsSync(join(work, "calls")) && !existsSync(join(work, "bad")));
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("a correction's prompt ends with the reason and what the simulator saw, and quotes a reply only up to a length", () => {
+	const work = mkdtempSync(join(tmpdir(), "gen-task-"));
+	try {
+		const over = { admitted: false, reasons: ["r"] };
+		const a = admission(join(work, "a"), { ...over, traces: [TRACE, { ...TRACE, who: "expert" }] });
+		assert.deepEqual(readAdmission(join(work, "a")).admission.traces, a.traces);
+		const seen = evidence(a);
+		assert.equal(
+			seen,
+			[
+				"Mean return by the environment's own reward: 50 for your expert, 50 for a random policy.",
+				"",
+				"An episode of a random policy that your checker passed, a few of its steps:",
+				"step 0: observation [0.5, not finite], action [1], reward -2.5",
+				"step 1: observation [0.25, 3] (the end)",
+				"",
+				"An episode of your expert that your checker failed, a few of its steps:",
+				"step 0: observation [0.5, not finite], action [1], reward -2.5",
+				"step 1: observation [0.25, 3] (the end)",
+			].join("\n"),
+		);
+		const asked = taskCorrection("PROMPT", " REPLY \n", "why", seen);
+		assert.ok(
+			asked.startsWith(`PROMPT\n\n# Your last reply\nREPLY\n\nIt was not admitted. Reason: why\n${seen}\n\nFirst`),
+		);
+		assert.doesNotMatch(taskCorrection("PROMPT", "REPLY", "why", null), /First work out/);
+		assert.ok(!taskCorrection("PROMPT", "y".repeat(70_000), "why", null).includes("yyy"));
+		// An admission of a job before there were traces says the returns alone.
+		assert.equal(evidence(admission(join(work, "old"), over)).split("\n").length, 1);
+		for (const bad of [{}, [{ ...TRACE, who: "me" }], [{ ...TRACE, steps: [{ step: 0, observation: ["x"], action: null, reward: null }] }]])
+			assert.equal(admissionError({ ...a, traces: bad }), "traces is not a list of episodes"); // biome-ignore format: one list
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("gen-task.mjs: a reply that does not stand goes back with the reason, at most --corrections times, and is judged on other seeds", () => {
+	const work = mkdtempSync(join(tmpdir(), "gen-task-"));
+	try {
+		const { python, pi } = standIns(work);
+		const lax = reply("Anything.").replace("return len(actions) >= 200", "return True  # lax");
+		const replies = ["no task here", lax, reply("Balance."), lax, lax, lax];
+		for (const [i, t] of replies.entries()) writeFileSync(join(work, "replies", `${i}.md`), t);
+		const dir = join(work, "gen");
+		const base = ["--env", "CartPole-v1", "--python", python, "--pi", pi];
+		const r = run([dir, ...base, "--model", "m/x", "--samples", "2", "--seed", "3", "--episodes", "2"]);
+		assert.equal(r.status, 0, r.stderr);
+		const noJson = "the reply holds no fenced JSON block with the instruction";
+		const passes = "the checker passes 100% of a random policy's episodes, above 20%";
+		const samples = JSON.parse(r.stdout).samples;
+		assert.deepEqual(
+			samples.map((s: { status: string; corrected: string[]; admission: { dir: string } }) => [
+				s.status,
+				s.admission.dir,
+				s.corrected,
+			]),
+			[
+				["admitted", join("0", "admission-2"), [noJson, passes]],
+				["rejected", join("1", "admission-2"), [passes, passes]],
+			],
+		);
+		assert.ok(samples.every((s: object) => !("seen" in s)));
+		const asked = (n: number) =>
+			(JSON.parse(readFileSync(join(work, "replies", `asked${n}.json`), "utf8")) as string[]).at(-1) as string;
+		assert.equal(asked(1), taskCorrection(asked(0), "no task here", noJson, null));
+		const seen = evidence(readAdmission(join(dir, "0", "admission-1")).admission);
+		assert.match(seen, /step 0: observation \[0\.5, not finite\]/);
+		assert.equal(
+			asked(2),
+			taskCorrection(asked(0), lax, passes, seen),
+			"the first prompt again, with the last reply only",
+		);
+		assert.equal(readFileSync(join(dir, "0", "reply-1.md"), "utf8"), lax);
+		assert.equal(readFileSync(join(dir, "0", "prompt-2.md"), "utf8"), `${asked(2)}\n`);
+		const seeds = readFileSync(join(work, "calls"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[])
+			.filter((c) => c.includes("--checker")).map((c) => c[c.indexOf("--seed") + 1]); // biome-ignore format: one chain
+		assert.deepEqual(seeds, ["5", "7", "3", "5", "7"]);
+		// A folder of replies may hold corrections; one that is missing ends that sample only.
+		const props = join(work, "props");
+		mkdirSync(props);
+		for (const [f, t] of Object.entries({ "0.md": lax, "1.md": lax, "1-1.md": reply("Hold.") }))
+			writeFileSync(join(props, f), t);
+		const files = run([join(work, "files"), ...base, "--proposals", props, "--text"]);
+		assert.equal(files.stdout, "0 rejected: Anything.\n1 admitted: Hold.\n", files.stderr);
+		const many = run([join(work, "many"), ...base, "--proposals", props, "--corrections", "4"]);
+		assert.match(many.stderr, /--corrections must be a whole number from 0 to 3, not 4/);
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}

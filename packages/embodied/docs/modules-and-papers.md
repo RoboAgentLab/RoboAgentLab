@@ -341,7 +341,12 @@ reward loop does (`rl/sandbox.py`). The expert's child returns only its actions.
 job owns, from the same seeds, beside a random policy, and the checker's child then judges those trajectories. A task is
 admitted when the checker passes at least `--min-expert` (0.8) of the expert's episodes and at most `--max-random` (0.2)
 of the random policy's. The expert cannot tell the checker what it did, and neither program writes the account. Each
-later proposal is told the tasks already admitted. An admitted task is a `task` record whose parents are its `checker`
+later proposal is told the tasks already admitted, and the last three that were not with the reason. A reply that is no
+task, fails or is not admitted goes back to the proposer, at most `--corrections` (2, up to 3) times, with the reason
+and what the simulator saw: the mean return of the expert and of the random policy by the environment's own reward, and
+some steps (observation, action, reward) of an episode of the expert's that the checker failed or of the random policy's
+that it passed. A checker and an expert share their author's mistakes, such as which angle is upright, and the rates
+alone do not show one. A correction is judged on the next `--episodes` seeds, so not on an episode it was shown. An admitted task is a `task` record whose parents are its `checker`
 and `expert` records. It names the environment's `--kwargs` as a composition does, `kwargs` and `assets` (the files
 by digest) each only when there are some, so a task admitted with none is the record, with the id, that the same
 task was before the job took any. A task is generated for an environment that exists: its scene is another module's
