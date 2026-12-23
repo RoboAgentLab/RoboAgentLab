@@ -127,7 +127,18 @@ test("the numbers and the tests named here are the services'", () => {
 		assert.ok(LIMITS.includes(said), said); // biome-ignore format: one list
 	for (const p of [SYSTEM_PROMPT, SCENE_PROMPT]) assert.ok(p.includes(LIMITS));
 	assert.match(SCENE_PROMPT, /Each edge of the world is from 0\.1 to 20\./);
-	assert.match(SYSTEM_PROMPT, /the lowest below the highest and never equal/);
+	assert.match(SYSTEM_PROMPT, /each lowest below its highest and never equal/);
+	// A prior nobody asked for is the model's guess, and an object that works would be refused for missing it.
+	assert.match(SYSTEM_PROMPT, /Only when the request itself says how heavy or how large .* Otherwise leave prior out/);
+	assert.match(
+		SYSTEM_PROMPT,
+		/First work out, in a few lines, what each part spans .* Then give one fenced ```json block/,
+	);
+	assert.match(SYSTEM_PROMPT, /within 2 cm of the rest of the object/);
+	assert.match(check, /^APART = 0\.02$/m);
+	assert.match(SYSTEM_PROMPT, /A link has no mass of its own/);
+	assert.match(SYSTEM_PROMPT, /set the hinge further from the panel than that half/);
+	assert.ok(!SYSTEM_PROMPT.split("\n")[2].includes("prior"), "the template to fill in has none");
 	assert.match(SYSTEM_PROMPT, /inside -3\.14 to 3\.14 and a slide's inside -2 to 2, the low end below the high end/);
 	assert.match(SYSTEM_PROMPT, /a case or a box that something goes into is not one box/);
 	assert.match(job, new RegExp(`^EXIT_REFUSED = ${EXIT_REFUSED}$|import .*EXIT_REFUSED`, "m"));

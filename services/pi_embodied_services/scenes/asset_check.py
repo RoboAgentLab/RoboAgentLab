@@ -53,7 +53,7 @@ from pi_embodied_services.scenes.compile import asset_mjcf
 from pi_embodied_services.scenes.spec import SpecError
 
 #: The version of the checks: it changes with a test or a threshold, so two reports say if they compare.
-CHECKS = 1
+CHECKS = 2
 
 #: A link's least mass (kg), and the least and the most its mass may be for the volume of its geoms (kg/m^3):
 #: lighter than foam or heavier than gold is a slip of the writer's. (Geoms that overlap count twice.)
@@ -65,6 +65,9 @@ LINK_INERTIA = 1e-9
 #: dimension (``spec.DIMENSION``): two of the thinnest panels are no deeper than that when one passes through the other.
 OVERLAP = 1e-3
 SWEEP_OVERLAP = 1e-3
+#: Metres the parts a joint moves may be from everything else of the asset at rest. A joint holds a part wherever it is
+#: written, so a door over a cabinet's roof stands and swings as well as one in its front.
+APART = 0.02
 #: The equal poses a sweep starts from; how far over ``SWEEP_OVERLAP`` an overlap between two poses may be and
 #: go unseen; and what a joint's sweep may take before it is given up, in directions measured (``overlap.sweep``):
 #: some seconds.
@@ -133,6 +136,7 @@ TESTS = {
     "joints_stay_at_rest": ("rest", "opens_by_itself"),
     "mass_as_expected": ("prior", "mass_outside_prior"),
     "size_as_expected": ("prior", "size_outside_prior"),
+    "parts_are_together": ("motion", "floats_free"),
     "joint_ranges": ("motion", "range_too_small"),
     "joints_move": ("motion", "falls_short"),
     "joints_stop_at_limits": ("motion", "passes_limit"),
@@ -144,6 +148,7 @@ THRESHOLDS = {
     "link_density_kg_m3": list(LINK_DENSITY),
     "link_inertia_kg_m2": LINK_INERTIA,
     "overlap_m": OVERLAP,
+    "apart_m": APART,
     "sweep_overlap_m": SWEEP_OVERLAP,
     "range": RANGE,
     "drift": DRIFT,
@@ -183,6 +188,45 @@ def verdict_of(tests: dict) -> str:
     """The verdict of a report's tests, as the module doc states it."""
     bad = {t["part"] for t in tests.values() if t["status"] in ("failed", "not_run")}
     return "failed" if "rest" in bad else "partial" if bad else "verified"
+
+
+def _spans(asset: Asset):
+    """What says where two overlapping shapes are: each one's extent along x, y and z at rest in the root's frame. A
+    child's numbers are in its own frame, so the depth alone does not tell a writer which of them to change."""
+    boxes = {f"{link}_{i}": (lo, hi) for link, i, lo, hi in asset_spec.rest_boxes(asset.spec)}  # fmt: skip
+
+    def said(*names: str) -> str:
+        parts = [
+            f"{n} spans "
+            + ", ".join(
+                f"{axis} {round(lo, 4) + 0.0:.3g} to {round(hi, 4) + 0.0:.3g}"
+                for axis, lo, hi in zip("xyz", *boxes[n])
+            )
+            for n in names
+            if n in boxes
+        ]
+        return f" (in the root's frame {' and '.join(parts)})" if parts else ""
+
+    return said
+
+
+def _apart(asset: Asset) -> dict[str, float]:
+    """How far the parts each joint moves are from the rest of the asset at rest, by the shapes' boxes in the root's
+    frame: never more than they are, so parts that touch are never taken for apart."""
+    boxes: dict[str, list] = {}
+    for link, _, lo, hi in asset_spec.rest_boxes(asset.spec):
+        boxes.setdefault(link, []).append((lo, hi))
+    out = {}
+    for joint in asset.spec["joints"]:
+        moved = {link["name"] for link, *_ in asset_spec.walk(asset.spec, joint["child"])}  # fmt: skip
+        out[joint["name"]] = min(
+            math.hypot(*(max(a[0][k] - b[1][k], b[0][k] - a[1][k], 0.0) for k in range(3)))
+            for name in moved
+            for a in boxes[name]
+            for other in boxes.keys() - moved
+            for b in boxes[other]
+        )  # fmt: skip
+    return out
 
 
 class _Tests:
@@ -442,15 +486,28 @@ def _static(asset: Asset, held: _Held, tests: _Tests) -> None:
 
     held.rest()
     touching, deepest = held.overlaps()
+    where = _spans(asset)
     tests.judge(
         "no_overlap_at_rest",
         [
-            f"{a} and {b} overlap by {d:.3g} m at rest"
+            f"{a} and {b} overlap by {d:.3g} m at rest{where(a, b)}"
             for (a, b), d in sorted(touching.items(), key=lambda t: -t[1])
             if d > OVERLAP
         ],
         {"deepest_m": deepest},
         NO_HOLES,
+    )
+    apart = _apart(asset)
+    tests.judge(
+        "parts_are_together",
+        [
+            f"{j['child']}, which the joint {j['name']} moves, is {apart[j['name']]:.3g} m from every other part at rest"
+            + where(f"{j['child']}_0")
+            for j in s["joints"]
+            if apart[j["name"]] > APART
+        ],
+        {"apart_m": apart},
+        " (a part's shapes are placed from its joint's origin, not from the root: an offset given in both counts twice)",
     )
     spans = {j["name"]: j["range"][1] - j["range"][0] for j in s["joints"]}
     tests.judge(

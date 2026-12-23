@@ -702,7 +702,7 @@ BAD = [
     # 1.5 mm: a contact between boxes reports half of it, which would pass.
     ("interpenetrates", lambda: changed(cabinet(), ("joints.0.origin", [-0.2, -0.156, 0.252])),
      "case_0 and door_0 overlap by 0.0015 m at rest", "failed", {"opens_by_itself", "collides_on_sweep"}),
-    ("interpenetrates", wheel, "base_0 and part_0 overlap by 0.06 m at rest (every shape is solid and has no hole",
+    ("interpenetrates", wheel, "base_0 and part_0 overlap by 0.06 m at rest (in the root's frame base_0 spans x -0.01 to 0.01, y -0.01 to 0.01, z -0.",
      "failed", {"collides_on_sweep"}),
     ("interpenetrates", pierced, "base_0 and part_0 overlap by 0.0925 m at rest", "failed", {"collides_on_sweep"}),
     ("does_not_settle", pendulum, "it still moves at", "failed", set()),
@@ -720,6 +720,10 @@ BAD = [
      "the asset weighs 15.4 kg, outside its prior [20, 30]", "partial", set()),
     ("size_outside_prior", lambda: changed(cabinet(), ("prior.size", [[0.3, 0.2, 0.4], [0.5, 0.3, 0.7]])),
      "the asset is 0.318 m along y at rest, outside its prior [0.2, 0.3]", "partial", set()),
+    # The door's height given in its joint's origin and again in its shape's pos: it swings freely, over the roof.
+    ("floats_free", lambda: changed(cabinet(), ("links.1.geoms.0.pos", [0.2, 0, 0.6]), ("prior", {})),
+     "door, which the joint hinge moves, is 0.104 m from every other part at rest (in the root's frame door_0 spans x -0.198 to 0.198, ",
+     "partial", set()),
     ("range_too_small", lambda: changed(cabinet(), ("joints.0.range", [-0.03, 0])),
      "the joint hinge moves 0.03 rad in all, under 0.05", "partial", set()),
     ("falls_short", lambda: changed(cabinet(), ("joints.0.friction_loss", 500)), "the joint hinge pushed with 28 N gets no farther than "
@@ -778,7 +782,8 @@ def test_a_bad_asset_fails_for_its_reason_and_every_consequence_is_named(mujoco,
     found = failed(report)
     assert words in found[reason], report["reasons"]
     assert report["verdict"] == verdict
-    assert set(found) == {reason, *others}
+    # Most of these hold the moved part off in the air to fail for one thing only. floats_free has its own tests.
+    assert set(found) - {"floats_free"} == {reason, *others} - {"floats_free"}
     assert f"{reason}: {found[reason]}" in report["reasons"]
     assert len(report["reasons"]) == len(found)
 
@@ -1194,7 +1199,8 @@ def test_the_thresholds_of_an_asset_at_rest(mujoco):
     def of(value) -> set[str]:
         tests, asset = asset_check._Tests(), validate(value)
         asset_check._static(asset, asset_check._Held(asset, hold=True), tests)
-        return {t["reason"] for t in tests.all.values() if t["status"] == "failed"}
+        found = {t["reason"] for t in tests.all.values() if t["status"] == "failed"}
+        return found - {"floats_free"}  # the pins below are held off in the air
 
     centimetre = (0.01, 0.01, 0.01)
     # The door's back is at the case's front when its hinge is half its thickness before it.
@@ -1318,6 +1324,7 @@ def test_the_docs_state_the_thresholds_the_code_holds():
         ("stays_upright", f"more than {c.LEAN:g} rad"),
         ("stays_put", f"more than {cm(c.WANDER)} over"),
         ("joints_stay_at_rest", f"more than {c.DRIFT['hinge']:g} rad or {mm(c.DRIFT['slide'])} with"),
+        ("parts_are_together", f"more than {cm(c.APART)} from"),
         ("joint_ranges", f"under {c.RANGE['hinge']:g} rad or {mm(c.RANGE['slide'])}"),
         ("joints_move", f"pushed for {c.PUSH_LONGEST_S:g} s", f"more than {c.SHORT:.0%} of its range"),
         ("joints_stop_at_limits", f"more than {c.PAST['hinge']:g} rad or {cm(c.PAST['slide'])} past"),
@@ -1349,7 +1356,7 @@ def test_the_docs_state_the_thresholds_the_code_holds():
     )
     # And the report carries them all.
     assert c.THRESHOLDS == {
-        "link_mass_kg": 1e-3, "link_density_kg_m3": [5, 25000], "link_inertia_kg_m2": 1e-9, "overlap_m": 1e-3,
+        "link_mass_kg": 1e-3, "link_density_kg_m3": [5, 25000], "link_inertia_kg_m2": 1e-9, "overlap_m": 1e-3, "apart_m": 0.02,
         "sweep_overlap_m": 1e-3, "range": {"hinge": 0.05, "slide": 0.005}, "drift": {"hinge": 0.05, "slide": 0.005},
         "settle_s": 2, "tail_s": 0.25, "still": 0.05, "lean_rad": 0.1, "wander_m": 0.01, "push_n": 2, "push_weight": 1.5,
         "push_max_n": 60, "push_travel_s": 1, "push_rise_s": 0.2, "push_s": 3, "push_longest_s": 10, "push_hold_s": 0.5,
@@ -1373,7 +1380,7 @@ def test_a_model_mujoco_refuses_is_reported_and_runs_no_other_test(mujoco, monke
     monkeypatch.setattr(asset_check, "asset_mjcf", lambda asset, hold: "<mujoco><nothing/></mujoco>")  # fmt: skip
     report = checked(cabinet())
     assert report["verdict"] == "failed"
-    assert [t["status"] for t in report["tests"].values()] == ["failed"] + ["not_run"] * 15  # fmt: skip
+    assert [t["status"] for t in report["tests"].values()] == ["failed"] + ["not_run"] * 16  # fmt: skip
     assert len(report["reasons"]) == 1 and report["reasons"][0].startswith("does_not_load: ")  # fmt: skip
 
 
@@ -1526,3 +1533,55 @@ def test_a_compiled_file_that_is_not_the_specs_gets_no_account(mujoco, tmp_path,
     out, status = run(tmp_path, cabinet())
     assert status == 1 and not (out / "asset.json").exists()
     assert "is not the compiler's model" in capsys.readouterr().err
+
+
+def test_an_overlap_at_rest_says_where_both_shapes_are_in_the_roots_frame(mujoco):
+    asset = validate(
+        {
+            "version": 1,
+            "name": "chest",
+            "mount": "standing",
+            "links": [
+                {"name": "case", "geoms": [{"type": "box", "size": [0.4, 0.3, 0.02], "pos": [0, 0, 0.01]}]},
+                {"name": "drawer", "geoms": [{"type": "box", "size": [0.2, 0.2, 0.04], "pos": [0.05, 0, 0]}]},
+            ],
+            "joints": [
+                {"name": "slide", "parent": "case", "child": "drawer", "type": "slide", "axis": [0, -1, 0],
+                 "origin": [0, 0.1, 0.03], "range": [0, 0.2]}
+            ],
+        }
+    )  # fmt: skip
+    got = asset_check.check(asset)["tests"]["no_overlap_at_rest"]["detail"]
+    # The drawer's box is given in its own frame, 0.1 along y and 0.03 up from the case's: the sentence has moved it.
+    assert got.startswith(
+        "case_0 and drawer_0 overlap by 0.01 m at rest (in the root's frame "
+        "case_0 spans x -0.2 to 0.2, y -0.15 to 0.15, z 0 to 0.02 and "
+        "drawer_0 spans x -0.05 to 0.15, y 0 to 0.2, z 0.01 to 0.05) (every shape is solid"
+    )
+
+
+def test_what_a_joint_moves_is_held_to_two_centimetres_of_the_rest(mujoco):
+    def apart(value) -> dict:
+        return asset_check._apart(validate(value))
+
+    def judged(gap: float) -> str:
+        # A lid over a slab, its underside so far above it.
+        lid = pair(box((0.1, 0.1, 0.02)), box((0.1, 0.1, 0.02)), origin=[0, 0, 0.02 + gap])  # fmt: skip
+        tests, asset = asset_check._Tests(), validate(lid)
+        asset_check._static(asset, asset_check._Held(asset, hold=True), tests)
+        got = tests.all["parts_are_together"]
+        assert got["readings"]["apart_m"] == {"turn": pytest.approx(gap)}
+        return got["status"]
+
+    assert (judged(0.0199), judged(0.0201)) == ("passed", "failed")
+    # Along two axes at once the way is the diagonal, and parts in each other are 0 apart.
+    corner = pair(box((0.1, 0.1, 0.02)), box((0.1, 0.1, 0.02)), origin=[0.13, 0.14, 0])
+    assert apart(corner) == {"turn": pytest.approx(0.05)}
+    assert apart(wheel()) == {"turn": 0.0}
+    # A knob on a door is held to the door, and the door to its case though the knob is far from that.
+    knobbed = changed(cabinet(), ("prior", {}))
+    knobbed["links"].append({"name": "knob", "geoms": [box((0.02, 0.02, 0.02))]})
+    knobbed["joints"].append({"name": "twist", "parent": "door", "child": "knob", "type": "hinge", "axis": [0, 1, 0],
+                              "origin": [0.35, -0.0275, 0], "range": [-1, 1]})  # fmt: skip
+    got = apart(knobbed)
+    assert got["hinge"] < 0.005 and got["twist"] == pytest.approx(0.01)
