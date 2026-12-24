@@ -103,3 +103,17 @@ def test_a_call_that_waits_on_the_dead_worker_does_not_keep_the_server(tmp_path)
     )
     assert out.returncode == WORKER_DIED
     assert "the simulator's process died (SIGKILL" in out.stderr
+
+
+def test_liberos_close_says_so_before_it_ends_the_worker():
+    from types import SimpleNamespace
+
+    from pi_embodied_services.robots.libero.env_server import LiberoEnvFacade
+
+    facade = object.__new__(LiberoEnvFacade)
+    seen = []
+    env = SimpleNamespace(close=lambda: seen.append(facade._closing))
+    facade._env, facade._closed = SimpleNamespace(env=env), False
+    assert facade._closing is False
+    facade.close()
+    assert seen == [True]
