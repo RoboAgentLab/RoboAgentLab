@@ -1293,13 +1293,14 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		return { systemPrompt: toolSections(`${systemPrompt}\n\n${CLOSED_LOOP}`, pi.getActiveTools()) };
 	});
 	// pi sends a forced prompt without recording it; the entry keeps what the planner saw (planner_export.py): the
-	// prompt, and the tools its requests declare (pi's transcript also declares those `finish` hides). Read at turn
-	// start, after every before_agent_start handler (explore's rewrite included) has run.
+	// prompt, the tools its requests declare (pi's transcript also declares those `finish` hides), and the manifest
+	// variables the robot fills its tools and primitives with (sessions_to_sft.ts). Read at turn start, after every before_agent_start handler (explore's rewrite included) has run.
 	pi.on("turn_start", (_event, ctx) => {
 		const text = forcing ? ctx.getSystemPrompt?.() : undefined;
 		const tools = pi.getActiveTools();
 		if (text === undefined || (text === recordedPrompt && tools.join() === recordedTools)) return;
-		pi.appendEntry(SYSTEM_PROMPT_ENTRY, { text, tools });
+		const vars = spec.vars?.();
+		pi.appendEntry(SYSTEM_PROMPT_ENTRY, { text, tools, ...(vars ? { vars } : {}) });
 		recordedPrompt = text;
 		recordedTools = tools.join();
 	});

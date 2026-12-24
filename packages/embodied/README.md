@@ -54,8 +54,9 @@ so a session, its `robot_result` row and the eval scripts never notice which pla
   primitives exactly as code mode renders them and parses one fenced program run through `run_code` under code mode's
   tier and whitelist; anything else runs a program that only observes. Training pairs for both come from teacher
   sessions: `src/modes/finetuned/sessions_to_sft.ts` (or `python -m pi_embodied_services.finetuned.sessions_to_sft`),
-  which renders the prompts with the same functions, leaves out runs that claimed success where the environment or the
-  operator judged otherwise, and refuses to write a prompt with a manifest variable that `--vars` left unfilled.
+  which renders the prompts with the same functions over the tools the session declared to the teacher and the
+  variables the robot recorded, leaves out runs that claimed success where the environment or the operator judged
+  otherwise, and refuses to write a prompt with a manifest variable neither the session nor `--vars` fills.
 - `--record-dir <dir>` (LIBERO) records a session as data: every env step's action, camera frames and full simulator
   state, the initial scene, and which tool call or program took which steps; a rehearsal's steps are left out.
   `python -m pi_embodied_services.oxs.write` turns the records into one OXS-Format v1.0 dataset, which LeRobot v3.0

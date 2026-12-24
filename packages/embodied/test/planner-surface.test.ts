@@ -17,6 +17,7 @@ import finetuned, { STEP_ENTRY } from "../src/modes/finetuned/index.ts";
 import {
 	codeSamples,
 	convert,
+	declaredTools,
 	offeredTools,
 	parseVars,
 	sessionCodeApi,
@@ -1499,6 +1500,81 @@ test("sessions_to_sft refuses a prompt that would show a manifest variable unfil
 		/take the variables max_move, max_yaw: pass --vars "max_move=/,
 	);
 	assert.doesNotMatch(sessionCodeApi([], piper, { max_move: 0.1, max_yaw: 30 }, "low").api, /\{\{/);
+});
+
+test("sessions_to_sft takes the tools as the session declared them, and the variables the robot recorded", (t) => {
+	const fixtures = process.env.PI_EMBODIED_MANIFESTS;
+	delete process.env.PI_EMBODIED_MANIFESTS;
+	const dir = mkdtempSync(join(tmpdir(), "sft-declared-"));
+	t.after(() => {
+		process.env.PI_EMBODIED_MANIFESTS = fixtures;
+		rmSync(dir, { recursive: true, force: true });
+	});
+	const m = loadManifest("robosuite");
+	const vars = { arms: [], cameras: ["agentview", "wrist"], image_size: 512, max_move: 0.2 };
+	const filled = offeredTools(m, vars).filter((x) => x.name !== "finish");
+	const system = (change: object) =>
+		({ type: "message", message: { role: "system", content: "", ...change } }) as unknown as SessionEntry;
+	const prompt = (data: object) =>
+		({ type: "custom", customType: "robot_system_prompt", data }) as unknown as SessionEntry;
+	const added = system({ toolsAdded: [{ ...filled[0], name: "from_elsewhere" }, ...[...filled].reverse()] });
+	const names = filled.map((x) => x.name);
+	// robosuite's manifest has two variants of get_object_pose: a run is offered one.
+	const pose = (privileged: boolean) => offeredTools(m, vars, ["get_object_pose"], privileged);
+	assert.deepEqual([pose(false).length, pose(true).length], [2, 2]);
+	assert.match(pose(false)[0].description ?? "", /from SAM3 and depth/);
+	assert.match(pose(true)[0].description ?? "", /^Privileged: /);
+	assert.deepEqual(
+		declaredTools([added], m),
+		[...filled, FINISH_TOOL],
+		"in the manifest's order, the manifest's only",
+	);
+	assert.deepEqual(
+		declaredTools([added], m, [names[1]])?.map((x) => x.name),
+		[names[1], "finish"],
+	);
+	const removed = system({ toolsRemoved: names.map((name) => ({ name })) });
+	assert.equal(declaredTools([added, removed], m), undefined);
+	assert.equal(declaredTools([], m), undefined);
+	// A module's tool (code mode's run_code) is no tool of this surface, declared or not.
+	const owned = m.primitives.find((e) => e.module && e.side !== "code")?.name as string;
+	assert.ok(owned);
+	const module = system({ toolsAdded: [filled[0], { ...filled[0], name: owned }] });
+	assert.deepEqual(
+		declaredTools([module], m)?.map((x) => x.name),
+		[filled[0].name, "finish"],
+	);
+	// What the robot's requests last listed decides; the tools a closing session drops were on offer.
+	const listed = [prompt({ tools: names }), prompt({ tools: [names[0], "finish"] })];
+	assert.deepEqual(
+		declaredTools([added, ...listed, removed], m)?.map((x) => x.name),
+		[names[0], "finish"],
+	);
+	const file = join(dir, "s.jsonl");
+	const run = (extra: SessionEntry[], more: object = {}) => {
+		const move = names.find((n) => n.startsWith("move")) as string;
+		const calls = turnsOf([
+			[{ name: "view_env_state", text: "seen", images: ["QQ=="] }],
+			[{ name: move, args: {}, text: "ok" }],
+		]);
+		writeFileSync(file, `${[SESSION_HEADER, ...[...extra, ...calls].map((x) => JSON.stringify(x))].join("\n")}\n`);
+		const o = { surface: "tools" as const, sessions: [file], out: join(dir, "out"), robot: "robosuite", task: "t" };
+		convert({ ...o, "include-failures": true, ...more });
+		return JSON.parse(readFileSync(join(dir, "out", "sft.json"), "utf8"))[0].instruction as string;
+	};
+	const byHand = run([], { vars: "arms=;cameras=agentview,wrist;image_size=512;max_move=0.2" });
+	assert.equal(run([added]), byHand);
+	assert.equal(run([prompt({ vars })]), byHand, "the variables fill the manifest where no tool is declared");
+	assert.throws(() => run([]), /pass --vars/);
+	// A --privileged run without declared tools: the simulator's variant.
+	const result = { type: "custom", customType: "robot_result", data: { privileged: true } } as unknown as SessionEntry;
+	assert.match(run([prompt({ vars }), result]), /- get_object_pose: Privileged: /);
+	assert.match(run([prompt({ vars })]), /- get_object_pose: Pose of an object named in words, from SAM3/);
+	assert.match(
+		run([added, prompt({ vars })], { vars: "image_size=77" }),
+		/77x77 images/,
+		"--vars goes over what was recorded",
+	);
 });
 
 test("student x tools: a result without images is read with the latest images before it; with none at all the policy stops", async () => {

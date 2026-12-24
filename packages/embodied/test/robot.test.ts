@@ -988,6 +988,22 @@ test("the prompt entry also lists the tools the planner's requests declare, not 
 	);
 });
 
+test("the prompt entry holds the manifest variables the robot fills in, when it has any", async (t) => {
+	const f = fakePi();
+	t.after(f.restore);
+	toy(f.pi, async () => ["move", "finish"], {
+		prompt: () => "Move.",
+		vars: () => ({ arms: ["left"], max_move: 0.2 }),
+	});
+	await f.emit("session_start");
+	await f.emit("before_agent_start");
+	await f.emit("turn_start");
+	assert.deepEqual(f.entries.find((e) => e.type === SYSTEM_PROMPT_ENTRY)?.data.vars, {
+		arms: ["left"],
+		max_move: 0.2,
+	});
+});
+
 test("a robot without a prompt of its own records nothing", async (t) => {
 	const f = fakePi();
 	t.after(f.restore);
