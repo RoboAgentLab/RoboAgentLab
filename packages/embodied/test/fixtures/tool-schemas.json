@@ -3787,6 +3787,66 @@
 						}
 					}
 				}
+			},
+			{
+				"name": "setpoint_state",
+				"description": "The robot's measured pose in its base frame (cm, rad) and gripper width (cm), with the agentview and wrist images turned by 180 degrees: what setpoint_delta changes. It moves nothing.",
+				"parameters": {
+					"type": "object",
+					"properties": {}
+				}
+			},
+			{
+				"name": "setpoint_delta",
+				"description": "Change the measured pose (base frame, cm and rad) and the gripper by these amounts in one motion. It ends when they are reached and the robot is at rest, or where something holds the robot up (outcome: stopped), and shows what setpoint_state shows.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"x",
+						"y",
+						"z",
+						"roll",
+						"pitch",
+						"yaw",
+						"width"
+					],
+					"properties": {
+						"x": {
+							"type": "number",
+							"description": "cm, away from the robot's base"
+						},
+						"y": {
+							"type": "number",
+							"description": "cm, to the base's left"
+						},
+						"z": {
+							"type": "number",
+							"description": "cm, up"
+						},
+						"roll": {
+							"type": "number",
+							"description": "rad"
+						},
+						"pitch": {
+							"type": "number",
+							"description": "rad"
+						},
+						"yaw": {
+							"type": "number",
+							"description": "rad"
+						},
+						"width": {
+							"type": "number",
+							"description": "Gripper: above 0 opens it fully, below 0 closes it, 0 leaves it"
+						},
+						"max_steps": {
+							"type": "integer",
+							"description": "Control steps the motion may take (default 100)",
+							"minimum": 1,
+							"maximum": 100
+						}
+					}
+				}
 			}
 		],
 		"maniskill": [

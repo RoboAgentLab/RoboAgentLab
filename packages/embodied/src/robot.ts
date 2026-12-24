@@ -415,7 +415,7 @@ export const UNPARSED_RETRIES = 2;
 /** The note that sends it back. */
 export const UNPARSED_CALL_ENTRY = "robot_unparsed_call";
 /** Planners that are no language model: each takes the loop's next request as its next step and reads no note. */
-const NO_LANGUAGE_MODEL = new Set(["flash", "replay", "finetuned", "motormind", "humanclaw-psv", "human"]);
+const NO_LANGUAGE_MODEL = new Set(["flash", "replay", "finetuned", "motormind", "humanclaw-psv", "human", "spar"]);
 
 /**
  * Why a reply with no tool calls did not do what it meant: its text holds tool-call markup, so the model

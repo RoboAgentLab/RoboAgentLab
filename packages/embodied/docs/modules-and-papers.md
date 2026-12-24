@@ -984,10 +984,47 @@ hosted model: position and attitude were the same at every step. `hold_course` a
 40 s with no collision (the README's baseline stops at 17.7 m). Four lines of rules over the state (climb when the
 sectors are blocked and the air above is clear, a gap when the center is, reacquire when the rover is lost) pass the
 course from seed 0 in 46.0 s with no collision, and from seed 1 end on the deck at 38.4 m after three: a check of the
-adapter and no result of a planner.
+adapter and no result of a planner. A planner has flown it too (Qwen3.8-27B on vLLM, 2026-12-24): seeds 0 and 1 both
+to the end of the course, at 59 m.
 
 Not part of this yet: Jev_Drone's own planner, asynchronous and advisory, with its hosted model; its tunnel
 experiment; and the other Jev works (the PX4 room search among them).
+
+`loop/finetuned` has a second provider: a SPAR model as the planner (`--model spar/<provider>/<id>`,
+`src/modes/spar`). SPAR (`manyuan97/spar`, Apache-2.0, arXiv 2612.22941) is a 9B VLM that reads the measured state as
+JSON and the camera images and answers with one JSON block that changes every quantity of the state, in one
+conversation that keeps every earlier turn with its images. The provider writes that conversation as SPAR's own client
+does (the released zero-CoT "Fast" checkpoints' form: the reply is begun for the model up to its first number,
+temperature 0, thinking off), asks a model of pi's registry for the answer, and carries it out as one tool call. The
+begun reply is vLLM's (`continue_final_message`), so the model is served by vLLM over `openai-completions`.
+
+The robot side is `--setpoints` (`src/primitives/setpoints.ts`), so far on LIBERO: `setpoint_state` returns what SPAR
+reads and `setpoint_delta` carries out one action and returns the same after it. SPAR was trained in closed loop on one
+motion law, and `robots/libero/setpoint.py` is that law, ported from its evaluation: it works from the simulator's mass
+matrix and joint state at every control step, ends a motion when the target is reached and the arm is at rest or when
+something holds it up, and steps through the env server like every other tool, so the video, the step count and the
+success latch stay the platform's. The conventions are SPAR's: the robot base frame in centimeters and radians, 512x512
+JPEGs turned by 180 degrees, and the task's words "left" and "right" swapped with them. The two tools are ordinary
+primitives and any planner may be given them.
+
+```bash
+vllm serve SPAR-9B-RL-LIBERO-Fast --served-model-name spar-9b --dtype bfloat16 --limit-mm-per-prompt '{"image": 160}'
+src/robots/libero/eval.sh runs/spar libero_spatial 0-9 0 --libero-type standard --setpoints \
+  -e src/modes/spar --model spar/<provider>/spar-9b
+```
+
+An episode ends when LIBERO reports success, after 35 answers (`--spar-max-turns`) or the control steps SPAR's
+evaluation gives the suite (220, 280, 300, 520 and 400 for spatial, object, goal, 10 and 90), or at an answer that is
+no action. Each answer is a `spar_step` entry. Two things differ from SPAR's evaluation: LIBERO is settled by RLinf's
+fifteen steps after a reset where SPAR's takes ten, and its history compaction and speculative decoding are left out.
+
+Runs with SPAR-9B-RL-LIBERO-Fast (2026-12-24, vLLM in BF16 on one A100, seed 0 of each of the 40 tasks, robosuite 1.5):
+10 of 10 on spatial, object and goal, 5 of 10 on LIBERO-10. All five failures had used their 35 answers. LIBERO-10 again
+with `--spar-max-turns 70` and the same 520 control steps gives 9 of 10; the tenth ran out of steps. The model card
+reports 99.6, 100, 99.8 and 98.6% over 500 episodes each. 35 is the default of SPAR's own script, so the gap on
+LIBERO-10 is not explained: ten episodes, robosuite 1.5 in place of 1.4, or a larger limit in the reported runs could
+each be behind it. Give LIBERO-10 more answers. Every answer adds two images to the conversation and vLLM refuses a
+request above `--limit-mm-per-prompt`, so that number has to be at least twice `--spar-max-turns`.
 
 `exec/policy` also runs under a dexterous hand: DexSkydive's pen spinning behind the gym bridge
 (`pi_embodied_services/robots/gym_bridge/adapters/dexskydive.py`). DexSkydive (`gulucaptain/DexSkydive`, Apache-2.0)
@@ -1210,8 +1247,8 @@ the tool. `--listen-wake <word>` keeps only utterances with that word (any case,
 text. The `listen` tool returns what was heard since its last call and moves nothing. Pure units and code mode leave
 the tool out and keep the lines and the request; in instruction mode nothing more is heard there after the request
 (an utterance still on its way is skipped `after the request`). `--listen` is refused where nothing would read the
-words: MotorMind mode, `--vla-alone` and `--code-oracle` (no planner), and the `flash/`, `replay/`, `finetuned/` and
-`humanclaw-psv/` planners, which build their own requests. The spool's path is a recorded parameter (`--listen`), and
+words: MotorMind mode, `--vla-alone` and `--code-oracle` (no planner), and the `flash/`, `replay/`, `finetuned/`,
+`spar/` and `humanclaw-psv/` planners, which build their own requests. The spool's path is a recorded parameter (`--listen`), and
 the speech model is not part of the run's composition: each `robot_heard` entry names the model that ran on its clip.
 An evaluation script counts `listen` among a result's `extras`, like `--progress` and `--ask-image`, so a `--listen`
 run resumes over its own finished cells and refuses those of a run without it. A speech recognizer can mishear, and
@@ -2190,8 +2227,8 @@ agent is stored and shown like any other, as data. The section is fixed at the s
 The robot refuses to start when the flag names no valid user, when the deployment names no store, when the store or
 the file cannot be used, and when the user has no file in a run that could not write one (a misspelt user would
 otherwise pass as a user without preferences). It also refuses where no model would read the section, the runs that
-refuse `--listen`: MotorMind mode, `--vla-alone`, `--code-oracle`, and the `flash/`, `replay/`, `finetuned/` and
-`humanclaw-psv/` planners, which build their own requests. Pure units and code mode build their prompt on the platform
+refuse `--listen`: MotorMind mode, `--vla-alone`, `--code-oracle`, and the `flash/`, `replay/`, `finetuned/`,
+`spar/` and `humanclaw-psv/` planners, which build their own requests. Pure units and code mode build their prompt on the platform
 and take the flag.
 
 `--preferences-write` (only with `--preferences`) adds the tool `remember_preference(text)`. A call appends one entry
@@ -2333,7 +2370,8 @@ planned);
 `exec/planner:<backend>` when the env server planned the robot's moves through the ik service (`--ik` on LIBERO or
 Franka; the backend is the one the service names, `pyroki` or `curobo`, also recorded as the result's `ik_backend` on
 every robot run with `--ik`); `act/subgoal` and
-`exec/vla` when a VLA skill is among the tools; the planner kind when it is a loop feature (`loop/finetuned`,
+`exec/vla` when a VLA skill is among the tools; the planner kind when it is a loop feature (`loop/finetuned`, a
+fine-tuned student or a SPAR model,
 `loop/replay`, `loop/human`, `loop/search:ensemble`, `loop/search:sample_and_score`, `loop/roles`); `loop/critic`
 with `--critic after_failure` or `after_action` (a model's diagnosis is appended to a failed robot call's result: one that ended in an
 error, or whose details report an error or

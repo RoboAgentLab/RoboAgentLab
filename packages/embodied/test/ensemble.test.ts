@@ -12,6 +12,7 @@ import { llmCheck } from "../src/infra/check.ts";
 import { MODEL_PLANNERS } from "../src/infra/episodes.ts";
 import finetuned from "../src/modes/finetuned/index.ts";
 import { motormindProvider } from "../src/modes/motormind/provider.ts";
+import spar from "../src/modes/spar/index.ts";
 import { API_GATE_EVENT } from "../src/planner/api-gate.ts";
 import ensembleExtension, {
 	candidates,
@@ -811,7 +812,7 @@ test("ensemble/fallback/<primary> plans every candidate and the synthesis throug
 });
 
 /** The providers of the package's planner models, which take every request of the session for a turn of their episode. */
-const PLAYERS = ["flash", "finetuned", "humanclaw-psv", "motormind", "replay"];
+const PLAYERS = ["flash", "finetuned", "humanclaw-psv", "motormind", "replay", "spar"];
 /** The configuration error a turn gets when a delegate it would ask is one of them. */
 const refusal = (provider: string) =>
 	`ensemble: a ${provider} model plays the session's own episode and takes each request of the session for a turn of it, so it can be neither an ensemble candidate nor the synthesis model`;
@@ -1042,6 +1043,7 @@ test("PLAYS_TURNS names the providers the package's planner models register", ()
 	mountPsv(f.pi, BASE);
 	motormindProvider(f.pi, ["node", "pi", "--model", `motormind/${BASE}`]);
 	replay(f.pi);
+	spar(f.pi, BASE);
 	assert.deepEqual(f.providers.map((p) => p.id).sort(), [...PLAYERS].sort());
 	assert.deepEqual([...PLAYS_TURNS].sort(), [...PLAYERS].sort());
 });

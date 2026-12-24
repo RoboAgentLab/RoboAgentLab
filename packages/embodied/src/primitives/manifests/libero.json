@@ -29,7 +29,9 @@
 		"env.mm_debug_stall",
 		"env.mm_debug_table",
 		"env.mm_debug_truth",
-		"env.mm_debug_set_body"
+		"env.mm_debug_set_body",
+		"env.setpoint_state",
+		"env.setpoint_delta"
 	],
 	"primitives": [
 		{
@@ -104,7 +106,9 @@
 		},
 		{
 			"name": "back_project",
-			"provides": ["obs/back_project"],
+			"provides": [
+				"obs/back_project"
+			],
 			"side": "env",
 			"method": "env.back_project",
 			"tier": "low",
@@ -1140,6 +1144,74 @@
 				"tool": "A separate vision model's grasp opinion (--grasp-advisor), never moving the robot. With a grasp backend: it sees the latest plan_grasp candidates drawn on the camera image (jaw line, centre dot, approach arrow, one colour each) and recommends the one most likely to hold through lift and carry, or abstains; run the recommended id with execute_grasp (or pass it as grasp_id); call it right after plan_grasp, before the robot moves. Without one: give `object`; it proposes the grasp centre, jaw contacts and top/side approach on the camera image, back-projected to a world grasp (position, approach, eef_yaw, pregrasp_xyz), marked confidence_level low (one image, no width or collision check): approach through pregrasp_xyz and confirm in the wrist view."
 			},
 			"result": "read"
+		},
+		{
+			"name": "setpoint_state",
+			"side": "ts",
+			"tier": "low",
+			"requires": [
+				"setpoints"
+			],
+			"doc": {
+				"tool": "The robot's measured pose in its base frame (cm, rad) and gripper width (cm), with the agentview and wrist images turned by 180 degrees: what setpoint_delta changes. It moves nothing."
+			},
+			"result": "read"
+		},
+		{
+			"name": "setpoint_delta",
+			"side": "ts",
+			"tier": "low",
+			"mutating": true,
+			"requires": [
+				"setpoints"
+			],
+			"params": {
+				"x": {
+					"type": "number",
+					"required": true,
+					"description": "cm, away from the robot's base"
+				},
+				"y": {
+					"type": "number",
+					"required": true,
+					"description": "cm, to the base's left"
+				},
+				"z": {
+					"type": "number",
+					"required": true,
+					"description": "cm, up"
+				},
+				"roll": {
+					"type": "number",
+					"required": true,
+					"description": "rad"
+				},
+				"pitch": {
+					"type": "number",
+					"required": true,
+					"description": "rad"
+				},
+				"yaw": {
+					"type": "number",
+					"required": true,
+					"description": "rad"
+				},
+				"width": {
+					"type": "number",
+					"required": true,
+					"description": "Gripper: above 0 opens it fully, below 0 closes it, 0 leaves it"
+				},
+				"max_steps": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 100,
+					"description": "Control steps the motion may take (default 100)"
+				}
+			},
+			"doc": {
+				"tool": "Change the measured pose (base frame, cm and rad) and the gripper by these amounts in one motion. It ends when they are reached and the robot is at rest, or where something holds the robot up (outcome: stopped), and shows what setpoint_state shows."
+			},
+			"result": "motion"
 		},
 		{
 			"name": "touch_state",

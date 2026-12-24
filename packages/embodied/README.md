@@ -45,6 +45,7 @@ so a session, its `robot_result` row and the eval scripts never notice which pla
 | Frontier API model (`--model anthropic/...`) | implemented | implemented | implemented |
 | Self-hosted model (`--model selfhost/...`) | implemented | implemented | implemented |
 | Distilled student (`--model finetuned/<adapter>`) | implemented, released adapters (`--ft-surface units`, default) | implemented, no trained adapter yet (`--ft-surface tools`) | implemented, no trained adapter yet (`--ft-surface code`) |
+| SPAR model (`--model spar/<provider>/<id>`) | — | implemented on LIBERO, released checkpoint (`--setpoints`) | — |
 | No-model replay (`--model flash/replay`) | implemented: `<name>_units.json`, a pure replay (nothing to re-anchor) | implemented: `<name>_plan.json` / `_recipe.jsonl`, re-anchored by the robot's Flash hook | implemented: `<name>_program.py` named with `--flash-plan` or in `dirs.flash_plans`, run once through `run_code` |
 
 - The student (`src/modes/finetuned`) sends one stateless request per step on every surface: the observation's
