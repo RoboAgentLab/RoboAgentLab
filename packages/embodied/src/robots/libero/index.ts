@@ -72,6 +72,15 @@ import {
 import { pointActive, pointTool, registerPointFlags } from "../../primitives/pointing.ts";
 import { scriptedArgs, scriptedOn, scriptedTools } from "../../primitives/scripted.ts";
 import {
+	registerSetpointsFlag,
+	SETPOINT_TOOLS,
+	type SetpointObservation,
+	setpointArgs,
+	setpointResult,
+	setpointsMissing,
+	setpointsOn,
+} from "../../primitives/setpoints.ts";
+import {
 	registerTouchFlag,
 	TOUCH_MODULE,
 	TOUCH_TOOL,
@@ -579,6 +588,8 @@ export default function libero(pi: ExtensionAPI) {
 		if (recordDir && file && existsSync(recordDir) && existsSync(file))
 			copyFileSync(file, join(recordDir, "session.jsonl"));
 	});
+	// --setpoints: SPAR's observation and relative setpoints (../primitives/setpoints.ts).
+	registerSetpointsFlag(pi);
 
 	let env: RpcClient;
 	let vla: RpcClient;
@@ -669,6 +680,7 @@ export default function libero(pi: ExtensionAPI) {
 				pi0: skills.pi0?.on === true,
 				// touch_state: the env server reads the pads and the wrist sensor (--touch).
 				tactile: touchOn(pi),
+				setpoints: setpointsOn(pi),
 			})[c] ?? false,
 		// The touch summary rides in every observation under --touch, whether or not touch_state is a tool or a
 		// primitive of the run's code tier (the start refused a server that disagrees with the flag).
@@ -1978,6 +1990,37 @@ export default function libero(pi: ExtensionAPI) {
 				),
 		),
 	];
+	// --setpoints: the env server measures, turns the pictures and runs the motion law (libero/setpoint.py).
+	const change = (description: string) => Type.Number({ description });
+	robot.tool(
+		"setpoint_state",
+		"The robot's measured pose in its base frame (cm, rad) and gripper width (cm), with the agentview and wrist images turned by 180 degrees: what setpoint_delta changes. It moves nothing.",
+		Type.Object({}),
+		async () =>
+			terminated || truncated
+				? setpointResult({ terminated, truncated })
+				: setpointResult({ terminated, truncated }, await call<SetpointObservation>(env, "env.setpoint_state")),
+	);
+	robot.tool(
+		"setpoint_delta",
+		"Change the measured pose (base frame, cm and rad) and the gripper by these amounts in one motion. It ends when they are reached and the robot is at rest, or where something holds the robot up (outcome: stopped), and shows what setpoint_state shows.",
+		Type.Object({
+			x: change("cm, away from the robot's base"),
+			y: change("cm, to the base's left"),
+			z: change("cm, up"),
+			roll: change("rad"),
+			pitch: change("rad"),
+			yaw: change("rad"),
+			width: change("Gripper: above 0 opens it fully, below 0 closes it, 0 leaves it"),
+			max_steps: Type.Optional(
+				Type.Integer({ minimum: 1, maximum: 100, description: "Control steps the motion may take (default 100)" }),
+			),
+		}),
+		async (params) => {
+			const r = await serverMotion("env.setpoint_delta", params);
+			return setpointResult({ ...r, terminated, truncated }, r.observation as SetpointObservation | undefined);
+		},
+	);
 	const advisor = graspAdvisorTool(
 		pi,
 		{
@@ -2173,6 +2216,7 @@ export default function libero(pi: ExtensionAPI) {
 					...scriptedArgs(pi),
 					...touchArgs(pi),
 					...(recordDir ? ["--record-dir", recordDir] : []),
+					...setpointArgs(pi),
 					// MotorMind's scene; in MotorMind mode its home, its truth log, and its debug RPCs only for a
 					// privileged run (the interface checks).
 					...(side === "true" ? ["--side-camera"] : []),
@@ -2194,7 +2238,8 @@ export default function libero(pi: ExtensionAPI) {
 			});
 		}
 		// An attached server must run what the flags ask for (one this robot started does).
-		const differs = touchDiffers(pi, await call<{ touch?: boolean }>(env, "env.get_env_meta"));
+		const served = await call<{ touch?: boolean; setpoints?: boolean }>(env, "env.get_env_meta");
+		const differs = touchDiffers(pi, served) || setpointsMissing(pi, served);
 		if (differs) throw new Error(`the env server runs ${differs}, not what the flags ask for`);
 		await resetEpisode();
 		language = await call<string>(env, "env.get_task_language");
@@ -2214,6 +2259,7 @@ export default function libero(pi: ExtensionAPI) {
 			...scripted(),
 			// touch_state's manifest entries require tactile: a run without --touch has none.
 			...(touchOn(pi) ? [TOUCH_TOOL] : []),
+			...(setpointsOn(pi) ? SETPOINT_TOOLS : []),
 			...adapters.keys(),
 			...extra,
 		];

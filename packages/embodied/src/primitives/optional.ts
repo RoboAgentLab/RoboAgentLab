@@ -41,6 +41,7 @@ const PLANNERS_WITHOUT_OPERATOR_LINES: Readonly<Record<string, string>> = {
 	replay: "a recorded session is replayed",
 	finetuned: "the fine-tuned policy builds each request from its last observation",
 	"humanclaw-psv": "the HumanCLAW planner builds each request from its last ego image",
+	spar: "a SPAR model reads the robot's setpoint results and nothing else",
 };
 
 /**

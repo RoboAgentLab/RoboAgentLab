@@ -280,6 +280,7 @@ test("motion classification over every robot's tools", () => {
 		"rotate_yaw",
 		"scripted_grasp",
 		"set_gripper",
+		"setpoint_delta",
 		"step",
 		"stop_here",
 		"tilt_camera",

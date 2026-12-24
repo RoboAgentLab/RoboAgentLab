@@ -259,7 +259,7 @@ const DECLARABLE = [
 	"mm-step-timeout", "molmo-set", "nav-back-project", "nav-map", "nav-scan", "object-memory", "only-tools", "place", "point",
 	"preferences", "preferences-write", "probe-axes", "progress", "replay", "replay-thinking", "require-skills",
 	"robotwin-mm-arm", "roles", "roles-timeout", "ros-limits-mode", "score-by", "score-context", "score-models",
-	"score-n", "score-temperature", "score-timeout", "score-when", "scripted", "segment", "stateless", "step-history",
+	"score-n", "score-temperature", "score-timeout", "score-when", "scripted", "segment", "setpoints", "stateless", "step-history",
 	"time-limit", "touch", "unit-tol", "units", "units-ablation", "units-coarse-step", "units-plugins",
 	"units-point-verify", "units-rt", "units-stage-steps", "units-verify", "units-video-ref", "units-video-ref-frames",
 	"vdm", "vdm-timeout", "vdm-video", "vdm-video-frames", "vdm-wrist", "verify", "video-overlay", "view-select", "vla",

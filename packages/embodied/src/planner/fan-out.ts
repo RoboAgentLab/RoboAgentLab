@@ -45,10 +45,10 @@ import { fallbackArgs, fallbackLimits, type Limits } from "./fallback.ts";
  * The providers whose model plays the session's own episode and takes each request of the session's own loop for a
  * turn of it:
  * Flash's replay (../capabilities/flash), the fine-tuned policy (../modes/finetuned), HumanCLAW's planner
- * (../robots/humanclaw/provider.ts), MotorMind (../modes/motormind/provider.ts) and a recorded session's replay
- * (../capabilities/replay).
+ * (../robots/humanclaw/provider.ts), MotorMind (../modes/motormind/provider.ts), a recorded session's replay
+ * (../capabilities/replay) and a SPAR model (../modes/spar).
  */
-export const PLAYS_TURNS: readonly string[] = ["flash", "finetuned", "humanclaw-psv", "motormind", "replay"];
+export const PLAYS_TURNS: readonly string[] = ["flash", "finetuned", "humanclaw-psv", "motormind", "replay", "spar"];
 
 /**
  * The models a delegate `provider/id` asks: itself, or for a `fallback/<primary>` delegate (./fallback.ts) its primary

@@ -5,7 +5,7 @@
 		"arxiv": "2612.22941",
 		"repo": "manyuan97/spar",
 		"sha": "57390605",
-		"license": null
+		"license": "Apache-2.0"
 	},
 	"taxonomy": {
 		"role": "actor",
@@ -63,7 +63,7 @@
 			},
 			"level": "blocked",
 			"measured": null,
-			"blocked": "no planner here speaks SPAR's turn format (images and measured end-effector state in, one JSON block of relative setpoints out)"
+			"blocked": "the setpoint tools and SPAR's motion law run on LIBERO only so far; RoboDojo's two arms have neither"
 		},
 		{
 			"suite": "libero",
@@ -74,9 +74,12 @@
 				"value": 0.9955,
 				"source": "abstract of arXiv 2612.22941"
 			},
-			"level": "blocked",
-			"measured": null,
-			"blocked": "no planner here speaks SPAR's turn format (images and measured end-effector state in, one JSON block of relative setpoints out)"
+			"level": "runnable",
+			"measured": {
+				"value": 0.875,
+				"episodes": 40,
+				"run": "2026-12-24, SPAR-9B-RL-LIBERO-Fast on vLLM, seed 0 of the 40 tasks, 35 answers an episode (docs/modules-and-papers.md)"
+			}
 		},
 		{
 			"suite": "libero-pro",
@@ -87,9 +90,8 @@
 				"value": 0.8025,
 				"source": "abstract of arXiv 2612.22941"
 			},
-			"level": "blocked",
-			"measured": null,
-			"blocked": "no planner here speaks SPAR's turn format (images and measured end-effector state in, one JSON block of relative setpoints out)"
+			"level": "not_run",
+			"measured": null
 		}
 	]
 }

@@ -33,6 +33,7 @@ export const CAPABILITY_MODULES: Record<string, string> = {
 /** The planner kinds (../../planner/kind.ts) that are a loop feature of their own. */
 const PLANNER_MODULES: Record<string, string> = {
 	finetuned: "loop/finetuned",
+	spar: "loop/finetuned",
 	flash: "loop/replay",
 	replay: "loop/replay",
 	human: "loop/human",

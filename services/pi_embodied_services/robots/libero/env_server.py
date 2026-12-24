@@ -36,6 +36,7 @@ import numpy as np
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
 from pi_embodied_services.oxs.record import recording
 from pi_embodied_services.robots.libero import motormind_rig as rig
+from pi_embodied_services.robots.libero import setpoint
 from pi_embodied_services.utils import (
     collision,
     ground_truth,
@@ -120,6 +121,7 @@ LEG_STEPS = 120
 #: The facade's motions beyond utils/detections.MOTION_METHODS: every planned id expires after
 #: them (the grasp planner's and perception's id epochs).
 LIBERO_MOTIONS = (
+    "env.setpoint_delta",
     "env.move_pose",
     "env.rotate_pitch",
     "env.release",
@@ -404,14 +406,7 @@ def _mm_static(rob) -> dict:
     """What MotorMind reads once at connect: the base pose, the arm controller's output_max and
     reference frame, the control frequency and robosuite's horizon."""
     arm = rob.robots[0]
-    composite = getattr(arm, "composite_controller", None)
-    if composite is not None:
-        parts = composite.part_controllers
-        ctl = parts.get("right") or next(
-            v for k, v in parts.items() if "gripper" not in k
-        )
-    else:
-        ctl = arm.controller
+    ctl = setpoint.arm_controller(arm)
     return {
         "base": _mm_base(rob),
         "output_max": [float(v) for v in np.asarray(ctl.output_max).reshape(-1)[:6]],
@@ -887,7 +882,9 @@ def make_env(
                 fns = [recording(fn, record_dir) for fn in fns]
             return [
                 _rehearsal_worker(
-                    _motormind_worker(_exposing_poses(_seeding_globals(fn)))
+                    setpoint.on_worker(
+                        _motormind_worker(_exposing_poses(_seeding_globals(fn)))
+                    )
                 )
                 for fn in fns
             ]
@@ -927,6 +924,7 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
     #: The gripper's reset pose (position, xyzw), home_pose's target.
     _home: tuple | None = None
     _aligner: WristAligner | None = None
+    _setpoints = False
 
     def __init__(
         self,
@@ -947,6 +945,7 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         privileged: bool = False,
         touch: bool = False,
         recording: bool = False,
+        setpoints: bool = False,
     ):
         self._env = env
         # --record-dir: the env's worker records every step; the facade tells it where an episode
@@ -967,7 +966,9 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         # Identifies what task/seed this server was launched with — the
         # client compares against its own expected values at construction
         # and refuses to talk to a stale or mis-configured server.
-        self._meta = {**meta, "touch": self._touch}
+        # --setpoints: env.setpoint_state and env.setpoint_delta, SPAR's observation and action (setpoint.py).
+        self._setpoints = bool(setpoints)
+        self._meta = {**meta, "touch": self._touch, "setpoints": self._setpoints}
         # Code mode: the episode state its primitives read (LIBERO's latched success and
         # truncation, the last commanded gripper, the latest obs) and the SAM3 server `segment`
         # asks; a run's step count, first success and frames are collected between begin/finish.
@@ -1098,6 +1099,11 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
                 "env.mm_run_step": self.mm_run_step,
             }
         )
+        if self._setpoints:
+            self._rpc["env.setpoint_state"] = self.setpoint_state
+            self._rpc["env.setpoint_delta"] = self._for_tools(
+                "setpoint_delta", self.setpoint_delta
+            )
         if self._scripted_on:
             self._register_scripted()
         if self._privileged:
@@ -1198,6 +1204,7 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
             "align_wrist": self._aligner is not None,
             "unidepth": "env.enhance_depth" in self._rpc,
             "tactile": self._touch,
+            "setpoints": self._setpoints,
             "privileged": True,
         }.get(capability, False)
 
@@ -2081,6 +2088,67 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
             cancelled,
             final_dist_m=round(float(np.linalg.norm(target - self._eef())), 4),
             final_pitch=round(self._pitch(), 4),
+        )
+
+    def setpoint_state(self, _update: bool = False) -> dict:
+        """What SPAR reads before each action (``--setpoints``).
+
+        Returns:
+            dict with ``state`` (the arm's x, y, z in cm and roll, pitch, yaw in rad in the robot base frame, the
+            gripper's width in cm), ``frames`` (the agentview and wrist pictures as base64 JPEGs, turned by 180
+            degrees), ``environment`` and ``instruction`` (what SPAR is told of the scene and the task: left and
+            right are swapped, as the turned pictures show them) and the episode flags.
+        """
+        state = self._worker_call("setpoint_state", bool(_update))
+        frames = {
+            name: setpoint.picture(
+                self.render_camera(camera, setpoint.SIDE, setpoint.SIDE)
+            )
+            for name, camera in setpoint.CAMERAS.items()
+        }
+        return {
+            "state": state,
+            "frames": frames,
+            "environment": setpoint.ENVIRONMENT,
+            "instruction": setpoint.mirrored(self.get_task_language() or ""),
+            "step_budget": setpoint.STEP_BUDGET.get(self._meta.get("suite"), 300),
+            "terminated": self._terminated,
+            "truncated": self._truncated,
+        }
+
+    def setpoint_delta(
+        self, x, y, z, roll, pitch, yaw, width, max_steps: int = setpoint.MAX_STEPS
+    ) -> dict:
+        """Change the arm's pose and the gripper's width by these amounts from where they are measured now, under
+        SPAR's motion law (setpoint.py): it ends when they are reached and the robot is at rest, or where something
+        holds it up. The gripper opens or closes fully by the sign of its change; 0 keeps the fingers as they are."""
+        arm = {"x": x, "y": y, "z": z, "roll": roll, "pitch": pitch, "yaw": yaw}
+        action = setpoint.checked({"arm": arm, "gripper": {"width": width}})
+        steps, outcome, cancelled = 0, "ended", False
+        if self._live():
+            self._worker_call("setpoint_begin", action)
+        while self._live():
+            if self.stop_requested():
+                outcome, cancelled = "cancelled", True
+                break
+            now = self._worker_call("setpoint_next", steps == 0)
+            if now["outcome"] is not None:
+                outcome = now["outcome"]
+                break
+            if steps >= int(max_steps):
+                outcome = "timeout"
+                break
+            self._act(now["action"])
+            steps += 1
+        width = action["gripper"]["width"]
+        if width:
+            self._grip = -1.0 if width > 0 else 1.0
+        return self._motion_result(
+            "setpoint_delta",
+            steps,
+            cancelled,
+            outcome=outcome,
+            **({} if not self._live() else {"observation": self.setpoint_state(True)}),
         )
 
     def move_delta(self, dxyz, gripper=None, max_steps: int = 25) -> dict:
@@ -3696,6 +3764,11 @@ def main():
     add_grasp_arguments(p)
     add_align_wrist_argument(p)
     p.add_argument(
+        "--setpoints",
+        action="store_true",
+        help="env.setpoint_state and env.setpoint_delta: SPAR's observation and relative setpoints (setpoint.py)",
+    )
+    p.add_argument(
         "--geometry",
         action="store_true",
         help="serve the geometric toolset: point-cloud views, marked points, grip-site targets",
@@ -3799,6 +3872,7 @@ def main():
         geometry=args.geometry,
         scripted=args.scripted,
         align_wrist=args.align_wrist,
+        setpoints=args.setpoints,
         side_camera=args.side_camera,
         settle_ticks=args.settle_ticks,
         mm_home=args.mm_home,
