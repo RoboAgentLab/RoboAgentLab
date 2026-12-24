@@ -541,6 +541,16 @@ export function units(
 		const p = eef(s);
 		return p && typeof s?.table_z === "number" ? p[2] - s.table_z : undefined;
 	};
+	/**
+	 * The way from the gripper to a mark in the arm's own units ("MV_BACK 1.4 cm, MV_LEFT 7.1 cm"), under half a
+	 * centimetre left out. As a vector in the base frame alone, a model took +x for its left and moved the wrong way.
+	 */
+	const way = (xyz: readonly number[], from: readonly number[], st: State | undefined) =>
+		MOVE_UNITS.map((u) => ({ u, v: spec.baseDelta?.(spec.vectors[u], st) ?? spec.vectors[u] }))
+			.map(({ u, v }) => ({ u, d: v.reduce((a, c, i) => a + c * (xyz[i] - from[i]), 0) }))
+			.filter(({ d }) => d >= 0.005)
+			.map(({ u, d }) => `${u} ${(d * 100).toFixed(1)} cm`)
+			.join(", ") || "within 0.5 cm";
 	const empty = (s: State | undefined) => {
 		const w = width(s);
 		return spec.emptyWidthM !== undefined && w !== undefined && w <= spec.emptyWidthM;
@@ -641,7 +651,7 @@ export function units(
 			const p = eef(st);
 			for (const t of targets)
 				out.push(
-					`Point ${t.label} (${t.camera} [${t.point}]): ${t.xyz ? `xyz [${t.xyz.map(r3).join(", ")}] m${p ? `, offset from gripper [${t.xyz.map((v, i) => r3(v - p[i])).join(", ")}] m` : ""}` : "no depth"}`,
+					`Point ${t.label} (${t.camera} [${t.point}]): ${t.xyz ? `xyz [${t.xyz.map(r3).join(", ")}] m${p ? `; from the gripper: ${way(t.xyz, p, st)}` : ""}` : "no depth"}`,
 				);
 		}
 		if (note) out.push(`Recovery: ${note}`);
@@ -1307,11 +1317,14 @@ export function units(
 					yxs.map((yx) => frac(yx)),
 					signal,
 				);
+				const now = await spec.state?.();
+				const at = eef(now);
 				const marked = points.map((q, i) => ({
 					label: q.label,
 					camera,
 					point: yxs[i],
 					xyz: xyz[i] ? xyz[i].map(r3) : null,
+					...(xyz[i] && at ? { from_gripper: way(xyz[i], at, now) } : {}),
 					...(rounds
 						? {
 								verified: checks[i].verified,

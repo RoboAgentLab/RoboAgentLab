@@ -33,6 +33,14 @@ marked image and may move it, with 0 no side call is made, and the run records `
 the rounds in its `params`. The module is `partial`: only robots with a units point spec have it (LIBERO), and
 candidates proposed from masks, as MOKA draws them, are not here yet.
 
+Each mark comes with the way to it from the gripper in the arm's own units (`MV_BACK 1.4 cm, MV_LEFT 7.1 cm`), again
+after every `act`. The mark lies on the surface the camera sees, 2 to 3 cm from the middle of LIBERO's can and bottle,
+and the prompt says so. With Qwen3.8-27B (thinking off) on `libero_object` tasks 0 to 2, seeds 0 and 1, no episode
+succeeded, with the point plugin or without it. When a mark still came with an offset vector in the base frame, no
+close in the six point episodes was left holding anything; with the way in units, four of the six had one that was
+(three of the six without the plugin).
+Two of those four held the wrong object: the model had marked the butter as the soup, and the side check agreed.
+
 ## A paper declaration
 
 `src/infra/modules/papers/<id>.json`, one per paper. It holds no code.
