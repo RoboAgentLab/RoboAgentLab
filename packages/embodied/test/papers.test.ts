@@ -501,14 +501,14 @@ test("what a declaration says of act/controller is what the registry says of it"
 test("exec/drone is partial with its provider, and Jev Drone's declaration claims no run", () => {
 	const drone = registry.find((m) => m.id === "exec/drone");
 	assert.equal(drone?.state, "partial");
-	// The title names what flies and what has not yet: the binding to the clone, and the course.
+	// The title names what flies and what has not yet.
 	assert.match(drone?.title ?? "", /behind a gym bridge adapter: one guidance command held for a commit window/);
-	assert.match(drone?.title ?? "", /binding to the clone's own classes not yet confirmed .* its course not yet run/);
+	assert.match(drone?.title ?? "", /its course flown over the clone's own classes; PX4 and real drones not yet/);
 	const jev = papers.find((p) => p.id === "jev-drone");
 	assert.ok(jev?.compose.exec.includes("exec/drone"));
 	assert.deepEqual([jev?.mode, jev?.settings, jev?.reproduce], ["catalog", [], []]);
 	assert.equal(jev?.paper.sha, "974b4737");
-	assert.ok((jev?.taxonomy.also ?? []).some((s) => /^not here: a run of the course/.test(s)));
+	assert.ok((jev?.taxonomy.also ?? []).some((s) => /^not here: the repository's own planner/.test(s)));
 });
 
 test("mem/preferences is partial with its provider, and TidyBot's declaration claims no run", () => {

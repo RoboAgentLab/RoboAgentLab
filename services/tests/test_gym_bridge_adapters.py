@@ -25,6 +25,7 @@ import math
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -276,12 +277,12 @@ BEAM, CLEAR, GOAL = 3.0, 2.0, 5.95
 class StubWorld:
     """A stand-in world at 500 Hz: the motors are a velocity (forward, sideways, up) the drone takes at once. A
     drone below the beam's top stops at the beam, which counts one collision. ``diverge_at`` steps into an episode
-    its state stops being finite."""
+    its state stops being finite, ``down_at`` steps into it the drone is down."""
 
     dt = 0.002
 
-    def __init__(self, diverge_at: int | None = None):
-        self.diverge_at = diverge_at
+    def __init__(self, diverge_at: int | None = None, down_at: int | None = None):
+        self.diverge_at, self.down_at = diverge_at, down_at
         self.resets: list = []
         self.closed = False
         self.steps = 0
@@ -318,6 +319,10 @@ class StubWorld:
     def collisions(self):
         return self.hits
 
+    def fault(self):
+        down = self.down_at is not None and self.steps >= self.down_at
+        return "the drone is down" if down else None
+
     def frame(self):
         return np.full((8, 12, 3), 7, dtype=np.uint8)
 
@@ -330,6 +335,7 @@ class StubGuidance:
     under brake, and straight at the point under go_to (when it takes waypoints)."""
 
     period = 0.02
+    notes = "climb passes over the beam"
 
     def __init__(self, waypoints: bool = False):
         self.commands = (*jd.MANEUVERS, jd.GO_TO) if waypoints else jd.MANEUVERS
@@ -375,8 +381,13 @@ class StubPilot:
         return list(setpoint)
 
 
-def drone(waypoints: bool = False, diverge_at: int | None = None, **options):
-    rig = jd.Rig(StubWorld(diverge_at), StubGuidance(waypoints), StubPilot())
+def drone(
+    waypoints: bool = False,
+    diverge_at: int | None = None,
+    down_at: int | None = None,
+    **options,
+):
+    rig = jd.Rig(StubWorld(diverge_at, down_at), StubGuidance(waypoints), StubPilot())
     return jd.JevDroneEnv(rig, **{"goal_m": GOAL, "episode_s": 2.0, **options}), rig
 
 
@@ -526,6 +537,13 @@ def test_a_drone_episode_ends_at_the_goal_at_its_time_or_when_the_state_is_lost(
     ] == pytest.approx(2.4)
     with pytest.raises(RuntimeError, match="after the episode ended"):
         env.step([HOLD])
+    # So does a drone that is down, on the tick its world says so.
+    env, rig = drone(down_at=250)
+    env.reset(seed=0)
+    assert "lost" not in env.step([HOLD])[4]
+    *_, terminated, truncated, info = env.step([HOLD])
+    assert (terminated, truncated, info["is_success"]) == (True, False, False)
+    assert info["lost"] == "the drone is down" and info["guidance_ticks"] == 5
 
 
 def test_a_drone_refuses_a_window_its_layers_cannot_keep():
@@ -664,8 +682,8 @@ def test_the_drones_defaults_are_the_numbers_the_docs_and_the_declaration_state(
         for name, p in inspect.signature(jd.JevDroneEnv.__init__).parameters.items()
         if isinstance(p.default, float)
     }
-    assert defaults == {"window_s": 0.4, "episode_s": 65.0, "goal_m": 77.5}
-    assert (jd.GUIDANCE_PERIOD, jd.EYE_EVERY) == (0.02, 3)
+    assert defaults == {"window_s": 0.4, "episode_s": 65.0, "goal_m": 59.0}
+    assert (jd.GUIDANCE_PERIOD, jd.EYE_STEPS) == (0.02, 33)
     # The environment with nothing asked for, over layers at the rates the repository gives (50 Hz, 500 Hz).
     world, guidance = StubWorld(), StubGuidance()
     guidance.period = jd.GUIDANCE_PERIOD
@@ -693,23 +711,21 @@ def test_the_drones_defaults_are_the_numbers_the_docs_and_the_declaration_state(
         f"`window_s` of simulated time ({window:g} s by default, {ticks} guidance ticks)",
     ):
         assert said in docs, said
-    # The eye's rate is the guidance's over a whole number of ticks: about the 15 Hz the docs give it.
+    # The eye's rate is the physics' over a whole number of steps: about the 15 Hz the docs give it.
     assert "a camera summary at 15 Hz (`flight.Eye`)" in docs
-    assert abs(hz / jd.EYE_EVERY - 15.0) < 2.0
+    assert abs(control / jd.EYE_STEPS - 15.0) < 0.2
     # The adapter's own doc states the same episode.
     assert (
         f"{asked:g} s asked in {window:g} s windows is {windows} windows, {flown:g} s"
         in " ".join(jd.JevDroneEnv.__doc__.split())
     )
-    # The declaration quotes the README's run, which the defaults are taken from; the registry's title claims the
-    # window without a number, and says what is not confirmed.
+    # The declaration quotes the README's run, whose length the default is; the registry's title claims the window
+    # without a number, and says what flew.
     paper = json.loads(
         (EMBODIED / "src/infra/modules/papers/jev-drone.json").read_text()
     )
     also = " ".join(paper["taxonomy"]["also"])
-    assert (
-        f"one {asked:g} s run of the course with the model engaged ({goal:g} m" in also
-    )
+    assert f"one {asked:g} s run of the course with the model engaged (77.5 m" in also
     assert (
         f"a {hz:g} Hz guidance layer with a safety reflex and a {control:g} Hz geometric controller"
         in also
@@ -721,7 +737,7 @@ def test_the_drones_defaults_are_the_numbers_the_docs_and_the_declaration_state(
     entries = registry["modules"] if isinstance(registry, dict) else registry
     (title,) = [m["title"] for m in entries if m["id"] == jd.MODULES[0]]
     assert "one guidance command held for a commit window of simulated time" in title
-    assert "the binding to the clone's own classes not yet confirmed on a host" in title
+    assert "its course flown over the clone's own classes" in title
     assert not re.search(r"\d", title.replace("PX4", ""))
 
 
@@ -807,19 +823,105 @@ def test_the_drone_clone_is_found_under_the_weights_directory_at_the_pinned_comm
     assert jd.locate(str(tree)) == tree
 
 
-#: Stand-in modules with the argument lists the seam assumes of the clone's own.
+#: Stand-in modules with the argument lists of the clone's own, which log what they are called with.
 FLIGHT = """
 class Pilot:
-    def __init__(self, model, data): ...
-    def step(self, velocity, yaw): ...
+    def __init__(self, model): self.model, self.calls = model, 0
+    def __call__(self, data, v_des, yaw_des, dt=0.002):
+        self.calls += 1
+        data.log.append(("pilot", self.calls, tuple(v_des), yaw_des, dt))
+        return v_des
+class Screen:
+    closed = False
+    def close(self): self.closed = True
 class Eye:
-    def __init__(self, model, data): ...
-    def look(self): ...
+    def __init__(self, model):
+        self.model, self.cam, self.depth, self.seg = model, "the eye's camera", Screen(), Screen()
+        self._last_seen, self._smooth = "an earlier flight", {"sec_left": [1.0]}
+    def _aim(self, pos, yaw): self.aimed = (list(pos), yaw)
+    def look(self, data, pos, yaw, t):
+        data.log.append(("look", round(t / 0.002), list(pos), yaw, self._last_seen, dict(self._smooth)))
+        self._smooth["sec_left"] = [t]
+        return {
+            "sector_range_m": {"far_left": 1.0, "left": 2.0, "center": 3.0, "right": 4.0, "far_right": 5.0},
+            "free_ahead_above_m": 45.0, "free_ahead_level_m": 6.0, "free_ahead_below_m": 7.0,
+            "path_ahead_m": 2.0, "nearest_obstacle_m": 1.0,
+            "target": {"visible": t < 0.1, "bearing_deg": -8.0 if t < 0.1 else None,
+                       "range_m": 4.5 if t < 0.1 else None, "unseen_for_s": 0.0 if t < 0.1 else 1.5},
+        }
 """
 RUN = """
+CRUISE_ALT = 1.6
+def drive_course(m, d, t): d.log.append(("drive", round(t / 0.002)))
 class Guidance:
-    def __call__(self, scene, maneuver): ...
+    def __init__(self, eye): self.eye, self.commit_left, self.held = eye, 55, None
+    def __call__(self, scene, judg, yaw, z, use_jev, fresh=False, t=0.0, pos=None):
+        if self.commit_left == 0: self.held, self.commit_left = judg["maneuver"], 55
+        self.eye.model.log.append(("guide", round(t / 0.002), self.held, dict(judg), fresh, use_jev, z))
+        return (1.0, 0.0, 0.5 if self.held == "climb" else 0.0), 0.25, self.held == "climb", t >= 0.02
 """
+
+
+class StubMujoco:
+    """The few names of MuJoCo the seam uses, over a drone that flies at the velocity of its motors. Geoms 0 and 1
+    are the drone's own, 2 to 4 the course's."""
+
+    def __init__(self, log):
+        self.log, self.contacts = log, {}
+        self.MjModel = SimpleNamespace(from_xml_path=self._model)
+        self.rendered: list = []
+
+    def _model(self, path):
+        if "bad" in Path(path).read_text():
+            raise ValueError("XML Error: Error opening file 'x2.xml'")
+        return SimpleNamespace(
+            opt=SimpleNamespace(timestep=0.002),
+            geom_bodyid=np.array([1, 1, 0, 2, 0]),
+            body=lambda name: SimpleNamespace(id={"x2": 1, "rover": 2}[name]),
+            log=self.log,
+        )
+
+    def MjData(self, model):
+        return SimpleNamespace(
+            qpos=np.zeros(7),
+            qvel=np.zeros(6),
+            ctrl=np.zeros(3),
+            contact=[],
+            ncon=0,
+            log=self.log,
+            steps=0,
+        )
+
+    def mj_resetData(self, model, data):
+        data.qpos[:], data.qvel[:], data.steps, data.ncon = 0.0, 0.0, 0, 0
+
+    def mj_forward(self, model, data):
+        self.log.append(("forward", data.qpos.tolist()))
+
+    def mj_step(self, model, data):
+        data.qpos[:3] += 0.002 * data.ctrl
+        data.qvel[:3] = data.ctrl
+        data.steps += 1
+        pairs = self.contacts.get(data.steps, [])
+        data.contact = [SimpleNamespace(geom1=a, geom2=b) for a, b in pairs]
+        data.ncon = len(pairs)
+
+    def Renderer(self, model, height, width):
+        this = self
+
+        class Renderer:
+            closed = False
+
+            def update_scene(self, data, camera):
+                this.rendered.append(camera)
+
+            def render(self):
+                return np.zeros((height, width, 3), dtype=np.uint8)
+
+            def close(self):
+                self.closed = True
+
+        return Renderer()
 
 
 @pytest.fixture
@@ -833,91 +935,248 @@ def clone_modules(monkeypatch):
         sys.modules.pop(name, None)
 
 
+PILOT_CALL = "def __call__(self, data, v_des, yaw_des, dt=0.002)"
+LOOK = "def look(self, data, pos, yaw, t)"
+STEER = "def __call__(self, scene, judg, yaw, z, use_jev, fresh=False, t=0.0, pos=None)"
+
+
 @pytest.mark.parametrize(
     "flight, run, why",
     [
-        # The seam's assumptions hold: the next thing missing is the course itself.
-        (FLIGHT, RUN, "Jev_Drone's course is not at .*world.xml"),
+        # The clone's own argument lists: the next thing missing is the course itself.
+        ((), (), "Jev_Drone's course is not at .*world.xml"),
         (
-            FLIGHT.replace("class Eye", "class Camera"),
-            RUN,
+            ("class Eye", "class Camera"),
+            (),
             "assumes a class flight.Eye; the clone at 974b4737 has none",
         ),
-        (FLIGHT, "Guidance = None", "assumes a class run.Guidance"),
+        ((), ("class Guidance", "class Guide"), "assumes a class run.Guidance"),
+        ((), ("def drive_course", "def drive"), "assumes a function run.drive_course"),
         (
-            FLIGHT.replace("def step(self, velocity, yaw)", "def step(self, command)"),
-            RUN,
-            r"assumes flight.Pilot.step\(self, velocity, yaw\), 3 arguments; at 974b4737 the signature is "
-            r"\(self, command\): correct bind\(\)",
+            (),
+            ("drive_course(m, d, t)", "drive_course(m, d)"),
+            r"assumes run.drive_course\(model, data, t\), 3 arguments; at 974b4737 the signature is \(m, d\)",
         ),
         (
-            FLIGHT,
-            RUN.replace(
-                "(self, scene, maneuver)", "(self, scene, maneuver, risk, lost)"
+            (PILOT_CALL, "def __call__(self, command)"),
+            (),
+            r"assumes flight.Pilot.__call__\(self, data, velocity, yaw, dt\), 5 arguments; at 974b4737 the "
+            r"signature is \(self, command\): correct bind\(\)",
+        ),
+        (
+            (),
+            (STEER, "def __call__(self, scene, maneuver)"),
+            r"assumes run.Guidance.__call__\(self, scene, judgment, .*\), 9 arguments",
+        ),
+        (
+            (),
+            ("def __init__(self, eye)", "def __init__(self)"),
+            r"assumes run.Guidance\(eye\), 1 argument;",
+        ),
+        (
+            (
+                "def __init__(self, model): self.model",
+                "def __init__(self, model, data): self.model",
             ),
-            r"assumes run.Guidance.__call__\(self, scene, maneuver\), 3 arguments",
+            (),
+            r"assumes flight.Pilot\(model\), 1 argument; at 974b4737 the signature is \(model, data\)",
         ),
         (
-            FLIGHT,
-            "class Guidance:\n    def __init__(self, model): ...\n    def __call__(self, a, b): ...",
-            "assumes run.Guidance\\(\\), 0 arguments",
+            ("def __init__(self, model):\n", "def __init__(self, model, data):\n"),
+            (),
+            r"assumes flight.Eye\(model\), 1 argument; at 974b4737 the signature is \(model, data\)",
         ),
         (
-            FLIGHT.replace(
-                "class Pilot:\n    def __init__(self, model, data)",
-                "class Pilot:\n    def __init__(self, model)",
-            ),
-            RUN,
-            r"assumes flight.Pilot\(model, data\), 2 arguments; at 974b4737 the signature is \(model\)",
+            (LOOK, "def look(self)"),
+            (),
+            r"assumes flight.Eye.look\(self, data, position, yaw, t\), 5 arguments; at 974b4737 the signature is "
+            r"\(self\)",
         ),
         (
-            FLIGHT.replace(
-                "class Eye:\n    def __init__(self, model, data)",
-                "class Eye:\n    def __init__(self, model, data, camera)",
-            ),
-            RUN,
-            r"assumes flight.Eye\(model, data\), 2 arguments; at 974b4737 the signature is "
-            r"\(model, data, camera\)",
-        ),
-        (
-            FLIGHT.replace("def look(self)", "def look(self, frame)"),
-            RUN,
-            r"assumes flight.Eye.look\(self\), 1 argument; at 974b4737 the signature is \(self, frame\)",
+            ("def _aim", "def aim"),
+            (),
+            r"assumes flight.Eye._aim\(self, position, yaw\); the class at 974b4737 defines no _aim",
         ),
         # A method the class does not define: a class is callable itself (it constructs), which is not the
-        # guidance's own call, and a missing step or look is refused in the seam's words too.
+        # guidance's own call, and a missing look is refused in the seam's words too.
         (
-            FLIGHT,
-            "class Guidance:\n    def steer(self, scene, maneuver): ...",
-            r"assumes run.Guidance.__call__\(self, scene, maneuver\); the class at 974b4737 defines no "
-            r"__call__: correct bind\(\)",
+            (),
+            (STEER, "def steer(self, scene)"),
+            r"assumes run.Guidance.__call__\(.*\); the class at 974b4737 defines no __call__: correct bind\(\)",
         ),
         (
-            FLIGHT.replace(
-                "def step(self, velocity, yaw)", "def fly(self, velocity, yaw)"
-            ),
-            RUN,
-            r"assumes flight.Pilot.step\(self, velocity, yaw\); the class at 974b4737 defines no step",
-        ),
-        (
-            FLIGHT.replace("def look(self)", "def see(self)"),
-            RUN,
-            r"assumes flight.Eye.look\(self\); the class at 974b4737 defines no look",
-        ),
-        # A method a base class of the clone defines is the class's own.
-        (
-            FLIGHT,
-            "class Base:\n    def __call__(self, scene, maneuver): ...\nclass Guidance(Base): ...",
-            "Jev_Drone's course is not at .*world.xml",
+            (LOOK, "def see(self)"),
+            (),
+            r"assumes flight.Eye.look\(.*\); the class at 974b4737 defines no look",
         ),
     ],
 )
 def test_the_seam_refuses_a_clone_whose_classes_are_not_the_ones_it_assumes(
     tmp_path, clone_modules, flight, run, why
 ):
-    clone = clone_at(tmp_path, PINNED, **{"flight.py": flight, "run.py": run})
+    files = {"flight.py": FLIGHT, "run.py": RUN}
+    for name, change in (("flight.py", flight), ("run.py", run)):
+        if change:
+            assert files[name].count(change[0]) == 1, change
+            files[name] = files[name].replace(*change)
+    clone = clone_at(tmp_path, PINNED, **files)
     with pytest.raises(jd.Refusal, match=why):
         jd.bind(clone, False)
+
+
+def test_a_method_of_a_base_class_is_the_clones_own(tmp_path, clone_modules):
+    derived = (
+        RUN.replace("class Guidance:", "class Base:") + "class Guidance(Base): ..."
+    )
+    clone = clone_at(tmp_path, PINNED, **{"flight.py": FLIGHT, "run.py": derived})
+    with pytest.raises(jd.Refusal, match="Jev_Drone's course is not at"):
+        jd.bind(clone, False)
+
+
+@pytest.fixture
+def bound(tmp_path, clone_modules, monkeypatch):
+    """The seam over the stand-in clone and the stand-in MuJoCo, and the log of their calls."""
+    log: list = []
+    fake = StubMujoco(log)
+    monkeypatch.setitem(sys.modules, "mujoco", fake)
+    files = {"flight.py": FLIGHT, "run.py": RUN, "world.xml": "<mujoco/>"}
+    clone = clone_at(tmp_path, PINNED, **files)
+
+    def make(render=False, **options):
+        rig = jd.bind(clone, render)
+        mode = {"render_mode": "rgb_array"} if render else {}
+        return jd.JevDroneEnv(rig, **mode, **options), rig
+
+    return SimpleNamespace(make=make, log=log, mujoco=fake, clone=clone)
+
+
+def test_the_seam_flies_the_clones_layers_as_its_own_episode_loop_does(bound):
+    env, rig = bound.make()
+    bound.log.clear()
+    obs, _ = env.reset(seed=3)
+    # The start its seed gives, draw for draw, and an eye that remembers nothing of an earlier flight.
+    rng = np.random.default_rng(3)
+    x, y = 1.5 + rng.uniform(-0.3, 0.3), rng.uniform(-0.5, 0.5)
+    assert bound.log == [
+        ("forward", [x, y, 1.6, 1.0, 0.0, 0.0, 0.0]),
+        ("look", 0, [x, y, 1.6], 0.0, None, {}),
+    ]
+    assert obs["position"].tolist() == [x, y, 1.6]
+    bound.log.clear()
+    env.step([HOLD])
+    # The eye looks every 33 steps, the guidance is asked every 10, and the pilot and the course move at every one.
+    at = {
+        kind: [e[1] for e in bound.log if e[0] == kind]
+        for kind in ("look", "guide", "drive")
+    }
+    assert at["look"] == [33, 66, 99, 132, 165, 198]
+    assert at["guide"] == list(range(0, 200, 10)) and at["drive"] == list(range(200))
+    pilot = [e for e in bound.log if e[0] == "pilot"]
+    assert [e[1] for e in pilot] == list(range(1, 201))
+    assert {e[2:] for e in pilot} == {((1.0, 0.0, 0.0), 0.25, 0.002)}
+    # Within a step: the look, the guidance on what it saw, the pilot, then the course moves.
+    order = [e[0] for e in bound.log]
+    assert order[:3] == ["guide", "pilot", "drive"]
+    # Each look is fresh for the first tick after it and stale for the next.
+    guide = [e for e in bound.log if e[0] == "guide"]
+    fresh = [e[1] for e in guide if e[4]]
+    assert fresh == [0, 40, 70, 100, 140, 170]
+    # The judgment is the command alone: fresh, without risk, and the rover not declared lost.
+    judgment = guide[0][3]
+    assert guide[0][5] is True and guide[0][6] == pytest.approx(1.6)
+    assert (judgment["maneuver"], judgment["source"]) == ("hold_course", "jev")
+    assert (judgment["age_s"], judgment["risk"], judgment["target_truly_lost"]) == (
+        0,
+        0,
+        0,
+    )
+
+
+def test_a_new_command_is_taken_at_its_first_tick_and_the_state_says_what_it_did(bound):
+    env, rig = bound.make()
+    env.reset(seed=0)
+    bound.log.clear()
+    obs = env.step([HOLD])[0]
+    assert obs["command_ticks"].tolist() == [0] and obs["reflex_ticks"].tolist() == [19]
+    # The guidance would keep a maneuver for 55 ticks; a window is 20.
+    obs = env.step([CLIMB])[0]
+    held = [e[2] for e in bound.log if e[0] == "guide"]
+    assert held == ["hold_course"] * 20 + ["climb"] * 20
+    assert obs["command_ticks"].tolist() == [20] and obs["reflex_ticks"].tolist() == [
+        20
+    ]
+    # What the eye saw, by name; a rover out of view has no bearing or range, and how long it has been.
+    assert obs["sector_range_m"].tolist() == [1, 2, 3, 4, 5]
+    assert obs["free_ahead_m"].tolist() == [45, 6, 7]
+    seen = {k: v.tolist() for k, v in obs.items() if k.startswith("rover")}
+    assert seen == {
+        "rover_visible": [0],
+        "rover_bearing_deg": [0],
+        "rover_range_m": [0],
+        "rover_unseen_s": [1.5],
+    }
+    first = env.reset(seed=0)[0]
+    assert first["rover_visible"].tolist() == [1] and first[
+        "rover_bearing_deg"
+    ].tolist() == [-8]
+    assert first["command_ticks"].tolist() == [0] and first[
+        "reflex_ticks"
+    ].tolist() == [0]
+    # The pilot starts afresh with the flight.
+    bound.log.clear()
+    env.step([HOLD])
+    assert [e[1] for e in bound.log if e[0] == "pilot"][:2] == [1, 2]
+    # A rover never seen in this flight is told apart from one just lost.
+    rig.world.scene["target"]["unseen_for_s"] = None
+    assert rig.world.state()["rover_unseen_s"] == -1
+    # The planner is told what the commands do.
+    assert env.action_doc.endswith(jd._JevGuidance.notes)
+    assert drone()[0].action_doc.endswith("climb passes over the beam")
+
+
+def test_the_seam_counts_what_the_drone_touched_and_ends_a_flight_on_the_deck(bound):
+    # The course's geom 2 twice and geom 3 once, the drone's own two against each other, two of the course's.
+    bound.mujoco.contacts = {5: [(0, 2)], 6: [(2, 1), (0, 1)], 9: [(3, 0), (2, 4)]}
+    env, rig = bound.make(goal_m=50.0)
+    env.reset(seed=0)
+    obs, *_, info = env.step([HOLD])
+    assert info["collisions"] == 2 and obs["collisions"].tolist() == [2]
+    env.reset(seed=0)
+    assert rig.world.collisions() == 0
+    # Below 0.35 m for more than 750 steps (1.5 s): the flight is over, not solved.
+    rig.world.data.qpos[2] = 0.3
+    ends = [env.step([HOLD]) for _ in range(4)]
+    assert [e[2] for e in ends] == [False, False, False, True]
+    info = ends[-1][4]
+    assert info["lost"] == "the drone is down" and info["is_success"] is False
+    assert info["guidance_ticks"] == 16
+    # A step above it takes two back.
+    env.reset(seed=0)
+    rig.world.data.qpos[2] = 0.3
+    env.step([HOLD])
+    assert rig.world._low == 200
+    rig.world.data.qpos[2] = 1.0
+    rig.world.step([0.0, 0.0, 0.0])
+    assert rig.world._low == 198
+
+
+def test_the_seams_picture_is_the_eyes_own_camera_and_closing_closes_it(bound):
+    env, rig = bound.make(render=True)
+    env.reset(seed=0)
+    assert env.render().shape == (*jd.FRAME, 3)
+    assert bound.mujoco.rendered == ["the eye's camera"]
+    assert rig.world.eye.aimed == (rig.world.position.tolist(), 0.0)
+    env.close()
+    assert rig.world.eye.depth.closed and rig.world.eye.seg.closed
+    assert rig.world._renderer.closed
+    plain, _ = bound.make()
+    plain.reset(seed=0)
+    assert plain.render() is None
+    plain.close()
+    # A course without its aircraft (setup.sh was not run) is refused with what to do.
+    (bound.clone / "world.xml").write_text("bad")
+    with pytest.raises(jd.Refusal, match="setup.sh fetches the Skydio X2 model"):
+        bound.make()
 
 
 def test_a_module_of_the_clones_name_from_elsewhere_is_refused(tmp_path, clone_modules):
