@@ -10,9 +10,18 @@
  * mounted `--vla-adapter` name) runs that VLA alone instead of the planner (../../planner/vla-alone.ts).
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -557,6 +566,19 @@ export default function libero(pi: ExtensionAPI) {
 	registerDetectionFlags(pi);
 	// --touch: the finger pads' contact forces and the wrist sensor, from the simulator (../primitives/touch.ts).
 	registerTouchFlag(pi);
+	pi.registerFlag("record-dir", {
+		type: "string",
+		default: "",
+		description:
+			"Record every env step, camera frame and simulator state into a folder per session under this one, for `python -m pi_embodied_services.oxs.write`",
+	});
+	let recordDir = "";
+	// The record names the calls of this session, whose file goes beside it.
+	pi.on("session_shutdown", (_event, ctx) => {
+		const file = ctx.sessionManager.getSessionFile();
+		if (recordDir && file && existsSync(recordDir) && existsSync(file))
+			copyFileSync(file, join(recordDir, "session.jsonl"));
+	});
 
 	let env: RpcClient;
 	let vla: RpcClient;
@@ -2121,6 +2143,13 @@ export default function libero(pi: ExtensionAPI) {
 		if (why) throw new Error(why);
 		sam3 = new RpcClient(service(pi, "sam3"));
 		const endpoint = pi.getFlag("env-url") as string | undefined;
+		const records = flag("record-dir", "");
+		if (records && endpoint)
+			throw new Error("--record-dir is for a server pi starts: start that one with its own --record-dir");
+		// A cell run again keeps the earlier record.
+		const cell = join(resolve(records), `${suite}_t${task}_s${seed}`);
+		recordDir = records ? cell : "";
+		for (let n = 2; records && existsSync(recordDir); n++) recordDir = `${cell}_${n}`;
 		if (endpoint) {
 			// `URL#token=HEX` for a server that requires its RPC token, as every robot attaches.
 			env = await attach(endpoint);
@@ -2143,6 +2172,7 @@ export default function libero(pi: ExtensionAPI) {
 					...geometryArgs(pi),
 					...scriptedArgs(pi),
 					...touchArgs(pi),
+					...(recordDir ? ["--record-dir", recordDir] : []),
 					// MotorMind's scene; in MotorMind mode its home, its truth log, and its debug RPCs only for a
 					// privileged run (the interface checks).
 					...(side === "true" ? ["--side-camera"] : []),

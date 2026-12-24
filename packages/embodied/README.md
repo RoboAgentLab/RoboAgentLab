@@ -55,6 +55,10 @@ so a session, its `robot_result` row and the eval scripts never notice which pla
   sessions: `src/modes/finetuned/sessions_to_sft.ts` (or `python -m pi_embodied_services.finetuned.sessions_to_sft`),
   which renders the prompts with the same functions, leaves out runs that claimed success where the environment or the
   operator judged otherwise, and refuses to write a prompt with a manifest variable that `--vars` left unfilled.
+- `--record-dir <dir>` (LIBERO) records a session as data: every env step's action, camera frames and full simulator
+  state, the initial scene, and which tool call or program took which steps; a rehearsal's steps are left out.
+  `python -m pi_embodied_services.oxs.write` turns the records into one OXS-Format v1.0 dataset, which LeRobot v3.0
+  loads, and `python -m pi_embodied_services.oxs.replay` runs its episodes again and compares each with its record.
 - The replay (`src/capabilities/flash`) plays whatever kind the plan file holds (`src/capabilities/flash/kinds.ts`
   reads units and program plans by content; a tool plan stays the robot's hook's). `--flash-plan <file>` names a plan
   directly. Code runs only from a plan that `--flash-plan` names or the deployment's `dirs.flash_plans` holds, outside the
