@@ -19,16 +19,18 @@
  * failed without images, so the teacher's call right after one is no step.
  *
  * - tools: a step is a call to one of the robot's tools (or finish) that did not fail; the prompt is
- *   the tools template over the robot's manifest tools (`--tools` restricts them to those the student
- *   will be offered), the recent calls and the last result, exactly as the provider renders it; the
+ *   the tools template over the robot's manifest tools as the session declared them to the teacher
+ *   (`--tools` restricts them to those the student will be offered), the recent calls and the last result, exactly as the provider renders it; the
  *   output is the call as JSON.
  * - code: a step is a `run_code` call whose result ran (status ran, no error); the prompt is the code
  *   template over the tier's primitives (`--code-api`, else the session's recorded `code_api`; the
  *   `code_api` entry's available set bounds them), rendered as code mode renders them; the output is
  *   the program in a fenced block.
  *
- * `--vars` fills the manifest's `{{name}}` variables as the robot would (e.g. `arms=;image_size=512`):
- * a session does not record them, so a prompt that would show one unfilled is refused and names it.
+ * What the robot fills into the manifest's `{{name}}` variables is read from the session: pi records the
+ * tools with their filled descriptions, the `robot_system_prompt` entry the variables. `--vars` (e.g.
+ * `arms=;image_size=512`) goes over them, and fills the manifest where a session holds neither (older
+ * ones, in code mode); a prompt that would still show a variable unfilled is refused and names it.
  *
  * `--dry-run` prints the counts per session and in all, and writes nothing.
  */
@@ -41,12 +43,13 @@ import { hasSessionHeader, isSessionFile } from "../../infra/session-files.ts";
 import {
 	loadManifest,
 	type Manifest,
+	type ManifestEntry,
 	tools as manifestTools,
 	toolDescription,
 	toolSchema,
 	type Vars,
 } from "../../primitives/manifest.ts";
-import { sessionPrimitives } from "../../primitives/prompt-primitives.ts";
+import { PROMPT_ENTRY, sessionPrimitives } from "../../primitives/prompt-primitives.ts";
 import { CODE_API_ENTRY, type CodeApiTier, codeEntries, codePrimitives } from "../../primitives/registry.ts";
 import { RESULT_ENTRY, TASK_ENTRY } from "../../robot.ts";
 import { codeTier, renderPrimitives } from "../code/index.ts";
@@ -160,11 +163,14 @@ export function parseVars(spec: string): Vars {
 
 /**
  * The manifest's tools as the provider offers them (schema and description from the manifest), plus
- * finish. A list variable an enum names (`"values": "{{cameras}}"`) must come from `--vars`: the robot
- * fills it at run time from its flags, which a session file does not hold; every missing one is named.
+ * finish. The robot fills a list variable an enum names (`"values": "{{cameras}}"`) at run time from its
+ * flags; one that is in neither the session nor `--vars` is refused, and every missing one is named.
  */
-export function offeredTools(m: Manifest, vars: Vars, only?: readonly string[]): ToolSpec[] {
-	const entries = manifestTools(m).filter((e) => !e.module && (!only || only.includes(e.name)));
+export function offeredTools(m: Manifest, vars: Vars, only?: readonly string[], privileged = false): ToolSpec[] {
+	const all = manifestTools(m).filter((e) => !e.module && (!only || only.includes(e.name)));
+	// Of a tool's two variants the robot registers one: the simulator's under --privileged, else the other.
+	const rank = (e: ManifestEntry) => ((e.tier === "privileged") === privileged ? 0 : 1);
+	const entries = all.filter((e) => !all.some((o) => o !== e && o.name === e.name && rank(o) < rank(e)));
 	const lists = new Set<string>();
 	for (const e of entries)
 		for (const p of Object.values(e.params ?? {})) {
@@ -188,6 +194,32 @@ export function offeredTools(m: Manifest, vars: Vars, only?: readonly string[]):
 			`the ${m.robot} manifest's tools take ${missing.join(" and ")}: pass --vars "${[...[...lists].map((v) => `${v}=a,b`), ...single.map((v) => `${v}=...`)].join(";")}" with what the robot fills in`,
 		);
 	return [...list, FINISH_TOOL];
+}
+
+/** The robot's prompt entry of a session: the last, or none. */
+const promptEntry = (entries: SessionEntry[]): Json => custom(entries, PROMPT_ENTRY).pop() ?? {};
+
+/**
+ * The manifest's tools as the session declared them to the teacher (pi's transcript: name, filled description and
+ * schema), in the manifest's order, plus finish; undefined for a session that declares none of them. A tool the
+ * robot's requests left out at the end (the prompt entry's `tools`) was not on offer.
+ */
+export function declaredTools(entries: SessionEntry[], m: Manifest, only?: readonly string[]): ToolSpec[] | undefined {
+	const shown = promptEntry(entries).tools;
+	const declared = new Map<string, ToolSpec>();
+	for (const e of messages(entries) as (Message & { toolsAdded?: ToolSpec[]; toolsRemoved?: { name: string }[] })[]) {
+		if (e.role !== "system") continue;
+		// With the robot's own list a tool removed when the session closed still counts as offered.
+		if (!Array.isArray(shown)) for (const t of e.toolsRemoved ?? []) declared.delete(t.name);
+		for (const { name, description, parameters } of e.toolsAdded ?? [])
+			declared.set(name, { name, description, parameters });
+	}
+	const ours = new Set(manifestTools(m).flatMap((e) => (e.module ? [] : [e.name])));
+	const list = [...ours]
+		.filter((name) => !Array.isArray(shown) || shown.includes(name))
+		.flatMap((name) => declared.get(name) ?? []);
+	if (!list.length) return undefined;
+	return [...list.filter((t) => !only || only.includes(t.name)), FINISH_TOOL];
 }
 
 /** The manifest variables a rendered text still shows as `{{name}}`, each once. */
@@ -354,7 +386,7 @@ export function convert(o: {
 	"include-failures"?: boolean;
 	"dry-run"?: boolean;
 }) {
-	const vars = parseVars(o.vars ?? "");
+	const given = parseVars(o.vars ?? "");
 	const only = o.tools
 		?.split(",")
 		.map((s) => s.trim())
@@ -378,6 +410,8 @@ export function convert(o: {
 		}
 		const m = loadManifest(robot);
 		const task = o.task ?? who.task;
+		const privileged = custom(entries, RESULT_ENTRY).pop()?.privileged === true;
+		const vars = { ...(promptEntry(entries).vars as Vars | undefined), ...given };
 		const image = (step: number, i: number, data: string) => {
 			const rel = join("images", name, `${String(step).padStart(4, "0")}_${i}.png`);
 			if (!dry) {
@@ -388,7 +422,12 @@ export function convert(o: {
 		};
 		const mine =
 			o.surface === "tools"
-				? toolSamples(entries, offeredTools(m, vars, only), task, image)
+				? toolSamples(
+						entries,
+						(o.vars ? undefined : declaredTools(entries, m, only)) ?? offeredTools(m, vars, only, privileged),
+						task,
+						image,
+					)
 				: codeSamples(entries, sessionCodeApi(entries, m, vars, o["code-api"] ?? ""), task, image);
 		report.push({ session: file, samples: mine.length });
 		samples.push(...mine);
