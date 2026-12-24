@@ -161,6 +161,9 @@ test("units grounding: each MV_* is one 2 cm step along the Sawyer's world axes 
 	assert.ok(EMPTY_WIDTH_M > 0.023 && EMPTY_WIDTH_M < 0.04, "above the empty-close pad distance, below a held puck");
 });
 
+/** What the server gives for a pixel (row 75) that shows the background. */
+const FAR = [-73.99, 89.86, -32.42];
+
 /** A fake Metaworld env server running reach-v3 seed 0, with the perception primitives when `perception`. */
 async function fakeMetaworld(perception = false) {
 	const obs = () => ({
@@ -197,7 +200,12 @@ async function fakeMetaworld(perception = false) {
 		if (c.method === "env.back_project")
 			return c.kwargs.pixels
 				? c.kwargs.pixels.map(() => [1, 1, 1])
-				: { camera: "agentview", resolution: "low", pixel: [3, 4], world_xyz: [1, 1, 1] };
+				: {
+						camera: "agentview",
+						resolution: "low",
+						pixel: [3, 4],
+						world_xyz: c.kwargs.row === 75 ? FAR : [1, 1, 1],
+					};
 		if (c.method === "env.segment")
 			return { found: true, camera: "agentview", world_xyz: [1, 1, 1], mask: [[true]], overlay_png_base64: "AAAA" };
 		if (["env.push", "env.pull", "env.pick", "env.place"].includes(c.method)) {
@@ -418,10 +426,17 @@ test("segment, back_project and set_gripper run the env server's methods with th
 		col_range: [2, 6],
 	});
 	assert.deepEqual(b.details.world_xyz, [1, 1, 1]);
+	assert.equal(b.details.note, undefined);
+	const far = await s.run("back_project", { row: 75, col: 198 });
+	assert.deepEqual(far.details.world_xyz, FAR, "the point itself is still given");
+	assert.match(far.details.note, /well outside the workspace: the pixel shows the floor or the background/);
 	const g = await s.run("set_gripper", { close: true });
 	assert.deepEqual(env.calls.find((c) => c.method === "env.set_gripper")!.kwargs, { close: true });
 	assert.equal(g.details.result.gripper, "close");
 	assert.equal(g.details.step, 2, "every control step the server ran");
+	// 0.8 - 0.6 is a little more than 0.2: a move exactly at the limit is sent.
+	await s.run("move_delta", { delta_xyz: [0.8 - 0.6, 0, 0] });
+	assert.equal(env.calls.filter((c) => c.method === "env.move_delta").length, 1);
 });
 
 test("--scripted: push, pull, pick and place run on the env server, count its steps and latch its success", async (t) => {

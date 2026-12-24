@@ -858,7 +858,7 @@ class MetaworldEnvFacade(
         record the video."""
         delta = np.asarray(delta_xyz, dtype=np.float64).reshape(3)
         norm = float(np.linalg.norm(delta))
-        if not norm <= MAX_MOVE_M:
+        if not norm <= MAX_MOVE_M + 1e-9:
             raise ValueError(
                 f"delta moves {norm:.4f} m; the limit is {MAX_MOVE_M} m per call. Split the motion."
             )

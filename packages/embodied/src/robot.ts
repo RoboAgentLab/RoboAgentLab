@@ -1860,12 +1860,12 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
  * Refuse a real-robot `move_delta` larger than one call may move, in meters. The services clip each
  * servo step on the server (0.02 m) but bound no call's total; their tasks document the per-call
  * limit only in the prompt ("Keep translation commands at or below 0.02 m per call"). The
- * tighter of that and `cap` applies.
+ * tighter of that and `cap` applies, with room for rounding: 0.8 - 0.6 is a little more than 0.2.
  */
 export function checkMove(delta: number[], cap: number, constraints: string[] = []) {
 	const limit = moveLimit(cap, constraints);
 	const norm = Math.hypot(...delta);
-	if (!(norm <= limit))
+	if (!(norm <= limit + 1e-9))
 		throw new Error(
 			`delta_xyz moves ${round(norm, 4)} m; the limit is ${limit} m per call. Split the motion into smaller calls.`,
 		);

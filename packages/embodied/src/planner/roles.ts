@@ -19,7 +19,10 @@
  *   without a report. The last role reports with a line of its text, `SUBGOAL DONE` or `SUBGOAL FAILED: <reason>`
  *   (`reported`); the upper role reads the line in its note. A report without a tool call is answered in the same turn
  *   (the sequence runs again, at most MAX_PASSES times), since a turn without a call would end pi's loop; a report
- *   beside a call lets the call run, and the upper role speaks on the next turn.
+ *   beside a call lets the call run, and the upper role speaks on the next turn. `finish` ends the
+ *   episode, not the subgoal, so the last role does not call it alone: such a reply is held back (none of its calls
+ *   runs), counts as a report, and the upper role says in the same turn whether the task is over. `finish` runs when
+ *   the last role calls it, without a report line, after the upper role answered this turn, or on the turn's last pass.
  *
  * Each role is asked with the session's transcript (system prompt, tools, images) plus a user note: its name and place
  * in the sequence, its prompt, and what the roles before it said this turn (and the first-turn roles earlier). Only
@@ -129,7 +132,12 @@ export function parseRoles(text: string, where = "--roles"): Role[] {
 export type Said = { name: string; turn: number; text: string };
 
 /** Why an upper role (`at_boundary`) is asked: the first subgoal, the last role's report on it, or `every` turns gone. */
-export type Boundary = { why: "first" | "done" | "failed" | "every"; line?: string };
+export type Boundary = {
+	why: "first" | "done" | "failed" | "every";
+	line?: string;
+	/** The call to `finish` that was held back, as `finish (<status>): <summary>`. */
+	held?: string;
+};
 /** A subgoal an upper role set before, with how it ended. */
 export type Subgoal = { text: string; end: string };
 
@@ -152,7 +160,13 @@ function boundaryNote(role: Role, actor: string, b: Boundary, past: Subgoal[]): 
 	if (b.why === "first") return `Set the first subgoal: the ${actor} acts on it, turn after turn, until it reports.`;
 	if (b.why === "every")
 		return `${before}The ${actor} has acted ${role.every} turn${role.every === 1 ? "" : "s"} on your last subgoal without reporting. Keep it or set another; if the task is complete, tell the ${actor} to finish it.`;
-	return `${before}The ${actor} reported on your last subgoal: ${b.line}\nCheck the report against what you see, then set the next subgoal; if the task is complete, tell the ${actor} to finish it.`;
+	const report = [
+		...(b.line ? [`The ${actor} reported on your last subgoal: ${b.line}`] : []),
+		...(b.held
+			? [`The ${actor} called ${b.held}\nThat ends the whole episode, so none of the calls of that reply ran.`]
+			: []),
+	].join("\n");
+	return `${before}${report}\nCheck the report against what you see, then set the next subgoal; if the task is complete, tell the ${actor} to finish it.`;
 }
 
 /** The user note a role sees after the transcript; `boundary`: why an upper role is asked, `past`: its subgoals so far. */
@@ -178,7 +192,7 @@ export function roleNote(
 		...(earlier.length ? ["What the roles before you said:", ...earlier] : []),
 		...(last && uppers.length
 			? [
-					`The subgoal is set by the ${uppers.join(" and the ")}, who speaks again only when you report. Once it is reached, reply with the line SUBGOAL DONE and no tool call; if it cannot be reached, with SUBGOAL FAILED: and the reason. You are then given the next subgoal.`,
+					`The subgoal is set by the ${uppers.join(" and the ")}, who speaks again only when you report. Once it is reached, reply with the line SUBGOAL DONE and no tool call; if it cannot be reached, with SUBGOAL FAILED: and the reason. You are then given the next subgoal. finish ends the whole episode, not the subgoal: call it, without a SUBGOAL line, only when the task itself is complete or cannot be done.`,
 				]
 			: []),
 		last
@@ -359,6 +373,8 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 			return o.report ?? (role.every !== undefined && o.turns >= role.every ? { why: "every" } : undefined);
 		};
 		let pass = 1;
+		/** Whether an upper role spoke this turn on how its subgoal goes. */
+		let answered = false;
 		for (let i = 0; i < list.length; i++) {
 			const role = list[i];
 			const last = i === list.length - 1;
@@ -385,7 +401,10 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 			const before = kept.find((s) => s.name === role.name);
 			const ended: Subgoal[] =
 				boundary && boundary.why !== "first" && before
-					? [...(past.get(role.name) ?? []), { text: before.text, end: boundary.line ?? "no report" }]
+					? [
+							...(past.get(role.name) ?? []),
+							{ text: before.text, end: boundary.line ?? boundary.held ?? "no report" },
+						]
 					: [];
 			if (rest.signal?.aborted) return finish(errored(MODEL, new Error("aborted"), true));
 			const note: Message = {
@@ -430,14 +449,24 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 				return finish(r.message);
 			}
 			if (last) {
-				const report = open.size ? reported(textOf(r.message)) : undefined;
+				const calls = r.message.content.filter((c) => c.type === "toolCall");
+				const ends = open.size ? calls.find((c) => c.name === "finish") : undefined;
+				let report = open.size ? reported(textOf(r.message)) : undefined;
+				// `finish` ends the episode with the subgoal: the upper role, unless it just answered, is asked first.
+				const held = ends !== undefined && pass < MAX_PASSES && (report !== undefined || !answered);
+				if (held) {
+					const { status, summary } = ends.arguments as { status?: unknown; summary?: unknown };
+					report ??= { why: status === "success" ? "done" : "failed" };
+					report.held = `finish (${status}): ${brief(String(summary ?? ""), 500)}`;
+					counts.dropped_calls += calls.length;
+					entry.roles[entry.roles.length - 1].dropped_calls = calls.length;
+				}
 				for (const o of open.values()) {
 					o.turns++;
 					o.report = report;
 				}
-				const calls = r.message.content.some((c) => c.type === "toolCall");
-				if (!report || calls || pass === MAX_PASSES) return finish(r.message, r.events);
-				// The subgoal ended and nothing is called: the upper role sets the next one now.
+				if (!report || (calls.length && !held) || pass === MAX_PASSES) return finish(r.message, r.events);
+				// The subgoal ended and nothing runs: the upper role sets the next one now.
 				pass++;
 				said = [];
 				i = -1;
@@ -450,6 +479,7 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 				open.set(role.name, { turns: 0 });
 				past.set(role.name, ended);
 				subgoals[boundary.why]++;
+				answered ||= boundary.why !== "first";
 			}
 		}
 	}

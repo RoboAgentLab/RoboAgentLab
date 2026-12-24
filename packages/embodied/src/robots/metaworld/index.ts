@@ -59,6 +59,20 @@ import { sideBySide } from "../maniskill/index.ts";
 const SYSTEM = template(new URL("./SYSTEM.md", import.meta.url));
 const EXPLORE = template(new URL("./explore.md", import.meta.url));
 
+/** Farther than this outside the workspace box a pixel shows the floor or the background, m. */
+const BEYOND_M = 0.1;
+const BEYOND_NOTE =
+	"This point is well outside the workspace: the pixel shows the floor or the background, not something on the table. Pick the object's own pixel.";
+
+/** Whether a back-projected point lies more than BEYOND_M outside the task's workspace box. */
+export function beyond(xyz: unknown, box?: { min: number[]; max: number[] }): boolean {
+	return (
+		box !== undefined &&
+		Array.isArray(xyz) &&
+		xyz.some((v, k) => v < box.min[k] - BEYOND_M || v > box.max[k] + BEYOND_M)
+	);
+}
+
 /** Metaworld's MT50 task names (`metaworld.env_dict.ALL_V3_ENVIRONMENTS`), the server's table. */
 export const TASKS = [
 	"assembly-v3",
@@ -511,7 +525,7 @@ export default function metaworld(pi: ExtensionAPI) {
 	/** One server-side closed-loop move with an optional gripper command; every control step goes to the video. */
 	async function move(delta: Vec3, grip: "open" | "close" | null, signal: AbortSignal | undefined, retreat = false) {
 		const norm = Math.hypot(...delta);
-		if (!(norm <= MAX_MOVE_M))
+		if (!(norm <= MAX_MOVE_M + 1e-9))
 			throw new Error(`delta moves ${round(norm, 4)} m; the limit is ${MAX_MOVE_M} m per call. Split the motion.`);
 		const r = await call<MoveResult>(
 			"env.move_delta",
@@ -644,9 +658,10 @@ export default function metaworld(pi: ExtensionAPI) {
 		);
 	});
 
-	robot.tool("back_project", "", Type.Object({}), async (params: Json) =>
-		text(await call<Json>("env.back_project", params)),
-	);
+	robot.tool("back_project", "", Type.Object({}), async (params: Json) => {
+		const r = await call<Json>("env.back_project", params);
+		return text(beyond(r.world_xyz, workspace) ? { ...r, note: BEYOND_NOTE } : r);
+	});
 
 	// Molmo pointing on the current images (active with --point).
 	mountGraspTool(
