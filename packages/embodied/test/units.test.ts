@@ -1990,6 +1990,36 @@ test("point: each mark is drawn alone, checked by a side VLM call and corrected,
 	assert.equal(off.details.points[0].verified, undefined);
 });
 
+test("point: the way from the gripper to a mark is given in the arm's own units, and follows the gripper", async () => {
+	const point: UnitsSpec["point"] = {
+		cameras: ["agentview"],
+		// The toy gripper starts at [0.5, 0, 0.2]; MV_LEFT is -y.
+		locate: async (_camera, pts) => ({ xyz: pts.map(([y]) => (y > 0.9 ? null : [0.486, -0.071, 0.196])) }),
+	};
+	const f = await toyRobot({ "units-plugins": "proprioception,point", "units-point-verify": "0" }, { point });
+	const r = await f.run("point", {
+		camera: "agentview",
+		points: [
+			{ label: "can", yx: [500, 500] },
+			{ label: "sky", yx: [950, 500] },
+		],
+	});
+	assert.equal(r.details.points[0].from_gripper, "MV_BACK 1.4 cm, MV_LEFT 7.1 cm", "0.4 cm down is left out");
+	assert.equal("from_gripper" in r.details.points[1], false, "no depth, no way");
+	const moved = head(await f.run("act", { unit: "MV_LEFT", n: 4 }));
+	assert.match(
+		moved,
+		/Point can .*xyz \[0\.486, -0\.071, 0\.196\] m; from the gripper: MV_BACK 1\.4 cm, MV_RIGHT 0\.9 cm$/m,
+	);
+	assert.match(moved, /Point sky .*: no depth$/m);
+	const near = await toyRobot(
+		{ "units-plugins": "point", "units-point-verify": "0" },
+		{ point: { cameras: ["agentview"], locate: async () => ({ xyz: [[0.501, 0, 0.203]] }) } },
+	);
+	const at = await near.run("point", { camera: "agentview", points: [{ label: "cube", yx: [1, 1] }] });
+	assert.equal(at.details.points[0].from_gripper, "within 0.5 cm");
+});
+
 test("the units' point records proposed keypoints and what the robot's locate provides, and no Molmo, which a robot's Molmo point records", async () => {
 	// The shared manifest entry named point is Molmo's. LIBERO's manifest declares it because the units' point plugin
 	// registers its tool under that name (LIBERO's Molmo is molmo_point); ./fixtures/manifests/toypoint.json does too.
