@@ -394,7 +394,7 @@
 		{
 			"id": "exec/drone",
 			"state": "partial",
-			"title": "flight controller (Jev_Drone's MuJoCo quadrotor behind a gym bridge adapter: one guidance command held for a commit window of simulated time, flown over stand-in layers in the tests; the binding to the clone's own classes not yet confirmed on a host, its course not yet run, PX4 and real drones not yet)"
+			"title": "flight controller (Jev_Drone's MuJoCo quadrotor behind a gym bridge adapter: one guidance command held for a commit window of simulated time, its course flown over the clone's own classes; PX4 and real drones not yet)"
 		},
 		{
 			"id": "exec/safety",
