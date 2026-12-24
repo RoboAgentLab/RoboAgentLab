@@ -60,7 +60,6 @@ import inspect
 import json
 import math
 import os
-import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -70,6 +69,12 @@ from typing import Any, Protocol
 import numpy as np
 
 from pi_embodied_services.robots.gym_bridge.adapters.base import Box, EnvAdapter
+from pi_embodied_services.robots.gym_bridge.adapters.clone import (  # noqa: F401 (head_commit: its tests)
+    Refusal,
+    head_commit,
+    locate_clone,
+    weights_dir,
+)
 
 #: The bridge's ``--env`` for this adapter.
 ENV = "pi_embodied_services.robots.gym_bridge.adapters.jev_drone:make"
@@ -97,12 +102,6 @@ EYE_STEPS = 33
 DOWN_BELOW, DOWN_STEPS = 0.35, 750
 #: The camera image ``render()`` gives, height and width in pixels.
 FRAME = (480, 640)
-
-
-class Refusal(RuntimeError):
-    """The adapter's own refusal: the clone is absent or at another commit, its classes are not the ones the seam
-    assumes, or the ablation did not fly what it is named for. The message says what to do; the ablation's command
-    line prints it alone, without a traceback."""
 
 
 # ---- what the adapter needs of the three layers ----
@@ -177,60 +176,16 @@ class Rig:
 # ---- the clone ----
 
 
-def weights_dir() -> Path:
-    """``$PI_EMBODIED_WEIGHTS``, else ``~/.cache/pi-embodied`` (services/setup.sh's default)."""
-    given = os.environ.get("PI_EMBODIED_WEIGHTS", "").strip()
-    return Path(given).expanduser() if given else Path.home() / ".cache" / "pi-embodied"
-
-
-def head_commit(clone: Path) -> str | None:
-    """The commit ``clone`` has checked out, read from its ``.git`` without running git: ``HEAD`` when it holds a
-    commit (a detached checkout), else the ref it names, loose or in ``packed-refs``. None when it cannot be read."""
-    git = clone / ".git"
-    try:
-        if git.is_file():
-            # A worktree or a submodule: .git is a file that names the directory.
-            git = (clone / git.read_text().partition("gitdir:")[2].strip()).resolve()
-        head = (git / "HEAD").read_text().strip()
-        if head.startswith("ref:"):
-            ref = head[4:].strip()
-            if (git / ref).is_file():
-                head = (git / ref).read_text().strip()
-            else:
-                packed = (git / "packed-refs").read_text().splitlines()
-                head = next(
-                    (line.split()[0] for line in packed if line.split()[1:] == [ref]),
-                    "",
-                )
-    except OSError:
-        return None
-    return head if re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", head) else None
-
-
 def locate(clone: str | os.PathLike | None = None) -> Path:
-    """The clone's directory (``clone``, else :data:`CLONE` under :func:`weights_dir`), checked: it exists and has
-    the pinned commit checked out. A :class:`Refusal` says where to put it, at which commit, and how that is checked."""
-    path = Path(clone).expanduser() if clone else weights_dir() / CLONE
-    how = (
-        f"the adapter reads the checked-out commit from {path / '.git'} (HEAD, else the ref HEAD names: what "
-        f"`git -C {path} rev-parse HEAD` prints) and takes only one that starts with {COMMIT}"
+    """The clone's directory (``clone``, else :data:`CLONE` under :func:`weights_dir`), checked by
+    :func:`~.clone.locate_clone`."""
+    return locate_clone(
+        Path(clone).expanduser() if clone else weights_dir() / CLONE,
+        name="Jev_Drone",
+        repo=REPO,
+        commit=COMMIT,
+        then=", then its own setup.sh there (it fetches the Skydio X2 model)",
     )
-    if not path.is_dir():
-        raise Refusal(
-            f"Jev_Drone's clone is not at {path}: git clone {REPO} {path} && git -C {path} checkout {COMMIT}, then "
-            f"its own setup.sh there (it fetches the Skydio X2 model); {how}"
-        )
-    found = head_commit(path)
-    if found is None:
-        raise Refusal(
-            f"{path} has no commit to read (no .git, or a HEAD that names none): clone {REPO} there with git and "
-            f"check out {COMMIT}; {how}"
-        )
-    if not found.startswith(COMMIT):
-        raise Refusal(
-            f"{path} is at commit {found[:12]}, not {COMMIT}: git -C {path} checkout {COMMIT}; {how}"
-        )
-    return path
 
 
 def clone_module(clone: Path, name: str) -> Any:

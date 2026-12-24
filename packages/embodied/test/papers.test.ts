@@ -511,6 +511,14 @@ test("exec/drone is partial with its provider, and Jev Drone's declaration claim
 	assert.ok((jev?.taxonomy.also ?? []).some((s) => /^not here: the repository's own planner/.test(s)));
 });
 
+test("DexSkydive's declaration runs the hand's own policy and claims no run", () => {
+	const dex = papers.find((p) => p.id === "dexskydive");
+	assert.ok(dex?.compose.exec.includes("exec/policy"));
+	assert.deepEqual([dex?.mode, dex?.settings, dex?.reproduce], ["catalog", [], []]);
+	assert.equal(dex?.paper.sha, "23471082");
+	assert.ok((dex?.taxonomy.also ?? []).some((s) => /^not here: the web page and the agent's clicks/.test(s)));
+});
+
 test("mem/preferences is partial with its provider, and TidyBot's declaration claims no run", () => {
 	const prefs = registry.find((m) => m.id === "mem/preferences");
 	assert.equal(prefs?.state, "partial");
