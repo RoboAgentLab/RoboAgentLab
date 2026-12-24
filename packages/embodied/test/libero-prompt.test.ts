@@ -947,3 +947,11 @@ test("--touch: LIBERO's pure code prompt explains state.touch at every tier, the
 		assert.doesNotMatch(both, /\nSTATE:\n- With touch|the `state` every result returns has `touch`/, variant);
 	}
 });
+
+test("--record-dir is refused for a server pi did not start: that one records by its own flag", async (t) => {
+	const dir = join(mkdtempSync(join(tmpdir(), "record-")), "records");
+	const s = await session(t, { "record-dir": dir });
+	assert.deepEqual(s.active(), []);
+	assert.ok(s.notices.some((n) => n.includes("start that one with its own --record-dir")));
+	assert.equal(existsSync(dir), false);
+});

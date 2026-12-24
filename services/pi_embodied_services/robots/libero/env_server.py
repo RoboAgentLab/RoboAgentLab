@@ -28,11 +28,13 @@ import os
 import random
 import sys
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
+from pi_embodied_services.oxs.record import recording
 from pi_embodied_services.robots.libero import motormind_rig as rig
 from pi_embodied_services.utils import (
     collision,
@@ -859,8 +861,10 @@ def make_env(
     seed: int,
     suite_name: str = "libero_spatial",
     max_episode_steps: int = 10000,
+    record_dir: str | None = None,
 ) -> LiberoEnv:
-    """Build a single-env LiberoEnv pinned to ``task_id`` / ``seed``."""
+    """Build a single-env LiberoEnv pinned to ``task_id`` / ``seed``. With ``record_dir`` its worker records
+    every episode there (oxs/record.py)."""
     from rlinf.envs.libero.libero_env import LiberoEnv
     from rlinf.envs.libero.utils import benchmark as _bench_mod
 
@@ -877,11 +881,15 @@ def make_env(
 
     class SeededLiberoEnv(LiberoEnv):
         def get_env_fns(self):
+            fns = super().get_env_fns()
+            if record_dir:
+                # Innermost, so that every step is one the env took.
+                fns = [recording(fn, record_dir) for fn in fns]
             return [
                 _rehearsal_worker(
                     _motormind_worker(_exposing_poses(_seeding_globals(fn)))
                 )
-                for fn in super().get_env_fns()
+                for fn in fns
             ]
 
     return SeededLiberoEnv(
@@ -913,6 +921,9 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
     _reach: "reach.ReachPreview | None" = None
     #: The env steps of a tool's motion (``tool_call``), else None.
     _record: list | None = None
+    #: ``--record-dir``, and whether a recorded call is running (one inside it is part of it).
+    _recording: bool = False
+    _noting: bool = False
     #: The gripper's reset pose (position, xyzw), home_pose's target.
     _home: tuple | None = None
     _aligner: WristAligner | None = None
@@ -935,8 +946,12 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         mm_truth: str | None = None,
         privileged: bool = False,
         touch: bool = False,
+        recording: bool = False,
     ):
         self._env = env
+        # --record-dir: the env's worker records every step; the facade tells it where an episode
+        # begins, which call took which steps, and what a rehearsal takes back (oxs/record.py).
+        self._recording = bool(recording)
         self._env_idx = 0
         self._closed = False
         # --touch: env.touch_state and the summary in get_state (utils/touch.py); the meta says so.
@@ -1128,6 +1143,46 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
             restore=self._restore,
         )
 
+    def record_turns(self) -> None:
+        """Wrap the registered calls that may step the env, so that the record names each one that did, with its
+        arguments and its steps. Called once everything else is installed on ``_rpc``."""
+
+        def noting(name: str, fn):
+            @functools.wraps(fn)
+            def call(*args, **kwargs):
+                if self._noting:
+                    return fn(*args, **kwargs)
+                self._noting = True
+                start = self._worker_call("record_steps")["steps"]
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    self._noting = False
+                    given = {k: v for k, v in kwargs.items() if k != "tool_call"}
+                    if args:
+                        given["args"] = list(args)
+                    self._worker_call(
+                        "record_turn",
+                        name,
+                        json.dumps(
+                            given,
+                            default=lambda v: (
+                                v.tolist() if hasattr(v, "tolist") else str(v)
+                            ),
+                        ),
+                        start,
+                    )
+
+            return call
+
+        for name, fn in list(self._rpc.items()):
+            if name == "code.run" or (
+                name.startswith("env.")
+                and name != "env.reset"
+                and name not in self._readonly_methods
+            ):
+                self._rpc[name] = noting(name, fn)
+
     def _has(self, capability: str) -> bool:
         """What this server can serve of the manifest's ``requires``."""
         grasp = self._grasp
@@ -1261,6 +1316,8 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         self._terminated = self._truncated = False
         self._last_obs = obs
         self._home = (self._eef(), self._quat_xyzw())
+        if self._recording:
+            self._worker_call("record_begin")
         info = to_numpy_tree(info)
         return dict(info) if isinstance(info, dict) else {}
 
@@ -1427,6 +1484,8 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         simulator's in its worker process, RLinf's env around it (its step count, its latched
         success, the last raw observation), the planner's ids and this facade's own account."""
         self._worker_call("rehearse_take")
+        if self._recording:
+            self._worker_call("record_hold")
         fields = (
             *self._EPISODE_FIELDS,
             *(n for n in vars(self) if n.startswith("_mm_")),
@@ -1445,6 +1504,8 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
 
     def _restore(self, saved: dict) -> None:
         self._worker_call("rehearse_put")
+        if self._recording:
+            self._worker_call("record_back")
         sim_snapshot.put_graph(saved["env"])
         sim_snapshot.put_random(saved["random"])
         vars(self).update(saved["refs"])
@@ -3694,6 +3755,12 @@ def main():
         help="read the finger pads' contact forces and the wrist's force-torque sensor "
         "(env.touch_state, and a summary in every get_state)",
     )
+    p.add_argument(
+        "--record-dir",
+        default=None,
+        help="record every episode's steps, frames and simulator states into this folder, for "
+        "`python -m pi_embodied_services.oxs.write`",
+    )
     args = p.parse_args()
 
     # --cuda-device (else the deployment's, else the first CUDA_VISIBLE_DEVICES entry) pins CUDA
@@ -3712,6 +3779,7 @@ def main():
         args.seed,
         suite_name=args.suite,
         max_episode_steps=args.max_episode_steps,
+        record_dir=args.record_dir,
     )
     facade = LiberoEnvFacade(
         raw_env,
@@ -3737,6 +3805,7 @@ def main():
         mm_truth=args.mm_truth,
         privileged=args.privileged,
         touch=args.touch,
+        recording=bool(args.record_dir),
     )
     # --sam3 / --unidepth: env.detect, env.select_detection, env.reject_detection, env.enhance_depth,
     # on the views the grasp planner and code mode read (its own env.segment stays).
@@ -3748,6 +3817,14 @@ def main():
         grasp=facade._grasp,
         mutating=LIBERO_MOTIONS,
     )
+    if args.record_dir:
+        # What the records are of; `write` reads it. code.run is installed first, so that it is noted too.
+        facade._manifest_ready()
+        facade.record_turns()
+        served = {**facade.get_env_meta(), "language": facade.get_task_language()}
+        served["libero_type"] = os.environ.get("LIBERO_TYPE", "standard")
+        Path(args.record_dir).mkdir(parents=True, exist_ok=True)
+        Path(args.record_dir, "server.json").write_text(json.dumps(served))
     try:
         facade.serve(
             transport=args.transport,

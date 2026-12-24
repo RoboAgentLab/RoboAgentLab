@@ -118,6 +118,7 @@ const REFUSED: Readonly<Record<string, string>> = {
 	"policy-store": KEPT,
 	"object-memory-dir": KEPT,
 	"gumi-record": KEPT,
+	"record-dir": KEPT,
 	"ft-api-key": SECRET,
 	"dashboard-token": SECRET,
 };
