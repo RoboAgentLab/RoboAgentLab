@@ -1,0 +1,46 @@
+{
+	"id": "dexskydive",
+	"paper": {
+		"name": "DexSkydive",
+		"arxiv": "2612.30130",
+		"repo": "gulucaptain/DexSkydive",
+		"sha": "23471082",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O2/A1",
+		"also": [
+			"a computer-use agent presses the buttons of a web page while a Wuji Hand 2 spins a pen in MuJoCo; a button's sentence goes through a small text model, a curve model draws the joint reference every 20 ms, a frozen residual policy adds the contact correction (exec/policy), and a safety filter tries each planned change in a copy of the simulation first",
+			"here: a gym bridge adapter presses one of the page's 13 buttons, or none, per window of simulated time, over the repository's own modules run under Node.js from a clone at the pinned commit; the same commands through the repository's own loop give the same motion, tick for tick",
+			"not here: the web page and the agent's clicks on it, the pen spinning on while the agent thinks, free-text commands, the paper's trials and the real hand"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/gym-bridge"
+		],
+		"obs": [
+			"obs/rgb",
+			"obs/proprio",
+			"obs/sim_state"
+		],
+		"act": [
+			"act/skills"
+		],
+		"exec": [
+			"exec/policy"
+		],
+		"loop": [
+			"loop/turns"
+		],
+		"mem": [
+			"mem/history"
+		],
+		"infra": [],
+		"evo": []
+	},
+	"settings": [],
+	"reproduce": []
+}

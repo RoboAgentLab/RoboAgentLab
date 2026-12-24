@@ -989,6 +989,43 @@ adapter and no result of a planner.
 Not part of this yet: Jev_Drone's own planner, asynchronous and advisory, with its hosted model; its tunnel
 experiment; and the other Jev works (the PX4 room search among them).
 
+`exec/policy` also runs under a dexterous hand: DexSkydive's pen spinning behind the gym bridge
+(`pi_embodied_services/robots/gym_bridge/adapters/dexskydive.py`). DexSkydive (`gulucaptain/DexSkydive`, Apache-2.0)
+lets a computer-use agent press buttons on a web page while a Wuji Hand 2 (20 joints) spins a pen in MuJoCo. A button
+sends a fixed sentence to a small text model, a learned curve model draws the joint reference every 20 ms, a frozen
+residual policy adds the contact correction, and a safety filter tries every planned change in a copy of the simulation
+before the hand makes it. Nothing of it is copied: `dexskydive_host.mjs`, beside the adapter, loads the repository's
+own modules under Node.js from a clone at commit `23471082`, and the adapter talks to it over a pipe. The action is one
+whole number: 0 presses nothing, 1 to 13 press the page's buttons (hold, resume, spin the pen, five for the speed, four
+that shift the thumb or the index finger, and one that resets them). It is pressed at the start of a window of
+`window_s` simulated seconds (1 by default), and the simulation is paused between two steps (`timing`), whereas on the
+page the pen spins on while the agent thinks: a run here says nothing about a planner's latency and is not the paper's
+live trial. The state has the joints and their targets, the pen's place from the wrist, how far it has turned and how
+fast, whether the hand holds still or is about to, the speed, the finger shifts, and how often the safety filter
+stepped in. Success is the pen having turned `goal_deg` (360 by default) either way; a dropped pen ends the episode
+unsolved, and `episode_s` (40 s) truncates it. Seed 0 starts as the page does; the others take the repository's three
+recorded starts of the same motion in turn. `render_mode` `rgb_array` draws the state in this Python's `mujoco`, which
+steps nothing.
+
+```bash
+W=${PI_EMBODIED_WEIGHTS:-~/.cache/pi-embodied}
+git clone https://github.com/gulucaptain/DexSkydive $W/dexskydive
+git -C $W/dexskydive checkout 23471082
+# Node.js 22 or newer on the path, or named in PI_EMBODIED_NODE; no GPU. mujoco in the bridge's venv for pictures only
+MUJOCO_GL=egl pi -e packages/embodied/src/robots/gym_bridge \
+    --task pi_embodied_services.robots.gym_bridge.adapters.dexskydive:make \
+    --gym-kwargs '{"render_mode": "rgb_array"}'
+```
+
+It has run the clone on a Linux host (2026-12-24, no GPU). Eight episodes, 11,500 control ticks in all, were run again
+through the clone's own `run` with the same commands taken from its buttons' definitions in the place of the text
+model: the joints and the pen were the same to the last bit at the end of every window. `spin_pen` once and then `wait`
+turns the pen a full circle in 12 s from seed 0 and between 760 and 835 degrees in 30 s from the three starts, with no
+drop: a check of the adapter and no result of a planner. A planner has run it too (Qwen3.8-27B on vLLM, tools, with
+pictures, `goal_deg` 720, seeds 0 to 2): three of three solved, each by `spin_pen`, in two of them a faster speed, and
+waiting. Pressing `spin_pen` and waiting reaches 720 degrees from these starts as well, so the runs show that the path
+works and not what a planner adds. The gym bridge has no embodiment kind for a hand: the run is recorded as `arm`.
+
 `act/symbolic` over `exec/pddl` on a symbolic world (`env/mock`; `src/infra/symbolic.ts`) splits the work as LLM+P
 does: a writer turns an instruction into PDDL, a planner finds the actions, and the world runs them:
 

@@ -42,10 +42,11 @@
  *      --gym-embodiment drone
  *
  * An environment may declare the registry modules an episode of it runs (the server's `env.get_env_meta` `modules`:
- * the Isaac Lab backend's `env/isaac-lab`, the drone adapter's `exec/drone`): the run records them. They are checked
+ * the Isaac Lab backend's `env/isaac-lab`, the drone adapter's `exec/drone`, the pen-spinning hand's `exec/policy`
+ * from `adapters.dexskydive:make`): the run records them. They are checked
  * against the registry when the episode starts, since no manifest names them: one the registry lacks or marks planned
- * stops the start. An environment may also say how its steps relate to time (`timing`: the drone adapter holds one
- * guidance command for a fixed window of simulated time per step, and the simulation is paused between steps); the
+ * stops the start. An environment may also say how its steps relate to time (`timing`: the drone and the hand hold one
+ * command for a fixed window of simulated time per step, and the simulation is paused between steps); the
  * result carries it.
  */
 
