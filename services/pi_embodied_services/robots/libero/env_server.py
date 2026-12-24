@@ -36,7 +36,7 @@ import numpy as np
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
 from pi_embodied_services.oxs.record import recording
 from pi_embodied_services.robots.libero import motormind_rig as rig
-from pi_embodied_services.robots.libero import setpoint
+from pi_embodied_services.robots.libero import setpoint, timed
 from pi_embodied_services.utils import (
     collision,
     ground_truth,
@@ -2116,21 +2116,37 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
             "environment": setpoint.ENVIRONMENT,
             "instruction": setpoint.mirrored(self.get_task_language() or ""),
             "step_budget": setpoint.STEP_BUDGET.get(self._meta.get("suite"), 300),
+            "timed_step_budget": timed.STEP_BUDGET.get(self._meta.get("suite"), 450),
             "terminated": self._terminated,
             "truncated": self._truncated,
         }
 
     def setpoint_delta(
-        self, x, y, z, roll, pitch, yaw, width, max_steps: int = setpoint.MAX_STEPS
+        self,
+        x,
+        y,
+        z,
+        roll,
+        pitch,
+        yaw,
+        width,
+        max_steps: int = setpoint.MAX_STEPS,
+        timing: dict | None = None,
     ) -> dict:
         """Change the arm's pose and the gripper's width by these amounts from where they are measured now, under
         SPAR's motion law (setpoint.py): it ends when they are reached and the robot is at rest, or where something
-        holds it up. The gripper opens or closes fully by the sign of its change; 0 keeps the fingers as they are."""
+        holds it up. The gripper opens or closes fully by the sign of its change; 0 keeps the fingers as they are.
+        ``timing`` plays the planner's thinking as control steps (timed.py): its ``budget`` takes the place of
+        ``max_steps``, and the result says in ``clock`` where the steps went."""
         arm = {"x": x, "y": y, "z": z, "roll": roll, "pitch": pitch, "yaw": yaw}
         action = setpoint.checked({"arm": arm, "gripper": {"width": width}})
+        if timing is not None:
+            timing = timed.checked_timing(timing)
+            max_steps = timing["budget"]
         steps, outcome, cancelled = 0, "ended", False
-        if self._live():
-            self._worker_call("setpoint_begin", action)
+        began = self._live()
+        if began:
+            self._worker_call("setpoint_begin", action, timing)
         while self._live():
             if self.stop_requested():
                 outcome, cancelled = "cancelled", True
@@ -2152,6 +2168,11 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
             steps,
             cancelled,
             outcome=outcome,
+            **(
+                {"clock": self._worker_call("setpoint_clock")}
+                if began and timing
+                else {}
+            ),
             **({} if not self._live() else {"observation": self.setpoint_state(True)}),
         )
 

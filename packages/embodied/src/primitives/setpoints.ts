@@ -18,6 +18,18 @@ export type SetpointObservation = {
 	environment: string;
 	instruction: string;
 	step_budget: number;
+	/** The control steps an episode has when the planner's thinking takes some of them (`timing`). */
+	timed_step_budget?: number;
+};
+
+/** Where the control steps of a motion with `timing` went, and what was waited, in ms. */
+export type MotionClock = {
+	execution_steps: number;
+	idle_steps: number;
+	provisional_steps: number;
+	braking_steps: number;
+	idle_before_ms: number;
+	idle_after_ms: number;
 };
 
 /** The details of a setpoint tool's result; `observation` is absent once the episode ended (the pictures are the content's). */
@@ -25,6 +37,7 @@ export type SetpointDetails = {
 	setpoints: {
 		observation?: Omit<SetpointObservation, "frames"> & { cameras: string[] };
 		outcome?: string;
+		clock?: MotionClock;
 		steps_used: number;
 		terminated: boolean;
 		truncated: boolean;
@@ -50,7 +63,7 @@ export const setpointsMissing = (pi: ExtensionAPI, meta: { setpoints?: boolean }
 
 /** A setpoint tool's result: the numbers as text, then the pictures in the model's order. */
 export function setpointResult(
-	r: { outcome?: string; steps_used?: number; terminated?: unknown; truncated?: unknown },
+	r: { outcome?: string; clock?: unknown; steps_used?: number; terminated?: unknown; truncated?: unknown },
 	observation?: SetpointObservation,
 ) {
 	const ended = { terminated: Boolean(r.terminated), truncated: Boolean(r.truncated) };
@@ -60,6 +73,7 @@ export function setpointResult(
 		setpoints: {
 			...(observation ? { observation: { ...(rest as Omit<SetpointObservation, "frames">), cameras } } : {}),
 			...(r.outcome === undefined ? {} : { outcome: r.outcome }),
+			...(r.clock ? { clock: r.clock as MotionClock } : {}),
 			steps_used: r.steps_used ?? 0,
 			...ended,
 		},

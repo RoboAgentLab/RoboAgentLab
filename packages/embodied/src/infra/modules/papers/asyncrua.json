@@ -1,0 +1,78 @@
+{
+	"id": "asyncrua",
+	"paper": {
+		"name": "AsyncRUA",
+		"arxiv": "2612.35234",
+		"repo": "SuhZhang/AsyncRUA",
+		"sha": "78eee8fa",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O1/A1",
+		"also": [
+			"a schedule around a frozen planner (SPAR), no planner of its own"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/libero",
+			"env/libero-plus",
+			"env/libero-pro"
+		],
+		"obs": [
+			"obs/rgb",
+			"obs/proprio"
+		],
+		"act": [
+			"act/waypoint"
+		],
+		"exec": [
+			"exec/osc"
+		],
+		"loop": [
+			"loop/turns",
+			"loop/finetuned"
+		],
+		"mem": [
+			"mem/history"
+		],
+		"infra": [
+			"infra/serve",
+			"infra/eval"
+		],
+		"evo": []
+	},
+	"settings": [],
+	"reproduce": [
+		{
+			"suite": "libero",
+			"setting": "SPAR-9B-RL-LIBERO-Fast, async, 2,000 episodes; 99.45% with the arm waiting for each answer",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.993,
+				"source": "README of SuhZhang/AsyncRUA at 78eee8fa"
+			},
+			"level": "runnable",
+			"measured": {
+				"value": 0.9,
+				"episodes": 40,
+				"run": "2026-12-25, SPAR-9B-RL-LIBERO-Fast on vLLM on one A100 (0.9 s an answer), async, seed 0 of the 40 tasks, 1,500 control steps; 0.975 with sync (docs/modules-and-papers.md)"
+			}
+		},
+		{
+			"suite": "libero-pro",
+			"setting": "SPAR-9B-RL-LIBERO-Fast, async, 8,000 episodes; 77.85% with the arm waiting for each answer",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.794,
+				"source": "README of SuhZhang/AsyncRUA at 78eee8fa"
+			},
+			"level": "not_run",
+			"measured": null
+		}
+	]
+}

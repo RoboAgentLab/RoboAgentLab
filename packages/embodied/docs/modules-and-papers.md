@@ -1008,7 +1008,8 @@ JPEGs turned by 180 degrees, and the task's words "left" and "right" swapped wit
 primitives and any planner may be given them.
 
 ```bash
-vllm serve SPAR-9B-RL-LIBERO-Fast --served-model-name spar-9b --dtype bfloat16 --limit-mm-per-prompt '{"image": 160}'
+vllm serve SPAR-9B-RL-LIBERO-Fast --served-model-name spar-9b --dtype bfloat16 --limit-mm-per-prompt '{"image": 160}' \
+  --enable-prefix-caching --mamba-cache-mode align
 src/robots/libero/eval.sh runs/spar libero_spatial 0-9 0 --libero-type standard --setpoints \
   -e src/modes/spar --model spar/<provider>/spar-9b
 ```
@@ -1025,6 +1026,42 @@ card reports 99.6, 100, 99.8 and 98.6% over 500 episodes each. 35 is the default
 2612.35234), which measured 99.45% over 2,000 episodes with the same checkpoint, gives an episode 100 answers and
 LIBERO-10 780 control steps. Give LIBERO-10 more answers. Every answer adds two images to the conversation and vLLM
 refuses a request above `--limit-mm-per-prompt`, so that number has to be at least twice `--spar-max-turns`.
+
+`--spar-schedule` puts such an episode on a clock that runs while the model answers (`src/modes/spar/schedule.ts` and
+`robots/libero/timed.py`). By default (`off`) the simulator waits and thinking costs nothing. With `sync` the arm holds
+its pose for as long as each answer took, in control steps of 50 ms. `async` is AsyncRUA (`SuhZhang/AsyncRUA`, MIT, arXiv
+2612.35234), which keeps the arm moving with the same frozen model. While one command is carried out the model is asked
+for the next from the latest images and the state expected at the command's end; this forecast is not kept in the
+conversation. After the motion the new observation is answered as always, and meanwhile the arm already moves on the
+forecast, with the gripper left alone. When a number of the answer comes out more than 1 cm or 0.05 rad from the
+forecast's, or the gripper differently, the arm brakes until the answer is complete. When both moves are at least 2 cm
+long, turn by at most 60 degrees and leave the gripper, the arm goes on past the waypoint without stopping.
+
+The simulator cannot run while a request is out, so the times are measured first (from the request to its last text)
+and played by the motion: `setpoint_delta` takes them as `timing` and returns in `clock` where the steps went. An
+episode has AsyncRUA's budgets, 100 answers and 330, 420, 450 or 780 control steps for spatial, object, goal and
+LIBERO-10, waiting included; `--spar-max-steps` replaces them. A request above two seconds stops the simulator, and the
+clock counts it. The episode's time is a `spar_clock` entry: waiting plus executed steps. It depends on the server and
+its load, so compare schedules on the same one, or play its times as another server's with `--spar-time-scale`. AsyncRUA's reuse of the forecast as draft tokens of the answer is left out: it is a plugin of the
+inference engine and changes the speed only.
+
+The server decides how much there is to gain. The checkpoint is a hybrid model (Qwen3.5: linear attention with a
+recurrent state), for which vLLM 0.27.1 leaves prefix caching off, so every answer reads the whole conversation again:
+add `--enable-prefix-caching --mamba-cache-mode align`. Do not add n-gram speculation: with it answers came out with
+repeated digits (`-0.4.1`), which are no JSON. An episode of 100 answers needs `--limit-mm-per-prompt '{"image": 202}'`.
+
+Runs of 2026-12-25 (seed 0 of the 40 tasks, both schedules at once on one A100 with prefix caching, 1,500 control steps
+an episode; the times are means over the pairs in which both succeeded):
+
+| time of an answer | sync | async | episode, sync | episode, async | async faster |
+|---|---|---|---|---|---|
+| 0.9 s, as measured | 39/40 | 36/40 | 26.4 s | 32.7 s | 0 of 36 |
+| 0.36 s (`--spar-time-scale 0.4`) | 39/40 | 39/40 | 16.9 s | 15.5 s | 33 of 38 |
+
+So `async` pays when a forecast takes less time than the arm needs for a command, about half a second here. On a slower
+server it costs time: the arm waits for the forecast too, and no waypoint is passed without stopping (2.4 an episode at
+0.36 s). With AsyncRUA's own budgets and 0.9 s an answer the steps run out in waiting; the three failures of `async` on
+LIBERO-10 ran out of the 1,500 as well. AsyncRUA reports 11.47 and 7.92 s on an H100 with its own engine.
 
 `exec/policy` also runs under a dexterous hand: DexSkydive's pen spinning behind the gym bridge
 (`pi_embodied_services/robots/gym_bridge/adapters/dexskydive.py`). DexSkydive (`gulucaptain/DexSkydive`, Apache-2.0)

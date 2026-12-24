@@ -2015,6 +2015,16 @@ export default function libero(pi: ExtensionAPI) {
 			max_steps: Type.Optional(
 				Type.Integer({ minimum: 1, maximum: 100, description: "Control steps the motion may take (default 100)" }),
 			),
+			timing: Type.Optional(
+				Type.Object(
+					{},
+					{
+						additionalProperties: true,
+						description:
+							"A planner's own schedule (--spar-schedule): the time it thought, played as control steps. Leave it out",
+					},
+				),
+			),
 		}),
 		async (params) => {
 			const r = await serverMotion("env.setpoint_delta", params);
