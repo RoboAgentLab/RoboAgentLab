@@ -106,6 +106,10 @@ test("a route is checked whole before anything moves: count, each segment, total
 		checkRoute(start, [[0.1, 0, 0.3]], rig).map((v) => Number(v.toFixed(6))),
 		[0.1],
 	);
+	// 0.8 - 0.6 is a little more than 0.2: a segment, or a route, exactly at the limit is taken.
+	const fifth = waypointRig({ maxSegment: () => 0.2, maxPath: () => 0.2 }).rig;
+	assert.equal(checkRoute([0, 0.6, 0.3], [[0, 0.8, 0.3]], fifth).length, 1);
+	assert.throws(() => checkRoute([0, 0.6, 0.3], [[0, 0.80001, 0.3]], fifth), /segment 0/);
 	assert.throws(() => checkRoute(start, [], rig), /1 to 5/);
 	assert.throws(() => checkRoute(start, Array(6).fill(start), rig), /1 to 5/);
 	assert.throws(

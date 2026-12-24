@@ -24,7 +24,10 @@ const BASE = "selfhost/muse-glimmer-30b";
 const OTHER = "relay/gpt-6-astra";
 const ARGV = ["node", "pi", "--model", `roles/${BASE}`];
 /** A scripted reply: text and a tool call, an error, or silence until aborted. */
-type Script = { text?: string; call?: string; cost?: number } | { error: string; cost?: number } | "hang";
+type Script =
+	| { text?: string; call?: string; args?: Record<string, string>; cost?: number }
+	| { error: string; cost?: number }
+	| "hang";
 type Scripts = Record<string, Script | Script[]>;
 
 const model = (ref: string): Model<any> => {
@@ -143,7 +146,12 @@ function fakePi(flagValues: Record<string, unknown>) {
 						}
 						if (script.text) message.content.push({ type: "text", text: script.text });
 						if (script.call) {
-							message.content.push({ type: "toolCall", id: `id_${role}`, name: script.call, arguments: {} });
+							message.content.push({
+								type: "toolCall",
+								id: `id_${role}`,
+								name: script.call,
+								arguments: script.args ?? {},
+							});
 							message.stopReason = "toolUse";
 						}
 						stream.push({ type: "done", reason: message.stopReason as "stop", message });
@@ -560,6 +568,78 @@ test("a report beside a call lets the call run and asks the upper role on the ne
 	);
 	assert.match(noteOf(f.calls[2]), /SUBGOAL FAILED: it is behind the box/);
 	assert.deepEqual((ro.result().roles as any).subgoals, { first: 1, done: 0, failed: 1, every: 0 });
+});
+
+test("finish on a subgoal does not end the episode: the upper role is asked first, and finish after its answer runs", async (t) => {
+	const f = fakePi({ roles: rolesFile(t, LEVELS()) });
+	const ro = roles(f.pi, ARGV)!;
+	await f.emit("session_start");
+	const names = (x: any) => x.content.filter((c: any) => c.type === "toolCall").map((c: any) => c.name);
+	const over = { text: "over", call: "finish", args: { status: "success", summary: "it is up" } };
+	f.scripts.director = [
+		{ text: "find the cup" },
+		{ text: "lift the cup" },
+		{ text: "hold it" },
+		{ text: "finish it" },
+	];
+	f.scripts.actor = [{ text: "found\nSUBGOAL DONE", call: "finish" }, act, over, act, over, over];
+	assert.deepEqual(names(await f.turn()), ["move"], "with a report: the turn is the next subgoal's move");
+	assert.match(noteOf(f.calls[1]), /finish ends the whole episode, not the subgoal/);
+	assert.match(
+		noteOf(f.calls[2]),
+		/on your last subgoal: SUBGOAL DONE\nThe actor called finish \(.*\): .*\nThat ends .*none of the calls of that reply ran/,
+	);
+	assert.deepEqual(
+		f.turns()[0].roles.map((r: any) => [r.name, r.dropped_calls, r.pass]),
+		[
+			["director", 0, undefined],
+			["actor", 1, undefined],
+			["director", 0, 2],
+			["actor", 0, 2],
+		],
+	);
+	assert.deepEqual(names(await f.turn()), ["move"], "without a report line too");
+	assert.match(noteOf(f.calls[5]), /\n {2}ended: finish \(success\): it is up\n/);
+	assert.doesNotMatch(noteOf(f.calls[5]), /reported on your last subgoal/);
+	assert.deepEqual(names(await f.turn()), ["finish"], "the upper role answered: the episode ends");
+	assert.equal(f.calls.length, 10);
+	assert.equal((ro.result().roles as any).dropped_calls, 3);
+	assert.deepEqual((ro.result().roles as any).subgoals, { first: 1, done: 3, failed: 0, every: 0 });
+});
+
+test("finish runs at once when the upper role spoke at the start of the turn; a held failure counts as one", async (t) => {
+	const f = fakePi({ roles: rolesFile(t, LEVELS(1)) });
+	const ro = roles(f.pi, ARGV)!;
+	await f.emit("session_start");
+	const stop = { text: "", call: "finish", args: { status: "failure", summary: "stuck" } };
+	f.scripts.actor = [act, stop];
+	await f.turn();
+	assert.equal((await f.turn()).stopReason, "toolUse");
+	assert.equal(f.calls.length, 4, "director, actor, director (every), actor");
+	await f.emit("session_start");
+	f.scripts.actor = [stop, act];
+	await f.turn();
+	assert.deepEqual((ro.result().roles as any).subgoals, { first: 1, done: 0, failed: 1, every: 0 });
+});
+
+test("without an upper role finish runs at once", async (t) => {
+	const f = fakePi({ roles: rolesFile(t, TWO) });
+	roles(f.pi, ARGV);
+	await f.emit("session_start");
+	f.scripts.actor = { text: "over", call: "finish" };
+	assert.equal((await f.turn()).stopReason, "toolUse");
+	assert.equal(f.calls.length, 2);
+});
+
+test("an actor that reports beside finish every time ends the episode on the turn's last pass", async (t) => {
+	const f = fakePi({ roles: rolesFile(t, LEVELS()) });
+	const ro = roles(f.pi, ARGV)!;
+	await f.emit("session_start");
+	f.scripts.actor = { text: "SUBGOAL DONE", call: "finish" };
+	const m = await f.turn();
+	assert.equal(m.stopReason, "toolUse");
+	assert.equal(f.calls.filter((c) => c.role === "actor").length, MAX_PASSES);
+	assert.equal((ro.result().roles as any).dropped_calls, MAX_PASSES - 1, "the last one ran");
 });
 
 test("every asks the upper role again after that many turns without a report", async (t) => {

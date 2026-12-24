@@ -223,6 +223,9 @@ def test_move_delta_refuses_long_moves_and_targets_outside_the_workspace_box():
     )
     with pytest.raises(ValueError, match="gripper must be"):
         f.move_delta([0, 0, 0], "shut")
+    # 0.8 - 0.6 is a little more than 0.2: a move exactly at the limit is taken.
+    assert f.move_delta([0.8 - 0.6, 0, 0])["final_error_m"] < 0.01
+    f.move_delta([-0.2, 0, 0])
     # The fingers settle first (GRIPPER_STEPS), then 5 steps of 1 cm, then one settle step
     # (the mock hand tracks the mocap exactly).
     r = f.move_delta([0.05, 0, 0], "close")

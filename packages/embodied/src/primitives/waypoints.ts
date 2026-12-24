@@ -118,7 +118,7 @@ export function checkRoute(start: number[], waypoints: number[][], rig: Waypoint
 		from = w;
 	});
 	const total = lengths.reduce((a, b) => a + b, 0);
-	if (!(total <= rig.maxPath()))
+	if (!(total <= rig.maxPath() + 1e-9))
 		throw new Error(`the route is ${round(total, 4)} m long; the limit is ${rig.maxPath()} m per call`);
 	return lengths;
 }

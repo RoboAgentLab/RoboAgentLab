@@ -1197,7 +1197,9 @@ cheaper one, the last role, acts on it turn after turn.
 
 The upper role speaks on the first turn, when the last role reports (`SUBGOAL DONE` or `SUBGOAL FAILED: <reason>` on a
 line of its text), and, with `every`, after that many turns without a report. A report without a tool call is answered
-in the same turn, so the episode goes on (at most three times in one turn). The result's `roles.subgoals` counts why the
+in the same turn, so the episode goes on (at most three times in one turn). `finish`
+ends the episode, not the subgoal, so the last role's first call to it is held back and the upper role says in the same
+turn whether the task is over; called again after that answer, it runs. The result's `roles.subgoals` counts why the
 upper role spoke, and the run's modules carry `loop/hierarchy`. The upper role sees the lower one's whole transcript and
 a list of its own subgoals so far with how each ended; it
 does not itself act or check that a report is true, beyond what it sees in the pictures. A lower level that is a policy
