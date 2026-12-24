@@ -449,7 +449,7 @@
 		{
 			"id": "loop/demos",
 			"state": "partial",
-			"title": "fixed or retrieved in-context examples (file or episode store), a file's with pictures of the demonstration when it has them; demonstrations of a benchmark's own dataset not converted yet"
+			"title": "fixed or retrieved in-context examples (file or episode store), a file's with pictures of the demonstration when it has them; LIBERO's own demonstrations are converted to such a file, other datasets not yet"
 		},
 		{
 			"id": "loop/roles",
