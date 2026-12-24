@@ -150,8 +150,7 @@ class SetpointMotion:
         """The next native action and None, or None and how the motion ended (``reached`` or ``stopped``).
         ``observation`` is what the last action's step returned; the first call has none."""
         if observation is not None:
-            self.observation = observation
-            outcome = self._step_outcome()
+            outcome = self.outcome_of(observation)
             if outcome is not None:
                 return None, outcome
         return np.concatenate(
@@ -243,17 +242,26 @@ class SetpointMotion:
             return -1.0
         return 0.0
 
-    def _step_outcome(self) -> str | None:
-        previous_gap = self.gap
-        self.pos, self.quat, self.gap = self._tool(self.observation)
+    def measure(self, observation: dict[str, np.ndarray]) -> None:
+        """Read the arm and the fingers after a step, whatever it means for the motion."""
+        self.observation = observation
+        self.pos, self.quat, self.gap = self._tool(observation)
         self.vel, self.ang_vel = self._velocity()
 
-        pos_err = float(np.linalg.norm(self.pos_target - self.pos))
-        rot_err = float(np.linalg.norm(self._rotation(self.quat_target, self.quat)))
-        is_slow = (
+    def is_slow(self) -> bool:
+        return bool(
             np.linalg.norm(self.vel) < self.REST_MPS
             and np.linalg.norm(self.ang_vel) < self.REST_RADPS
         )
+
+    def outcome_of(self, observation: dict[str, np.ndarray]) -> str | None:
+        """How the step that returned ``observation`` ended the motion, or None while it goes on."""
+        previous_gap = self.gap
+        self.measure(observation)
+
+        pos_err = float(np.linalg.norm(self.pos_target - self.pos))
+        rot_err = float(np.linalg.norm(self._rotation(self.quat_target, self.quat)))
+        is_slow = self.is_slow()
 
         fingers_done = (
             self.width_target is None
@@ -419,14 +427,17 @@ def checked(action: dict[str, dict[str, Any]]) -> dict[str, dict[str, float]]:
 
 
 def on_worker(env_fn):
-    """Wrap a LIBERO worker ``env_fn`` so the env answers ``setpoint_state``, ``setpoint_begin`` and
-    ``setpoint_next`` (through the worker's ``env_call``): the motion law reads the simulator's mass matrix, joint
+    """Wrap a LIBERO worker ``env_fn`` so the env answers ``setpoint_state``, ``setpoint_begin``,
+    ``setpoint_next`` and, for a motion with ``timing`` (timed.py), ``setpoint_clock`` (through the worker's ``env_call``): the motion law reads the simulator's mass matrix, joint
     ranges and velocities at every step, and the simulator lives only there. None raises, since an exception would end
     the worker with the env: a failure comes back as ``{"error": ...}``."""
 
     def fn():
+        from pi_embodied_services.robots.libero.timed import Held, TimedMotion
+
         env = env_fn()
-        motion: dict[str, SetpointMotion] = {}
+        motion: dict[str, SetpointMotion | TimedMotion] = {}
+        held = Held()
 
         def scene():
             rob = env
@@ -453,10 +464,15 @@ def on_worker(env_fn):
             )
             return SetpointMotion.state(rob, observation)
 
-        def begin(action):
+        def begin(action, timing=None):
             rob = scene()
-            motion["now"] = SetpointMotion(rob, rob._get_observations(), action)
+            now = SetpointMotion(rob, rob._get_observations(), action)
+            motion["now"] = now if timing is None else TimedMotion(now, timing, held)
             return {}
+
+        def clock():
+            # Measured now, as the next motion will read the arm: what it holds goes on only from the same pose.
+            return motion["now"].clock(scene()._get_observations(force_update=True))
 
         def following(first=False):
             native, outcome = motion["now"].next(
@@ -467,6 +483,7 @@ def on_worker(env_fn):
         env.setpoint_state = safe(state)
         env.setpoint_begin = safe(begin)
         env.setpoint_next = safe(following)
+        env.setpoint_clock = safe(clock)
         return env
 
     return fn

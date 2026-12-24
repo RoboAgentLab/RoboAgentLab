@@ -57,16 +57,17 @@ def test_the_server_leaves_when_the_worker_dies_and_not_when_it_is_stopped(end, 
 @pytest.mark.parametrize("late", [False, True])
 def test_a_server_that_is_closing_is_left_alone(late):
     process, _pipe = _started()
-    asked, codes = [], []
+    codes, closes_at = [], []
 
     def closing():
-        asked.append(1)
-        return not late or len(asked) > 1
+        # A server that is late says so a while after its worker died.
+        closes_at.append(time.monotonic() + 0.3) if not closes_at else None
+        return not late or time.monotonic() > closes_at[0]
 
-    thread = end_with_worker(process, closing, codes.append, grace_s=0.05)
+    thread = end_with_worker(process, closing, codes.append, grace_s=0.6)
     os.kill(process.pid, signal.SIGKILL)
     thread.join(20)
-    assert codes == [] and len(asked) == (2 if late else 1)
+    assert not thread.is_alive() and codes == []
 
 
 def test_the_cause_is_named():

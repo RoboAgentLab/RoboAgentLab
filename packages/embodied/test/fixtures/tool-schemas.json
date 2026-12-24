@@ -3844,6 +3844,12 @@
 							"description": "Control steps the motion may take (default 100)",
 							"minimum": 1,
 							"maximum": 100
+						},
+						"timing": {
+							"type": "object",
+							"properties": {},
+							"additionalProperties": true,
+							"description": "A planner's own schedule (--spar-schedule): the time it thought, played as control steps. Leave it out"
 						}
 					}
 				}

@@ -10,7 +10,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import spar, { begun, parseAction, SPAR_ENTRY, sparBase, stateText, systemPrompt } from "../src/modes/spar/index.ts";
+import spar, {
+	begun,
+	parseAction,
+	SPAR_CLOCK_ENTRY,
+	SPAR_ENTRY,
+	sparBase,
+	stateText,
+	systemPrompt,
+} from "../src/modes/spar/index.ts";
+import {
+	blendOf,
+	brakeSignal,
+	type Forecast,
+	noteFields,
+	type Prediction,
+	settle,
+	type Timing,
+	type Turn,
+	targetOf,
+	timingOf,
+} from "../src/modes/spar/schedule.ts";
+import type { MotionClock } from "../src/primitives/setpoints.ts";
 import { RESULT_ENTRY } from "../src/robot.ts";
 import libero from "../src/robots/libero/index.ts";
 import { type SessionOptions, within, withSession } from "./helpers/pi-session.ts";
@@ -20,6 +41,14 @@ const STATE = { arm: { x: 45, y: -0.04, z: 26.12, roll: -3.14, pitch: 0.021, yaw
 const STATE_TEXT =
 	'{"arm": {"x": 45.0, "y": 0.0, "z": 26.1, "roll": -3.14, "pitch": 0.02, "yaw": 0.0}, "gripper": {"width": 7.8}}';
 const START = '```json\n{"arm": {"x":';
+const CLOCK: MotionClock = {
+	execution_steps: 0,
+	idle_steps: 0,
+	provisional_steps: 0,
+	braking_steps: 0,
+	idle_before_ms: 0,
+	idle_after_ms: 0,
+};
 const zero = { x: 0, y: 0, z: 0, roll: 0, pitch: 0, yaw: 0 };
 const block = (arm: object, width = 0) =>
 	`\`\`\`json\n${JSON.stringify({ arm: { ...zero, ...arm }, gripper: { width } })}\n\`\`\``;
@@ -39,6 +68,13 @@ async function episode(o: {
 	budget?: number;
 	flags?: Record<string, string>;
 	refuse?: boolean;
+	/** On a clock: what the motion reports of the time it was given, and how it ended. */
+	clock?: (timing: Timing) => Partial<MotionClock>;
+	outcome?: string;
+	/** Milliseconds before each answer, and between its beginning and its end. */
+	delay?: [number, number];
+	/** The characters of an answer that come with its beginning (5). */
+	cut?: number;
 	prompts?: number;
 	env?: Record<string, unknown>;
 	api?: string;
@@ -52,7 +88,7 @@ async function episode(o: {
 		req.on("data", (c) => {
 			body += c;
 		});
-		req.on("end", () => {
+		req.on("end", async () => {
 			requests.push({ ...JSON.parse(body), key: req.headers.authorization });
 			const answer = answers.shift() ?? " no more";
 			if (typeof answer === "number") {
@@ -60,11 +96,13 @@ async function episode(o: {
 				res.end("{}");
 				return;
 			}
+			await new Promise((r) => setTimeout(r, o.delay?.[0] ?? 0));
 			res.writeHead(200, { "Content-Type": "text/event-stream" });
 			const chunk = (delta: object, finish: string | null) =>
 				`data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 1, model: "spar-9b", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
-			res.write(chunk({ role: "assistant", content: answer.slice(0, 5) }, null));
-			res.write(chunk({ content: answer.slice(5) }, "stop"));
+			res.write(chunk({ role: "assistant", content: answer.slice(0, o.cut ?? 5) }, null));
+			await new Promise((r) => setTimeout(r, o.delay?.[1] ?? 0));
+			res.write(chunk({ content: answer.slice(o.cut ?? 5) }, "stop"));
 			res.write(
 				`data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 1, model: "spar-9b", choices: [], usage: { prompt_tokens: 700, completion_tokens: 60, total_tokens: 760 } })}\n\n`,
 			);
@@ -81,6 +119,7 @@ async function episode(o: {
 		environment: "- agentview: a camera",
 		instruction: "Pick up $& the right bowl",
 		step_budget: o.budget ?? 220,
+		timed_step_budget: 330,
 	});
 	const env = await fakeEnv((c) => {
 		if (c.method === "env.get_env_meta") return o.env ?? { setpoints: true };
@@ -94,8 +133,11 @@ async function episode(o: {
 			const done = { terminated: flag === "terminated", truncated: flag === "truncated" };
 			const steps = o.steps ?? 3;
 			return {
-				outcome: flag ? "ended" : "reached",
+				outcome: flag ? "ended" : (o.outcome ?? "reached"),
 				steps_used: steps,
+				...(c.kwargs.timing
+					? { clock: { ...CLOCK, execution_steps: steps, ...o.clock?.(c.kwargs.timing as any) } }
+					: {}),
 				...done,
 				...(flag ? {} : { observation: observation() }),
 				transitions: Array.from({ length: steps }, (_, i) => ({
@@ -173,6 +215,7 @@ async function episode(o: {
 					error: said.at(-1)?.errorMessage,
 					moves: env.calls.filter((c) => c.method === "env.setpoint_delta").map((c) => c.kwargs),
 					entries: entries(SPAR_ENTRY),
+					clocks: entries(SPAR_CLOCK_ENTRY),
 					result: entries(RESULT_ENTRY).at(-1),
 				};
 			},
@@ -333,14 +376,15 @@ test("without --setpoints, or on a server that has none, no episode starts", asy
 });
 
 /** The provider on its own: `start(entries, flags)` starts a session, `turn(messages, options)` is one request. */
-async function provider(limit = "35", entries: unknown[] = []) {
+async function provider(limit = "", entries: unknown[] = [], schedule = "off") {
 	let made: any;
 	const on: Record<string, (e: unknown, ctx: unknown) => void> = {};
 	const asked: unknown[] = [];
 	spar(
 		{
 			registerFlag: () => {},
-			getFlag: () => limit,
+			getFlag: (name: string) =>
+				name === "spar-max-turns" ? limit : name === "spar-schedule" ? schedule : undefined,
 			getActiveTools: () => ["setpoint_state", "setpoint_delta", "finish"],
 			registerProvider: (p: unknown) => {
 				made = p;
@@ -429,8 +473,8 @@ test("a session over a file with earlier calls goes on from their ids", async ()
 });
 
 test("--spar-max-turns is a whole number above 0", async () => {
-	for (const bad of ["0", "-1", "2.5", "many", ""])
-		await assert.rejects(provider(bad), /must be a whole number above 0/);
+	for (const bad of ["0", "-1", "2.5", "many"]) await assert.rejects(provider(bad), /must be a whole number above 0/);
+	await assert.rejects(provider("", [], "fast"), /--spar-schedule must be one of off, sync, async, not fast/);
 });
 
 test("the state as Python's json.dumps writes it, and the reply's beginning", () => {
@@ -469,4 +513,269 @@ test("the base model is read from --model spar/<provider>/<id> only", () => {
 	assert.equal(sparBase(["--model=spar/lab/a/b"]), "lab/a/b");
 	assert.equal(sparBase(["--model", "lab/spar-9b"]), undefined);
 	assert.equal(sparBase([]), undefined);
+});
+
+test("--spar-schedule sync: the arm waits for every answer, and the episode's time is recorded", async () => {
+	const r = await episode({
+		answers: [rest({ x: 1 }), rest({ x: 2 })],
+		flags: { "spar-schedule": "sync" },
+		delay: [60, 0],
+		clock: (t) => ({ idle_before_ms: t.idle_ms, idle_steps: 2 }),
+		ends: { at: 2, flag: "terminated" },
+	});
+	assert.equal(r.requests.length, 2, "no forecast is asked for");
+	const timings = r.moves.map((m) => m.timing as Timing & { budget: number });
+	for (const [i, t] of timings.entries()) {
+		assert.ok(t.update_ms >= 55 && t.update_ms < 5000, String(t.update_ms));
+		assert.deepEqual(t, { idle_ms: t.update_ms, update_ms: t.update_ms, budget: 330 - 3 * i });
+	}
+	assert.equal(r.moves[0].max_steps, undefined);
+	const waited = timings[0].idle_ms + timings[1].idle_ms;
+	const [clock] = r.clocks;
+	assert.ok(Math.abs(clock.idle_ms - waited) < 1e-6 && Math.abs(clock.episode_ms - waited - 300) < 1e-6);
+	assert.deepEqual(
+		[r.clocks.length, clock.schedule, clock.turns, clock.execution_steps, clock.idle_steps, clock.early_transitions],
+		[1, "sync", 2, 6, 4, 0],
+	);
+	assert.equal(r.calls.at(-1)?.[1].status, "success");
+});
+
+test("--spar-schedule async: the forecast is asked at the expected state, starts the arm, and is not remembered", async () => {
+	const r = await episode({
+		answers: [rest({ x: 5 }, -3), rest({ x: 4 }), rest({ x: 4.5 }), rest({ x: 3 })],
+		flags: { "spar-schedule": "async", "spar-max-turns": "2" },
+		delay: [0, 30],
+		clock: (t) => ({ idle_before_ms: t.idle_ms }),
+		outcome: "early_transition",
+	});
+	const [first, ahead, second] = r.requests.map((q) => q.messages);
+	assert.equal(r.requests.length, 3, "the last answer needs no forecast");
+	// The forecast's request: the first turn and its answer, then the state at the target with the same images.
+	assert.deepEqual(ahead.slice(0, 2), first.slice(0, 2));
+	assert.equal(ahead[2].content, START + rest({ x: 5 }, -3));
+	assert.match(ahead[3].content[0].text, /^\{"arm": \{"x": 50\.0, .*"gripper": \{"width": 0\.0\}\}/);
+	assert.deepEqual(ahead[3].content.slice(1), first[1].content.slice(1));
+	assert.equal(ahead.length, 5);
+	assert.match(ahead[4].content, /"x":$/);
+	assert.equal(second.length, 5, "the forecast's turn is not in the conversation");
+	assert.match(second[3].content[0].text, /^\{"arm": \{"x": 46\.0/);
+	// It started the second motion, towards the target it was made for: 50 + 4, seen from 46.
+	const t = r.moves[1].timing as Timing;
+	assert.equal(t.provisional?.arm.x, 8);
+	assert.equal(t.provisional?.steps, Math.ceil(t.update_ms / 50));
+	assert.deepEqual(r.entries[0].tokens, { input: 700, output: 60, cached: 0 }, "the answer's own");
+	assert.equal(r.entries[0].forecast.text, START + rest({ x: 4 }));
+	assert.equal(r.entries[1].forecast, undefined);
+	assert.equal(r.clocks[0].early_transitions, 2);
+	assert.match(r.calls.at(-1)?.[1].summary, /not done after 2 actions/);
+});
+
+test("a forecast that fails or is no action leaves the arm waiting", async () => {
+	for (const bad of [400, " 1, and that is all"]) {
+		const r = await episode({
+			answers: [rest({ x: 5 }), bad, rest({ x: 4 })],
+			flags: { "spar-schedule": "async", "spar-max-turns": "2" },
+			clock: (t) => ({ idle_before_ms: t.idle_ms }),
+		});
+		assert.equal(r.requests.length, 3);
+		assert.match(r.entries[0].forecast.error, /./);
+		const t = r.moves[1].timing as Timing;
+		assert.equal(t.provisional, undefined);
+		assert.ok(t.idle_ms >= t.update_ms);
+	}
+});
+
+test("an answer that leaves the forecast brakes the arm from the number on that does", async () => {
+	const r = await episode({
+		answers: [rest({ x: 5 }), rest({ x: 4 }), rest({ x: 8 }), rest({ x: 1 })],
+		flags: { "spar-schedule": "async", "spar-max-turns": "2" },
+		delay: [0, 300],
+		cut: 12,
+		clock: (t) => ({ idle_before_ms: t.idle_ms }),
+	});
+	const { provisional, update_ms } = r.moves[1].timing as Timing;
+	assert.ok(provisional && provisional.steps <= 3 && provisional.braking >= 3, JSON.stringify(provisional));
+	assert.equal(provisional.steps + provisional.braking, Math.ceil(update_ms / 50));
+});
+
+test("on a clock an episode has 100 answers, and an answer that is no action still took its time", async () => {
+	const answers = [...Array.from({ length: 36 }, () => rest({ x: 1 })), " 1, and that is all"];
+	const r = await episode({
+		answers,
+		flags: { "spar-schedule": "sync" },
+		clock: (t) => ({ idle_before_ms: t.idle_ms }),
+	});
+	assert.equal(r.requests.length, 37);
+	const all = r.entries.reduce((sum: number, e: { ms: number }) => sum + e.ms, 0);
+	assert.ok(Math.abs(r.clocks[0].idle_ms - all) < 1e-6);
+	assert.equal(r.clocks[0].turns, 37);
+});
+
+test("--spar-max-steps takes the place of the suite's budget", async () => {
+	const answers = Array.from({ length: 9 }, () => rest({ x: 1 }));
+	const off = await episode({ answers, steps: 60, flags: { "spar-max-steps": "100" } });
+	assert.deepEqual(
+		off.moves.map((m) => m.max_steps),
+		[100, 40],
+	);
+	const sync = await episode({ answers, steps: 400, flags: { "spar-max-steps": "900", "spar-schedule": "sync" } });
+	assert.deepEqual(
+		sync.moves.map((m) => (m.timing as { budget: number }).budget),
+		[900, 500, 100],
+	);
+	await assert.rejects(
+		episode({ answers: [], flags: { "spar-max-steps": "-5" } }),
+		/--spar-max-steps must be a whole number above 0, not -5/,
+	);
+});
+
+test("--spar-time-scale plays the measured times as a faster server's", async () => {
+	const answers = [rest({ x: 5 }), rest({ x: 4 }), rest({ x: 8 }), rest({ x: 1 })];
+	const flags = { "spar-schedule": "async", "spar-max-turns": "2", "spar-time-scale": "0.1" };
+	const r = await episode({
+		answers,
+		flags,
+		delay: [300, 300],
+		cut: 12,
+		clock: (t) => ({ idle_before_ms: t.idle_ms }),
+	});
+	const { provisional, update_ms } = r.moves[1].timing as Timing;
+	assert.ok(update_ms >= 59 && update_ms < 200, String(update_ms));
+	assert.ok(provisional && provisional.steps === 1 && provisional.braking >= 1, JSON.stringify(provisional));
+	assert.equal(r.clocks[0].time_scale, 0.1);
+	await assert.rejects(
+		episode({ answers: [], flags: { "spar-time-scale": "-1" } }),
+		/--spar-time-scale must be a number above 0, not -1/,
+	);
+});
+
+test("a forecast's tokens count for the turn that asked for it", async () => {
+	const p = await provider("", [], "async");
+	await p.turn([]);
+	const m = await p.turn([seen("spar_1")]);
+	assert.deepEqual([p.asked.length, m.usage.input, m.usage.output], [2, 2, 2]);
+});
+
+const act = (arm: object, width = 0) => ({ arm: { ...zero, ...arm }, gripper: { width } });
+const said2 = (ms: number, arm: object, width = 0, fields: Prediction["fields"] = []): Prediction => ({
+	action: act(arm, width),
+	ms,
+	fields,
+});
+const turnOf = (update: Prediction, forecast?: Forecast, next?: Prediction): Turn => ({
+	state: STATE,
+	update,
+	forecast,
+	next,
+	target: targetOf(STATE, update.action as any),
+});
+
+test("the expected state wraps the angles, rounds as an observation and opens or closes the gripper fully", () => {
+	const t = targetOf(STATE, act({ x: 1.26, y: 0.04, roll: -0.02 }, 0.1));
+	assert.deepEqual([t.arm.x, t.arm.y, t.arm.roll, t.gripper.width], [46.3, 0, 3.12, 8]);
+	assert.ok(Object.is(t.arm.y, 0));
+	assert.equal(targetOf(STATE, act({}, -2)).gripper.width, 0);
+	assert.equal(targetOf(STATE, act({})).gripper.width, 7.8);
+	assert.equal(targetOf({ ...STATE, arm: { ...STATE.arm, roll: 0 } }, act({ roll: -Math.PI })).arm.roll, 3.14);
+});
+
+test("the brake: the first number out of tolerance, and a gripper that goes the other way", () => {
+	const f = act({ x: 2, yaw: 0.1 }, -3);
+	assert.equal(
+		brakeSignal(f, [
+			["x", 3, 10],
+			["yaw", 0.14, 20],
+			["width", -8, 30],
+		]),
+		Number.POSITIVE_INFINITY,
+	);
+	assert.equal(
+		brakeSignal(f, [
+			["x", 3.1, 10],
+			["yaw", 0.3, 20],
+		]),
+		10,
+	);
+	assert.equal(
+		brakeSignal(f, [
+			["x", 2, 10],
+			["yaw", 0.16, 20],
+		]),
+		20,
+	);
+	assert.equal(brakeSignal(f, [["width", 0, 30]]), 30);
+	const late = turnOf(said2(320, { x: 5 }, 0, [["x", 5, 120]]), { prediction: said2(100, { x: 2 }), delay_ms: 40 });
+	assert.deepEqual(timingOf(late), {
+		idle_ms: 40,
+		update_ms: 320,
+		provisional: { arm: { ...zero, x: 2 }, steps: 3, braking: 4 },
+	});
+});
+
+test("after an early switch the forecast keeps its own target, over the wrap of an angle too", () => {
+	const anchor = { arm: { ...STATE.arm, x: 50, roll: -3.13 }, gripper: { width: 8 } };
+	const turn = turnOf(said2(100, {}), { prediction: said2(90, { x: 2, roll: 0.02 }), delay_ms: 0, anchor });
+	turn.state = { ...STATE, arm: { ...STATE.arm, x: 49, roll: 3.13 } };
+	const arm = timingOf(turn).provisional?.arm;
+	assert.equal(arm?.x, 3);
+	assert.ok(Math.abs((arm?.roll ?? 9) - (0.02 + 2 * Math.PI - 6.26)) < 1e-9);
+});
+
+test("two moves blend when both are long, nearly straight and leave the gripper", () => {
+	const at = targetOf(STATE, act({ x: 3 }));
+	assert.deepEqual(blendOf(act({ x: 3 }), act({ x: 2, y: 3.4 }), at, 9), {
+		target: at.arm,
+		arm: { ...zero, x: 2, y: 3.4 },
+		ready_ms: 9,
+	});
+	for (const [a, b] of [
+		[act({ x: 3 }), act({ x: 2, y: 3.6 })],
+		[act({ x: 1.9 }), act({ x: 3 })],
+		[act({ x: 3 }, 1), act({ x: 3 })],
+		[act({ x: 3 }), act({ x: 3 }, -1)],
+		[act({ x: 3 }), act({ x: 3, yaw: -0.11 })],
+	])
+		assert.equal(blendOf(a, b, at, 9), undefined);
+	assert.equal(timingOf(turnOf(said2(300, { x: 3 }), undefined, said2(200, { x: 3 }))).blend?.ready_ms, 500);
+});
+
+test("a request over two seconds stops the simulator: the clock counts it and nothing starts early", () => {
+	const slow = turnOf(said2(2100, { x: 3 }), { prediction: said2(100, { x: 3 }), delay_ms: 30 }, said2(100, { x: 3 }));
+	const t = timingOf(slow);
+	assert.deepEqual(t, { idle_ms: 30, update_ms: 2100 });
+	const done = settle(slow, t, { ...CLOCK, idle_before_ms: 30, execution_steps: 1 }, "early_transition", false);
+	assert.deepEqual(done, {
+		wait_ms: 2130,
+		forecast: { prediction: slow.next, delay_ms: 50, anchor: slow.target },
+	});
+	const before = turnOf(said2(300, { x: 3 }), { prediction: { ms: 2500, fields: [] }, delay_ms: 700 });
+	assert.equal(timingOf(before).idle_ms, 300);
+	assert.equal(settle(before, timingOf(before), { ...CLOCK, idle_before_ms: 300 }, "reached", false).wait_ms, 1000);
+});
+
+test("what is left of the forecast after a motion, and an episode that ends while waiting", () => {
+	const turn = turnOf(said2(300, { x: 3 }), { prediction: said2(100, { x: 3 }), delay_ms: 80 }, said2(400, { x: 1 }));
+	const timing = timingOf(turn);
+	const clock = { ...CLOCK, idle_before_ms: 80, idle_after_ms: 20, execution_steps: 9 };
+	assert.deepEqual(settle(turn, timing, clock, "reached", false), {
+		wait_ms: 100,
+		forecast: { prediction: turn.next, delay_ms: 230 },
+	});
+	const long = settle(turn, timing, { ...clock, execution_steps: 20 }, "reached", false);
+	assert.equal(long.forecast?.delay_ms, 0);
+	assert.deepEqual(settle(turn, timing, clock, "ended", true), { wait_ms: 100 });
+	assert.deepEqual(settle(turn, timing, { ...clock, idle_before_ms: 50 }, "ended", true), { wait_ms: 50 });
+});
+
+test("an answer's numbers are noted when complete, each once", () => {
+	const fields: Prediction["fields"] = [];
+	noteFields(`${START} 1`, fields, 10);
+	assert.deepEqual(fields, []);
+	noteFields(`${START} 1.5, "y": -2`, fields, 20);
+	noteFields(`${START} 1.5, "y": -2e1, "z": 0}`, fields, 30);
+	assert.deepEqual(fields, [
+		["x", 1.5, 20],
+		["y", -20, 30],
+		["z", 0, 30],
+	]);
 });
