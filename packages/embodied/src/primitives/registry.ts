@@ -124,7 +124,10 @@ export function codePrimitives(
 		params: Object.fromEntries(
 			Object.entries(e.params ?? {})
 				.filter(([, p]) => !p.modes || p.modes.includes("code"))
-				.map(([k, p]) => [k, { type: p.type, description: p.description ?? "", required: Boolean(p.required) }]),
+				.map(([k, p]) => [
+					k,
+					{ type: p.type, description: fill(p.description ?? "", vars), required: Boolean(p.required) },
+				]),
 		),
 		mutating: Boolean(e.mutating),
 		tier: e.tier,

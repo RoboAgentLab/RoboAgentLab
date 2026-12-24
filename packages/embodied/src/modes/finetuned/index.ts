@@ -54,9 +54,10 @@
  * call per step, drawn from the active tools' schemas, an unparsable reply falling back to the
  * read-only --ft-observe tool) or code mode (A3: one fenced Python program per step, run through
  * `run_code` under code mode's tier and whitelist; an unparsable reply runs a program that only
- * observes). ./surfaces.ts holds the templates, renderers and parsers; ./sessions_to_sft.ts turns
- * teacher sessions into training pairs rendered with the same functions. No released adapter speaks
- * these surfaces yet: they run with `finetuned/local --ft-model <adapter>`.
+ * observes). A step sees the last result's text and the latest images: a result without images is
+ * shown with those from before it, and a call that failed without any ends the policy. ./surfaces.ts holds the templates, renderers and parsers;
+ * ./sessions_to_sft.ts turns teacher sessions into training pairs rendered with the same functions.
+ * No released adapter speaks these surfaces yet: they run with `finetuned/local --ft-model <adapter>`.
  *
  * The policy plays the session's model, or a `fallback/...` planner's primary or backup
  * (../../planner/fallback.ts): either way it reads the robot's task and refuses at the session's start
@@ -1114,8 +1115,18 @@ export default function finetuned(pi: ExtensionAPI) {
 			return adapter;
 		};
 		if (surface() !== "units") {
-			const images = result.content.filter((c) => c.type === "image") as { data: string }[];
-			if (!images.length) return end(`the ${pending} result carries no image; the policy stops.`);
+			// A read without images (a pixel's position) is seen with the latest images before it; a call that failed
+			// without any (a motion the reviewer refused) stops the policy.
+			const imagesOf = (m: Message) =>
+				(m.role === "toolResult" ? m.content.filter((c) => c.type === "image") : []) as { data: string }[];
+			const seen = result.isError ? result : messages.findLast((m, i) => i <= at && imagesOf(m).length > 0);
+			const images = seen ? imagesOf(seen) : [];
+			if (!images.length)
+				return end(
+					result.isError
+						? `the ${pending} call failed and its result carries no image; the policy stops.`
+						: `no result up to ${pending} carries an image; the policy stops.`,
+				);
 			return nextSurface(surface() as "tools" | "code", texts, images, adapterOf(), signal);
 		}
 

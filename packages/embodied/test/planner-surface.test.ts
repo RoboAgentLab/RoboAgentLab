@@ -14,7 +14,14 @@ import { type KindProgram, kindFiles, readKind, replayUnits } from "../src/capab
 import { recipeFlash } from "../src/capabilities/flash/recipe.ts";
 import { encodePng } from "../src/infra/png.ts";
 import finetuned, { STEP_ENTRY } from "../src/modes/finetuned/index.ts";
-import { codeSamples, convert, parseVars, toolSamples } from "../src/modes/finetuned/sessions_to_sft.ts";
+import {
+	codeSamples,
+	convert,
+	offeredTools,
+	parseVars,
+	sessionCodeApi,
+	toolSamples,
+} from "../src/modes/finetuned/sessions_to_sft.ts";
 import {
 	FINISH_TOOL,
 	NOOP_PROGRAM,
@@ -1348,6 +1355,209 @@ test("flash-generate writes a unit sequence (the successful act calls) and a pro
 			!(e.type === "message" && (e.message as any).content?.[0]?.id === "c7"),
 	);
 	assert.throws(() => sessionUnits(unsolved), /did not solve/);
+});
+
+/** Entries of assistant turns: each a list of calls with what their results held (images: how many; none: no result). */
+function turnsOf(
+	turns: {
+		id?: string;
+		name: string;
+		args?: object;
+		text?: string;
+		images?: string[];
+		details?: object;
+		isError?: boolean;
+		lost?: boolean;
+	}[][],
+) {
+	let n = 0;
+	return turns.flatMap((made) => {
+		const cs = made.map((c) => ({ ...c, id: c.id ?? `k${n++}` }));
+		const message = (m: object) => ({ type: "message", message: m }) as unknown as SessionEntry;
+		return [
+			message({
+				role: "assistant",
+				content: cs.map((c) => ({ type: "toolCall", id: c.id, name: c.name, arguments: c.args ?? {} })),
+			}),
+			...cs
+				.filter((c) => !c.lost)
+				.map((c) =>
+					message({
+						role: "toolResult",
+						toolCallId: c.id,
+						toolName: c.name,
+						content: [
+							{ type: "text", text: c.text ?? "" },
+							...(c.images ?? []).map((data) => ({ type: "image", data, mimeType: "image/png" })),
+						],
+						details: c.details ?? {},
+						isError: c.isError ?? false,
+					}),
+				),
+		];
+	});
+}
+const field = (s: { instruction: string }, name: string) =>
+	new RegExp(`\\n${name}[^:\\n]*: (.*)\\n`).exec(s.instruction)?.[1];
+
+test("sessions_to_sft makes one step of each call, shows the latest images, and leaves failed calls out but in the history", () => {
+	const shown: string[] = [];
+	const image = (step: number, i: number, data: string) => {
+		shown.push(`${step}_${i}:${data}`);
+		return `${step}_${i}`;
+	};
+	const xyz = (x: number) => ({ xyz: [x, 0, 0] });
+	const entries = turnsOf([
+		[{ name: "move_to", args: xyz(9), text: "blind" }],
+		[
+			{ name: "view_env_state", text: "seen", images: ["A", "B"] },
+			{ name: "move_to", args: xyz(1), text: "a position, no images" },
+		],
+		[{ name: "move_to", args: xyz(3), text: "a refusal", details: { result: { error: "too far" } }, images: ["C"] }],
+		// The same id as in the turn before: the result is the one of its own turn.
+		[{ id: "same", name: "move_to", args: xyz(4), text: "four", images: ["D"] }],
+		[{ id: "same", name: "move_to", args: xyz(5), text: "five", isError: true }],
+		[{ name: "move_to", args: xyz(7), text: "seven" }],
+		[{ name: "move_to", args: xyz(8), text: "eight" }],
+		[{ name: "other_tool", text: "from elsewhere" }],
+		[{ name: "move_to", args: xyz(6), lost: true }],
+		[{ name: "finish", args: { status: "success", summary: "done" }, text: "over" }],
+	]);
+	const samples = toolSamples(entries, [OBSERVE, MOVE_TO, FINISH_TOOL], "t", image);
+	assert.deepEqual(
+		samples.map((s) => [JSON.parse(s.output).arguments.xyz?.[0], s.images.length, field(s, "Last result")]),
+		[
+			[1, 2, "seen"],
+			[4, 1, "a refusal"],
+			[8, 1, "seven"],
+		],
+		"none before the first images, for a failed or lost call, or after a lost result or a failure without images",
+	);
+	assert.deepEqual(shown, ["0_0:A", "0_1:B", "1_0:C", "2_0:D"]);
+	assert.equal(field(samples[0], "Recent calls"), "none", "the opening observation is not in the student's history");
+	assert.equal(field(samples[1], "Recent calls"), 'move_to({"xyz":[3,0,0]}), move_to({"xyz":[1,0,0]})');
+	assert.match(
+		String(field(samples[2], "Recent calls")),
+		/^move_to\(\{"xyz":\[7,0,0\]\}\), move_to\(\{"xyz":\[5,0,0\]\}\), /,
+	);
+	// A result without images after one with: the earlier images, the later text.
+	const plain = toolSamples(
+		turnsOf([
+			[{ name: "view_env_state", text: "seen", images: ["A"] }],
+			[{ name: "move_to", args: xyz(1), text: "a position" }],
+			[{ name: "move_to", args: xyz(2), text: "ok", images: ["B"] }],
+		]),
+		[MOVE_TO],
+		"t",
+		image,
+	);
+	assert.deepEqual(
+		plain.map((s) => field(s, "Last result")),
+		["seen", "a position"],
+	);
+	assert.deepEqual(shown.slice(4), ["0_0:A", "1_0:A"]);
+	const programs = codeSamples(
+		turnsOf([
+			[{ name: "run_code", args: { code: "a()" }, text: "first", images: ["A"], details: { status: "ran" } }],
+			[{ name: "run_code", args: { code: "b(" }, text: "a syntax error", details: { status: "error" } }],
+			[{ name: "run_code", args: { code: "b()" }, text: "ok", images: ["B"], details: { status: "ran" } }],
+		]),
+		{ tier: "high", api: "x" },
+		"t",
+		image,
+	);
+	assert.deepEqual(
+		programs.map((s) => [s.output, field(s, "Last report")]),
+		[["```python\nb()\n```", "a syntax error"]],
+	);
+	assert.equal(shown.at(-1), "0_0:A");
+});
+
+test("sessions_to_sft refuses a prompt that would show a manifest variable unfilled, and names every one", (t) => {
+	// A shipped manifest: the toy one has no variables.
+	const fixtures = process.env.PI_EMBODIED_MANIFESTS;
+	delete process.env.PI_EMBODIED_MANIFESTS;
+	t.after(() => {
+		process.env.PI_EMBODIED_MANIFESTS = fixtures;
+	});
+	const m = loadManifest("robosuite");
+	assert.throws(
+		() => offeredTools(m, {}),
+		/list variables arms, cameras .*variables image_size, max_move: .*--vars "arms=a,b;cameras=a,b;image_size=\.\.\.;max_move=\.\.\."/,
+	);
+	assert.throws(
+		() => offeredTools(m, { arms: [], cameras: ["agentview"] }),
+		/take the variables image_size, max_move:/,
+	);
+	const filled = offeredTools(m, { arms: [], cameras: ["agentview", "wrist"], image_size: 512, max_move: 0.2 });
+	assert.match(renderTools(filled), /512x512 images/);
+	assert.doesNotMatch(renderTools(filled), /\{\{/);
+	// The code surface's API too.
+	const piper = loadManifest("piper");
+	assert.throws(
+		() => sessionCodeApi([], piper, {}, "low"),
+		/take the variables max_move, max_yaw: pass --vars "max_move=/,
+	);
+	assert.doesNotMatch(sessionCodeApi([], piper, { max_move: 0.1, max_yaw: 30 }, "low").api, /\{\{/);
+});
+
+test("student x tools: a result without images is read with the latest images before it; with none at all the policy stops", async () => {
+	const ep = await endpoint([
+		'{"tool": "move_to", "arguments": {"xyz": [0.1, 0.2, 0.3]}}',
+		'{"tool": "finish", "arguments": {"status": "success", "summary": "placed"}}',
+		'{"tool": "move_to", "arguments": {"xyz": [0.1, 0.2, 0.3]}}',
+	]);
+	const open = async () => {
+		const p = fakePi({ "ft-endpoint": ep.url, "ft-model": "s", "ft-surface": "tools" }, [
+			"view_env_state",
+			"move_to",
+			"finish",
+		]);
+		await p.emit("session_start");
+		await p.emit("before_agent_start");
+		return p;
+	};
+	const bare = (m: any, text: string) => ({
+		role: "toolResult",
+		toolCallId: calls(m)[0].id,
+		toolName: calls(m)[0].name,
+		content: [{ type: "text", text }],
+		details: {},
+		isError: false,
+	});
+	try {
+		const p = await open();
+		const t0 = await p.turn([]);
+		const history: unknown[] = [t0, ...observation(t0)];
+		const t1 = await p.turn(history);
+		const t2 = await p.turn([...history, t1, bare(t1, "below the floor")]);
+		assert.equal(calls(t2)[0].name, "finish");
+		const [first, second] = ep.bodies.map((b: any) => b.messages[0].content);
+		assert.deepEqual(second.slice(0, -1), first.slice(0, -1), "the images of the first step");
+		assert.match(second.at(-1).text, /\nLast result: below the floor\n/);
+		const r = await open();
+		const r0 = await r.turn([]);
+		const failed = await r.turn([r0, { ...bare(r0, "not approved"), isError: true }]);
+		assert.match(
+			JSON.stringify(failed.content),
+			/the ft_1 call failed and its result carries no image; the policy stops/,
+		);
+		// The same after a step that did see images.
+		const u = await open();
+		const u0 = await u.turn([]);
+		const seen = [u0, ...observation(u0)];
+		const u1 = await u.turn(seen);
+		const refused = await u.turn([...seen, u1, { ...bare(u1, "not approved"), isError: true }]);
+		assert.match(JSON.stringify(refused.content), /call failed and its result carries no image; the policy stops/);
+		assert.deepEqual(calls(refused), []);
+		const q = await open();
+		const o = await q.turn([]);
+		const stopped = await q.turn([o, bare(o, "blind")]);
+		assert.match(JSON.stringify(stopped.content), /no result up to ft_1 carries an image; the policy stops/);
+		assert.equal(ep.bodies.length, 3, "a stopped policy asks nothing");
+	} finally {
+		await ep.close();
+	}
 });
 
 test("sessions_to_sft renders the provider's prompts for the teacher's tool calls and programs; --dry-run counts", (t) => {

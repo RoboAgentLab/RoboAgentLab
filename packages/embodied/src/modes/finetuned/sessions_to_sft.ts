@@ -7,21 +7,28 @@
  *
  * Reads pi session files (a `.jsonl` named, read as given, or the session files pi wrote below a directory, named
  * `<time>_<id>.jsonl`: the report lists the other sessions a search passed over) of runs a planner model made
- * on a robot, keeps the successful ones (the `robot_result` entry claims success and reports no
- * env or planner error; `--include-failures` keeps every run) and writes one sample per teacher
- * step in LLaMA-Factory's Alpaca layout, as Show-Harness's rollouts_to_alpaca.py writes the units
- * samples: `<out>/sft.json` with `{instruction: "<image>" * k + prompt, input: "", output, images}`
+ * on a robot, keeps the successful ones (the `robot_result` entry claims success, the environment or
+ * the operator did not judge otherwise, and it reports no env or planner error; `--include-failures`
+ * keeps every run) and writes one sample per teacher step in LLaMA-Factory's Alpaca layout, as
+ * Show-Harness's rollouts_to_alpaca.py writes the units samples: `<out>/sft.json` with `{instruction: "<image>" * k + prompt, input: "", output, images}`
  * and `<out>/images/<session>/<step>_<i>.png` (the observation's images as recorded).
  *
- * - tools: a step is an assistant turn that calls exactly one of the robot's tools (or finish)
- *   right after a tool result with images; the prompt is the tools template over the robot's
- *   manifest tools (`--tools` restricts them, `--vars` fills the manifest's `{{name}}` variables
- *   as the robot would, e.g. `arms=`), the recent calls and the last result, exactly as the
- *   provider renders it; the output is the call as JSON.
- * - code: a step is a `run_code` call whose result ran (status ran, no error), after a result with
- *   images; the prompt is the code template over the tier's primitives (`--code-api`, else the
- *   session's recorded `code_api`; the `code_api` entry's available set bounds them), rendered as
- *   code mode renders them; the output is the program in a fenced block.
+ * The student makes one call per step and sees the latest images and the result of the call before
+ * (./index.ts), so a turn of several calls becomes one step per call, in order, and a result without
+ * images (a pixel's position) is shown with the images from before it. The student stops at a call that
+ * failed without images, so the teacher's call right after one is no step.
+ *
+ * - tools: a step is a call to one of the robot's tools (or finish) that did not fail; the prompt is
+ *   the tools template over the robot's manifest tools (`--tools` restricts them to those the student
+ *   will be offered), the recent calls and the last result, exactly as the provider renders it; the
+ *   output is the call as JSON.
+ * - code: a step is a `run_code` call whose result ran (status ran, no error); the prompt is the code
+ *   template over the tier's primitives (`--code-api`, else the session's recorded `code_api`; the
+ *   `code_api` entry's available set bounds them), rendered as code mode renders them; the output is
+ *   the program in a fenced block.
+ *
+ * `--vars` fills the manifest's `{{name}}` variables as the robot would (e.g. `arms=;image_size=512`):
+ * a session does not record them, so a prompt that would show one unfilled is refused and names it.
  *
  * `--dry-run` prints the counts per session and in all, and writes nothing.
  */
@@ -94,13 +101,28 @@ const custom = (entries: SessionEntry[], type: string): Json[] =>
 	entries.flatMap((e) => (e.type === "custom" && e.customType === type ? [(e.data ?? {}) as Json] : []));
 
 /**
- * Whether the run succeeded: its result claims success with no env or planner error, and its planner's last reply
- * held no tool call left unparsed in its text (such a reply is no sample to learn from).
+ * Whether the environment or the operator judged the run a failure: `success` (not where the row says it is not known),
+ * `terminated` where a robot reports its success so (LIBERO), or an operator's verdict. A row without any is not judged.
+ */
+function judgedFailed(r: Json): boolean {
+	const known = r.success_known !== false && typeof r.success === "boolean";
+	if (known ? r.success === false : r.success === undefined && r.terminated === false) return true;
+	return typeof r.operator_verdict === "string" && r.operator_verdict !== "success";
+}
+
+/**
+ * Whether the run succeeded: its result claims success, is not judged a failure and has no env or planner error, and
+ * its planner's last reply held no tool call left unparsed in its text (such a reply is no sample to learn from).
  */
 export function succeeded(entries: SessionEntry[]): boolean {
 	const r = custom(entries, RESULT_ENTRY).pop();
 	return (
-		!!r && r.claimed === "success" && r.env_error !== true && !r.planner_error && r.planner_unparsed_call !== true
+		!!r &&
+		r.claimed === "success" &&
+		!judgedFailed(r) &&
+		r.env_error !== true &&
+		!r.planner_error &&
+		r.planner_unparsed_call !== true
 	);
 }
 
@@ -143,23 +165,33 @@ export function parseVars(spec: string): Vars {
  */
 export function offeredTools(m: Manifest, vars: Vars, only?: readonly string[]): ToolSpec[] {
 	const entries = manifestTools(m).filter((e) => !e.module && (!only || only.includes(e.name)));
-	const missing = new Set<string>();
+	const lists = new Set<string>();
 	for (const e of entries)
 		for (const p of Object.values(e.params ?? {})) {
 			const v = typeof p.values === "string" ? /^\{\{(\w+)\}\}$/.exec(p.values)?.[1] : undefined;
-			if (v && !Array.isArray(vars[v])) missing.add(v);
+			if (v && !Array.isArray(vars[v])) lists.add(v);
 		}
-	if (missing.size)
-		throw new Error(
-			`the ${m.robot} manifest's tools take the list variables ${[...missing].join(", ")}: pass --vars "${[...missing].map((v) => `${v}=a,b`).join(";")}" (an empty value drops the parameter, as the robot does)`,
-		);
+	// The missing lists read as empty here, so that one refusal names what else is missing.
+	const known = { ...vars, ...Object.fromEntries([...lists].map((v) => [v, []])) };
 	const list = entries.map((e) => ({
 		name: e.name,
-		description: toolDescription(e, vars),
-		parameters: toolSchema(e, vars),
+		description: toolDescription(e, known),
+		parameters: toolSchema(e, known),
 	}));
+	const single = unfilled(JSON.stringify(list)).filter((v) => !lists.has(v));
+	const missing = [
+		...(lists.size ? [`the list variables ${[...lists].join(", ")} (an empty value drops the parameter)`] : []),
+		...(single.length ? [`the variables ${single.join(", ")}`] : []),
+	];
+	if (missing.length)
+		throw new Error(
+			`the ${m.robot} manifest's tools take ${missing.join(" and ")}: pass --vars "${[...[...lists].map((v) => `${v}=a,b`), ...single.map((v) => `${v}=...`)].join(";")}" with what the robot fills in`,
+		);
 	return [...list, FINISH_TOOL];
 }
+
+/** The manifest variables a rendered text still shows as `{{name}}`, each once. */
+const unfilled = (text: string) => [...new Set([...text.matchAll(/\{\{(\w+)\}\}/g)].map((x) => x[1]))];
 
 /** The messages of a session in order (pi's message entries). */
 const messages = (entries: SessionEntry[]): Message[] =>
@@ -173,10 +205,47 @@ const calls = (m: Message) =>
 		? []
 		: (m.content as (Part & { name?: string; arguments?: Json })[]).filter((c) => c.type === "toolCall");
 
+/** One call of the teacher as the student would come to make it: what it had seen, and the call's own result. */
+type Step = { call: SurfaceCall; result?: Message; before?: { images: string[]; text: string } };
+
 /**
- * The tools-surface samples of one session: for each assistant turn with exactly one call to an
- * offered tool after an observation with images, the prompt the provider would have rendered there
- * and the call as JSON. `image` stores a PNG and returns its path.
+ * The session's calls one by one, those of one turn in order. `before` is the latest images and the text of the result
+ * just before the call; there is none before the first images, and none after a call without a result or one that
+ * failed without images (the student stops there).
+ */
+function steps(entries: SessionEntry[]): Step[] {
+	const ms = messages(entries);
+	const out: Step[] = [];
+	let view: string[] | undefined;
+	let text: string | undefined;
+	ms.forEach((m, i) => {
+		if (m.role !== "assistant") return;
+		const end = ms.findIndex((n, k) => k > i && n.role === "assistant");
+		// Paired within the turn: a server may give the calls of different turns the same id.
+		const results = ms.slice(i + 1, end < 0 ? undefined : end).filter((n) => n.role === "toolResult");
+		for (const c of calls(m) as { id?: string; name?: string; arguments?: Json }[]) {
+			const at = results.findIndex((r) => r.toolCallId === c.id);
+			const result = at < 0 ? undefined : results.splice(at, 1)[0];
+			out.push({
+				call: { name: String(c.name), arguments: c.arguments ?? {} },
+				...(result ? { result } : {}),
+				...(view && text !== undefined ? { before: { images: view, text } } : {}),
+			});
+			if (result && images(result).length) view = images(result);
+			const stops = !result || (result.isError === true && !images(result).length);
+			text = stops ? undefined : (texts(result)[0] ?? "");
+		}
+	});
+	return out;
+}
+
+/** Whether a call failed: an error result, or a result whose tool reports an error and did nothing. */
+const failed = (r: Message) => r.isError === true || typeof (r.details?.result as Json | undefined)?.error === "string";
+
+/**
+ * The tools-surface samples of one session: for each call to an offered tool that did not fail, after
+ * the first images, the prompt the provider would have rendered there and the call as JSON. `image`
+ * stores a PNG and returns its path.
  */
 export function toolSamples(
 	entries: SessionEntry[],
@@ -187,41 +256,33 @@ export function toolSamples(
 	const names = new Set(tools.map((t) => t.name));
 	const out: Sample[] = [];
 	let recent: SurfaceCall[] = [];
-	let last: Message | undefined;
-	let step = 0;
-	for (const m of messages(entries)) {
-		if (m.role === "toolResult") {
-			if (images(m).length) last = m;
-			continue;
+	let seen = false;
+	for (const { call: c, result, before } of steps(entries)) {
+		if (before && result && names.has(c.name) && !failed(result)) {
+			const prompt = formatPrompt(SURFACE_PROMPTS.tools, {
+				task,
+				recent_calls: recentCallsText(recent),
+				last_result: excerpt(before.text),
+				tools: renderTools(tools),
+			});
+			const views = before.images.map((data, i) => image(out.length, i, data));
+			out.push({
+				instruction: `${"<image>".repeat(views.length)}${prompt}`,
+				input: "",
+				output: JSON.stringify({ tool: c.name, arguments: c.arguments }),
+				images: views,
+			});
 		}
-		if (m.role !== "assistant") continue;
-		const made = calls(m);
-		if (made.length !== 1 || !last) continue;
-		const c = { name: String(made[0].name), arguments: (made[0].arguments ?? {}) as Json };
-		if (!names.has(c.name)) continue;
-		const prompt = formatPrompt(SURFACE_PROMPTS.tools, {
-			task,
-			recent_calls: recentCallsText(recent),
-			last_result: excerpt(texts(last)[0] ?? ""),
-			tools: renderTools(tools),
-		});
-		const views = images(last).map((data, i) => image(step, i, data));
-		out.push({
-			instruction: `${"<image>".repeat(views.length)}${prompt}`,
-			input: "",
-			output: JSON.stringify({ tool: c.name, arguments: c.arguments }),
-			images: views,
-		});
-		recent = [c, ...recent].slice(0, RECENT_CALLS_MAX);
-		last = undefined;
-		step++;
+		// The student's history starts after its opening observation, and holds its failed calls too.
+		seen ||= before !== undefined;
+		if (seen && names.has(c.name)) recent = [c, ...recent].slice(0, RECENT_CALLS_MAX);
 	}
 	return out;
 }
 
 /**
- * The code-surface samples of one session: for each `run_code` call whose result ran, after an
- * observation with images, the code prompt over `api` and the program fenced.
+ * The code-surface samples of one session: for each `run_code` call whose result ran, after the first
+ * images, the code prompt over `api` and the program fenced.
  */
 export function codeSamples(
 	entries: SessionEntry[],
@@ -230,36 +291,23 @@ export function codeSamples(
 	image: (step: number, index: number, base64: string) => string,
 ): Sample[] {
 	const out: Sample[] = [];
-	const ms = messages(entries);
-	const resultOf = (id: string) => ms.find((m) => m.role === "toolResult" && m.toolCallId === id);
-	let last: Message | undefined;
-	let step = 0;
-	for (const m of ms) {
-		if (m.role === "toolResult") {
-			if (images(m).length) last = m;
-			continue;
-		}
-		if (m.role !== "assistant") continue;
-		const made = calls(m);
-		if (made.length !== 1 || made[0].name !== "run_code" || !last) continue;
-		const code = String(made[0].arguments?.code ?? "");
-		const r = resultOf(String((made[0] as { id?: string }).id ?? ""));
-		if (!code.trim() || !r || r.isError || r.details?.status !== "ran") continue;
+	for (const { call: c, result: r, before } of steps(entries)) {
+		const code = String(c.arguments.code ?? "");
+		if (c.name !== "run_code" || !before || !code.trim()) continue;
+		if (!r || r.isError || r.details?.status !== "ran") continue;
 		const prompt = formatPrompt(SURFACE_PROMPTS.code, {
 			task,
-			last_report: excerpt(texts(last)[0] ?? ""),
+			last_report: excerpt(before.text),
 			tier: api.tier,
 			api: api.api,
 		});
-		const views = images(last).map((data, i) => image(step, i, data));
+		const views = before.images.map((data, i) => image(out.length, i, data));
 		out.push({
 			instruction: `${"<image>".repeat(views.length)}${prompt}`,
 			input: "",
 			output: fenced(code),
 			images: views,
 		});
-		last = undefined;
-		step++;
 	}
 	return out;
 }
@@ -281,7 +329,13 @@ export function sessionCodeApi(entries: SessionEntry[], m: Manifest, vars: Vars,
 	);
 	const had = (name: string) => (seen ? seen.has(name) : !available || available.has(name) || !spoken.has(name));
 	const prims = codePrimitives(m, tier as CodeApiTier, () => true, vars).filter((p) => had(p.name));
-	return { tier, api: renderPrimitives(prims) || "(none)" };
+	const api = renderPrimitives(prims) || "(none)";
+	const missing = unfilled(api);
+	if (missing.length)
+		throw new Error(
+			`the ${m.robot} manifest's primitives take the variables ${missing.join(", ")}: pass --vars "${missing.map((v) => `${v}=...`).join(";")}" with what the robot fills in`,
+		);
+	return { tier, api };
 }
 
 /** What the report says of a session a directory search passed over. */
