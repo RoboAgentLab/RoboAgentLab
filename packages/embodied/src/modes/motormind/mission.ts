@@ -153,6 +153,7 @@ type NetMotion = { move: Vec3; turn: number; moveTotal: number; turnTotal: numbe
 const zeroNet = (): NetMotion => ({ move: [0, 0, 0], turn: 0, moveTotal: 0, turnTotal: 0 });
 const norm = (v: Vec3) => Math.hypot(v[0], v[1], v[2]);
 const r1 = (v: number) => Number(v.toFixed(1));
+const r0 = (v: number) => v.toFixed(0);
 const r3 = (v: number) => Number(v.toFixed(3));
 
 /** The ending's one-line description for the claim (spec-planner §2.8 `_how_it_ended`). */
@@ -227,7 +228,11 @@ export function runMission(m: MissionInput): RunningMission {
 			state.left_s = r1(Math.max(0, m.clock.left_s()));
 			return { status, ended_on, summary };
 		};
-		const robotText = (f: Frame) => describeRobot(f);
+		/** The robot's reading for the planner and the verifier: with the table's height, which a tool height alone hides. */
+		const robotText = (f: Frame) =>
+			f.table_z_m === null
+				? describeRobot(f)
+				: `${describeRobot(f)}\nThe table top is at z ${r0(f.table_z_m * 1000)} mm: the tool point is ${r0((f.pose.position_m[2] - f.table_z_m) * 1000)} mm above it.`;
 
 		// 2. the opening picture and the first plan
 		const opened = yield* look(m.cache, "opening", state.observes);
@@ -741,6 +746,7 @@ export function runMission(m: MissionInput): RunningMission {
 				before: opening,
 				now,
 				claim: {
+					whole: true,
 					done: true,
 					assessment: claimText,
 					cycles: 0,

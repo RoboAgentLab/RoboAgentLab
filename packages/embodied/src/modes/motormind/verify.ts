@@ -42,6 +42,8 @@ export type Verdict = {
 
 /** What the mission hands the verifier about the attempt (spec-planner §2.8 executor_claim). */
 export type Claim = {
+	/** The whole-task check: no attempt behind it, so no cycles and no motion to report. */
+	whole?: boolean;
 	done: boolean;
 	assessment: string;
 	cycles: number;
@@ -133,6 +135,8 @@ function promptOf(): Prompt {
 }
 
 function claimText(c: Claim): string {
+	if (c.whole)
+		return `${c.assessment}. This checks the whole task, not one step: no motion was measured for it. Judge from the pictures and the robot's reading now.`;
 	const lines = [
 		`It said: ${c.done ? "DONE" : "not done"}; its own assessment: ${c.assessment || "(none)"}.`,
 		`Measured by code/cameras: ${c.cycles} action cycle(s); ending: ${c.ending}${c.stopped_by ? `; stopped by: ${c.stopped_by}` : ""}.`,

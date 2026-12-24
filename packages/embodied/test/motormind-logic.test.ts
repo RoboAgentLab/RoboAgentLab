@@ -1362,14 +1362,16 @@ test("mission: the episode ending mid-plan judges the scene as it is and ends ex
 	const f = frame(GOAL.C6.blocked, { holding: false });
 	const over = frame(GOAL.C6.blocked, { holding: false, episode_over: true });
 	const ex = scriptedExecutor(() => ({ calls: [act("move down 50.0 mm (base)")], run: { ending: "EPISODE_OVER" } }));
+	over.table_z_m = -0.112;
 	const NOT = { status: "not_done", because: "no", evidence: "", identity: "", replan: false, clauses: [] };
 	const c1: FrameCache = { stale: true };
+	const asked = scriptedAsk({ planner: [PLAN], verify: [NOT, NOT] });
 	const m1 = runMission({
 		task: "t",
 		budget: 10,
 		budgetS: 360,
 		maxReplans: 10,
-		ask: scriptedAsk({ planner: [PLAN], verify: [NOT, NOT] }).ask,
+		ask: asked.ask,
 		clock: missionClock(),
 		cache: c1,
 		describers,
@@ -1382,6 +1384,12 @@ test("mission: the episode ending mid-plan judges the scene as it is and ends ex
 			: { ok: true, frame: over, segments: [], episode_over: true },
 	);
 	assert.deepEqual([r1.end.status, r1.end.ended_on], ["exhausted", "episode_over"]);
+	// The check has no attempt behind it: it says so, and does not report a motion of 0 mm.
+	const whole = asked.calls.filter((c) => c.role === "verify").at(-1)!.prompt.text;
+	assert.match(whole, /judge the scene as it is\. This checks the whole task, not one step: no motion was measured/);
+	assert.doesNotMatch(whole, /net move|action cycle/);
+	const above = Math.round((over.pose.position_m[2] + 0.112) * 1000);
+	assert.ok(whole.includes(`The table top is at z -112 mm: the tool point is ${above} mm above it.`), whole);
 	const broken = scriptedExecutor(() => ({ calls: [], run: { ending: "ERROR", error: "step error: boom" } }));
 	const c2: FrameCache = { stale: true };
 	const m2 = runMission({
