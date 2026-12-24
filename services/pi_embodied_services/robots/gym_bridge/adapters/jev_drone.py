@@ -28,7 +28,9 @@ imports its modules from a clone at the pinned commit, which the operator puts u
 
 The planner's action is a guidance command, not motor commands: element 0 of the action names the command
 (:data:`MANEUVERS`, by position), and when the guidance takes waypoints a last command ``go_to`` reads elements 1 to
-3 as a point in metres. Success is the course's own: the drone passed ``goal_m`` along it.
+3 as a point in metres. The course is a chase: a scripted rover drives ahead through the five stations, the guidance
+follows it, and a maneuver says how to pass what is in the way. Success is passing ``goal_m`` along the course, by
+default just past its last pillar.
 
 Timing, declared. Jev's judgment model runs beside the flight on a wall clock: the drone keeps flying while the model
 thinks, and a late judgment is dropped. pi blocks for one call at a time. So one ``step`` here holds its command for
@@ -86,10 +88,15 @@ GO_TO = "go_to"
 WAYPOINT_LOW, WAYPOINT_HIGH = (-5.0, -8.0, 0.3), (90.0, 8.0, 4.0)
 #: The state every world gives, with the size of each.
 STATE = {"position": 3, "velocity": 3, "yaw": 1}
-#: Seconds between two setpoints of Jev_Drone's guidance (the 50 Hz the repository gives it).
+#: Seconds between two setpoints of Jev_Drone's guidance (the 50 Hz of its episode loop).
 GUIDANCE_PERIOD = 0.02
-#: The eye looks once in this many guidance ticks: about the 15 Hz the repository gives it.
-EYE_EVERY = 3
+#: The eye looks once in this many steps of the physics, as in Jev_Drone's episode loop: about 15 Hz at 500 Hz.
+EYE_STEPS = 33
+#: Jev_Drone's own rule for a drone that is down: below this height (metres) for more than this many steps, where a
+#: step above it takes two back.
+DOWN_BELOW, DOWN_STEPS = 0.35, 750
+#: The camera image ``render()`` gives, height and width in pixels.
+FRAME = (480, 640)
 
 
 class Refusal(RuntimeError):
@@ -119,7 +126,10 @@ class World(Protocol):
         """Metres along the course."""
 
     def collisions(self) -> int:
-        """Contacts of the drone with the scene since the reset."""
+        """What the drone has touched since the reset (the world's own count)."""
+
+    def fault(self) -> str | None:
+        """Why the flight is over before its time (the drone is down), or None while it flies."""
 
     def frame(self) -> np.ndarray | None:
         """The drone's camera, ``uint8 [H, W, 3]``, or None without a renderer."""
@@ -134,6 +144,8 @@ class Guidance(Protocol):
     period: float
     #: The commands it takes: :data:`MANEUVERS`, then :data:`GO_TO` when it flies to waypoints.
     commands: Sequence[str]
+    #: What the planner is told of the commands and of the state's numbers, or empty.
+    notes: str
 
     def reset(self) -> None: ...
 
@@ -271,22 +283,19 @@ def _method(cls: type, name: str, n: int, what: str) -> None:
 def bind(clone: Path, render: bool) -> Rig:
     """The clone's own classes as a :class:`Rig`.
 
-    This is the seam. It was written from a description of the repository (which classes exist and what each
-    layer does), not from its source: the repository says ``flight.Pilot`` is the 500 Hz controller, ``flight.Eye``
-    the camera summary with a ``look`` method, ``run.Guidance`` a callable 50 Hz guidance that maps a maneuver to
-    velocity and yaw setpoints, and ``world.xml`` the course. The argument lists below are assumptions, and nothing
-    here has run against the clone. Each is checked by its argument count as the rig is built: a method the class
-    does not define is refused, and a mismatch is refused with the real signature, so a wrong assumption stops the
-    start instead of flying something else. The
-    first run on a host confirms or corrects these few lines; nothing outside them knows the clone.
+    This is the seam: nothing outside it knows the clone. It does what the clone's episode loop (``run.episode``) does
+    around its three layers, in the same order and at the same steps, with the planner's command in the place of the
+    hosted model's judgment: the drone starts at the place its seed gives, the rover, the turnstiles and the gate move
+    (``run.drive_course``), the eye looks every :data:`EYE_STEPS` physics steps, and a drone on the deck ends the
+    flight. A flight here is the clone's own, number for number, under the same commands.
 
-    Assumed: ``flight.Pilot(model, data)`` and ``pilot.step(velocity, yaw)`` writing ``data.ctrl``;
-    ``flight.Eye(model, data)`` and ``eye.look()`` returning the scene; ``run.Guidance()`` and
-    ``guidance(scene, maneuver)`` returning ``(velocity, yaw)``; the drone is the model's first free joint and its
-    forward camera the model's first camera; 500 Hz is the model's own timestep. Not covered: whatever
-    ``run.py`` does inside its episode loop besides these calls (the scripted rover and the moving stations, if the
-    loop is what moves them, stand still here), and its seeding (``reset`` restores the model's initial state under
-    every seed).
+    Two things differ, both because a planner's command is not a judgment that arrives three times a second. The
+    command is always fresh (age 0), at risk 0 and with the rover not declared lost, so the guidance reads the
+    maneuver alone. And a new command is taken at its first tick: the clone keeps a maneuver for 55 ticks so that its
+    model does not chatter, which would drop a command held for a shorter window.
+
+    Each argument list used is checked by its count as the rig is built: a method the class does not define is
+    refused, and a mismatch is refused with the real signature.
     """
     flight, run = clone_module(clone, "flight"), clone_module(clone, "run")
     for module, name in ((flight, "Pilot"), (flight, "Eye"), (run, "Guidance")):
@@ -295,12 +304,29 @@ def bind(clone: Path, render: bool) -> Rig:
                 f"the seam of adapters/jev_drone.py assumes a class {module.__name__}.{name}; the clone at "
                 f"{COMMIT} has none: correct bind() against the clone's source"
             )
-    _takes(flight.Pilot, 2, "flight.Pilot(model, data)")
-    _method(flight.Pilot, "step", 3, "flight.Pilot.step(self, velocity, yaw)")
-    _takes(flight.Eye, 2, "flight.Eye(model, data)")
-    _method(flight.Eye, "look", 1, "flight.Eye.look(self)")
-    _takes(run.Guidance, 0, "run.Guidance()")
-    _method(run.Guidance, "__call__", 3, "run.Guidance.__call__(self, scene, maneuver)")
+    if not callable(getattr(run, "drive_course", None)):
+        raise Refusal(
+            "the seam of adapters/jev_drone.py assumes a function run.drive_course; the clone at "
+            f"{COMMIT} has none: correct bind() against the clone's source"
+        )
+    _takes(flight.Pilot, 1, "flight.Pilot(model)")
+    _method(
+        flight.Pilot,
+        "__call__",
+        5,
+        "flight.Pilot.__call__(self, data, velocity, yaw, dt)",
+    )
+    _takes(flight.Eye, 1, "flight.Eye(model)")
+    _method(flight.Eye, "look", 5, "flight.Eye.look(self, data, position, yaw, t)")
+    _method(flight.Eye, "_aim", 3, "flight.Eye._aim(self, position, yaw)")
+    _takes(run.Guidance, 1, "run.Guidance(eye)")
+    _method(
+        run.Guidance,
+        "__call__",
+        9,
+        "run.Guidance.__call__(self, scene, judgment, yaw, height, use, fresh, t, position)",
+    )
+    _takes(run.drive_course, 3, "run.drive_course(model, data, t)")
     scene = clone / "world.xml"
     if not scene.is_file():
         raise Refusal(f"Jev_Drone's course is not at {scene}")
@@ -310,121 +336,199 @@ def bind(clone: Path, render: bool) -> Rig:
         raise Refusal(
             f"Jev_Drone needs MuJoCo in this Python (pip install -r {clone / 'requirements.txt'}): {e}"
         ) from None
-    model = mujoco.MjModel.from_xml_path(str(scene))
-    data = mujoco.MjData(model)
-    free = [
-        j for j in range(model.njnt) if model.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE
-    ]
-    if not free:
-        raise Refusal(f"{scene} has no free joint: no drone to fly")
-    pilot, eye, guide = (
-        flight.Pilot(model, data),
-        flight.Eye(model, data),
-        run.Guidance(),
-    )
-    return Rig(
-        _JevWorld(mujoco, model, data, free[0], render),
-        _JevGuidance(guide, eye, GUIDANCE_PERIOD, EYE_EVERY),
-        _JevPilot(pilot, data),
-    )
+    try:
+        model = mujoco.MjModel.from_xml_path(str(scene))
+    except ValueError as e:
+        raise Refusal(
+            f"{scene} does not load (the clone's setup.sh fetches the Skydio X2 model it includes): {e}"
+        ) from None
+    world = _JevWorld(mujoco, flight, run, model, render)
+    return Rig(world, _JevGuidance(run, world), _JevPilot(flight, world))
 
 
 class _JevWorld:
-    """``world.xml`` under MuJoCo's own Python API (part of the seam: see :func:`bind`)."""
+    """``world.xml`` with what moves in it, and the eye that looks at it (part of the seam: see :func:`bind`)."""
 
-    def __init__(self, mujoco: Any, model: Any, data: Any, joint: int, render: bool):
-        self._mj, self._model, self._data = mujoco, model, data
+    def __init__(self, mujoco: Any, flight: Any, run: Any, model: Any, render: bool):
+        self._mj, self._run = mujoco, run
+        self.model, self.data = model, mujoco.MjData(model)
+        self.eye = flight.Eye(model)
         self.dt = float(model.opt.timestep)
-        self._q, self._v = int(model.jnt_qposadr[joint]), int(model.jnt_dofadr[joint])
-        self._body = int(model.jnt_bodyid[joint])
-        self._renderer = mujoco.Renderer(model) if render and model.ncam else None
-        self._hits, self._touching = 0, False
+        self._own = set(
+            np.nonzero(model.geom_bodyid == model.body("x2").id)[0].tolist()
+        )
+        self._renderer = mujoco.Renderer(model, *FRAME) if render else None
+        self.reset(None)
 
     def reset(self, seed: int | None) -> None:
-        self._mj.mj_resetData(self._model, self._data)
-        self._mj.mj_forward(self._model, self._data)
-        self._hits, self._touching = 0, False
+        # The start of run.episode, draw for draw. The clone's own default is seed 0.
+        rng = np.random.default_rng(0 if seed is None else seed)
+        self._mj.mj_resetData(self.model, self.data)
+        self.data.qpos[:3] = [
+            1.5 + rng.uniform(-0.3, 0.3),
+            rng.uniform(-0.5, 0.5),
+            self._run.CRUISE_ALT,
+        ]
+        self.data.qpos[3:7] = [1, 0, 0, 0]
+        self._mj.mj_forward(self.model, self.data)
+        # What an eye remembers of the last flight: when it saw the rover, and the frames its filter holds.
+        self.eye._last_seen, self.eye._smooth = None, {}
+        self._steps, self._looked, self._low = 0, -1, 0
+        self._touched: set = set()
+        #: The eye's last scene, and whether the guidance has not read it yet.
+        self.scene, self.fresh = None, False
+        #: Guidance ticks of the held command in which it changed the flight, and in which the reflex did.
+        self.acted, self.reflexed = 0, 0
+
+    @property
+    def t(self) -> float:
+        return self._steps * self.dt
+
+    @property
+    def position(self) -> np.ndarray:
+        return self.data.qpos[:3].copy()
+
+    @property
+    def yaw(self) -> float:
+        w, x, y, z = self.data.qpos[3:7]
+        return float(np.arctan2(2 * (w * z + x * y), 1 - 2 * (y**2 + z**2)))
+
+    def look(self) -> None:
+        """The eye's look, on the steps it looks at: once each, whoever asks."""
+        if self._steps % EYE_STEPS == 0 and self._looked != self._steps:
+            self.scene = self.eye.look(self.data, self.position, self.yaw, self.t)
+            self.fresh, self._looked = True, self._steps
 
     def step(self, motors: Sequence[float]) -> None:
-        self._data.ctrl[:] = motors
-        self._mj.mj_step(self._model, self._data)
-        # A collision is counted once when the drone's body comes into contact, not per step in contact.
-        root = self._model.body_rootid
-        touching = any(
-            self._body
-            in (
-                root[self._model.geom_bodyid[c.geom1]],
-                root[self._model.geom_bodyid[c.geom2]],
-            )
-            for c in self._data.contact[: self._data.ncon]
-        )
-        self._hits += touching and not self._touching
-        self._touching = touching
+        self._run.drive_course(self.model, self.data, self.t)
+        low = self.data.qpos[2] < DOWN_BELOW
+        self.data.ctrl[:] = motors
+        self._mj.mj_step(self.model, self.data)
+        self._steps += 1
+        for c in self.data.contact[: self.data.ncon]:
+            pair = {int(c.geom1), int(c.geom2)}
+            if pair & self._own:
+                self._touched |= pair - self._own
+        self._low = self._low + 1 if low else max(0, self._low - 2)
 
     def state(self) -> dict:
-        q, v = (
-            self._data.qpos[self._q : self._q + 7],
-            self._data.qvel[self._v : self._v + 3],
-        )
-        w, x, y, z = q[3:7]
-        yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
-        return {"position": q[:3].copy(), "velocity": v.copy(), "yaw": yaw}
+        self.look()
+        seen, target = self.scene, self.scene["target"]
+        gap = target["unseen_for_s"]
+        return {
+            "position": self.position,
+            "velocity": self.data.qvel[:3].copy(),
+            "yaw": self.yaw,
+            "sector_range_m": list(seen["sector_range_m"].values()),
+            "free_ahead_m": [
+                seen[f"free_ahead_{at}_m"] for at in ("above", "level", "below")
+            ],
+            "path_ahead_m": seen["path_ahead_m"],
+            "nearest_obstacle_m": seen["nearest_obstacle_m"],
+            "rover_visible": target["visible"],
+            "rover_bearing_deg": target["bearing_deg"] or 0.0,
+            "rover_range_m": target["range_m"] or 0.0,
+            "rover_unseen_s": -1.0 if gap is None else gap,
+            "command_ticks": self.acted,
+            "reflex_ticks": self.reflexed,
+        }
 
     def progress(self) -> float:
-        return float(self._data.qpos[self._q])
+        return float(self.data.qpos[0])
 
     def collisions(self) -> int:
-        return self._hits
+        """How many things the drone has touched, each counted once: the clone's own count."""
+        return len(self._touched)
+
+    def fault(self) -> str | None:
+        return "the drone is down" if self._low > DOWN_STEPS else None
 
     def frame(self) -> np.ndarray | None:
         if self._renderer is None:
             return None
-        self._renderer.update_scene(self._data, camera=0)
+        # The eye's own camera (its place on the nose, its tilt and its wide lens) at a size a person can read.
+        self.eye._aim(self.position, self.yaw)
+        self._renderer.update_scene(self.data, self.eye.cam)
         return self._renderer.render()
 
     def close(self) -> None:
-        if self._renderer is not None:
-            self._renderer.close()
+        for renderer in (self.eye.depth, self.eye.seg, self._renderer):
+            if renderer is not None:
+                renderer.close()
 
 
 class _JevGuidance:
-    """``run.Guidance`` fed by ``flight.Eye`` (part of the seam: see :func:`bind`). The eye looks every ``every``
-    guidance ticks, about the 15 Hz the repository gives it at 50 Hz guidance; the six maneuvers are its only
-    commands."""
+    """``run.Guidance`` under the planner's command (part of the seam: see :func:`bind`)."""
 
+    period = GUIDANCE_PERIOD
     commands = MANEUVERS
+    notes = (
+        "The drone follows a red rover that drives ahead through the course, 1.6 m up; every command keeps following it. "
+        "gap_left and gap_right slide to that side, climb goes up to 3 m for about 3 s to pass over a low barrier, "
+        "brake slows down, reacquire flies to where the rover should be by now, hold_course changes nothing. A "
+        "maneuver is taken only while something is within 4 m, a sector reads under 3 m or the rover has been out of "
+        "view for 1 s, and climb only while at least 4 of the 5 sectors read under 3 m and the range above is more "
+        "than 2.2 times the level one. With anything under 2.2 m in its path the drone slows or backs off and slides "
+        "by itself, whatever the command. In the state: sector_range_m is the free range in five sectors from far "
+        "left to far right (45 = nothing seen), free_ahead_m the range straight ahead above, at and below the "
+        "drone's height, rover_unseen_s the time since the rover was last seen (-1 = never), and command_ticks and "
+        "reflex_ticks how many of the last window's guidance ticks the command and the reflex changed"
+    )
 
-    def __init__(self, guide: Any, eye: Any, period: float, every: int):
-        self._guide, self._eye, self.period, self._every = guide, eye, period, every
+    def __init__(self, run: Any, world: _JevWorld):
+        self._run, self._world = run, world
         self.reset()
 
     def reset(self) -> None:
-        self._name, self._tick, self._scene = MANEUVERS[0], 0, None
+        self._guide = self._run.Guidance(self._world.eye)
+        self._judgment: dict = {}
+        self.command(MANEUVERS[0], None)
 
     def command(self, name: str, waypoint: Any) -> None:
-        self._name = name
+        self._judgment = {
+            "maneuver": name,
+            "risk": 0.0,
+            "confidence": 1.0,
+            "target_truly_lost": 0.0,
+            "source": "jev",
+            "age_s": 0.0,
+            "probabilities": {},
+        }
+        # Taken at the next tick, not when the clone's hold on the last maneuver runs out.
+        self._guide.commit_left = 0
+        self._world.acted = self._world.reflexed = 0
 
     def setpoint(self, state: Mapping[str, Any]) -> Any:
-        if self._tick % self._every == 0:
-            self._scene = self._eye.look()
-        self._tick += 1
-        return self._guide(self._scene, self._name)
+        world = self._world
+        velocity, yaw, acted, reflex = self._guide(
+            world.scene,
+            self._judgment,
+            world.yaw,
+            world.position[2],
+            True,
+            world.fresh,
+            world.t,
+            world.position,
+        )
+        world.fresh = False
+        world.acted += bool(acted)
+        world.reflexed += bool(reflex)
+        return velocity, yaw
 
 
 class _JevPilot:
-    """``flight.Pilot`` (part of the seam: see :func:`bind`): it writes the motor commands into the model's
-    controls, which are read back for the world to step."""
+    """``flight.Pilot`` (part of the seam: see :func:`bind`)."""
 
-    def __init__(self, pilot: Any, data: Any):
-        self._pilot, self._data = pilot, data
+    def __init__(self, flight: Any, world: _JevWorld):
+        self._flight, self._world = flight, world
+        self.reset()
 
     def reset(self) -> None:
-        pass
+        self._pilot = self._flight.Pilot(self._world.model)
 
     def motors(self, state: Mapping[str, Any], setpoint: Any) -> Any:
         velocity, yaw = setpoint
-        self._pilot.step(velocity, yaw)
-        return self._data.ctrl.copy()
+        return self._pilot(self._world.data, velocity, yaw, self._world.dt)
 
 
 # ---- the environment ----
@@ -455,7 +559,7 @@ class JevDroneEnv(EnvAdapter):
         *,
         window_s: float = 0.4,
         episode_s: float = 65.0,
-        goal_m: float = 77.5,
+        goal_m: float = 59.0,
         render_mode: str | None = None,
         waypoint_low: Sequence[float] = WAYPOINT_LOW,
         waypoint_high: Sequence[float] = WAYPOINT_HIGH,
@@ -529,6 +633,7 @@ class JevDroneEnv(EnvAdapter):
             f"element 0 is a guidance command, a whole number: {names}{point}; one action holds its command for "
             f"{self._window:g} s of simulated flight ({self._ticks} guidance ticks) and returns when the window is "
             "flown; the simulation is paused between actions"
+            + (f". {rig.guidance.notes}" if rig.guidance.notes else "")
         )
         self.instruction = f"Fly the quadrotor along the obstacle course until it has passed {self._goal:g} m."
 
@@ -556,7 +661,7 @@ class JevDroneEnv(EnvAdapter):
         # The command is given once and holds: the guidance is asked for a setpoint at every tick of the window.
         rig.guidance.command(name, waypoint)
         self._held = int(index)
-        flown, done, lost = 0, False, False
+        flown, done, lost = 0, False, None
         while flown < self._ticks and not (done or lost):
             setpoint = rig.guidance.setpoint(rig.world.state())
             for _ in range(self._substeps):
@@ -568,16 +673,18 @@ class JevDroneEnv(EnvAdapter):
             except FloatingPointError:
                 # A simulation that diverged has no state to fly on: the episode ends there, not solved. The last
                 # finite state stays the observation.
-                lost = True
+                lost = "the simulation's state is no longer finite"
                 break
             self._furthest = max(self._furthest, float(rig.world.progress()))
             done = self._furthest >= self._goal
+            # A drone that is down is not coming back: the episode ends there, not solved.
+            lost = rig.world.fault()
         info = self._info(flown, done and not lost)
         if lost:
-            info["lost"] = "the simulation's state is no longer finite"
+            info["lost"] = lost
         info["command"] = name
         # The reward is the new ground made along the course in the window, in metres.
-        return self._state, self._furthest - before, done or lost, info
+        return self._state, self._furthest - before, bool(done or lost), info
 
     def observe(self, raw):
         return {

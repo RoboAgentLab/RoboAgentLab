@@ -894,20 +894,27 @@ cut for the sandboxed program, rides in real time against a simulation that does
 record of its own.
 
 `exec/drone` has its first provider: Jev_Drone's MuJoCo quadrotor behind the gym bridge
-(`pi_embodied_services/robots/gym_bridge/adapters/jev_drone.py`). Jev_Drone (`RomanSlack/jev-drone`, MIT) flies a
-Skydio X2 through a five-station obstacle course with three layers of ordinary code under a hosted judgment model: a
-geometric controller at 500 Hz (`flight.Pilot`), guidance with a safety reflex at 50 Hz (`run.Guidance`) that turns
-one of six maneuvers into velocity and yaw setpoints, and a camera summary at 15 Hz (`flight.Eye`). Nothing of it is
-copied. The adapter imports those modules from a clone at commit `974b4737` and puts them behind the Gymnasium calls,
-so the planner's action is a guidance command and never a motor command: element 0 of the action names it by position
+(`pi_embodied_services/robots/gym_bridge/adapters/jev_drone.py`). Jev_Drone (`RomanSlack/jev-drone`, MIT) flies a Skydio
+X2 through a five-station obstacle course with three layers of ordinary code under a hosted judgment model: a geometric
+controller at 500 Hz (`flight.Pilot`), guidance with a safety reflex at 50 Hz (`run.Guidance`) that turns one of six
+maneuvers into velocity and yaw setpoints, and a camera summary at 15 Hz (`flight.Eye`). Nothing of it is copied. The
+adapter imports those modules from a clone at commit `974b4737` and puts them behind the Gymnasium calls, so the
+planner's action is a guidance command and never a motor command: element 0 of the action names it by position
 (`hold_course`, `gap_left`, `gap_right`, `climb`, `brake`, `reacquire`). A guidance that also flies to points adds a
-last command `go_to` with the point in elements 1 to 3; Jev_Drone's own takes the six maneuvers only. The observation
-is the drone's state by name (position, velocity, yaw, progress along the course, time, collisions, the command last
-held), and with `render_mode` set to `rgb_array` the drone's camera is the bridge's `render` camera. Success is the
-course's own: the drone passed `goal_m` along it (77.5 m by default, the length the README gives for the whole
-course); an episode that has not after `episode_s` of flight (65 s by default) is truncated unsolved. An episode is
-a whole number of windows, so an `episode_s` that is not is rounded up to the next one: 65 s in 0.4 s windows is 163
-windows, 65.2 s of flight. The reward is the new ground made in the step, in metres.
+last command `go_to` with the point in elements 1 to 3; Jev_Drone's own takes the six maneuvers only. The course is a
+chase: a rover drives ahead through the stations, the guidance follows it, and a maneuver says how to pass what is in
+the way. The guidance takes a maneuver only where its own rules allow it (something near, or the rover out of view;
+`climb` only with every way round blocked and clear air above), and its reflex overrides any command; the action's
+description tells the planner so. The observation is the drone's state by name (position, velocity, yaw, progress along
+the course, time, how many things it touched, the command last held), the scene summary that Jev_Drone's own model reads
+(the free range in five sectors and above, at and below its height, where the rover is), and how many guidance ticks of
+the last window the command and the reflex changed. With `render_mode` set to `rgb_array` the drone's camera is the
+bridge's `render` camera. Success is the drone having passed `goal_m` along it (59 m by default, just past the last
+pillar at 58 m; the 77.5 m of the README's run is how far a drone can follow the rover in 65 s, not a mark on the
+course). A drone on the deck for 1.5 s ends the episode unsolved, and an episode that has not after `episode_s` of
+flight (65 s by default) is truncated unsolved. An episode is a whole number of windows, so an `episode_s` that is not
+is rounded up to the next one: 65 s in 0.4 s windows is 163 windows, 65.2 s of flight. The reward is the new ground made
+in the step, in metres.
 
 The timing differs from Jev_Drone's own and is declared. There the judgment model runs beside the flight on a wall
 clock: the drone keeps flying while the model thinks, and a judgment that comes late is dropped. pi blocks for one
@@ -960,23 +967,27 @@ and its info (progress, collisions), the timing, the limits when a file was give
 environment's info after every window. Limits that clamp can rewrite the command before it steps (`--limits-mode
 clamp` with `action_low` above 0 turns `hold_course` into another maneuver): the ablation stops at the first window
 that flew anything else, writes no account and exits 1 with the reason, as it does without the clone or when the
-clone's classes do not fit. It is not Jev_Drone's own `--no-jev` baseline, which steers toward the wider side instead
-of holding course.
+clone's classes do not fit. It is close to Jev_Drone's own `--no-jev` baseline, which also searches for a rover it
+lost.
 
 What the adapter needs of the three layers is a small protocol in the same file (a world that steps, gives its state,
 its progress and its collisions; a guidance that takes a command and gives setpoints; a pilot that turns a setpoint
 into motor commands), and the tests fly stand-in layers with that protocol. One function, `bind`, maps the clone's
-own classes onto it. That function was written from a description of the repository, not from its source, and has
-not run against the clone: the argument lists it assumes are listed in its doc, each is checked as the rig is built,
-and a method the class does not define or a mismatch stops the start, the mismatch with the class's real signature.
-The first host run confirms or corrects those lines.
-Until then the registry marks `exec/drone` partial, and Jev Drone's declaration is `catalog`.
+own classes onto it, and does around them what the clone's episode loop does, at the same steps: the start its seed
+gives, the moving rover, turnstiles and gate, the eye's look every 33 physics steps, and the end of a flight whose
+drone lies on the deck. The argument lists it uses are checked as the rig is built: a method the class does not define
+or a mismatch stops the start, the mismatch with the class's real signature.
 
-Not part of this yet: a run of the real course and any number from it; Jev_Drone's own planner, asynchronous and
-advisory, with its hosted model and its range-sector scene summary as the planner's input; whatever its episode loop
-does besides calling the three layers (the scripted rover and the moving stations stand still if the loop is what
-moves them, and every seed starts from the model's initial state); its tunnel experiment; and the other Jev works
-(the PX4 room search among them).
+It has flown the clone's course on a Linux host (2026-12-24, MuJoCo 4.2, software rendering). Four flights, 83,934
+physics steps in all, were flown again through the clone's own `run.episode` with the same commands in the place of its
+hosted model: position and attitude were the same at every step. `hold_course` alone stops at the low beam, 18.0 m in
+40 s with no collision (the README's baseline stops at 17.7 m). Four lines of rules over the state (climb when the
+sectors are blocked and the air above is clear, a gap when the center is, reacquire when the rover is lost) pass the
+course from seed 0 in 46.0 s with no collision, and from seed 1 end on the deck at 38.4 m after three: a check of the
+adapter and no result of a planner.
+
+Not part of this yet: Jev_Drone's own planner, asynchronous and advisory, with its hosted model; its tunnel
+experiment; and the other Jev works (the PX4 room search among them).
 
 `act/symbolic` over `exec/pddl` on a symbolic world (`env/mock`; `src/infra/symbolic.ts`) splits the work as LLM+P
 does: a writer turns an instruction into PDDL, a planner finds the actions, and the world runs them:
