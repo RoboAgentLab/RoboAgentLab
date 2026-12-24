@@ -61,7 +61,7 @@ Return exactly:
 ===== user =====
 TASK: {task}
 
-Split the task into clauses first (one per thing that must become true: one per state something must end in, one per place something must end up), then write the steps; every step carries the index of the clause it serves (-1 when it serves none, e.g. a retreat or a look from higher up). The clause list is fixed for the whole run: a later plan that drops a clause has that part of the task put back as it was.
+Split the task into clauses first (one per thing that must become true: one per state something must end in, one per place something must end up). All clauses must be true AT THE SAME TIME once the task is finished: what holds only on the way is a step, not a clause (an object that is put down in the end is no longer held or lifted, so "it is held" is no clause then). Then write the steps; every step carries the index of the clause it serves (-1 when it serves none, e.g. a retreat or a look from higher up). The clause list is fixed for the whole run: a later plan that drops a clause has that part of the task put back as it was.
 
 ROBOT NOW:
 {robot}
