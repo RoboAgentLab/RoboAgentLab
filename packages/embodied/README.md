@@ -53,7 +53,8 @@ so a session, its `robot_result` row and the eval scripts never notice which pla
   primitives exactly as code mode renders them and parses one fenced program run through `run_code` under code mode's
   tier and whitelist; anything else runs a program that only observes. Training pairs for both come from teacher
   sessions: `src/modes/finetuned/sessions_to_sft.ts` (or `python -m pi_embodied_services.finetuned.sessions_to_sft`),
-  which renders the prompts with the same functions.
+  which renders the prompts with the same functions, leaves out runs that claimed success where the environment or the
+  operator judged otherwise, and refuses to write a prompt with a manifest variable that `--vars` left unfilled.
 - The replay (`src/capabilities/flash`) plays whatever kind the plan file holds (`src/capabilities/flash/kinds.ts`
   reads units and program plans by content; a tool plan stays the robot's hook's). `--flash-plan <file>` names a plan
   directly. Code runs only from a plan that `--flash-plan` names or the deployment's `dirs.flash_plans` holds, outside the

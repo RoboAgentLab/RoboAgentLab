@@ -1098,6 +1098,28 @@ test("a run whose planner's last reply held an unparsed tool call is no training
 	assert.equal(succeeded(row({ planner_unparsed_call: true }) as never), false);
 });
 
+test("a run that claims success but was judged a failure is no training sample", () => {
+	const kept = (r: Record<string, unknown>) =>
+		succeeded([
+			{
+				type: "custom",
+				customType: RESULT_ENTRY,
+				data: { claimed: "success", env_error: false, planner_error: null, ...r },
+			},
+		] as never);
+	assert.equal(kept({ success: true }), true);
+	assert.equal(kept({ success: false }), false, "the environment's check");
+	assert.equal(kept({ success: true, terminated: false }), true, "success decides where a row has both");
+	assert.equal(kept({ terminated: true }), true);
+	assert.equal(kept({ terminated: false }), false, "LIBERO reports its success as terminated");
+	assert.equal(kept({ success: false, success_known: false }), true, "a bridge with no success signal judges nothing");
+	assert.equal(kept({ success: null }), true);
+	assert.equal(kept({ operator_verdict: "success" }), true);
+	assert.equal(kept({ operator_verdict: "failure" }), false, "the operator's verdict");
+	assert.equal(kept({ operator_verdict: null }), true, "no operator was asked");
+	assert.equal(kept({ success: true, claimed: "failure" }), false);
+});
+
 const UNITS: RobotSpec["units"] = {
 	vectors: {
 		MV_FWD: [1, 0, 0],
