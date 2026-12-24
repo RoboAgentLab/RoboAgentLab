@@ -1350,7 +1350,22 @@ is not the one its digest names stops the robot at start as any other fault of t
 takes the pictures of `n` of an episode's tool results, evenly spaced with the first and the last among them (every view
 of each), from the recorded sessions named after it, matched to the episodes by digest, and writes them to
 `demos-frames/` beside the file; an episode whose session is not named or shows no picture is an error. Frames of a
-benchmark's own dataset or of a video are given by writing the file; no converter is part of this.
+video are given by writing the file.
+
+LIBERO's own teleoperated demonstrations (one HDF5 file per task) are converted in the Python LIBERO is installed in:
+
+```bash
+cd services && python -m pi_embodied_services.robots.libero.demo_file --suite libero_spatial --demos 0,3 --frames 6 \
+  --out demos.json <task>_demo.hdf5 ...
+```
+
+An example's text is the demonstration's path in the `libero` robot's calls: the corners of the hand's path as `move_to`
+(`move_pose` where the hand tilts by more than 0.3 rad), the gripper's as `set_gripper` and `release`. A person drove
+the arm in small steps and made no such calls; the text says so. `--frames <n>` adds both cameras after `n` of the
+calls. The task's number is LIBERO's own, so a demonstration of the task a run is on is an example of that very task
+from other start positions: say so where such runs are compared. A demonstration that was not solved is refused. Checked
+on `libero_spatial` task 3 (2026-12-24): from the start state of each of its 50 demonstrations, the written calls alone,
+without looking, solved the task 44 times, as often as the demonstrations' own recorded actions did.
 
 A system prompt holds text only, so the pictures of the examples shown are the first message of each of the planner's
 requests, each under its example's number and caption. They are no camera frames of the episode: `--keep-images` neither
