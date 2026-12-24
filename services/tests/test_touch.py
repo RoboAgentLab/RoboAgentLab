@@ -656,9 +656,13 @@ def test_libero_main_passes_touch_to_the_facade_its_meta_and_its_state(
 
     def make_env(task, seed, **kwargs):
         made.append((task, seed, kwargs))
-        return TouchArm()
+        arm = TouchArm()
+        arm.process = "the simulator's process"
+        return arm
 
+    watched = []
     monkeypatch.setattr(libero, "make_env", make_env)
+    monkeypatch.setattr(libero, "end_with_worker", lambda *a: watched.append(a))
     f = served(
         libero,
         libero.LiberoEnvFacade,
@@ -667,6 +671,11 @@ def test_libero_main_passes_touch_to_the_facade_its_meta_and_its_state(
         + (["--touch"] if touch else []),
     )
     assert [(m[0], m[1]) for m in made] == [(3, 2)]
+    # The server ends when the simulator's process dies, and close() is no death (utils/worker_watch.py).
+    [(process, closing)] = watched
+    assert process == "the simulator's process" and closing() is False
+    f._closing = True
+    assert closing() is True
     assert f._has("tactile") is touch
     meta = f._rpc["env.get_env_meta"]()
     assert meta["touch"] is touch and meta["task"] == 3

@@ -71,6 +71,7 @@ from pi_embodied_services.utils.perception import (
 )
 from pi_embodied_services.utils.serialization import to_numpy_tree
 from pi_embodied_services.utils.touch import mujoco_touch_state, touch_summary
+from pi_embodied_services.utils.worker_watch import end_with_worker
 from pi_embodied_services.utils.wrist_alignment import (
     WristAligner,
     add_align_wrist_argument,
@@ -920,6 +921,8 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
     _record: list | None = None
     #: ``--record-dir``, and whether a recorded call is running (one inside it is part of it).
     _recording: bool = False
+    # close() has begun: the worker's end is no death (utils/worker_watch.py).
+    _closing: bool = False
     _noting: bool = False
     #: The gripper's reset pose (position, xyzw), home_pose's target.
     _home: tuple | None = None
@@ -1416,6 +1419,7 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         """Release the server-owned LIBERO environment once."""
         if self._closed:
             return
+        self._closing = True
         self._env.env.close()
         self._closed = True
 
@@ -3899,6 +3903,8 @@ def main():
         served["libero_type"] = os.environ.get("LIBERO_TYPE", "standard")
         Path(args.record_dir).mkdir(parents=True, exist_ok=True)
         Path(args.record_dir, "server.json").write_text(json.dumps(served))
+    # The simulator's process dies (memory, a crash): the server ends with it, and the episode is an env_error.
+    end_with_worker(raw_env.env.workers[0].process, lambda: facade._closing)
     try:
         facade.serve(
             transport=args.transport,
