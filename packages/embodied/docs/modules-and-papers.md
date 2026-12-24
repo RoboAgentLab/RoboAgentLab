@@ -1019,12 +1019,12 @@ no action. Each answer is a `spar_step` entry. Two things differ from SPAR's eva
 fifteen steps after a reset where SPAR's takes ten, and its history compaction and speculative decoding are left out.
 
 Runs with SPAR-9B-RL-LIBERO-Fast (2026-12-24, vLLM in BF16 on one A100, seed 0 of each of the 40 tasks, robosuite 1.5):
-10 of 10 on spatial, object and goal, 5 of 10 on LIBERO-10. All five failures had used their 35 answers. LIBERO-10 again
-with `--spar-max-turns 70` and the same 520 control steps gives 9 of 10; the tenth ran out of steps. The model card
-reports 99.6, 100, 99.8 and 98.6% over 500 episodes each. 35 is the default of SPAR's own script, so the gap on
-LIBERO-10 is not explained: ten episodes, robosuite 1.5 in place of 1.4, or a larger limit in the reported runs could
-each be behind it. Give LIBERO-10 more answers. Every answer adds two images to the conversation and vLLM refuses a
-request above `--limit-mm-per-prompt`, so that number has to be at least twice `--spar-max-turns`.
+10 of 10 on spatial, object and goal, 5 of 10 on LIBERO-10. All five failures had used their 35 answers. LIBERO-10
+again with `--spar-max-turns 70` and the same 520 control steps gives 9 of 10; the tenth ran out of steps. The model
+card reports 99.6, 100, 99.8 and 98.6% over 500 episodes each. 35 is the default of SPAR's own script; AsyncRUA (arXiv
+2612.35234), which measured 99.45% over 2,000 episodes with the same checkpoint, gives an episode 100 answers and
+LIBERO-10 780 control steps. Give LIBERO-10 more answers. Every answer adds two images to the conversation and vLLM
+refuses a request above `--limit-mm-per-prompt`, so that number has to be at least twice `--spar-max-turns`.
 
 `exec/policy` also runs under a dexterous hand: DexSkydive's pen spinning behind the gym bridge
 (`pi_embodied_services/robots/gym_bridge/adapters/dexskydive.py`). DexSkydive (`gulucaptain/DexSkydive`, Apache-2.0)
