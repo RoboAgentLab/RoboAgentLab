@@ -182,6 +182,32 @@ def test_a_record_cut_off_is_refused(recorded):
         oxs_write.load(out)
 
 
+def test_an_env_killed_while_it_stepped_keeps_its_finished_calls(recorded):
+    env, out = recorded
+    episode(env)
+    env.step(action(0.7))
+    for f in out.glob("*/*.rgb"):  # what a kill leaves: whole frames and a half one
+        with open(f, "ab") as g:
+            g.write(bytes(H * W * 3 + 5))
+    (e,) = oxs_write.load(out)
+    assert e["steps"]["actions"][:, 0].tolist() == [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+    assert e["frames"]["agentview"][:, 0, 0, 0].tolist() == [2, 3, 4, 5, 6, 7]
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_an_env_ended_in_a_rehearsal_leaves_none_of_it(recorded, closed):
+    env, out = recorded
+    episode(env)
+    env.record_hold()
+    env.step(action(0.9))
+    env.record_turn("code.run", "{}", 6)
+    if closed:
+        env.close()
+    (e,) = oxs_write.load(out)
+    assert e["steps"]["actions"][:, 0].tolist() == [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+    assert [t["name"] for t in e["meta"]["turns"]] == ["env.move_to", "env.release"]
+
+
 def test_only_delta_actions_are_written():
     meta = json.loads(json.dumps(META))
     meta["controller"]["input_type"] = "absolute"

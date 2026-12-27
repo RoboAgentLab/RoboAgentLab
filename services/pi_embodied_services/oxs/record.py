@@ -129,6 +129,7 @@ class Recorder:
         self.obs: Any = None
         self.warmup: list[np.ndarray] = []
         self.held: dict[str, Any] | None = None
+        self.trying = False
 
     # ---- the episode ----
 
@@ -189,7 +190,9 @@ class Recorder:
                 "end": len(self.actions),
             }
         )
-        self.flush()
+        # A rehearsal's steps never reach the files: an env killed during one would leave them there.
+        if not self.trying:
+            self.flush()
 
     def flush(self) -> None:
         if self.dir is None:
@@ -217,6 +220,8 @@ class Recorder:
     def finish(self) -> None:
         if self.dir is None:
             return
+        if self.trying:
+            self.back()
         self.flush()
         for f in self.files.values():
             f.close()
@@ -225,6 +230,7 @@ class Recorder:
     # ---- a rehearsal ----
 
     def hold(self) -> None:
+        self.trying = self.dir is not None
         self.held = (
             {"obs": self.obs, "steps": len(self.actions), "turns": len(self.turns)}
             if self.dir
@@ -233,6 +239,7 @@ class Recorder:
 
     def back(self) -> None:
         """Drops what was recorded since :meth:`hold`."""
+        self.trying = False
         if self.held is None or self.dir is None:
             return
         n, self.obs = self.held["steps"], self.held["obs"]

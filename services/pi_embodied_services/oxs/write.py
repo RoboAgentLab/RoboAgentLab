@@ -68,6 +68,13 @@ def read_session(path: Path) -> dict[str, Any]:
     return out
 
 
+def _frames(path: Path, shape: tuple) -> np.ndarray:
+    """The whole frames of a camera's file; the last one can be half written."""
+    data = np.memmap(path, np.uint8, "r")
+    size = int(np.prod(shape[1:]))
+    return data[: len(data) // size * size].reshape(shape)
+
+
 def load(record: Path) -> list[dict]:
     """The episodes of a record folder that took a step."""
     server = json.loads((record / "server.json").read_text())
@@ -86,11 +93,10 @@ def load(record: Path) -> list[dict]:
         with np.load(folder / "steps.npz") as f:
             steps = {k: f[k] for k in f.files}
         shape = (-1, *meta["resolution"], 3)
-        frames = {
-            k: np.memmap(folder / f"{k}.rgb", np.uint8, "r").reshape(shape)
-            for k in meta["cameras"]
-        }
+        frames = {k: _frames(folder / f"{k}.rgb", shape) for k in meta["cameras"]}
         n = meta["steps"]
+        # An env killed while it stepped leaves frames past the last call it finished: the record ends at that call.
+        frames = {k: v[:n] for k, v in frames.items()}
         if (
             len(steps["actions"]) != n
             or len(steps["state"]) != n + 1
