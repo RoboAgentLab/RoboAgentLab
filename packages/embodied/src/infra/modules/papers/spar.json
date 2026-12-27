@@ -92,9 +92,9 @@
 			},
 			"level": "runnable",
 			"measured": {
-				"value": 0.744,
-				"episodes": 156,
-				"run": "2026-12-26, SPAR-9B-RL-LIBERO-Fast on vLLM, seed 0 of the 16 suites in RLinf's files, 70 answers an episode (docs/modules-and-papers.md)"
+				"value": 0.75625,
+				"episodes": 160,
+				"run": "2026-12-27, SPAR-9B-RL-LIBERO-Fast on vLLM, seed 0 of the 16 suites in the published files, 70 answers an episode (docs/modules-and-papers.md)"
 			}
 		}
 	]
