@@ -53,6 +53,23 @@ STEP_BUDGET = {
 MAX_STEPS = 100
 
 
+def suite_budget(budgets: dict, suite: str, other: int) -> int:
+    """The control steps of ``suite``, by its base suite.
+
+    A LIBERO-Pro perturbation (``libero_goal_swap``) gets its base suite's budget, as in SPAR's evaluation, which
+    runs the perturbed files under the base suite's name.
+
+    Args:
+        budgets: the control steps by base suite.
+        suite: the suite's name.
+        other: the budget of a suite ``budgets`` does not name.
+    """
+    for base, steps in budgets.items():
+        if suite == base or str(suite).startswith(base + "_"):
+            return steps
+    return other
+
+
 def arm_controller(robot: Any) -> Any:
     """The arm's OSC controller: ``robot.controller`` in robosuite 1.4, a part of the composite one in 1.5."""
     composite = getattr(robot, "composite_controller", None)
