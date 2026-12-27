@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from pi_embodied_services.oxs import record as oxs_record
+from pi_embodied_services.oxs import replay as oxs_replay
 from pi_embodied_services.oxs import write as oxs_write
 
 H, W = 16, 32
@@ -206,6 +208,59 @@ def test_an_env_ended_in_a_rehearsal_leaves_none_of_it(recorded, closed):
     (e,) = oxs_write.load(out)
     assert e["steps"]["actions"][:, 0].tolist() == [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
     assert [t["name"] for t in e["meta"]["turns"]] == ["env.move_to", "env.release"]
+
+
+def test_restore_puts_the_solver_start_back(monkeypatch):
+    data = SimpleNamespace(qacc_warmstart=np.zeros(3))
+    sim = SimpleNamespace(
+        model=SimpleNamespace(_model=None), data=SimpleNamespace(_data=data)
+    )
+    gripper = SimpleNamespace(current_action=np.zeros(1))
+    controller = SimpleNamespace(goal_pos=None, goal_ori=None)
+    monkeypatch.setattr(oxs_record, "inner", lambda env: SimpleNamespace(sim=sim))
+    monkeypatch.setattr(oxs_record, "_arm", lambda rob: (controller, gripper))
+    monkeypatch.setattr(oxs_record, "_model_arrays", lambda model: {})
+    monkeypatch.setattr(oxs_record, "sim_state", lambda sim: np.zeros(3))
+    data.qacc_warmstart[:] = 7
+    saved = oxs_record.initial(SimpleNamespace(sim=sim))
+    data.qacc_warmstart[:] = 1
+    env = SimpleNamespace(set_init_state=lambda state: "obs")
+    assert oxs_record.restore(env, saved) == "obs"
+    assert data.qacc_warmstart.tolist() == [7, 7, 7]
+
+
+@pytest.mark.parametrize(("drift", "ok"), [(0.0, True), (0.01, False)])
+def test_a_replay_that_drifts_is_not_verified(monkeypatch, drift, ok):
+    """Every step of a failed episode fails again whatever moves, so the success alone shows nothing."""
+    at = {"t": 0}
+    image = np.zeros((H, W, 3), np.uint8)
+
+    def step(action):
+        at["t"] += 1
+        return {"agentview_image": image}, 0.0, False, {}
+
+    env = SimpleNamespace(
+        reset=lambda: None, step=step, check_success=lambda: False, sim=None
+    )
+    monkeypatch.setattr(oxs_replay, "inner", lambda env: env)
+    monkeypatch.setattr(
+        oxs_replay, "restore", lambda env, saved: {"agentview_image": image}
+    )
+    monkeypatch.setattr(oxs_replay, "initial", lambda rob: {"model.a": np.zeros(1)})
+    monkeypatch.setattr(
+        oxs_replay, "sim_state", lambda sim: np.full(3, at["t"] * (1 + drift))
+    )
+    found = oxs_replay.replay(
+        env,
+        {"warmup_actions": [], "model.a": np.zeros(1)},
+        {
+            "picture": image,
+            "actions": np.zeros((3, 7)),
+            "state": np.arange(4)[:, None] * np.ones(3),
+            "success": np.zeros(3, bool),
+        },
+    )
+    assert found["same_success"] and found["verified"] is ok
 
 
 def test_only_delta_actions_are_written():

@@ -84,6 +84,8 @@ def initial(rob: Any) -> dict[str, np.ndarray]:
     controller, gripper = _arm(rob)
     out = {f"model.{k}": v for k, v in _model_arrays(rob.sim.model._model).items()}
     out["state"] = sim_state(rob.sim)
+    # The contact solver starts from it: another start differs by rounding, which contacts grow into another motion.
+    out["warmstart"] = np.array(rob.sim.data._data.qacc_warmstart)
     out["gripper"] = np.asarray(gripper.current_action, dtype=np.float64)
     for name in ("goal_pos", "goal_ori"):
         value = getattr(controller, name)
@@ -105,7 +107,10 @@ def restore(env: Any, saved: dict[str, np.ndarray]) -> Any:
     for name in ("goal_pos", "goal_ori"):
         value = saved.get(f"controller.{name}")
         setattr(controller, name, None if value is None else np.array(value))
-    return env.set_init_state(saved["state"])
+    obs = env.set_init_state(saved["state"])
+    if "warmstart" in saved:  # not in the records made before it was kept
+        rob.sim.data._data.qacc_warmstart[:] = saved["warmstart"]
+    return obs
 
 
 def _quat(rotation: np.ndarray) -> np.ndarray:
