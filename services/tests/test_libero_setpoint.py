@@ -331,7 +331,16 @@ def test_the_pictures_are_turned_and_the_words_with_them():
 
 
 @pytest.mark.parametrize(
-    "suite, budget", [("libero_spatial", 220), ("libero_10", 520), ("other", 300)]
+    "suite, budget",
+    [
+        ("libero_spatial", 220),
+        ("libero_10", 520),
+        ("other", 300),
+        # LIBERO-Pro's perturbations: the base suite's.
+        ("libero_spatial_swap", 220),
+        ("libero_10_task", 520),
+        ("libero_100", 300),
+    ],
 )
 def test_the_step_budget_is_the_suites(suite, budget):
     assert facade(suite).setpoint_state()["step_budget"] == budget
@@ -342,3 +351,29 @@ def test_a_failure_in_the_worker_is_an_error_and_not_a_dead_worker():
     f._env.scene.robots = []
     with pytest.raises(RuntimeError, match="setpoint_begin failed in the env worker"):
         move(f, x=1.0)
+
+
+def test_a_task_without_init_states_says_so(monkeypatch):
+    """Four of RLinf/LIBERO-PRO's init-state files are empty."""
+    import types
+
+    from pi_embodied_services.robots.libero import env_server
+
+    suite = types.SimpleNamespace(
+        get_task_init_states=lambda t: [[0.0]] * (0 if t else 2)
+    )
+    mods = {
+        "rlinf": {},
+        "rlinf.envs": {},
+        "rlinf.envs.libero": {},
+        "rlinf.envs.libero.libero_env": {"LiberoEnv": object},
+        "rlinf.envs.libero.utils": {
+            "benchmark": types.SimpleNamespace(get_benchmark=lambda name: lambda: suite)
+        },
+    }
+    for name, attrs in mods.items():
+        m = types.ModuleType(name)
+        m.__dict__.update(attrs)
+        monkeypatch.setitem(__import__("sys").modules, name, m)
+    with pytest.raises(RuntimeError, match="libero_10_task task 1: .*--libero-config"):
+        env_server.make_env(1, 0, "libero_10_task")

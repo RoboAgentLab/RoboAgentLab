@@ -1027,6 +1027,23 @@ card reports 99.6, 100, 99.8 and 98.6% over 500 episodes each. 35 is the default
 LIBERO-10 780 control steps. Give LIBERO-10 more answers. Every answer adds two images to the conversation and vLLM
 refuses a request above `--limit-mm-per-prompt`, so that number has to be at least twice `--spar-max-turns`.
 
+On LIBERO-Pro (2026-12-26 and 27, `--libero-type pro`, seed 0 of the ten tasks of each suite, `RLinf/LIBERO-PRO` at
+d1e11fb1) an episode has its base suite's control steps. With 35 answers 96 of 156 episodes succeed. The 46 failures that
+had used their answers ran again with 70, and 20 of them succeed:
+
+| perturbation | 35 answers | 70 answers | the report |
+|---|---|---|---|
+| language | 31 of 40 | 38 of 40 | 96% |
+| object | 24 of 39 | 29 of 39 | not given |
+| position (`swap`) | 16 of 40 | 22 of 40 | 62.9% |
+| task | 25 of 37 | 27 of 37 | 80.2% |
+
+The report's 80.25% is the mean of the four over 1,510 episodes; ours with 70 answers is 74%. RLinf's language and
+position files are those of `zhouxueyang/LIBERO-Pro` (c86fc3b8). Ten task definitions and thirty init-state files of the
+object and task suites are not, so those two rows are not the report's benchmark. Four of the thirty hold no states
+(`libero_10_object` 4, `libero_10_task` 2, `libero_spatial_task` 3 and 7): those tasks cannot start, and the env server
+says so. `--libero-config` takes another copy of the task files.
+
 `--spar-schedule` puts such an episode on a clock that runs while the model answers (`src/modes/spar/schedule.ts` and
 `robots/libero/timed.py`). By default (`off`) the simulator waits and thinking costs nothing. With `sync` the arm holds
 its pose for as long as each answer took, in control steps of 50 ms. `async` is AsyncRUA (`SuhZhang/AsyncRUA`, MIT, arXiv

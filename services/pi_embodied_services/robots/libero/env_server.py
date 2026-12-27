@@ -867,6 +867,12 @@ def make_env(
     suite = _bench_mod.get_benchmark(suite_name)()
     first_id = sum(len(suite.get_task_init_states(t)) for t in range(task_id))
     trials = len(suite.get_task_init_states(task_id))
+    if not trials:
+        # RLinf/LIBERO-PRO ships four of these; the published zhouxueyang/LIBERO-Pro files hold them.
+        raise RuntimeError(
+            f"{suite_name} task {task_id}: its init-state file holds no states, so no episode can start; "
+            "give a complete copy of the task files with --libero-config"
+        )
     rid = first_id + (seed % trials)
     cfg = build_env_cfg(
         task_suite_name=suite_name,
@@ -2115,8 +2121,12 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
             "frames": frames,
             "environment": setpoint.ENVIRONMENT,
             "instruction": setpoint.mirrored(self.get_task_language() or ""),
-            "step_budget": setpoint.STEP_BUDGET.get(self._meta.get("suite"), 300),
-            "timed_step_budget": timed.STEP_BUDGET.get(self._meta.get("suite"), 450),
+            "step_budget": setpoint.suite_budget(
+                setpoint.STEP_BUDGET, self._meta.get("suite"), 300
+            ),
+            "timed_step_budget": setpoint.suite_budget(
+                timed.STEP_BUDGET, self._meta.get("suite"), 450
+            ),
             "terminated": self._terminated,
             "truncated": self._truncated,
         }

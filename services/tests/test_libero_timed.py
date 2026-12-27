@@ -187,7 +187,12 @@ def test_a_long_wait_may_take_more_than_a_motions_hundred_steps():
 
 
 def test_the_budgets_are_asyncruas():
-    for suite, steps in (("libero_10", 780), ("libero_spatial", 330), ("other", 450)):
+    for suite, steps in (
+        ("libero_10", 780),
+        ("libero_spatial", 330),
+        ("libero_object_lan", 420),
+        ("other", 450),
+    ):
         assert facade(suite).setpoint_state()["timed_step_budget"] == steps
 
 
