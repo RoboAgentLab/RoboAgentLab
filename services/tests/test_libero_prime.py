@@ -2613,6 +2613,8 @@ def test_the_env_server_serves_them_only_with_the_flag():
     )
     assert f._has("prime") is False
     f = LiberoEnvFacade(Server(), meta={}, prime_tools=True)
+    # serve() runs this before the first request: a served method the manifest does not name stops the server.
+    f._manifest_ready()
     assert {"env.prime_brief", "env.prime_observe", "env.prime_exec"} <= set(f._rpc)
     assert (
         f.get_env_meta()["prime"] is True
