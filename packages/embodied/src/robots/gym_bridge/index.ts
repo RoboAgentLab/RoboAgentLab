@@ -48,6 +48,15 @@
  * stops the start. An environment may also say how its steps relate to time (`timing`: the drone and the hand hold one
  * command for a fixed window of simulated time per step, and the simulation is paused between steps); the
  * result carries it.
+ *
+ *   pi -e packages/embodied/src/robots/gym_bridge --task pi_embodied_services.robots.gym_bridge.adapters.msp:make \
+ *      --gym-kwargs '{"task": "dm-control", "channels": ["rgb/global"]}' --gym-success none
+ *
+ * `adapters.msp:make` drives one task of an MSP service (Open X-Simulation Scene's Model Simulation Protocol, MCP
+ * tools over stdio) as an agent's run: the service steps the task in its own simulator, wherever that runs, and
+ * nothing simulates in the bridge's process. The launcher is the kwarg `launcher`, $OXS_MSP_LAUNCHER, or
+ * `native/oxs` of the checkout at $OXS_SCENE_ROOT; the bridge's Python needs the `mcp` package. MSP has no success
+ * flag of its own: `--gym-success` names the task's criterion.
  */
 
 import { createHash } from "node:crypto";
