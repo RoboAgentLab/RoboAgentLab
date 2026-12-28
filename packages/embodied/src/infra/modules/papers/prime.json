@@ -13,7 +13,8 @@
 		"also": [
 			"a 27B VLM trained by reinforcement learning on binary success in generated simulation tasks writes one Python cell a turn: it measures from the RGB-D frames itself and calls motion functions such as move_tcp, in a namespace that lasts the episode",
 			"the release is inference code and the weights, for LIBERO, RoboLab, RoboDojo and its own MuJoCo billiards tasks; the task generators, the generated environments and the training code are not in it",
-			"not here: nothing of it runs here yet; a run needs the PRIME-27B weights behind a model server and its Python interface on a robot here"
+			"here: on LIBERO the model plans as --model prime/<provider>/<id> with --prime (src/modes/prime): its prompt, its Python interface and its conversation, with a numerical inverse kinematics in place of cuRobo",
+			"not here: cuRobo's planner, PRIME's joint tracking, RoboLab, RoboDojo and the billiards tasks, the speed argument of move_tcp; no episode with the released weights has been run here yet"
 		]
 	},
 	"mode": "catalog",

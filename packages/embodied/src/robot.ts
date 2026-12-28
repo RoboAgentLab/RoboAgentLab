@@ -424,6 +424,7 @@ const NO_LANGUAGE_MODEL = new Set([
 	"human",
 	"spar",
 	"eta0",
+	"prime",
 ]);
 
 /**
