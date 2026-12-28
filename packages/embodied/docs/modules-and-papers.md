@@ -1145,8 +1145,16 @@ counts as set or released within 4 mm, not 1 mm, because LIBERO's fingers rest s
 Programs run in a worker process under the code mode's own isolation, a uid of its own on a root Linux server, with
 PRIME's seccomp filter (no sockets, no new processes) and Landlock file rules added where the kernel has them; PRIME
 itself refuses to run without Landlock. Under the uid alone a program still reads every file open to all. Serve the
-weights with vLLM and `--enable-auto-tool-choice --tool-call-parser qwen3_xml --reasoning-parser qwen3`. No episode
-with the released weights has been run here yet.
+weights with vLLM and `--enable-auto-tool-choice --tool-call-parser qwen3_xml --reasoning-parser qwen3`.
+
+A first run with the released weights (2026-12-29; seed 0, one attempt each, PRIME-27B in BF16 on one A100 behind vLLM
+with a 262,144-token context): 1 of 3 episodes succeeded. Task 1 of libero_object succeeded after 12 answers and 248
+steps. On task 0 of libero_object the model placed the can 7 cm from where it stood, closed on nothing until its
+31st answer, then held the can and reached the 90-minute limit after 33 answers with a prompt of 137,240 tokens. On
+task 0 of libero_spatial it reported the bowl on the plate after 28 answers and the simulator did not count it. An
+answer took about three minutes (some 4,000 generated tokens at 24 a second), so an episode runs for an hour or more.
+A grasp at the simulator's own pose of that can lifts it, and the cloud lies within 2 cm of it: the miss was the
+model's. Three episodes are a check that the port works, not a success rate to set beside the paper's.
 
 `exec/policy` also runs under a dexterous hand: DexSkydive's pen spinning behind the gym bridge
 (`pi_embodied_services/robots/gym_bridge/adapters/dexskydive.py`). DexSkydive (`gulucaptain/DexSkydive`, Apache-2.0)
