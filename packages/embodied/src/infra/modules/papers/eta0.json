@@ -15,7 +15,8 @@
 			"the release is the eta0 runtime with a LIBERO adapter, serving scripts and the weights, on the main branch of the OpenETA repository; the older OpenETA harness is the declaration openeta",
 			"the LIBERO adapter gives the model a progress query answered by the simulator (obs/success_query); whether it was on for the reported table is not stated",
 			"here: on LIBERO the model plans as --model eta0/<provider>/<id> with --eta0 (src/modes/eta0): its minimal loop of observations with the wrist overlay, move_to and motion_traj segments and finish",
-			"not here: the context compaction, the depth and marking queries, the progress query, the simulator's success fed back on finish and the 360-answer budget of the reported runs, the request workbench and supervisor, and the other robots; no episode with the released weights has been run here yet"
+			"not here: the context compaction, the depth and marking queries, the progress query, the simulator's success fed back on finish and the 360-answer budget of the reported runs, the request workbench and supervisor, and the other robots",
+			"measured here (2026-12-29): 6 of 8 LIBERO episodes with the released weights (tasks 0 and 1 of the four suites, seed 0, one attempt each); a check of the port, not a reproduction of the reported table"
 		]
 	},
 	"mode": "catalog",
