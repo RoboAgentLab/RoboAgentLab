@@ -1110,7 +1110,14 @@ queries, the progress query, the simulator's own success fed back on `finish` an
 context. Serve the weights with vLLM as OpenETA's `deploy/serve_vllm.py` does (`--reasoning-parser qwen3
 --chat-template-content-format string --mm-processor-kwargs '{"max_pixels":262144}' --generation-config vllm
 --no-enable-prefix-caching`). The recorded actions of such an episode do not replay it, because the controller's goal
-is set beside them. No episode with the released weights has been run here yet.
+is set beside them.
+
+A first run with the released weights (2026-12-29; tasks 0 and 1 of each suite, seed 0, one attempt each, ETA0-27B in
+BF16 on one A100 behind vLLM with a 131,072-token context): 6 of 8 episodes succeeded, 2 of 2 on libero_spatial and
+libero_object, 1 of 2 on libero_goal and libero_10. A success took 10 to 24 answers and 225 to 678 steps. Of the two
+failures, the model gave up one after 12 answers, and the other reached the 50-minute limit after 33 answers with a
+prompt of 116,080 tokens. Four episodes at once took 20 to 51 minutes each. Eight episodes are a check that the
+port works, not a success rate to set beside the paper's.
 
 `loop/finetuned` has a fourth provider: a PRIME model as the planner (`--model prime/<provider>/<id>`, `src/modes/prime`,
 arXiv 2612.33800, `UMass-Embodied-AGI/PRIME` at `3fe253a9`, Apache-2.0). PRIME-27B writes one Python program a turn
