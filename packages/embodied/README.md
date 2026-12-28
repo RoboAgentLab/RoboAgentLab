@@ -61,6 +61,11 @@ so a session, its `robot_result` row and the eval scripts never notice which pla
   state, the initial scene, and which tool call or program took which steps; a rehearsal's steps are left out.
   `python -m pi_embodied_services.oxs.write` turns the records into one OXS-Format v1.0 dataset, which LeRobot v3.0
   loads, and `python -m pi_embodied_services.oxs.replay` runs its episodes again and compares each with its record.
+  `python -m pi_embodied_services.oxs.leaderboard --out <folder> [--agent agent.json] <dir>` writes the files of a RUA
+  Leaderboard LIBERO submission from the records of an evaluation: a cell `libero_<suite>_t<task>_s<seed>` is the
+  leaderboard's sample `<suite>-<task>-<seed % 50>`, with its result line, its simulator states and its trace of
+  calls (and, with pi's session at `<cell>/session.jsonl`, what the model read and wrote). One rollout counts per
+  sample, a rollout is cut at its suite's step limit, and the answer lists what a whole submission still lacks.
 - The replay (`src/capabilities/flash`) plays whatever kind the plan file holds (`src/capabilities/flash/kinds.ts`
   reads units and program plans by content; a tool plan stays the robot's hook's). `--flash-plan <file>` names a plan
   directly. Code runs only from a plan that `--flash-plan` names or the deployment's `dirs.flash_plans` holds, outside the
