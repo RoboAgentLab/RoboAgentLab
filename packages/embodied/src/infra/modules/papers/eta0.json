@@ -14,7 +14,8 @@
 			"a 27B model reads two camera views and the measured state and answers each turn with one structured message: a depth query at a pixel, a progress query, a relative or absolute end-effector pose segment, or the end of the episode; a harness validates the message and runs it",
 			"the release is the eta0 runtime with a LIBERO adapter, serving scripts and the weights, on the main branch of the OpenETA repository; the older OpenETA harness is the declaration openeta",
 			"the LIBERO adapter gives the model a progress query answered by the simulator (obs/success_query); whether it was on for the reported table is not stated",
-			"not here: nothing of it runs here yet; a run needs the ETA0-27B weights behind a model server and its message format as a planner here"
+			"here: on LIBERO the model plans as --model eta0/<provider>/<id> with --eta0 (src/modes/eta0): its minimal loop of observations with the wrist overlay, move_to and motion_traj segments and finish",
+			"not here: the context compaction, the depth and marking queries, the progress query, the simulator's success fed back on finish and the 360-answer budget of the reported runs, the request workbench and supervisor, and the other robots; no episode with the released weights has been run here yet"
 		]
 	},
 	"mode": "catalog",

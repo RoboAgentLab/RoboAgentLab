@@ -10,6 +10,7 @@ import { type FlashHook, flash } from "../src/capabilities/flash/index.ts";
 import replay from "../src/capabilities/replay/index.ts";
 import { llmCheck } from "../src/infra/check.ts";
 import { MODEL_PLANNERS } from "../src/infra/episodes.ts";
+import eta0 from "../src/modes/eta0/index.ts";
 import finetuned from "../src/modes/finetuned/index.ts";
 import { motormindProvider } from "../src/modes/motormind/provider.ts";
 import spar from "../src/modes/spar/index.ts";
@@ -812,7 +813,7 @@ test("ensemble/fallback/<primary> plans every candidate and the synthesis throug
 });
 
 /** The providers of the package's planner models, which take every request of the session for a turn of their episode. */
-const PLAYERS = ["flash", "finetuned", "humanclaw-psv", "motormind", "replay", "spar"];
+const PLAYERS = ["eta0", "flash", "finetuned", "humanclaw-psv", "motormind", "replay", "spar"];
 /** The configuration error a turn gets when a delegate it would ask is one of them. */
 const refusal = (provider: string) =>
 	`ensemble: a ${provider} model plays the session's own episode and takes each request of the session for a turn of it, so it can be neither an ensemble candidate nor the synthesis model`;
@@ -1044,6 +1045,7 @@ test("PLAYS_TURNS names the providers the package's planner models register", ()
 	motormindProvider(f.pi, ["node", "pi", "--model", `motormind/${BASE}`]);
 	replay(f.pi);
 	spar(f.pi, BASE);
+	eta0(f.pi, BASE);
 	assert.deepEqual(f.providers.map((p) => p.id).sort(), [...PLAYERS].sort());
 	assert.deepEqual([...PLAYS_TURNS].sort(), [...PLAYERS].sort());
 });

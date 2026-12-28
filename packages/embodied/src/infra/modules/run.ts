@@ -34,6 +34,7 @@ export const CAPABILITY_MODULES: Record<string, string> = {
 const PLANNER_MODULES: Record<string, string> = {
 	finetuned: "loop/finetuned",
 	spar: "loop/finetuned",
+	eta0: "loop/finetuned",
 	flash: "loop/replay",
 	replay: "loop/replay",
 	human: "loop/human",

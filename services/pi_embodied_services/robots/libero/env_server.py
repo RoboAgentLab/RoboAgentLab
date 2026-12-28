@@ -35,8 +35,8 @@ import numpy as np
 
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
 from pi_embodied_services.oxs.record import recording
+from pi_embodied_services.robots.libero import eta0, setpoint, timed
 from pi_embodied_services.robots.libero import motormind_rig as rig
-from pi_embodied_services.robots.libero import setpoint, timed
 from pi_embodied_services.utils import (
     collision,
     ground_truth,
@@ -889,8 +889,10 @@ def make_env(
                 fns = [recording(fn, record_dir) for fn in fns]
             return [
                 _rehearsal_worker(
-                    setpoint.on_worker(
-                        _motormind_worker(_exposing_poses(_seeding_globals(fn)))
+                    eta0.on_worker(
+                        setpoint.on_worker(
+                            _motormind_worker(_exposing_poses(_seeding_globals(fn)))
+                        )
                     )
                 )
                 for fn in fns
@@ -955,6 +957,7 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         touch: bool = False,
         recording: bool = False,
         setpoints: bool = False,
+        eta0_tools: bool = False,
     ):
         self._env = env
         # --record-dir: the env's worker records every step; the facade tells it where an episode
@@ -977,7 +980,20 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         # and refuses to talk to a stale or mis-configured server.
         # --setpoints: env.setpoint_state and env.setpoint_delta, SPAR's observation and action (setpoint.py).
         self._setpoints = bool(setpoints)
-        self._meta = {**meta, "touch": self._touch, "setpoints": self._setpoints}
+        # --eta0: env.eta0_observe and env.eta0_segment, an ETA0 model's observation and action (eta0.py).
+        self._eta0_on = bool(eta0_tools)
+        self._eta0: dict = {
+            "view": 0,
+            "ticks": 0,
+            "previous": None,
+            "observation": None,
+        }
+        self._meta = {
+            **meta,
+            "touch": self._touch,
+            "setpoints": self._setpoints,
+            "eta0": self._eta0_on,
+        }
         # Code mode: the episode state its primitives read (LIBERO's latched success and
         # truncation, the last commanded gripper, the latest obs) and the SAM3 server `segment`
         # asks; a run's step count, first success and frames are collected between begin/finish.
@@ -1108,6 +1124,11 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
                 "env.mm_run_step": self.mm_run_step,
             }
         )
+        if self._eta0_on:
+            self._rpc["env.eta0_observe"] = self.eta0_observe
+            self._rpc["env.eta0_segment"] = self._for_tools(
+                "eta0_segment", self.eta0_segment
+            )
         if self._setpoints:
             self._rpc["env.setpoint_state"] = self.setpoint_state
             self._rpc["env.setpoint_delta"] = self._for_tools(
@@ -1214,6 +1235,7 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
             "unidepth": "env.enhance_depth" in self._rpc,
             "tactile": self._touch,
             "setpoints": self._setpoints,
+            "eta0": self._eta0_on,
             "privileged": True,
         }.get(capability, False)
 
@@ -1319,6 +1341,7 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         count and success latch see them."""
         info = self._reset_env()
         self._grip = -1.0
+        self._eta0 = {"view": 0, "ticks": 0, "previous": None, "observation": None}
         steps = self._mm_begin_episode(self._grip, record=bool(tool_call))
         info["settle_ticks"] = self._mm_settled
         if tool_call:
@@ -2184,6 +2207,95 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
                 else {}
             ),
             **({} if not self._live() else {"observation": self.setpoint_state(True)}),
+        )
+
+    def eta0_observe(self) -> dict:
+        """What an ETA0 model reads before each segment (``--eta0``).
+
+        Returns:
+            dict with ``observation_id`` (a segment must name it, and one segment runs per observation), ``frames``
+            (``external``, the agentview picture, and ``wrist_overlay``, the wrist picture with the measured tool
+            point and the base's axes drawn on it: base64 PNGs of 512 pixels, turned by 180 degrees), ``context``
+            (the JSON text that follows the pictures: the task, the measured state in millimetres and degrees with
+            what the last segment did, both cameras' calibration and the overlay's notice) and the episode flags.
+        """
+        measured = self._worker_call("eta0_measure")
+        e = self._eta0
+        observation_id = f"view{e['view']}-tick{e['ticks']}"
+        rendered = {
+            name: self.render_camera(camera, eta0.SIDE, eta0.SIDE)
+            for name, camera in eta0.CAMERAS.items()
+        }
+        frames, notice = eta0.pictures(rendered, measured, observation_id)
+        e["observation"] = {"id": observation_id, "pose": measured["pose"]}
+        return {
+            "observation_id": observation_id,
+            "frames": frames,
+            "context": eta0.context(
+                self.get_task_language() or "",
+                observation_id,
+                eta0.state(measured, e["previous"]),
+                notice,
+            ),
+            "terminated": self._terminated,
+            "truncated": self._truncated,
+        }
+
+    def eta0_segment(self, action: dict) -> dict:
+        """Run one segment of an ETA0 model: ``move_to`` or ``motion_traj`` as the model writes them (eta0.py), at
+        most 60 control steps, each interpolated pose being the controller's goal itself. The action must name the
+        observation ``eta0_observe`` gave last, and an observation takes one segment. An action that is not one
+        takes no step: the result's ``rejected`` says why, in the words ETA0's own harness answers with. Otherwise
+        ``execution`` is what the segment did, as the JSON text the model reads, and ``observation`` what follows it."""
+        e = self._eta0
+        seen = e["observation"]
+        try:
+            if (
+                not isinstance(action, dict)
+                or seen is None
+                or action.get("observation_id") != seen["id"]
+            ):
+                raise ValueError("stale or missing observation_id")
+            trajectory = eta0.to_controller(action, seen["id"], seen["pose"])
+        except (ValueError, TypeError, KeyError) as error:
+            return self._motion_result("eta0_segment", 0, False, rejected=str(error))
+        e["observation"] = None
+        grip = eta0.GRIPPER[trajectory["gripper_command"]]
+        now: dict = {"pose": seen["pose"], "steps": 0, "cancelled": False}
+
+        def live() -> bool:
+            if self.stop_requested():
+                now["cancelled"] = True
+            return self._live() and not now["cancelled"]
+
+        def step(pose: dict) -> dict:
+            self._worker_call("eta0_goal", pose)
+            self._act([0.0] * 6 + [grip])
+            now["steps"] += 1
+            after = self._worker_call("eta0_measure", False)
+            now["pose"] = after["pose"]
+            applied = after["applied"]
+            if applied is None:
+                raise RuntimeError("OSC_goal_callback_not_called")
+            error = eta0.pose_error(applied, pose)
+            if error["position_error_m"] > 1e-6 or error["rotation_error_deg"] > 1e-3:
+                raise RuntimeError("OSC_modified_requested_equilibrium_goal")
+            return applied
+
+        try:
+            result = eta0.run_segment(trajectory, lambda: now["pose"], step, live)
+        finally:
+            e["view"] += 1
+            e["ticks"] += now["steps"]
+            if grip:
+                self._grip = grip
+        e["previous"] = result
+        return self._motion_result(
+            "eta0_segment",
+            now["steps"],
+            now["cancelled"],
+            execution=eta0.execution(result),
+            **({"observation": self.eta0_observe()} if self._live() else {}),
         )
 
     def move_delta(self, dxyz, gripper=None, max_steps: int = 25) -> dict:
@@ -3799,6 +3911,11 @@ def main():
     add_grasp_arguments(p)
     add_align_wrist_argument(p)
     p.add_argument(
+        "--eta0",
+        action="store_true",
+        help="env.eta0_observe and env.eta0_segment: an ETA0 model's observation and segments (eta0.py)",
+    )
+    p.add_argument(
         "--setpoints",
         action="store_true",
         help="env.setpoint_state and env.setpoint_delta: SPAR's observation and relative setpoints (setpoint.py)",
@@ -3908,6 +4025,7 @@ def main():
         scripted=args.scripted,
         align_wrist=args.align_wrist,
         setpoints=args.setpoints,
+        eta0_tools=args.eta0,
         side_camera=args.side_camera,
         settle_ticks=args.settle_ticks,
         mm_home=args.mm_home,

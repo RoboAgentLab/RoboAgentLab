@@ -1083,6 +1083,35 @@ server it costs time: the arm waits for the forecast too, and no waypoint is pas
 0.36 s). With AsyncRUA's own budgets and 0.9 s an answer the steps run out in waiting; the three failures of `async` on
 LIBERO-10 ran out of the 1,500 as well. AsyncRUA reports 11.47 and 7.92 s on an H100 with its own engine.
 
+`loop/finetuned` has a third provider: an ETA0 model as the planner (`--model eta0/<provider>/<id>`, `src/modes/eta0`,
+arXiv 2612.40976, `OpenMOSS/OpenETA` at `0dfc5fe6`, Apache-2.0). ETA0-27B reads each observation as two pictures of
+512 px and a JSON text: the agentview camera, the wrist camera with the measured tool point, the jaw line and the
+robot base's axes drawn on it, and the measured state in mm and degrees in the base frame. It answers with one JSON
+action: `move_to` (a relative pose reached in 1 to 60 control steps at 20 Hz), `motion_traj` (key poses with their
+steps) or `finish`. LIBERO serves this with `--eta0=true`: `eta0_observe` and `eta0_segment`
+(`robots/libero/eta0.py`, with OpenETA's overlay drawing ported in `eta0_overlay.py`). A segment's interpolated pose
+is the controller's goal itself at every step, as in OpenETA's executor, the gripper opens, closes or holds
+throughout, and the segment ends early when the tool is more than 180 mm behind its goal. The provider keeps one
+conversation as OpenETA's minimal harness writes it: its system prompt word for word, the answers with their
+reasoning, what each segment did, a refusal's reason, and the pictures of the last eight observations. It asks the
+base model with OpenETA's sampling settings (temperature 0.8, top-p 0.95, top-k 20, repetition penalty 1.08, thinking
+kept, the seed 1234 going up by one with every answer).
+
+```bash
+pi -p -e src/robots/libero -e src/modes/eta0 --eta0=true --libero-type standard --suite libero_object --task 0 \
+  --seed 0 --model eta0/<provider>/eta0-27b "Solve the task."
+```
+
+An episode ends when the simulator reports the task done, when the model answers `finish`, and after
+`--eta0-max-calls` answers (120) or `--eta0-max-actions` segments (40). What is ported is the minimal loop. Left out
+are the parts ETA0's reported runs had on top of it: the compaction of a long conversation, the depth and marking
+queries, the progress query, the simulator's own success fed back on `finish` and the larger budgets (360 answers,
+120 segments), as well as the request workbench and supervisor. A long episode can therefore outgrow the server's
+context. Serve the weights with vLLM as OpenETA's `deploy/serve_vllm.py` does (`--reasoning-parser qwen3
+--chat-template-content-format string --mm-processor-kwargs '{"max_pixels":262144}' --generation-config vllm
+--no-enable-prefix-caching`). The recorded actions of such an episode do not replay it, because the controller's goal
+is set beside them. No episode with the released weights has been run here yet.
+
 `exec/policy` also runs under a dexterous hand: DexSkydive's pen spinning behind the gym bridge
 (`pi_embodied_services/robots/gym_bridge/adapters/dexskydive.py`). DexSkydive (`gulucaptain/DexSkydive`, Apache-2.0)
 lets a computer-use agent press buttons on a web page while a Wuji Hand 2 (20 joints) spins a pen in MuJoCo. A button
