@@ -3986,7 +3986,35 @@ def main():
         help="record every episode's steps, frames and simulator states into this folder, for "
         "`python -m pi_embodied_services.oxs.write`",
     )
+    p.add_argument(
+        "--msp",
+        nargs="?",
+        const="",
+        default=None,
+        help="take the simulator from an Open X-Simulation MSP service instead of this process (msp_env.py): "
+        "the launcher's path, or nothing for $OXS_MSP_LAUNCHER / $OXS_SCENE_ROOT",
+    )
     args = p.parse_args()
+    if args.msp is not None:
+        # What reads the simulator's own process, which the service does not open (msp_env.py).
+        beyond = [
+            flag
+            for flag, on in (
+                ("--record-dir", bool(args.record_dir)),
+                ("--touch", args.touch),
+                ("--geometry", args.geometry),
+                ("--setpoints", args.setpoints),
+                ("--side-camera", args.side_camera),
+                ("--privileged", args.privileged),
+                ("--mm-truth", bool(args.mm_truth)),
+            )
+            if on
+        ]
+        if os.environ.get("LIBERO_TYPE", "standard").lower() == "plus":
+            # LIBERO-plus starts its episodes its own way; the service starts LIBERO's released states.
+            beyond.append("LIBERO_TYPE=plus")
+        if beyond:
+            p.error(f"--msp does not serve {', '.join(beyond)} yet")
 
     # --cuda-device (else the deployment's, else the first CUDA_VISIBLE_DEVICES entry) pins CUDA
     # and the EGL renderer to one GPU (utils/gpu.py; EGL ignores CUDA_VISIBLE_DEVICES).
@@ -3999,13 +4027,29 @@ def main():
             torch.cuda.set_device(cuda_ordinal)
         except ImportError:  # a venv without torch has no CUDA work to place
             pass
-    raw_env = make_env(
-        args.task,
-        args.seed,
-        suite_name=args.suite,
-        max_episode_steps=args.max_episode_steps,
-        record_dir=args.record_dir,
-    )
+    ik_motion = motion.planner_from_args(args, "panda_libero")
+    if args.msp is not None:
+        if ik_motion is not None:
+            p.error(
+                "--msp does not serve --ik yet (its planner reads the collision world)"
+            )
+        from pi_embodied_services.robots.libero import msp_env
+
+        raw_env = msp_env.make(
+            args.suite,
+            args.task,
+            args.seed,
+            launcher=args.msp or None,
+            max_episode_steps=args.max_episode_steps,
+        )
+    else:
+        raw_env = make_env(
+            args.task,
+            args.seed,
+            suite_name=args.suite,
+            max_episode_steps=args.max_episode_steps,
+            record_dir=args.record_dir,
+        )
     facade = LiberoEnvFacade(
         raw_env,
         meta={
@@ -4016,9 +4060,10 @@ def main():
             "side_camera": args.side_camera,
             "settle_ticks": args.settle_ticks,
             "mm_home": args.mm_home,
+            **({"msp": raw_env.task} if args.msp is not None else {}),
         },
         ik_reach=reach.reach_from_args(args, "panda_libero"),
-        ik_motion=motion.planner_from_args(args, "panda_libero"),
+        ik_motion=ik_motion,
         sam3=args.sam3,
         grasp=urls_from_args(args),
         geometry=args.geometry,
@@ -4053,7 +4098,8 @@ def main():
         Path(args.record_dir).mkdir(parents=True, exist_ok=True)
         Path(args.record_dir, "server.json").write_text(json.dumps(served))
     # The simulator's process dies (memory, a crash): the server ends with it, and the episode is an env_error.
-    end_with_worker(raw_env.env.workers[0].process, lambda: facade._closing)
+    if args.msp is None:
+        end_with_worker(raw_env.env.workers[0].process, lambda: facade._closing)
     try:
         facade.serve(
             transport=args.transport,
