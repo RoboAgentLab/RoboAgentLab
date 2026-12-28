@@ -1,0 +1,88 @@
+{
+	"id": "eta0",
+	"paper": {
+		"name": "ETA0",
+		"arxiv": "2612.40976",
+		"repo": "OpenMOSS/OpenETA",
+		"sha": "0dfc5fe6",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O2/A1",
+		"also": [
+			"a 27B model reads two camera views and the measured state and answers each turn with one structured message: a depth query at a pixel, a progress query, a relative or absolute end-effector pose segment, or the end of the episode; a harness validates the message and runs it",
+			"the release is the eta0 runtime with a LIBERO adapter, serving scripts and the weights, on the main branch of the OpenETA repository; the older OpenETA harness is the declaration openeta",
+			"the LIBERO adapter gives the model a progress query answered by the simulator (obs/success_query); whether it was on for the reported table is not stated",
+			"not here: nothing of it runs here yet; a run needs the ETA0-27B weights behind a model server and its message format as a planner here"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/libero",
+			"env/libero-pro",
+			"env/robocasa",
+			"env/franka",
+			"env/piper"
+		],
+		"obs": [
+			"obs/rgb",
+			"obs/rgbd",
+			"obs/proprio",
+			"obs/back_project",
+			"obs/success_query"
+		],
+		"act": [
+			"act/waypoint"
+		],
+		"exec": [
+			"exec/osc"
+		],
+		"loop": [
+			"loop/turns",
+			"loop/finetuned",
+			"loop/hierarchy",
+			"loop/demos",
+			"loop/human"
+		],
+		"mem": [
+			"mem/history",
+			"mem/summary",
+			"mem/skills",
+			"mem/episodes"
+		],
+		"infra": [
+			"infra/serve",
+			"infra/eval"
+		],
+		"evo": []
+	},
+	"settings": [],
+	"reproduce": [
+		{
+			"suite": "libero",
+			"setting": "ETA0-27B, Stage 1 and Stage 2",
+			"metric": "success_rate",
+			"episodes": 400,
+			"reported": {
+				"value": 0.885,
+				"source": "README of OpenMOSS/OpenETA at 0dfc5fe6"
+			},
+			"level": "not_run",
+			"measured": null
+		},
+		{
+			"suite": "libero-pro",
+			"setting": "ETA0-27B, Stage 1 and Stage 2, 1,000 trials",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.82,
+				"source": "README of OpenMOSS/OpenETA at 0dfc5fe6"
+			},
+			"level": "not_run",
+			"measured": null
+		}
+	]
+}

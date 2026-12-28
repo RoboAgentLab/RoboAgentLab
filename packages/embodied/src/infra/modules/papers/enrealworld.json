@@ -1,0 +1,61 @@
+{
+	"id": "enrealworld",
+	"paper": {
+		"name": "EnRealWorld",
+		"arxiv": "2611.36327",
+		"repo": "ZihanGuo1024/EnRealWorld",
+		"sha": "e386f85d",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "infrastructure",
+		"cell": "Environment Generation",
+		"also": [
+			"three coding-agent roles turn a text, a painting, a drawing or a video into an executable simulated world: one writes requirements that can be tested, one builds and repairs the world, one probes the frozen candidate with physical interventions and tests again",
+			"the release is the runner for the three roles, their skill files, helpers for MuJoCo and SAPIEN, the tooling that updates the experience library between runs, and two interventions that can be replayed; the libraries of the paper's ten rounds are not in it",
+			"the experience update is a step between runs with no acceptance test of its own (gate none)",
+			"not here: nothing of it runs here; gen-scene and gen-task here are a different, single-model route"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [],
+		"obs": [
+			"obs/rgb",
+			"obs/env_source",
+			"obs/sim_state",
+			"obs/scene_graph"
+		],
+		"act": [
+			"act/code"
+		],
+		"exec": [],
+		"loop": [
+			"loop/roles",
+			"loop/host",
+			"loop/verifier",
+			"loop/critic"
+		],
+		"mem": [
+			"mem/progress",
+			"mem/skills",
+			"mem/lessons"
+		],
+		"infra": [
+			"infra/gen_task",
+			"infra/gen_scene",
+			"infra/real2sim",
+			"infra/gen_checker",
+			"infra/diagnose",
+			"infra/eval"
+		],
+		"evo": [
+			{
+				"module": "evo/skill",
+				"gate": "none"
+			}
+		]
+	},
+	"settings": [],
+	"reproduce": []
+}

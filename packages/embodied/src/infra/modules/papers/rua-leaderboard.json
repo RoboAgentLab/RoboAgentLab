@@ -1,0 +1,39 @@
+{
+	"id": "rua-leaderboard",
+	"paper": {
+		"name": "RUA Leaderboard",
+		"arxiv": "2612.21840",
+		"repo": "Littleor/RUA-Leaderboards",
+		"sha": "b3fe5383",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "infrastructure",
+		"cell": "Evaluation",
+		"also": [
+			"a results store, no agent and no evaluation runner: one success flag per sample for each submitted robot-use agent on LIBERO (2,000 samples), RoboDojo (2,100), RoboLab-120 (1,200) and RoboDojo Real-time (250), with the agents' metadata, a checker for a submission folder and recorders for 3D replays",
+			"full traces and replays are in the submitters' own datasets; the repository holds them for six example samples",
+			"not here: an evaluation here is not written in its submission layout yet"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/libero",
+			"env/robodojo",
+			"env/robolab"
+		],
+		"obs": [],
+		"act": [],
+		"exec": [],
+		"loop": [],
+		"mem": [],
+		"infra": [
+			"infra/eval",
+			"infra/collect"
+		],
+		"evo": []
+	},
+	"settings": [],
+	"reproduce": []
+}

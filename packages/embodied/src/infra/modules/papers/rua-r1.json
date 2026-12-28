@@ -1,0 +1,94 @@
+{
+	"id": "rua-r1",
+	"paper": {
+		"name": "RUA-R1",
+		"arxiv": "2612.41437",
+		"repo": "RLinf/RLinf",
+		"sha": "d45c347e",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O2/A1",
+		"also": [
+			"a Qwen3.8-27B trained by online reinforcement learning across seven simulators acts through typed tool calls: it looks, segments, back-projects a pixel to a position, and sends chunks of continuous end-effector actions to the simulator's own executor",
+			"the pinned branch (reproduce/rua-r1 of RLinf) is the training engine and the training-side agent loop; the tools, simulator pools, evaluation and real-robot code are in the paired RPent branch, and the trained checkpoint is public",
+			"not here: nothing of it runs here yet; a run needs the RUA-R1 weights behind a model server, its tool set on a robot here and a SAM 3 service"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/libero",
+			"env/libero-pro",
+			"env/robolab",
+			"env/maniskill",
+			"env/metaworld",
+			"env/robotwin",
+			"env/robodojo",
+			"env/franka"
+		],
+		"obs": [
+			"obs/rgbd",
+			"obs/proprio",
+			"obs/segmenter",
+			"obs/back_project",
+			"obs/success_query"
+		],
+		"act": [
+			"act/tools",
+			"act/waypoint"
+		],
+		"exec": [
+			"exec/ik",
+			"exec/planner"
+		],
+		"loop": [
+			"loop/react",
+			"loop/finetuned"
+		],
+		"mem": [
+			"mem/summary"
+		],
+		"infra": [
+			"infra/train",
+			"infra/curriculum",
+			"infra/collect",
+			"infra/admit",
+			"infra/serve"
+		],
+		"evo": [
+			{
+				"module": "evo/weights",
+				"gate": "none"
+			}
+		]
+	},
+	"settings": [],
+	"reproduce": [
+		{
+			"suite": "libero",
+			"setting": "RUA-R1 on LIBERO",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.89,
+				"source": "abstract of arXiv 2612.41437"
+			},
+			"level": "not_run",
+			"measured": null
+		},
+		{
+			"suite": "libero-pro",
+			"setting": "RUA-R1 on LIBERO-PRO, zero-shot",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.883,
+				"source": "abstract of arXiv 2612.41437"
+			},
+			"level": "not_run",
+			"measured": null
+		}
+	]
+}

@@ -1,0 +1,55 @@
+{
+	"id": "jevbot",
+	"paper": {
+		"name": "JevBot",
+		"arxiv": "2612.38446",
+		"repo": "AIGeeksGroup/JevBot",
+		"sha": "7a802e55",
+		"license": null
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O1/A1",
+		"also": [
+			"a decision model that writes no text: each round it reads four camera views and the gripper pose and answers eight multiple-choice questions in one forward pass, which together name the next end-effector keyframe, the gripper state and a collision option; RLBench's motion planner executes it",
+			"trained by behaviour cloning and then by reinforcement learning on binary success in simulation; the release is the RLBench collection, training and evaluation code and the adapter weights, and it names no licence",
+			"not here: nothing of it runs here; RLBench is no environment here, and without a licence its code is not copied"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [],
+		"obs": [
+			"obs/rgb",
+			"obs/proprio"
+		],
+		"act": [
+			"act/waypoint",
+			"act/units"
+		],
+		"exec": [
+			"exec/planner",
+			"exec/ik"
+		],
+		"loop": [
+			"loop/turns",
+			"loop/finetuned"
+		],
+		"mem": [
+			"mem/history"
+		],
+		"infra": [
+			"infra/collect",
+			"infra/eval",
+			"infra/train"
+		],
+		"evo": [
+			{
+				"module": "evo/weights",
+				"gate": "none"
+			}
+		]
+	},
+	"settings": [],
+	"reproduce": []
+}

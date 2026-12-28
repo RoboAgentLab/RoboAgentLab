@@ -1,0 +1,44 @@
+{
+	"id": "skydive-duo",
+	"paper": {
+		"name": "Skydive Duo",
+		"arxiv": "2612.27098",
+		"repo": "Skywalker-yqz/SkydiveDuo",
+		"sha": "ee133ae1",
+		"license": "CC0-1.0"
+	},
+	"taxonomy": {
+		"role": "infrastructure",
+		"cell": "Inference",
+		"also": [
+			"low-rank bridges between the layers of frozen models couple a language model and a speech tower into a full-duplex speech system; no robot agent is in it",
+			"its one robot part defines the bridge between a frozen video model and a frozen action expert and is tested on synthetic tensors; the paper's LIBERO number is an offline action error, without a rollout, and the trained bridge and that evaluation are not released",
+			"not here: nothing of it runs here"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/libero"
+		],
+		"obs": [
+			"obs/audio"
+		],
+		"act": [
+			"act/waypoint"
+		],
+		"exec": [
+			"exec/vla",
+			"exec/wam"
+		],
+		"loop": [],
+		"mem": [],
+		"infra": [
+			"infra/serve",
+			"infra/eval"
+		],
+		"evo": []
+	},
+	"settings": [],
+	"reproduce": []
+}
