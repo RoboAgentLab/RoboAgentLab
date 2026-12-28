@@ -17,8 +17,8 @@
 
 ``<inputs dir>`` is what ``write --replay-inputs <dataset>`` made. The scene comes from the dataset's initial state and
 not from the seed, so the env here is made with another one. An episode is verified when the success of every step is the
-recorded one, every scene body stands where the record has it, and the first picture matches: the verdict alone does not
-show a fixture in the wrong place.
+recorded one, every scene body stands where the record has it, the first picture matches and no state entry drifts: the
+verdict alone shows neither a fixture in the wrong place nor, when the episode failed, another motion.
 """
 
 from __future__ import annotations
@@ -34,6 +34,8 @@ from pi_embodied_services.oxs.record import initial, inner, restore, sim_state
 
 #: A pixel that differs by more than this is another picture and not the video's compression.
 PIXEL = 48
+#: The largest difference of any state entry at any step that is still the same motion.
+STATE = 1e-6
 
 
 def replay(env, saved: dict, episode: dict) -> dict:
@@ -64,7 +66,9 @@ def replay(env, saved: dict, episode: dict) -> dict:
     same = success == episode["success"].tolist()
     other = float((picture > PIXEL).mean())
     return {
-        "verified": bool(same and placed < 1e-9 and other < 0.001),
+        "verified": bool(
+            same and placed < 1e-9 and other < 0.001 and max(errors) < STATE
+        ),
         "same_success": same,
         "scene_error": placed,
         "picture_other": other,
