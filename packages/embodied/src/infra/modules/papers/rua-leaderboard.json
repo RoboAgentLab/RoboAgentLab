@@ -13,7 +13,8 @@
 		"also": [
 			"a results store, no agent and no evaluation runner: one success flag per sample for each submitted robot-use agent on LIBERO (2,000 samples), RoboDojo (2,100), RoboLab-120 (1,200) and RoboDojo Real-time (250), with the agents' metadata, a checker for a submission folder and recorders for 3D replays",
 			"full traces and replays are in the submitters' own datasets; the repository holds them for six example samples",
-			"not here: an evaluation here is not written in its submission layout yet"
+			"covered here: the files of a LIBERO submission (results.jsonl, states, traces, submission.json) are written from the records of an evaluation run with --record-dir, by python -m pi_embodied_services.oxs.leaderboard; LIBERO's own success check on the exported states of one recorded episode agreed with the record at every step",
+			"not here: the other three boards, the dataset card, the camera images of a trace, and its checker, which is not run here"
 		]
 	},
 	"mode": "catalog",
