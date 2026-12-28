@@ -79,6 +79,16 @@ import {
 	registerIkFlag,
 } from "../../primitives/ik.ts";
 import { pointActive, pointTool, registerPointFlags } from "../../primitives/pointing.ts";
+import {
+	PRIME_TOOLS,
+	type PrimeBrief,
+	type PrimeObservation,
+	primeArgs,
+	primeMissing,
+	primeOn,
+	primeResult,
+	registerPrimeFlag,
+} from "../../primitives/prime.ts";
 import { scriptedArgs, scriptedOn, scriptedTools } from "../../primitives/scripted.ts";
 import {
 	registerSetpointsFlag,
@@ -601,6 +611,8 @@ export default function libero(pi: ExtensionAPI) {
 	registerSetpointsFlag(pi);
 	// --eta0: an ETA0 model's observation and motion segments (../primitives/eta0.ts).
 	registerEta0Flag(pi);
+	// --prime: a PRIME model's observation and Python tool (../primitives/prime.ts).
+	registerPrimeFlag(pi);
 
 	let env: RpcClient;
 	let vla: RpcClient;
@@ -693,6 +705,7 @@ export default function libero(pi: ExtensionAPI) {
 				tactile: touchOn(pi),
 				setpoints: setpointsOn(pi),
 				eta0: eta0On(pi),
+				prime: primeOn(pi),
 			})[c] ?? false,
 		// The touch summary rides in every observation under --touch, whether or not touch_state is a tool or a
 		// primitive of the run's code tier (the start refused a server that disagrees with the flag).
@@ -2067,6 +2080,36 @@ export default function libero(pi: ExtensionAPI) {
 			return eta0Result({ ...r, terminated, truncated }, r.observation as Eta0Observation | undefined);
 		},
 	);
+	// --prime: the env server writes PRIME's texts and runs its Python interface (libero/prime).
+	robot.tool(
+		"prime_observe",
+		"What a PRIME model reads at the start of a turn: the robot's state as text, the agentview and wrist pictures (512 px) and the remaining budget of turn `turn`. `brief` adds the system prompt, the tool definitions and the settings of PRIME's evaluation. It moves nothing.",
+		Type.Object({
+			turn: Type.Integer({ minimum: 1, description: "The model turn the budget text is for" }),
+			total_tokens: Type.Optional(
+				Type.Integer({ minimum: 0, description: "Tokens the model used so far; left out when not known" }),
+			),
+			brief: Type.Optional(Type.Boolean({ description: "Also return the system prompt and settings" })),
+		}),
+		async (params) => {
+			if (terminated || truncated) return primeResult({ terminated, truncated });
+			const brief = params.brief ? await call<PrimeBrief>(env, "env.prime_brief") : undefined;
+			const seen = await call<PrimeObservation>(env, "env.prime_observe", {
+				turn: params.turn,
+				total_tokens: params.total_tokens ?? null,
+			});
+			return primeResult({ terminated, truncated }, seen, brief);
+		},
+	);
+	robot.tool(
+		"prime_exec",
+		"Run one Python program of a PRIME model in the episode's persistent namespace. Its robot functions (move_tcp, close_gripper, release_gripper, set_gripper, wait, look, check_reachable) run in the simulator while the code runs, for at most 300 control steps a call; get_observation, get_cloud, get_eef_geometry and show read data. The result is the text PRIME's runtime answers with and the pictures show() made.",
+		Type.Object({ code: Type.String({ description: "The Python source" }) }),
+		async (params) => {
+			const r = await serverMotion("env.prime_exec", params);
+			return primeResult({ ...r, terminated, truncated });
+		},
+	);
 	const advisor = graspAdvisorTool(
 		pi,
 		{
@@ -2264,6 +2307,7 @@ export default function libero(pi: ExtensionAPI) {
 					...(recordDir ? ["--record-dir", recordDir] : []),
 					...setpointArgs(pi),
 					...eta0Args(pi),
+					...primeArgs(pi),
 					// MotorMind's scene; in MotorMind mode its home, its truth log, and its debug RPCs only for a
 					// privileged run (the interface checks).
 					...(side === "true" ? ["--side-camera"] : []),
@@ -2285,8 +2329,15 @@ export default function libero(pi: ExtensionAPI) {
 			});
 		}
 		// An attached server must run what the flags ask for (one this robot started does).
-		const served = await call<{ touch?: boolean; setpoints?: boolean; eta0?: boolean }>(env, "env.get_env_meta");
-		const differs = touchDiffers(pi, served) || setpointsMissing(pi, served) || eta0Missing(pi, served);
+		const served = await call<{ touch?: boolean; setpoints?: boolean; eta0?: boolean; prime?: boolean }>(
+			env,
+			"env.get_env_meta",
+		);
+		const differs =
+			touchDiffers(pi, served) ||
+			setpointsMissing(pi, served) ||
+			eta0Missing(pi, served) ||
+			primeMissing(pi, served);
 		if (differs) throw new Error(`the env server runs ${differs}, not what the flags ask for`);
 		await resetEpisode();
 		language = await call<string>(env, "env.get_task_language");
@@ -2308,6 +2359,7 @@ export default function libero(pi: ExtensionAPI) {
 			...(touchOn(pi) ? [TOUCH_TOOL] : []),
 			...(setpointsOn(pi) ? SETPOINT_TOOLS : []),
 			...(eta0On(pi) ? ETA0_TOOLS : []),
+			...(primeOn(pi) ? PRIME_TOOLS : []),
 			...adapters.keys(),
 			...extra,
 		];

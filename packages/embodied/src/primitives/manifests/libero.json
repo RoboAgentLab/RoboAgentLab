@@ -31,7 +31,12 @@
 		"env.mm_debug_truth",
 		"env.mm_debug_set_body",
 		"env.setpoint_state",
-		"env.setpoint_delta"
+		"env.setpoint_delta",
+		"env.eta0_observe",
+		"env.eta0_segment",
+		"env.prime_brief",
+		"env.prime_observe",
+		"env.prime_exec"
 	],
 	"primitives": [
 		{
@@ -1246,6 +1251,55 @@
 			},
 			"doc": {
 				"tool": "Run one motion segment of an ETA0 model: its move_to or motion_traj action as it writes it (mm and axis-angle degrees in the robot base frame, 1 to 60 control steps at 20 Hz, the gripper open, close or hold throughout), naming the latest observation_id. An action that is not one takes no step and is rejected with the reason. The result is what the segment did and the next observation."
+			},
+			"result": "motion"
+		},
+		{
+			"name": "prime_observe",
+			"side": "ts",
+			"tier": "low",
+			"requires": [
+				"prime"
+			],
+			"params": {
+				"turn": {
+					"type": "integer",
+					"required": true,
+					"minimum": 1,
+					"description": "The model turn the budget text is for"
+				},
+				"total_tokens": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Tokens the model used so far; left out when not known"
+				},
+				"brief": {
+					"type": "boolean",
+					"description": "Also return the system prompt and settings"
+				}
+			},
+			"doc": {
+				"tool": "What a PRIME model reads at the start of a turn: the robot's state as text, the agentview and wrist pictures (512 px) and the remaining budget of turn `turn`. `brief` adds the system prompt, the tool definitions and the settings of PRIME's evaluation. It moves nothing."
+			},
+			"result": "read"
+		},
+		{
+			"name": "prime_exec",
+			"side": "ts",
+			"tier": "low",
+			"mutating": true,
+			"requires": [
+				"prime"
+			],
+			"params": {
+				"code": {
+					"type": "string",
+					"required": true,
+					"description": "The Python source"
+				}
+			},
+			"doc": {
+				"tool": "Run one Python program of a PRIME model in the episode's persistent namespace. Its robot functions (move_tcp, close_gripper, release_gripper, set_gripper, wait, look, check_reachable) run in the simulator while the code runs, for at most 300 control steps a call; get_observation, get_cloud, get_eef_geometry and show read data. The result is the text PRIME's runtime answers with and the pictures show() made."
 			},
 			"result": "motion"
 		},

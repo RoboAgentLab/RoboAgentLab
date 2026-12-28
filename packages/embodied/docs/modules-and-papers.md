@@ -1112,6 +1112,35 @@ context. Serve the weights with vLLM as OpenETA's `deploy/serve_vllm.py` does (`
 --no-enable-prefix-caching`). The recorded actions of such an episode do not replay it, because the controller's goal
 is set beside them. No episode with the released weights has been run here yet.
 
+`loop/finetuned` has a fourth provider: a PRIME model as the planner (`--model prime/<provider>/<id>`, `src/modes/prime`,
+arXiv 2612.33800, `UMass-Embodied-AGI/PRIME` at `3fe253a9`, Apache-2.0). PRIME-27B writes one Python program a turn
+against a fixed interface and measures from the cameras itself: `get_cloud()` gives one camera's points in the robot
+base with their source pixels, `move_tcp` an absolute pose along a straight line, `close_gripper`, `release_gripper`,
+`set_gripper`, `wait`, `look` and `check_reachable` the rest, in a namespace that lasts the episode. At the start of
+every turn it reads the robot's state, the agentview and wrist pictures (512 px) and the remaining budget. LIBERO
+serves this with `--prime=true`: `prime_observe` and `prime_exec` (`robots/libero/prime`). The server writes every
+text as PRIME's runtime does for its LIBERO evaluation (the system prompt with the interface text, the tool
+definitions, the result of a program, the budget) and corrupts the rendered depth with PRIME's stereo noise model
+before it builds the cloud. The provider keeps the conversation as PRIME's runner does and asks the base model with
+the settings of that evaluation (temperature 0.2, 8,192 tokens an answer, thinking kept, 60 turns).
+
+```bash
+pi -p -e src/robots/libero -e src/modes/prime --prime=true --libero-type standard --suite libero_object --task 0 \
+  --seed 0 --model prime/<provider>/prime-27b "Solve the task."
+```
+
+What differs from PRIME's own runtime: `move_tcp` and `check_reachable` plan with a numerical inverse kinematics on
+the MuJoCo model (joint limits and the arm's own collision geometry) instead of cuRobo, and the arm follows the plan
+through LIBERO's operational-space controller instead of PRIME's joint tracking; the episode starts from the
+platform's reset; the history window drops the oldest turn once a prompt reached it, without a token count before
+each request; `move_tcp`'s speed argument, the second arm and the run without depth are not ported; an opening
+counts as set or released within 4 mm, not 1 mm, because LIBERO's fingers rest short of the commanded opening.
+Programs run in a worker process under the code mode's own isolation, a uid of its own on a root Linux server, with
+PRIME's seccomp filter (no sockets, no new processes) and Landlock file rules added where the kernel has them; PRIME
+itself refuses to run without Landlock. Under the uid alone a program still reads every file open to all. Serve the
+weights with vLLM and `--enable-auto-tool-choice --tool-call-parser qwen3_xml --reasoning-parser qwen3`. No episode
+with the released weights has been run here yet.
+
 `exec/policy` also runs under a dexterous hand: DexSkydive's pen spinning behind the gym bridge
 (`pi_embodied_services/robots/gym_bridge/adapters/dexskydive.py`). DexSkydive (`gulucaptain/DexSkydive`, Apache-2.0)
 lets a computer-use agent press buttons on a web page while a Wuji Hand 2 (20 joints) spins a pen in MuJoCo. A button

@@ -46,7 +46,7 @@ import { fallbackArgs, fallbackLimits, type Limits } from "./fallback.ts";
  * turn of it:
  * Flash's replay (../capabilities/flash), the fine-tuned policy (../modes/finetuned), HumanCLAW's planner
  * (../robots/humanclaw/provider.ts), MotorMind (../modes/motormind/provider.ts), a recorded session's replay
- * (../capabilities/replay), a SPAR model (../modes/spar) and an ETA0 model (../modes/eta0).
+ * (../capabilities/replay), a SPAR model (../modes/spar), an ETA0 model (../modes/eta0) and a PRIME model (../modes/prime).
  */
 export const PLAYS_TURNS: readonly string[] = [
 	"eta0",
@@ -54,6 +54,7 @@ export const PLAYS_TURNS: readonly string[] = [
 	"finetuned",
 	"humanclaw-psv",
 	"motormind",
+	"prime",
 	"replay",
 	"spar",
 ];

@@ -269,6 +269,7 @@ test("motion classification over every robot's tools", () => {
 		"openvla_oft_act",
 		"pi0_doubled",
 		"pi0_pick",
+		"prime_exec",
 		"recover_joint_posture",
 		"release",
 		"request_scene_reset",

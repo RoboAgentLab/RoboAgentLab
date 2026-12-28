@@ -37,6 +37,8 @@ from pi_embodied_services.components.env_facade_base import BaseEnvFacade
 from pi_embodied_services.oxs.record import recording
 from pi_embodied_services.robots.libero import eta0, setpoint, timed
 from pi_embodied_services.robots.libero import motormind_rig as rig
+from pi_embodied_services.robots.libero.prime import bridge as prime_bridge
+from pi_embodied_services.robots.libero.prime import sim as prime_sim
 from pi_embodied_services.utils import (
     collision,
     ground_truth,
@@ -889,9 +891,11 @@ def make_env(
                 fns = [recording(fn, record_dir) for fn in fns]
             return [
                 _rehearsal_worker(
-                    eta0.on_worker(
-                        setpoint.on_worker(
-                            _motormind_worker(_exposing_poses(_seeding_globals(fn)))
+                    prime_sim.on_worker(
+                        eta0.on_worker(
+                            setpoint.on_worker(
+                                _motormind_worker(_exposing_poses(_seeding_globals(fn)))
+                            )
                         )
                     )
                 )
@@ -958,6 +962,7 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         recording: bool = False,
         setpoints: bool = False,
         eta0_tools: bool = False,
+        prime_tools: bool = False,
     ):
         self._env = env
         # --record-dir: the env's worker records every step; the facade tells it where an episode
@@ -988,11 +993,16 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
             "previous": None,
             "observation": None,
         }
+        # --prime: env.prime_brief, env.prime_observe and env.prime_exec, a PRIME model's prompt, observation and
+        # python_exec (prime/).
+        self._prime_on = bool(prime_tools)
+        self._prime = prime_bridge.Episode(self)
         self._meta = {
             **meta,
             "touch": self._touch,
             "setpoints": self._setpoints,
             "eta0": self._eta0_on,
+            "prime": self._prime_on,
         }
         # Code mode: the episode state its primitives read (LIBERO's latched success and
         # truncation, the last commanded gripper, the latest obs) and the SAM3 server `segment`
@@ -1124,6 +1134,10 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
                 "env.mm_run_step": self.mm_run_step,
             }
         )
+        if self._prime_on:
+            self._rpc["env.prime_brief"] = self.prime_brief
+            self._rpc["env.prime_observe"] = self.prime_observe
+            self._rpc["env.prime_exec"] = self._for_tools("prime_exec", self.prime_exec)
         if self._eta0_on:
             self._rpc["env.eta0_observe"] = self.eta0_observe
             self._rpc["env.eta0_segment"] = self._for_tools(
@@ -1236,6 +1250,7 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
             "tactile": self._touch,
             "setpoints": self._setpoints,
             "eta0": self._eta0_on,
+            "prime": self._prime_on,
             "privileged": True,
         }.get(capability, False)
 
@@ -1342,6 +1357,7 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         info = self._reset_env()
         self._grip = -1.0
         self._eta0 = {"view": 0, "ticks": 0, "previous": None, "observation": None}
+        self._prime.begin()
         steps = self._mm_begin_episode(self._grip, record=bool(tool_call))
         info["settle_ticks"] = self._mm_settled
         if tool_call:
@@ -1449,6 +1465,8 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         if self._closed:
             return
         self._closing = True
+        if getattr(self, "_prime", None) is not None:
+            self._prime.close()  # the PRIME episode's Python process and files
         self._env.env.close()
         self._closed = True
 
@@ -2208,6 +2226,30 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
             ),
             **({} if not self._live() else {"observation": self.setpoint_state(True)}),
         )
+
+    def prime_brief(self) -> dict:
+        """What a PRIME model is told once (``--prime``): ``system``, the system prompt PRIME's runtime writes for
+        this task; ``tools``, its two tool schemas (python_exec and finish); ``config``, the request settings, the
+        turn budget and the history policy of PRIME's LIBERO evaluation. Moves nothing."""
+        return self._prime.brief()
+
+    def prime_observe(self, turn: int, total_tokens: int | None = None) -> dict:
+        """What a PRIME model reads before turn ``turn`` (counted from 1): ``observation``, the robot's state as
+        PRIME writes it; ``frames``, the agentview and wrist pictures (base64 PNG, 512 pixels); ``budget``, the
+        remaining budget's message (``total_tokens`` used so far, None when the usage is incomplete). Moves
+        nothing."""
+        return {
+            **self._prime.observe(turn, total_tokens),
+            "terminated": self._terminated,
+            "truncated": self._truncated,
+        }
+
+    def prime_exec(self, code: str) -> dict:
+        """Run one ``python_exec`` call of a PRIME model: ``code`` runs in the episode's Python namespace, in a
+        sandboxed process of its own, with PRIME's robot functions. ``result`` is the text the model reads of it
+        and ``images`` the pictures its ``show()`` calls made (base64 PNG, four at most)."""
+        steps, cancelled, fields = self._prime.execute(code)
+        return self._motion_result("prime_exec", steps, cancelled, **fields)
 
     def eta0_observe(self) -> dict:
         """What an ETA0 model reads before each segment (``--eta0``).
@@ -3911,6 +3953,12 @@ def main():
     add_grasp_arguments(p)
     add_align_wrist_argument(p)
     p.add_argument(
+        "--prime",
+        action="store_true",
+        help="env.prime_brief, env.prime_observe and env.prime_exec: a PRIME model's prompt, observation and "
+        "python_exec (prime/)",
+    )
+    p.add_argument(
         "--eta0",
         action="store_true",
         help="env.eta0_observe and env.eta0_segment: an ETA0 model's observation and segments (eta0.py)",
@@ -4026,6 +4074,7 @@ def main():
         align_wrist=args.align_wrist,
         setpoints=args.setpoints,
         eta0_tools=args.eta0,
+        prime_tools=args.prime,
         side_camera=args.side_camera,
         settle_ticks=args.settle_ticks,
         mm_home=args.mm_home,
