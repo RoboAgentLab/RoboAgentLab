@@ -540,6 +540,12 @@ export default function libero(pi: ExtensionAPI) {
 		description:
 			"LIBERO config dir for the env server (LIBERO_CONFIG_PATH: its config.yaml names the task files); empty = the packages' own",
 	});
+	pi.registerFlag("libero-msp", {
+		type: "string",
+		default: "",
+		description:
+			"Take the simulator from an Open X-Simulation MSP service: the launcher's path (libero/msp_env.py). Not with --ik, --touch, --geometry, --setpoints, --record-dir or MotorMind's scene",
+	});
 	pi.registerFlag("libero-prompt", {
 		type: "string",
 		default: "rpent",
@@ -2306,6 +2312,8 @@ export default function libero(pi: ExtensionAPI) {
 					...touchArgs(pi),
 					...(recordDir ? ["--record-dir", recordDir] : []),
 					...setpointArgs(pi),
+					// The simulator runs in an MSP service; the server refuses what that does not serve.
+					...(flag("libero-msp", "") ? ["--msp", flag("libero-msp", "")] : []),
 					...eta0Args(pi),
 					...primeArgs(pi),
 					// MotorMind's scene; in MotorMind mode its home, its truth log, and its debug RPCs only for a

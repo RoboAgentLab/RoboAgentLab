@@ -1,0 +1,421 @@
+# Copyright 2026 The pi-embodied Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""LIBERO from an MSP service, in the place of RLinf's ``LiberoEnv`` under the env server's facade (``--msp``).
+
+The simulator runs where the service runs it (Open X-Simulation's LIBERO tasks, ``libero-<suite>-<NN>``); this
+process only speaks the protocol (``gym_bridge/adapters/msp.py``). The facade and every tool on it stay as they
+are: this class answers what the facade asks of ``LiberoEnv``, in the same shapes.
+
+- ``reset()`` closes the run and starts another with the same seed (the task's released initial state number
+  seed modulo their count), then takes RLinf's fifteen zero-action steps with the gripper open.
+- ``step`` clips the action to [-1, 1], as robosuite does, and reads the cameras and the arm at the new step.
+  Success is the task's own predicate, latched (``info["episode"]["success_once"]``); the reward is 1 on a step
+  where it holds; the episode is truncated ``max_episode_steps`` steps after the reset, or when the run ends.
+- ``render_camera`` and ``get_camera_meta`` serve the sizes the service renders (256, 512 and 1024, square), as
+  LIBERO hands them over: the bottom row first and the depth buffer normalized between the near and far planes.
+- ``env.workers[0].env_call`` answers ``ground_truth_poses`` and ``robot_base_pose`` from the service's ground
+  truth channels. What needs the simulator itself (collision world, grip geometry, touch, setpoints, MotorMind's
+  rig, a rehearsal's snapshot, recording) is not served: the call returns ``{"error": ...}``, which the facade
+  raises, and ``main`` refuses the flags that depend on them.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+import numpy as np
+
+from pi_embodied_services.robots.gym_bridge.adapters import msp
+from pi_embodied_services.robots.gym_bridge.adapters.clone import Refusal
+from pi_embodied_services.utils import ground_truth
+
+#: The suites the service registers, and the short name in its task ids.
+SUITES = {
+    "libero_spatial": "spatial",
+    "libero_object": "object",
+    "libero_goal": "goal",
+    "libero_10": "10",
+    "libero_90": "90",
+}
+#: LIBERO's camera names and the service's channel names for them.
+CAMERAS = {"agentview": "agentview", "robot0_eye_in_hand": "wrist"}
+#: The sizes the service renders: the last step's frame, and two it renders when read.
+SIZES = (256, 512, 1024)
+#: RLinf's zero-action steps after every reset (``LiberoEnv.reset``).
+RESET_STEPS = 15
+#: What the arm's part of LIBERO's raw observation is called there and in the service's channels.
+ARM = {
+    "robot0_eef_pos": "eef_pos",
+    "robot0_eef_quat": "eef_quat",
+    "robot0_gripper_qpos": "gripper_qpos",
+    "robot0_joint_pos": "joint_pos",
+}
+#: Read at every step: the two cameras as LIBERO's raw observation has them, and the arm.
+STEP_CHANNELS = ("rgb/agentview", "rgb/wrist", *ARM.values())
+TRUTH = "truth/pose/"
+BASE = "robot0_base"
+
+
+def task_id(suite: str, task: int) -> str:
+    """The service's id of ``task`` in ``suite``."""
+    if suite not in SUITES:
+        raise Refusal(
+            f"--msp serves {sorted(SUITES)}, not {suite!r} (LIBERO-PRO and LIBERO-plus are not registered)"
+        )
+    return f"libero-{SUITES[suite]}-{int(task):02d}"
+
+
+def axis_angle(quat_xyzw) -> np.ndarray:
+    """robosuite's ``quat2axisangle`` (RLinf's state vector uses it)."""
+    q = np.asarray(quat_xyzw, dtype=np.float64).reshape(4).copy()
+    q[3] = min(1.0, max(-1.0, q[3]))
+    den = np.sqrt(1.0 - q[3] * q[3])
+    if np.isclose(den, 0.0):
+        return np.zeros(3)
+    return (q[:3] * 2.0 * np.arccos(q[3])) / den
+
+
+class _Worker:
+    """What the facade asks of the env's worker process: ``env_call``."""
+
+    def __init__(self, env: MspLiberoEnv):
+        self._env = env
+
+    def env_call(self, method: str, args=(), kwargs=None, target: str = "self"):
+        try:
+            if method == "ground_truth_poses":
+                return self._env.truth_poses()
+            if method == "robot_base_pose":
+                return self._env.truth_poses((BASE,))[BASE]
+        except Exception as e:  # noqa: BLE001  as the worker's own calls: a result, not a dead worker
+            return {"error": f"{type(e).__name__}: {e}"}
+        return {
+            "error": f"{method} needs the simulator's own process, which an MSP service does not open"
+        }
+
+
+class _Inner:
+    """``LiberoEnv.env``: the workers and the close."""
+
+    def __init__(self, env: MspLiberoEnv):
+        self.workers = [_Worker(env)]
+        self._env = env
+
+    def close(self) -> None:
+        self._env.shut()
+
+
+class MspLiberoEnv:
+    """One LIBERO task of an MSP service, as the facade's ``LiberoEnv`` (see the module doc)."""
+
+    def __init__(
+        self,
+        link: msp.Link,
+        *,
+        suite: str,
+        task: int,
+        seed: int,
+        max_episode_steps: int = 10000,
+        wait_s: float = 600.0,
+        poll_s: float = 0.5,
+    ):
+        self._link = link
+        self.task = task_id(suite, task)
+        self._seed = int(seed)
+        self._max = int(max_episode_steps)
+        self._wait, self._poll = float(wait_s), float(poll_s)
+        self._run: str | None = None
+        self._step = 0
+        self._ended = False
+        self._once = False
+        self._elapsed = 0
+        self._return = 0.0
+        self._channels: dict[str, dict] = {}
+        self._range: tuple[float, float] | None = None
+        self.receipt: dict | None = None
+        self.current_raw_obs: list = [None]
+        self.task_descriptions: list = [None]
+        self.env = _Inner(self)
+
+    # ---- the run ----
+
+    def _open(self) -> dict:
+        receipt = self._link.call(
+            "start_run", task_id=self.task, controller="agent", seed=self._seed
+        )
+        self._run = receipt["run_id"]
+        self.receipt = receipt
+        deadline = time.monotonic() + self._wait
+        while receipt["state"] not in msp.LIVE:
+            if receipt["state"] in msp.TERMINAL or receipt["state"] == "unknown":
+                raise Refusal(
+                    f"MSP run {self._run} of {self.task} is {receipt['state']} before any action: {receipt!r}"
+                )
+            if time.monotonic() >= deadline:
+                raise Refusal(
+                    f"MSP run {self._run} of {self.task} was not ready within {self._wait:g} s"
+                )
+            time.sleep(self._poll)
+            self.receipt = receipt = self._link.call("get_run", run_id=self._run)
+        state = self._link.call("observe", run_id=self._run)
+        if state.get("step_index") != 0:
+            raise Refusal(
+                f"MSP run {self._run} starts at step {state.get('step_index')!r}, not 0"
+            )
+        spec = state.get("action_spec") or {}
+        if list(spec.get("shape") or []) != [7]:
+            raise Refusal(
+                f"{self.task} states the action {spec!r}, not LIBERO's seven numbers"
+            )
+        described = self._link.call("describe_sensors", run_id=self._run)
+        self._channels = dict(described.get("channels") or described)
+        missing = [c for c in STEP_CHANNELS if c not in self._channels]
+        if missing:
+            raise Refusal(f"{self.task} has no channel {missing}")
+        text = (state.get("native_state") or {}).get("instruction")
+        self.task_descriptions = [text if isinstance(text, str) else None]
+        self._step, self._ended = 0, bool(state.get("ended"))
+        return state
+
+    def _close_run(self) -> None:
+        run, self._run = self._run, None
+        if run is not None:
+            self.receipt = self._link.call("close_run", run_id=run)
+
+    def shut(self) -> None:
+        try:
+            self._close_run()
+        finally:
+            self._link.close()
+
+    def _read(self, channels: Sequence[str]) -> dict[str, np.ndarray]:
+        if self._run is None:
+            raise Refusal("no episode is open: reset first")
+        unknown = [c for c in channels if c not in self._channels]
+        if unknown:
+            raise Refusal(f"{self.task} has no channel {unknown}")
+        frame = self._link.call(
+            "read_sensors",
+            run_id=self._run,
+            channels=list(channels),
+            expected_step=self._step,
+        )
+        if frame.get("step_index") != self._step:
+            raise Refusal(
+                f"MSP read step {frame.get('step_index')!r} of run {self._run}, not step {self._step}"
+            )
+        return {c: msp.decode(frame["samples"][c]) for c in channels}
+
+    # ---- the observation ----
+
+    def _raw(self) -> dict:
+        got = self._read(STEP_CHANNELS)
+        raw = {name: np.array(got[channel]) for name, channel in ARM.items()}
+        for camera, channel in CAMERAS.items():
+            # LIBERO's raw frames have the bottom row first; the service's are upright.
+            raw[camera + "_image"] = np.ascontiguousarray(got["rgb/" + channel][::-1])
+        return raw
+
+    def _wrap(self, raw: Mapping[str, Any]) -> dict:
+        """RLinf's wrapped observation (``LiberoEnv._wrap_obs``), with the leading env dimension."""
+        state = np.concatenate(
+            [
+                raw["robot0_eef_pos"],
+                axis_angle(raw["robot0_eef_quat"]),
+                raw["robot0_gripper_qpos"],
+            ]
+        )
+        return {
+            # RLinf turns the raw frames by 180 degrees (its policies' training frames).
+            "main_images": np.ascontiguousarray(raw["agentview_image"][::-1, ::-1])[
+                None
+            ],
+            "wrist_images": np.ascontiguousarray(
+                raw["robot0_eye_in_hand_image"][::-1, ::-1]
+            )[None],
+            "states": state[None],
+            "task_descriptions": list(self.task_descriptions),
+        }
+
+    def _advance(self, action) -> tuple[dict, bool]:
+        """One step of the run: the raw observation after it and whether the task's predicate holds."""
+        if self._run is None:
+            raise Refusal("no episode is open: reset first")
+        a = np.asarray(action, dtype=np.float64).reshape(-1)
+        if a.shape != (7,) or not np.isfinite(a).all():
+            raise Refusal(
+                f"a LIBERO action is seven finite numbers, not {a.tolist()!r}"
+            )
+        state = self._link.call(
+            "step",
+            run_id=self._run,
+            expected_step=self._step,
+            action=np.clip(a, -1.0, 1.0).tolist(),
+        )
+        if state.get("step_index") != self._step + 1:
+            raise Refusal(
+                f"MSP run {self._run} answered step {state.get('step_index')!r} after step {self._step}"
+            )
+        self._step += 1
+        self._ended = bool(state.get("ended"))
+        raw = self._raw()
+        self.current_raw_obs = [raw]
+        return raw, bool(state.get("success"))
+
+    # ---- what the facade asks of LiberoEnv ----
+
+    def reset(self):
+        self._close_run()
+        self._open()
+        idle = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0])
+        raw = None
+        for _ in range(RESET_STEPS):
+            raw, _ = self._advance(idle)
+        self._once, self._elapsed, self._return = False, 0, 0.0
+        return self._wrap(raw), {}
+
+    def step(self, actions=None, auto_reset: bool = True):
+        raw, success = self._advance(np.asarray(actions).reshape(-1, 7)[0])
+        self._elapsed += 1
+        reward = float(success)
+        self._return += reward * (not self._once)
+        self._once = self._once or success
+        truncated = self._ended or self._elapsed >= self._max
+        info = {
+            "episode": {
+                "success_once": np.array([self._once]),
+                "return": np.array([self._return]),
+                "episode_len": np.array([self._elapsed]),
+                "success_at_end": np.array([success]),
+            }
+        }
+        return (
+            self._wrap(raw),
+            np.array([reward], dtype=np.float32),
+            np.array([False]),
+            np.array([truncated]),
+            info,
+        )
+
+    def chunk_step(self, chunk_actions):
+        chunk = np.asarray(chunk_actions).reshape(1, -1, 7)
+        obs, rewards, truncs, infos = [], [], [], []
+        for action in chunk[0]:
+            o, r, _, t, i = self.step(action[None])
+            obs.append(o)
+            rewards.append(r)
+            truncs.append(t)
+            infos.append(i)
+        truncations = np.zeros((1, len(obs)), dtype=bool)
+        truncations[:, -1] = np.any(truncs)
+        return (
+            obs,
+            np.stack(rewards, axis=1),
+            np.zeros((1, len(obs)), dtype=bool),
+            truncations,
+            infos,
+        )
+
+    def _camera(self, camera_name: str, height: int, width: int) -> str:
+        if camera_name not in CAMERAS:
+            raise Refusal(
+                f"--msp serves the cameras {sorted(CAMERAS)}, not {camera_name!r}"
+            )
+        if int(height) != int(width) or int(height) not in SIZES:
+            raise Refusal(
+                f"--msp renders square frames of {list(SIZES)} pixels, not {height}x{width}"
+            )
+        tail = CAMERAS[camera_name]
+        return tail if int(height) == SIZES[0] else f"{tail}/{int(height)}"
+
+    def _depth_range(self) -> tuple[float, float]:
+        if self._range is None:
+            near, far = self._read(["camera/depth_range"])["camera/depth_range"]
+            self._range = (float(near), float(far))
+        return self._range
+
+    def render_camera(
+        self,
+        camera_name: str = "agentview",
+        height: int = 1024,
+        width: int = 1024,
+        depth: bool = False,
+    ):
+        tail = self._camera(camera_name, height, width)
+        if not depth:
+            return np.ascontiguousarray(
+                self._read(["rgb/" + tail])["rgb/" + tail][::-1]
+            )
+        got = self._read(["rgb/" + tail, "depth/" + tail])
+        near, far = self._depth_range()
+        metres = got["depth/" + tail].astype(np.float64)
+        # MuJoCo's depth buffer: z = near / (1 - buffer * (1 - near / far)).
+        buffer = (1.0 - near / np.maximum(metres, near)) / (1.0 - near / far)
+        return (
+            np.ascontiguousarray(got["rgb/" + tail][::-1]),
+            np.ascontiguousarray(buffer[::-1].astype(np.float32))[..., None],
+        )
+
+    def get_camera_meta(
+        self, camera_name: str = "agentview", height: int = 256, width: int = 256
+    ) -> dict:
+        tail = self._camera(camera_name, height, width)
+        k, pose = f"camera/{tail}/intrinsics", f"camera/{CAMERAS[camera_name]}/pose"
+        got = self._read([k, pose])
+        near, far = self._depth_range()
+        return {
+            "camera_name": camera_name,
+            "height": int(height),
+            "width": int(width),
+            "intrinsic_K": got[k].tolist(),
+            "extrinsic_cam2world": got[pose].tolist(),
+            "depth_near": near,
+            "depth_far": far,
+        }
+
+    def truth_poses(self, names: Sequence[str] | None = None) -> dict:
+        """World poses from the service's ground truth: LIBERO's object list (the default) or ``names``."""
+        if names is None:
+            names = sorted(
+                c.removeprefix(TRUTH)
+                for c in self._channels
+                if c.startswith(TRUTH) and c != TRUTH + BASE
+            )
+        got = self._read([TRUTH + n for n in names])
+        return {
+            n: ground_truth.pose(got[TRUTH + n][:3], got[TRUTH + n][3:]) for n in names
+        }
+
+
+def make(
+    suite: str,
+    task: int,
+    seed: int,
+    *,
+    launcher: Sequence[str] | str | None = None,
+    max_episode_steps: int = 10000,
+    timeout_s: float = 600.0,
+) -> MspLiberoEnv:
+    """The LIBERO task behind the service that ``launcher`` starts (``gym_bridge/adapters/msp.py``)."""
+    link = msp.StdioLink(msp.launcher_command(launcher), timeout_s=timeout_s)
+    try:
+        return MspLiberoEnv(
+            link, suite=suite, task=task, seed=seed, max_episode_steps=max_episode_steps
+        )
+    except BaseException:
+        link.close()
+        raise

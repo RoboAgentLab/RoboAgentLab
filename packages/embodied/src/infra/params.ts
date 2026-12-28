@@ -166,6 +166,7 @@ export const EVALUATION_FLAGS: ReadonlySet<string> = new Set([
 	"grasping-mode",
 	"libero-type",
 	"libero-config",
+	"libero-msp",
 	"libero-settle-ticks",
 	// What is asked for.
 	"gym-instruction",
