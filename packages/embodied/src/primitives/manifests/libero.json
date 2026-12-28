@@ -1218,6 +1218,38 @@
 			"result": "motion"
 		},
 		{
+			"name": "eta0_observe",
+			"side": "ts",
+			"tier": "low",
+			"requires": [
+				"eta0"
+			],
+			"doc": {
+				"tool": "What an ETA0 model reads: the agentview picture, the wrist picture with the measured tool point and the robot base's axes drawn on it (512 px, turned by 180 degrees), and the measured state as JSON in mm and degrees with the observation_id a segment must name. It moves nothing."
+			},
+			"result": "read"
+		},
+		{
+			"name": "eta0_segment",
+			"side": "ts",
+			"tier": "low",
+			"mutating": true,
+			"requires": [
+				"eta0"
+			],
+			"params": {
+				"action": {
+					"type": "object",
+					"required": true,
+					"description": "The action object, with stage, observation_id and its fields"
+				}
+			},
+			"doc": {
+				"tool": "Run one motion segment of an ETA0 model: its move_to or motion_traj action as it writes it (mm and axis-angle degrees in the robot base frame, 1 to 60 control steps at 20 Hz, the gripper open, close or hold throughout), naming the latest observation_id. An action that is not one takes no step and is rejected with the reason. The result is what the segment did and the next observation."
+			},
+			"result": "motion"
+		},
+		{
 			"name": "touch_state",
 			"side": "env",
 			"method": "env.touch_state",

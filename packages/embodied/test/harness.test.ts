@@ -247,7 +247,7 @@ const DECLARABLE = [
 	"action-clips", "align-wrist", "anchor-image", "ask-image", "asset-references-dir", "auto-merge-memory",
 	"aux-model", "back-project", "cache-breakpoints", "code", "code-api", "code-helpers", "code-max-calls", "code-timeout", "code-value-map",
 	"collect-flywheel-data", "critic", "curobo-batch-size", "demos", "demos-dir", "demos-file", "depth", "detections",
-	"ensemble-models", "ensemble-synth-model", "ensemble-temps", "ensemble-timeout", "fallback-after", "fallback-model",
+	"ensemble-models", "ensemble-synth-model", "ensemble-temps", "ensemble-timeout", "eta0", "fallback-after", "fallback-model",
 	"fallback-on", "fallback-retry-primary", "fallback-timeout", "flash-plan", "flash-reanchor", "ft-affordance-config",
 	"ft-agentview", "ft-cameras", "ft-gripper-color", "ft-max-tokens", "ft-model", "ft-observe", "ft-oov",
 	"ft-phase-steps", "ft-prompt", "ft-prompt-file", "ft-stuck-guard-mm", "ft-surface", "ft-swap", "ft-task-config",

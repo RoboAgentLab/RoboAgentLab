@@ -42,6 +42,7 @@ const PLANNERS_WITHOUT_OPERATOR_LINES: Readonly<Record<string, string>> = {
 	finetuned: "the fine-tuned policy builds each request from its last observation",
 	"humanclaw-psv": "the HumanCLAW planner builds each request from its last ego image",
 	spar: "a SPAR model reads the robot's setpoint results and nothing else",
+	eta0: "an ETA0 model reads the robot's own observations and segment results and nothing else",
 };
 
 /**

@@ -49,6 +49,15 @@ import {
 	type PerceptionCaps,
 	registerDetectionFlags,
 } from "../../primitives/detections.ts";
+import {
+	ETA0_TOOLS,
+	type Eta0Observation,
+	eta0Args,
+	eta0Missing,
+	eta0On,
+	eta0Result,
+	registerEta0Flag,
+} from "../../primitives/eta0.ts";
 import { geometryArgs, geometryTools, runGripPlan } from "../../primitives/geometry.ts";
 import {
 	DETECTIONS_EXPIRED_ENTRY,
@@ -590,6 +599,8 @@ export default function libero(pi: ExtensionAPI) {
 	});
 	// --setpoints: SPAR's observation and relative setpoints (../primitives/setpoints.ts).
 	registerSetpointsFlag(pi);
+	// --eta0: an ETA0 model's observation and motion segments (../primitives/eta0.ts).
+	registerEta0Flag(pi);
 
 	let env: RpcClient;
 	let vla: RpcClient;
@@ -681,6 +692,7 @@ export default function libero(pi: ExtensionAPI) {
 				// touch_state: the env server reads the pads and the wrist sensor (--touch).
 				tactile: touchOn(pi),
 				setpoints: setpointsOn(pi),
+				eta0: eta0On(pi),
 			})[c] ?? false,
 		// The touch summary rides in every observation under --touch, whether or not touch_state is a tool or a
 		// primitive of the run's code tier (the start refused a server that disagrees with the flag).
@@ -2031,6 +2043,30 @@ export default function libero(pi: ExtensionAPI) {
 			return setpointResult({ ...r, terminated, truncated }, r.observation as SetpointObservation | undefined);
 		},
 	);
+	// --eta0: the env server measures, draws the wrist overlay and runs the segment (libero/eta0.py).
+	robot.tool(
+		"eta0_observe",
+		"What an ETA0 model reads: the agentview picture, the wrist picture with the measured tool point and the robot base's axes drawn on it (512 px, turned by 180 degrees), and the measured state as JSON in mm and degrees with the observation_id a segment must name. It moves nothing.",
+		Type.Object({}),
+		async () =>
+			terminated || truncated
+				? eta0Result({ terminated, truncated })
+				: eta0Result({ terminated, truncated }, await call<Eta0Observation>(env, "env.eta0_observe")),
+	);
+	robot.tool(
+		"eta0_segment",
+		"Run one motion segment of an ETA0 model: its move_to or motion_traj action as it writes it (mm and axis-angle degrees in the robot base frame, 1 to 60 control steps at 20 Hz, the gripper open, close or hold throughout), naming the latest observation_id. An action that is not one takes no step and is rejected with the reason. The result is what the segment did and the next observation.",
+		Type.Object({
+			action: Type.Object(
+				{},
+				{ additionalProperties: true, description: "The action object, with stage, observation_id and its fields" },
+			),
+		}),
+		async (params) => {
+			const r = await serverMotion("env.eta0_segment", params);
+			return eta0Result({ ...r, terminated, truncated }, r.observation as Eta0Observation | undefined);
+		},
+	);
 	const advisor = graspAdvisorTool(
 		pi,
 		{
@@ -2227,6 +2263,7 @@ export default function libero(pi: ExtensionAPI) {
 					...touchArgs(pi),
 					...(recordDir ? ["--record-dir", recordDir] : []),
 					...setpointArgs(pi),
+					...eta0Args(pi),
 					// MotorMind's scene; in MotorMind mode its home, its truth log, and its debug RPCs only for a
 					// privileged run (the interface checks).
 					...(side === "true" ? ["--side-camera"] : []),
@@ -2248,8 +2285,8 @@ export default function libero(pi: ExtensionAPI) {
 			});
 		}
 		// An attached server must run what the flags ask for (one this robot started does).
-		const served = await call<{ touch?: boolean; setpoints?: boolean }>(env, "env.get_env_meta");
-		const differs = touchDiffers(pi, served) || setpointsMissing(pi, served);
+		const served = await call<{ touch?: boolean; setpoints?: boolean; eta0?: boolean }>(env, "env.get_env_meta");
+		const differs = touchDiffers(pi, served) || setpointsMissing(pi, served) || eta0Missing(pi, served);
 		if (differs) throw new Error(`the env server runs ${differs}, not what the flags ask for`);
 		await resetEpisode();
 		language = await call<string>(env, "env.get_task_language");
@@ -2270,6 +2307,7 @@ export default function libero(pi: ExtensionAPI) {
 			// touch_state's manifest entries require tactile: a run without --touch has none.
 			...(touchOn(pi) ? [TOUCH_TOOL] : []),
 			...(setpointsOn(pi) ? SETPOINT_TOOLS : []),
+			...(eta0On(pi) ? ETA0_TOOLS : []),
 			...adapters.keys(),
 			...extra,
 		];

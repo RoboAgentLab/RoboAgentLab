@@ -244,6 +244,7 @@ test("motion classification over every robot's tools", () => {
 		"act",
 		"chunk_step",
 		"close_gripper",
+		"eta0_segment",
 		"execute_grasp",
 		"execute_place",
 		"go_home",
