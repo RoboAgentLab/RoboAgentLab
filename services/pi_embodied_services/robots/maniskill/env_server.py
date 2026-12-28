@@ -2215,16 +2215,17 @@ class ManiskillEnvFacade(
     ):
         """World xyz (the frame of ``tcp_pos``) of pixel (row, col) of the ``camera`` image as
         the model sees it, through the rendered depth and the view's own intrinsics; the
-        letterbox bars have none. Region mode and ``pixels``: ``back_projection.answer``."""
+        letterbox bars have none. Beside it ``from_tcp``, the offset from the TCP
+        that ``move_delta`` takes. Region mode and ``pixels``: ``back_projection.answer``."""
         _rgb, depth = self.render_camera(camera, depth=True)
         xyz = back_projection.world_map(
             depth,
             self.view_intrinsics(camera),
             self.get_camera_meta(camera)["extrinsic_cam2world"],
         )
-        return back_projection.answer(
+        out = back_projection.answer(
             xyz,
-            {"camera": camera},
+            {"camera": camera, "image_size": list(xyz.shape[:2])},
             row=row,
             col=col,
             row_range=row_range,
@@ -2233,6 +2234,9 @@ class ManiskillEnvFacade(
             z_max=z_max,
             pixels=pixels,
         )
+        # Two arms have no one tcp_pos to measure from.
+        tcp = self._state().get("tcp_pos")
+        return out if tcp is None else back_projection.with_offset(out, tcp)
 
     def get_task_language(self) -> str:
         if self._rig:

@@ -71,3 +71,20 @@ def test_a_window_s_centre_and_its_z_band():
 def test_a_list_keeps_its_order_with_none_for_what_is_missing():
     out = bp.answer(_view(), {"camera": "x"}, pixels=[[0, 5], [10, 20], [24, 0]])
     assert out == [None, [0.0, 0.0, 0.1], None]
+
+
+def test_the_offset_is_of_the_point_and_leaves_other_answers_alone():
+
+    tcp = [0.1, -0.2, 0.3]
+    assert bp.with_offset({"world_xyz": [0.3, 0.1, 0.05]}, tcp)["from_tcp"] == [
+        0.2,
+        0.3,
+        -0.25,
+    ]
+    assert bp.with_offset({"center_xyz": [0.1, -0.2, 0.3]}, tcp)["from_tcp"] == [
+        0,
+        0,
+        0,
+    ]
+    for out in ({"error": "x"}, [[0, 0, 0], None]):
+        assert bp.with_offset(out, tcp) is out
