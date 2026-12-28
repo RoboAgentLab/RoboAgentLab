@@ -346,3 +346,29 @@ def test_the_bridge_serves_a_run_over_stdio(tmp_path):
     finally:
         srv.close()
     assert e.receipt["state"] == "closed" and e.receipt["result"]["step_index"] == 2
+
+
+def test_a_task_that_judges_itself_gives_the_bridge_its_flag_and_its_text():
+    class Judged(Service):
+        def _state(self, run, reward=None):
+            done = run["step"] >= 2
+            return {
+                **super()._state(run, reward),
+                "success": done,
+                "success_once": done,
+                "native_state": {"instruction": "move the point"},
+            }
+
+    e, _ = env(Judged())
+    assert e.instruction == "move the point"
+    _, info = e.reset(seed=0)
+    assert info["success"] is False
+    e.step([0, 0])
+    *_, info = e.step([0, 0])
+    assert info["success"] is True and info["success_once"] is True
+    assert gb.judge(("auto", None), info, 0.0, 0.0, False, None) == (
+        True,
+        "info:success",
+    )
+    plain, _ = env()
+    assert plain.instruction is None and "success" not in plain.reset(seed=0)[1]
