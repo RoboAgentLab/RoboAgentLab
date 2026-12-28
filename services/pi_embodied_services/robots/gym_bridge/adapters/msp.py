@@ -37,7 +37,9 @@ where the task's runtime can honour one, and refuses it elsewhere; that refusal 
 The observation is the run's own ``observation`` (a mapping of names to numbers), and with ``channels`` the sensor
 channels of those names read at the same step: a camera channel arrives as an image, which the bridge shows.
 The reward is the step's ``reward`` (0 where the task states none) and the episode ends when the run says
-``ended``. MSP has no success flag of its own: name the task's criterion with the bridge's ``--success``.
+``ended``. A task that judges itself says ``success`` in its state (and ``success_once``, latched), which goes into
+the info, where the bridge's ``--success auto`` reads it; for any other task name the criterion with ``--success``.
+A task's own text (``native_state.instruction``) is the bridge's instruction.
 ``close()`` closes the run and keeps its last receipt (``receipt``).
 """
 
@@ -371,10 +373,17 @@ class MspEnv(EnvAdapter):
 
     def _info(self, state: Mapping[str, Any]) -> dict:
         info = {"run_id": self._run, "step_index": state.get("step_index")}
-        for key in ("time_s", "discount", "native_state"):
+        for key in ("time_s", "discount", "success", "success_once", "native_state"):
             if state.get(key) is not None:
                 info[key] = state[key]
         return info
+
+    @property
+    def instruction(self) -> str | None:
+        """The task's own text, where the run states one (``native_state.instruction``); the bridge reads it."""
+        native = self._state.get("native_state")
+        text = native.get("instruction") if isinstance(native, Mapping) else None
+        return text if isinstance(text, str) and text.strip() else None
 
 
 def make(
