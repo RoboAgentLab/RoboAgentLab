@@ -1,0 +1,62 @@
+{
+	"id": "agendexgrasp",
+	"paper": {
+		"name": "AgenDexGrasp",
+		"arxiv": "2612.37328",
+		"repo": "ForthgoerGa/AgenDexGrasp",
+		"sha": "8f7959ca",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "evolver",
+		"cell": "Programs and Skills",
+		"also": [
+			"a coding agent in a sandbox rewrites closed-loop Python policies for dexterous grasping, and a paired comparison of the old and the new policy on the same simulated cases decides which is kept; a kept policy runs without any model",
+			"the release holds the development loop with its tool server, the Isaac Sim and MuJoCo evaluation, the kept policies, robot descriptions for 80 arm, hand and mount combinations and the result tables; the two object banks of the paper's protocol are not in it",
+			"not here: nothing of it runs here yet; its MuJoCo scenes and kept policies would run behind the gym bridge"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/isaac-lab"
+		],
+		"obs": [
+			"obs/sim_state",
+			"obs/proprio",
+			"obs/rgbd",
+			"obs/segmenter",
+			"obs/back_project",
+			"obs/success_query"
+		],
+		"act": [
+			"act/code",
+			"act/mcp"
+		],
+		"exec": [
+			"exec/ik",
+			"exec/primitive"
+		],
+		"loop": [
+			"loop/host",
+			"loop/search"
+		],
+		"mem": [
+			"mem/skills",
+			"mem/history"
+		],
+		"infra": [
+			"infra/eval",
+			"infra/diagnose",
+			"infra/gen_scene"
+		],
+		"evo": [
+			{
+				"module": "evo/skill",
+				"gate": "parent_vs_candidate"
+			}
+		]
+	},
+	"settings": [],
+	"reproduce": []
+}

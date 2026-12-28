@@ -1,0 +1,65 @@
+{
+	"id": "auraworld",
+	"paper": {
+		"name": "AuraWorld",
+		"arxiv": "2612.26709",
+		"repo": "NoizAI/AuraWorld",
+		"sha": "8d4d5aee",
+		"license": "MIT"
+	},
+	"taxonomy": {
+		"role": "infrastructure",
+		"cell": "Environment Generation",
+		"also": [
+			"coding agents write an executable Three.js world from one reference image, plan tasks and render them as plain proxy videos, review and repair the videos a diffusion model makes from them, and train a renderer adapter for that one world on the accepted pairs, round after round",
+			"there is no robot and no physics in it: what is scored is how faithfully the generated video follows the control, not a policy; the adapter weights have a licence of their own",
+			"not here: nothing of it runs here; its worlds are no environment a robot here can act in"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [],
+		"obs": [
+			"obs/rgb",
+			"obs/env_source",
+			"obs/vqa"
+		],
+		"act": [
+			"act/code"
+		],
+		"exec": [
+			"exec/wam"
+		],
+		"loop": [
+			"loop/roles",
+			"loop/host",
+			"loop/critic",
+			"loop/verifier",
+			"loop/human"
+		],
+		"mem": [
+			"mem/skills",
+			"mem/lessons",
+			"mem/progress"
+		],
+		"infra": [
+			"infra/gen_scene",
+			"infra/gen_asset",
+			"infra/gen_task",
+			"infra/collect",
+			"infra/admit",
+			"infra/train",
+			"infra/eval",
+			"infra/curriculum",
+			"infra/serve"
+		],
+		"evo": [
+			{
+				"module": "evo/weights",
+				"gate": "held_out"
+			}
+		]
+	},
+	"settings": [],
+	"reproduce": []
+}

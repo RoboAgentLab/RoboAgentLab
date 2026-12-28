@@ -1,0 +1,73 @@
+{
+	"id": "roboharness-zero",
+	"paper": {
+		"name": "RoboHarness-Zero",
+		"arxiv": "2611.30550",
+		"repo": "polyadic-research/roboharness0",
+		"sha": "684fe01a",
+		"license": "Apache-2.0"
+	},
+	"taxonomy": {
+		"role": "actor",
+		"cell": "O2/A2",
+		"also": [
+			"a VLM supervisor plans, watches a frozen VLA (Xiaomi-Robotics-1) through typed tools, rewrites its instruction, and takes over with motion tools for a short stretch before handing control back; the release is the RoboCasa365 runtime on RPent and the records of 200 paired scenes",
+			"the supervisor is shown the environment's success flag during the episode (obs/success_query); the released tool set is typed tools only, no tool that runs model-written code was found",
+			"not here: nothing of it runs here yet; a run needs the Xiaomi-Robotics-1 RoboCasa365 weights, the RoboCasa kitchen assets and a model endpoint that speaks the release's session protocol"
+		]
+	},
+	"mode": "catalog",
+	"compose": {
+		"env": [
+			"env/robocasa"
+		],
+		"obs": [
+			"obs/rgb",
+			"obs/rgbd",
+			"obs/proprio",
+			"obs/back_project",
+			"obs/success_query"
+		],
+		"act": [
+			"act/tools",
+			"act/subgoal"
+		],
+		"exec": [
+			"exec/vla",
+			"exec/primitive",
+			"exec/osc"
+		],
+		"loop": [
+			"loop/react",
+			"loop/hierarchy",
+			"loop/verifier",
+			"loop/critic",
+			"loop/monitor"
+		],
+		"mem": [
+			"mem/progress",
+			"mem/skills",
+			"mem/history"
+		],
+		"infra": [
+			"infra/eval",
+			"infra/serve"
+		],
+		"evo": []
+	},
+	"settings": [],
+	"reproduce": [
+		{
+			"suite": "robocasa",
+			"setting": "RoboCasa365, 200 paired scenes, Xiaomi-Robotics-1 under the harness with GPT-6 Astra (115 of 200 for the policy alone)",
+			"metric": "success_rate",
+			"episodes": null,
+			"reported": {
+				"value": 0.705,
+				"source": "README of polyadic-research/roboharness0 at 684fe01a"
+			},
+			"level": "not_run",
+			"measured": null
+		}
+	]
+}
