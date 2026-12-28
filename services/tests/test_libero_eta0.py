@@ -572,3 +572,16 @@ def test_a_segment_ends_with_the_episode():
     )
     # Its observation is spent, though no other followed it.
     assert f.eta0_segment(move())["rejected"] == "stale or missing observation_id"
+
+
+def test_the_startup_self_check_accepts_the_two_methods_with_and_without_the_flag():
+    # serve() runs this before the first request: a served method the manifest does not name stops the server.
+    from pi_embodied_services.robots.libero.env_server import LiberoEnvFacade
+
+    for f in (
+        facade(),
+        LiberoEnvFacade(Sim(), meta={}),
+        LiberoEnvFacade(Sim(), meta={}, setpoints=True),
+    ):
+        f._manifest_ready()
+        assert f.manifest["robot"] == "libero"

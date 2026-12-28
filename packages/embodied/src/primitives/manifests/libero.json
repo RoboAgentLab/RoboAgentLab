@@ -31,7 +31,9 @@
 		"env.mm_debug_truth",
 		"env.mm_debug_set_body",
 		"env.setpoint_state",
-		"env.setpoint_delta"
+		"env.setpoint_delta",
+		"env.eta0_observe",
+		"env.eta0_segment"
 	],
 	"primitives": [
 		{
