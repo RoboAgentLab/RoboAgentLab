@@ -63,6 +63,9 @@ def test_the_pixel_shown_is_the_point_the_sensor_saw(f, camera, rotation, flip):
     )
     assert got["camera"] == camera
     assert np.allclose(got["world_xyz"], want, atol=0.006), (got, want)
+    assert got["image_size"] == list(shown.shape)
+    tcp = np.asarray(f._state()["tcp_pos"], dtype=float)
+    assert np.allclose(np.add(got["from_tcp"], tcp), got["world_xyz"], atol=2e-4)
     window = f._rpc["env.back_project"](
         row_range=[int(rows.min()) - 3, int(rows.max()) + 4],
         col_range=[int(cols.min()) - 3, int(cols.max()) + 4],
@@ -71,6 +74,7 @@ def test_the_pixel_shown_is_the_point_the_sensor_saw(f, camera, rotation, flip):
     )
     assert window["n_valid"] == len(rows)
     assert np.allclose(window["center_xyz"], want, atol=0.004), (window, want)
+    assert np.allclose(np.add(window["from_tcp"], tcp), window["center_xyz"], atol=2e-4)
 
 
 def test_the_letterbox_bars_and_a_missing_wrist_have_no_answer(f):

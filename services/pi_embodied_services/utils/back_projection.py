@@ -97,3 +97,15 @@ def answer(
     if p is None:
         return {"error": f"invalid world xyz at ({row},{col}); pick another pixel"}
     return {**base, "pixel": [int(row), int(col)], "world_xyz": p}
+
+
+def with_offset(out: Any, tcp: Any) -> Any:
+    """``out`` of ``answer`` with ``from_tcp``, its point minus the ``tcp`` position, along the same
+    world axes: a model that reads ``world_xyz`` as a move goes to the wrong place."""
+    point = isinstance(out, dict) and (out.get("world_xyz") or out.get("center_xyz"))
+    if not point:
+        return out
+    return {
+        **out,
+        "from_tcp": [round(float(a) - float(b), 4) for a, b in zip(point, tcp)],
+    }

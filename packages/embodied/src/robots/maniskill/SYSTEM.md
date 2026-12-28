@@ -25,7 +25,7 @@ This is a single episode. You may recover within it (re-position, re-grasp), but
 [/tool:openvla_act]
 
 [tool:back_project]
-- `back_project` gives the world xyz, in `tcp_pos`'s frame, of a pixel (row, col; row 0 at the top) of a camera's current image, from the depth map; with `row_range` and `col_range` it gives the centre of what that window shows. It measures the surface the camera sees, not the object's middle.
+- `back_project` gives the world xyz, in `tcp_pos`'s frame, of a pixel (row, col; row 0 at the top) of a camera's current image, from the depth map; with `row_range` and `col_range` it gives the centre of what that window shows. `world_xyz` is a position, not a move: `from_tcp` is the offset to it from the TCP. A height near the table's means the pixel missed the object: look again. It measures the surface the camera sees, not the object's middle.
 [/tool:back_project]
 [tool:point]
 - `point` (Molmo) finds what a short phrase names in a camera's current image and returns the pixel, marked on the image; with `cameras` it points over several views at once and names the camera of each point.

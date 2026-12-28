@@ -2393,6 +2393,24 @@ number has no source; when a level claims a run without a measured value; or whe
 `<id>.json`. It prints, per paper, the modules the paper still waits for. `test/papers.test.ts` runs the same check
 and requires a declaration for every preset.
 
+## ManiSkill: waypoints and back-projection with a real model
+
+`--waypoints` and `--back-project` on ManiSkill had only run with scripted answers. With Qwen3.8-27B (BF16, thinking
+off) on PickCube-v1, StackCube-v1 and PushCube-v1, seeds 0 to 2, one run per cell, the four tool sets solved 1 of 9
+(neither), 2 of 9 (waypoints), 2 of 9 (back-projection) and 1 of 9 (both); no StackCube cell was solved. Nine runs a
+set cannot tell these apart. What the runs do show:
+
+- The tools work. `back_project` gave 760 answers and 15 refusals (a pixel in the letterbox bars, an empty window).
+  Against the simulator's cube pose it is 1 to 2 mm off where the camera sees the cube's top whole. `follow_waypoints`
+  ran 64 times, reached every waypoint in 27 and 89 of the 128 waypoints asked for; 2 calls were refused for a first
+  segment past the 0.2 m limit.
+- The model read `world_xyz` as a move. Before the answer carried `from_tcp`, 3 of the 12 moves that followed an answer
+  took the world x and y as `delta_xyz`. With `from_tcp` none of 339 did, and 129 took `from_tcp` as given.
+- The model's pointing is the limit. 530 of the 760 answers lie on the table, not on an object. Asked alone for the
+  cube's centre it points within 3 to 7 px of 256; in an episode its first look at the cube was a median 14 mm off in
+  pixels (7 looks). A `point` argument on a 0-1000 grid, which was 3 px off alone, was 127 mm off in the episodes (6
+  looks), so it is not offered.
+
 ## Adding a paper
 
 1. Write `papers/<id>.json`. Use the registry's ids; when the method needs a function no module covers, add the
