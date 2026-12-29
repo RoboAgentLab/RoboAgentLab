@@ -17,7 +17,8 @@
 An Open X-Simulation worker loads the functions its launcher names in ``OXS_WORKER_EXTENSIONS`` and answers
 calls to what they add to its environment (its ``msp/extensions.py``). :func:`attach` adds what the env server's
 own worker carries for the same modes: SPAR's setpoint motions (``setpoint.py``), ETA0's measurement and goal
-(``eta0.py``) and MotorMind's scene (``motormind_worker.py``). The first two read the robot's controller at
+(``eta0.py``), MotorMind's scene (``motormind_worker.py``) and RUA-R1's control state and camera capture
+(``ruar1/sim.py``). The first two read the robot's controller at
 every step, which no sensor channel carries; MotorMind mounts a camera, renders at its own size and, for its
 interface checks, casts rays and places bodies. With a folder in ``PI_EMBODIED_RECORD_DIR`` (``--record-dir``)
 the env also records its episodes there (``oxs/record.py``), innermost as in the env server's worker.
@@ -31,6 +32,7 @@ import os
 
 from pi_embodied_services.oxs.record import recording
 from pi_embodied_services.robots.libero import eta0, motormind_worker, setpoint
+from pi_embodied_services.robots.libero.ruar1 import sim as ruar1_sim
 
 #: The entry ``msp_env.make`` gives the service's launcher.
 ENTRY = __name__ + ":attach"
@@ -45,4 +47,6 @@ def attach(env) -> None:
     if out:
         # The service placed the episode's initial state before it loaded this.
         fn = recording(fn, out, placed=True)
-    motormind_worker.on_worker(eta0.on_worker(setpoint.on_worker(fn)))()
+    ruar1_sim.on_worker(
+        motormind_worker.on_worker(eta0.on_worker(setpoint.on_worker(fn)))
+    )()

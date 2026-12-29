@@ -545,3 +545,28 @@ def test_the_hooks_add_motorminds_scene_calls_without_loading_the_env_server():
     ]
     # Nothing raises in the worker: a scene without a simulator answers with the error.
     assert set(seen["static"]) == {"error"}
+
+
+def test_the_hooks_add_ruar1s_worker_calls():
+    # --ruar1 with --msp: RUA-R1's harness reads the control state and captures a camera where the simulator is.
+    code = (
+        "import json\n"
+        "from types import SimpleNamespace\n"
+        "from pi_embodied_services.robots.libero import msp_hooks\n"
+        "env = SimpleNamespace()\n"
+        "msp_hooks.attach(env)\n"
+        "print(json.dumps({'names': sorted(n for n in vars(env) if n.startswith('ruar1_')),"
+        " 'control': env.ruar1_control()}))\n"
+    )
+    root = Path(msp_env.__file__).resolve().parents[3]
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "PYTHONPATH": str(root)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    seen = json.loads(out.stdout)
+    assert seen["names"] == ["ruar1_capture", "ruar1_control"]
+    # As the other modes' calls: a failure is an answer, never an exception that would end the worker.
+    assert set(seen["control"]) == {"error"}
