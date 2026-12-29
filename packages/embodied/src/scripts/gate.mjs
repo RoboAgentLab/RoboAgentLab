@@ -4,7 +4,7 @@
  *
  *   gate.mjs propose --kind <kind> --candidate <record> [--parent <record>] --gate <type> [--suite <id>]
  *                    [--episodes <n>] [--threshold <x>] [--max-chance <p>] [--regressions-suite <id>] [--feedback <run>]...
- *                    [--allow <field>]...
+ *                    [--allow <field>]... [--metric <name> --better higher|lower] [--max-lost <n>]
  *   gate.mjs decide <revision> [--evidence <eval_report>]...      exit 0 accepted, 2 rejected, 1 not decided
  *   gate.mjs judge <revision> (--accept | --reject) --by <name> --reason <text> [--evidence <record>]...
  *   gate.mjs show <revision>
@@ -20,6 +20,11 @@
  * that differ in tools/ alone, decided as a harness revision is, on reports of runs that read each folder; the
  * candidate's must hold a scored episode that called a tool it adds or changes. `current --kind tool` and `current
  * --kind harness` follow the accepted revisions of both kinds, as both change the one record a run reads.
+ *
+ * `--metric <name> --better higher|lower`: the gate reads the mean of that number over the episodes (env_steps, turns,
+ * tool_calls, cost_usd, or one of the episodes' `metrics`, as a training job's task_return) in place of the success
+ * rate, and --threshold is in its unit. `--max-lost <n>`: a parent_vs_candidate gate rejects a candidate that fails
+ * more than n episodes its parent solved.
  *
  * Each prints the revision (or list) as JSON; a refusal goes to stderr with exit 1.
  */
@@ -49,6 +54,9 @@ try {
 			episodes: { type: "string" },
 			threshold: { type: "string" },
 			"max-chance": { type: "string" },
+			metric: { type: "string" },
+			better: { type: "string" },
+			"max-lost": { type: "string" },
 			"regressions-suite": { type: "string" },
 			feedback: { type: "string", multiple: true },
 			allow: { type: "string", multiple: true },
@@ -70,6 +78,8 @@ try {
 	switch (command) {
 		case "propose":
 			if (!o.kind || !o.candidate || !o.gate) throw new Error("propose needs --kind, --candidate and --gate");
+			if ((o.metric === undefined) !== (o.better === undefined))
+				throw new Error("--metric and --better (higher or lower) go together");
 			print(
 				propose(
 					store,
@@ -85,6 +95,8 @@ try {
 							episodes: number("episodes", o.episodes),
 							threshold: number("threshold", o.threshold),
 							max_chance: number("max-chance", o["max-chance"]),
+							metric: o.metric === undefined ? undefined : { name: o.metric, better: o.better },
+							max_lost: number("max-lost", o["max-lost"]),
 							regressions_suite: o["regressions-suite"],
 						},
 					},

@@ -514,3 +514,24 @@ test("rl-report.mjs --parent <task or scene>: the report names the environment, 
 		3,
 	);
 });
+
+test("a training's report carries each episode's task return, and its displacement only when no episode was unstable", () => {
+	const flags = [true, false, true, true];
+	const t = (over: Record<string, unknown>) => {
+		const base = training(PROGRAM_A, flags);
+		return { ...base, evaluation: { ...base.evaluation, task_returns: [4, 3, 2, 1], ...over } } as Training;
+	};
+	const of = (x: Training) => rlReport(x).episodes.map((e) => e.metrics);
+	assert.deepEqual(of(t({})), [{ task_return: 4 }, { task_return: 3 }, { task_return: 2 }, { task_return: 1 }]);
+	const moved = { x_displacements: [0.5, 0.25, 0, -1], mean_x_displacement: -0.0625 };
+	assert.deepEqual(of(t(moved))[3], { task_return: 1, x_displacement: -1 });
+	assert.deepEqual(of(t({ ...moved, unstable_episodes: 0 }))[0], { task_return: 4, x_displacement: 0.5 });
+	// An unstable episode's 0 m is no measurement, and the account does not say which episode it was.
+	assert.deepEqual(of(t({ ...moved, unstable_episodes: 1 }))[0], { task_return: 4 });
+	// Not one value per episode, or not numbers: no metric, as for the lengths.
+	assert.deepEqual(of(t({ x_displacements: [1, 2] }))[0], { task_return: 4 });
+	assert.deepEqual(of(t({ task_returns: [1, 2, 3, null] })), [undefined, undefined, undefined, undefined]);
+	// A job whose account predates per-episode results cannot be a report at all; one without them has no `metrics` key.
+	const bare = rlReport(t({ task_returns: undefined }));
+	assert.ok(bare.episodes.every((e) => !("metrics" in e)));
+});
