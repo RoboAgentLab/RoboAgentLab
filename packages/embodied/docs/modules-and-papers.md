@@ -1246,6 +1246,51 @@ pictures, `goal_deg` 720, seeds 0 to 2): three of three solved, each by `spin_pe
 waiting. Pressing `spin_pen` and waiting reaches 720 degrees from these starts as well, so the runs show that the path
 works and not what a planner adds. The gym bridge has no embodiment kind for a hand: the run is recorded as `arm`.
 
+`exec/primitive` also runs under an arm with a five-finger hand: AgenDexGrasp's cross-embodiment grasp behind the gym
+bridge (`pi_embodied_services/robots/gym_bridge/adapters/agendexgrasp.py`). AgenDexGrasp (`ForthgoerGa/AgenDexGrasp`,
+MIT, arXiv 2612.37328) has a coding agent write closed-loop Python grasp policies. A kept policy needs no model: 120
+times a second it turns the object's and the support's point clouds and the measured joints into joint targets, with
+the grasp planned once from the robot's own geometry, and its MuJoCo experiment runs it on 80 arm, hand and mount
+combinations. Nothing of it is copied: the adapter imports the experiment's modules (`experiments/cross_embodiment`)
+from a clone at commit `8f7959ca`. One episode is one robot (`cell`, `Hand.Arm.ArmMount.HandMount`, by default
+`XHand.xArm7.Table.Vertical`), one object (`object`: the clone's `mug`, `box` or `cylinder`, or a single-link URDF's
+path) and one placement (the clone's bank index: `index`, 20000 by default, plus the seed). The action is one whole
+number: which grasp program to try, among the clone's own preset variations of its shared policy (the policy
+unchanged, then seven variations of approach offset, wrist pitch and finger timing). One step is one whole attempt,
+4 s at 120 Hz, from the same settled scene every time, and the simulation is paused between two steps (`timing`).
+The state has the object's bounding box and resting place and, of the last attempt, the program, whether it found a
+grasp it could reach, the longest run of samples that held the lift, the peak and the final lift, and whether the
+hand still held at the end. Success is the clone's own rule: the object 100 mm above its start, in contact with the
+hand, for 121 samples in a row; `attempts` (4) truncates the episode. `render_mode` `rgb_array` gives the scene as
+the last attempt left it.
+
+```bash
+W=${PI_EMBODIED_WEIGHTS:-~/.cache/pi-embodied}
+git clone https://github.com/ForthgoerGa/AgenDexGrasp $W/agendexgrasp
+git -C $W/agendexgrasp checkout 8f7959ca
+# the bridge's venv needs the experiment's requirements (numpy, scipy, trimesh, fast-simplification, mujoco); no GPU
+pip install -r $W/agendexgrasp/experiments/cross_embodiment/requirements.txt
+MUJOCO_GL=egl pi -e packages/embodied/src/robots/gym_bridge \
+    --task pi_embodied_services.robots.gym_bridge.adapters.agendexgrasp:make \
+    --gym-kwargs '{"cell": "XHand.xArm7.Table.Vertical", "object": "mug", "render_mode": "rgb_array"}'
+# every program once here and once through the clone's own simulation.rollout.run; refuses a difference
+python -m pi_embodied_services.robots.gym_bridge.adapters.agendexgrasp --out check.json --seed 0
+```
+
+What it is not: in the paper the tuner is a coding agent that rewrites the policy's code and keeps a change after a
+paired comparison on matched cases; here the planner only chooses among the eight variations the repository ships,
+with each attempt's outcome as its feedback. The Isaac Sim tasks, the coding loop with its sandbox and judge, the
+dynamic scenes (conveyor belt, bowl) and the two object banks of the paper's protocol are not here. Defaults that can
+be overturned: an attempt always starts from the settled scene (the clone's own comparison of programs does the
+same) rather than from where the last one left the object; the seed moves the bank index, which sets the object's
+placement and its sampled points; the picture is one free camera on the object's start, with a light and colours the clone's model lacks; the gym bridge has no
+embodiment kind for an arm with a hand, so the run is recorded as `arm`.
+
+Checked on a real simulator (2026-12-29, MuJoCo 4.2.0 on a CPU; the clone pins 4.0.1): over six robots (three of
+them with a hand or an arm the shared policy never saw), the three bundled objects and two seeds, all eight programs
+gave the same result through the adapter as through the clone's own `simulation.rollout.run`, 36 comparisons of 36.
+An attempt takes about half a second. No planner has driven it yet.
+
 `act/symbolic` over `exec/pddl` on a symbolic world (`env/mock`; `src/infra/symbolic.ts`) splits the work as LLM+P
 does: a writer turns an instruction into PDDL, a planner finds the actions, and the world runs them:
 
