@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -26,9 +27,44 @@ import pytest
 from pi_embodied_services.robots.gym_bridge.adapters.clone import Refusal
 from pi_embodied_services.robots.libero import env_server, msp_env
 from pi_embodied_services.robots.libero.env_server import LiberoEnvFacade
+from pi_embodied_services.utils import collision
+from pi_embodied_services.utils.geometry import mujoco_grip_state
+from pi_embodied_services.utils.touch import mujoco_touch_state
 
 NEAR, FAR = 0.01, 50.0
 TASK = "pick up the cube"
+#: A table, a cube on it squeezed one millimetre by two fixed finger pads, and the wrist's sensors, under the
+#: names robosuite gives a Panda's.
+SCENE = """
+<mujoco>
+  <asset>
+    <texture name="wood" type="2d" builtin="checker" width="8" height="8"/>
+    <material name="wood" texture="wood"/>
+  </asset>
+  <worldbody>
+    <geom name="floor" type="plane" size="2 2 0.1"/>
+    <body name="table" pos="0.3 0 0.2">
+      <geom name="table_top" type="box" size="0.3 0.3 0.2" material="wood"/>
+    </body>
+    <body name="cube_1" pos="0.3 0 0.43">
+      <freejoint/>
+      <geom name="cube_g" type="box" size="0.02 0.02 0.02"/>
+    </body>
+    <body name="robot0_base" pos="-0.3 0 0.4">
+      <geom name="robot0_link" type="box" size="0.05 0.05 0.05" pos="0 0 0.5"/>
+      <body name="gripper0_hand" pos="0.6 0 0.05">
+        <site name="gripper0_grip_site"/>
+        <geom name="gripper0_finger1_pad_collision" type="box" size="0.005 0.01 0.01" pos="-0.024 0 0"/>
+        <geom name="gripper0_finger2_pad_collision" type="box" size="0.005 0.01 0.01" pos="0.024 0 0"/>
+      </body>
+    </body>
+  </worldbody>
+  <sensor>
+    <force name="gripper0_force_ee" site="gripper0_grip_site"/>
+    <torque name="gripper0_torque_ee" site="gripper0_grip_site"/>
+  </sensor>
+</mujoco>
+"""
 
 
 class Service:
@@ -36,8 +72,10 @@ class Service:
     0.7 m above a table looking straight down (depth 0.7 m everywhere, a marker in the top-left pixel), success
     once the arm is above z = 0.5. It keeps the protocol's refusals and a log of every call."""
 
-    def __init__(self, horizon=10000, shape=(7,)):
+    def __init__(self, horizon=10000, shape=(7,), scene=None):
         self.horizon, self.shape = horizon, shape
+        # (model, data) of a MuJoCo scene the service also serves, as Open X-Simulation's mujoco_io.py does.
+        self.scene = scene
         self.calls: list = []
         self.runs: dict = {}
         self.closed = False
@@ -126,6 +164,21 @@ class Service:
                 out[f"camera/{tail}/intrinsics"] = np.array(
                     [[size / 2, 0, size / 2], [0, size / 2, size / 2], [0, 0, 1.0]]
                 )
+        if self.scene is not None:
+            mujoco = msp_env.load_mujoco()
+            m, d = self.scene
+            out["mujoco/xml"] = np.frombuffer(SCENE.encode(), dtype=np.uint8)
+            for name in ("xpos", "geom_xpos", "geom_xmat", "site_xpos", "site_xmat"):
+                out["mujoco/" + name] = np.array(getattr(d, name))
+            out["mujoco/sensordata"] = np.array(d.sensordata)
+            rows = np.zeros((16, 22))
+            rows[:, :3] = -1
+            force = np.zeros(6)
+            for i in range(d.ncon):
+                c = d.contact[i]
+                mujoco.mj_contactForce(m, d, i, force)
+                rows[i] = [*c.geom, c.efc_address, c.dist, *c.pos, *c.frame, *force]
+            out["mujoco/contacts"] = rows
         return out
 
     def describe_sensors(self, run_id):
@@ -148,6 +201,14 @@ class Service:
                 "data": base64.b64encode(v.tobytes()).decode() if image else v.tolist(),
             }
         return {"step_index": run["step"], "samples": samples}
+
+
+@pytest.fixture
+def mujoco():
+    try:
+        return msp_env.load_mujoco()
+    except Refusal:
+        pytest.skip("no mujoco package here")
 
 
 def env(service=None, **kw):
@@ -244,9 +305,9 @@ def test_the_facades_tools_run_on_the_service():
     }
     assert f._robot_base()["pos"] == [-0.6, 0.0, 0.9]
     with pytest.raises(
-        RuntimeError, match="touch_state needs the simulator's own process"
+        RuntimeError, match="rehearse_take needs the simulator's own process"
     ):
-        f._worker_call("touch_state", objects=False)
+        f._worker_call("rehearse_take")
     f.close()
     assert service.closed
 
@@ -261,13 +322,59 @@ def test_a_task_with_another_action_or_without_the_channels_is_refused():
         e.reset()
 
 
+def test_the_planning_world_the_grip_and_touch_come_from_the_services_simulator(
+    mujoco,
+):
+    m = mujoco.MjModel.from_xml_string(SCENE)
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    assert d.ncon >= 2
+    service, e = env(Service(scene=(m, d)))
+    f = LiberoEnvFacade(e, meta={})
+    f.reset()
+    # What the same helpers say of the simulator itself, read where the simulator runs.
+    there = SimpleNamespace(model=msp_env._Model(m), data=d)
+    base = d.xpos[m.body("robot0_base").id]
+    world = f._scene()
+    assert world == collision.mujoco_collision_world(there, base)
+    cube = next(b for b in world if b["name"] == "cube_1")
+    assert np.allclose(cube["position"], [0.3, 0.0, 0.43])
+    assert not any(b["name"].startswith(("robot0_", "gripper0_")) for b in world)
+    grip = f._grip_mech()
+    assert grip == mujoco_grip_state(there)
+    assert np.allclose(grip["site_xyz"], [0.3, 0.0, 0.45])
+    assert {c["other_geom"] for c in grip["contacts"]} == {"cube_g"}
+    touch = f._worker_call("touch_state", objects=True)
+    assert touch == mujoco_touch_state(there, objects=True)
+    assert [p["touching"] for p in touch["pads"]] == [["cube_g"], ["cube_g"]]
+    assert all(p["in_contact"] and p["normal_N"] > 0 for p in touch["pads"])
+    assert len(touch["wrist"]["force_N"]) == 3
+    # The model's text is read once; a second episode reads only what the simulator holds.
+    f.reset()
+    f._scene()
+    read = [a["channels"] for tool, a in service.calls if tool == "read_sensors"]
+    assert sum("mujoco/xml" in channels for channels in read) == 1
+
+
+def test_a_simulator_of_another_size_than_its_model_text_is_refused(mujoco):
+    m = mujoco.MjModel.from_xml_string(
+        SCENE.replace('<geom name="floor" type="plane" size="2 2 0.1"/>', "")
+    )
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    _, e = env(Service(scene=(m, d)))
+    f = LiberoEnvFacade(e, meta={})
+    f.reset()
+    with pytest.raises(RuntimeError, match="rows of geom_xpos"):
+        f._scene()
+
+
 @pytest.mark.parametrize(
     "flags, named",
     [
-        (["--touch"], "--touch"),
-        (["--record-dir", "x", "--geometry"], "--record-dir, --geometry"),
-        (["--setpoints", "--side-camera"], "--setpoints, --side-camera"),
-        (["--ik", "http://127.0.0.1:1"], "--ik"),
+        (["--record-dir", "x", "--setpoints"], "--record-dir, --setpoints"),
+        (["--side-camera"], "--side-camera"),
+        (["--privileged", "--mm-truth", "x"], "--privileged, --mm-truth"),
     ],
 )
 def test_the_server_refuses_what_the_service_does_not_serve(
