@@ -305,6 +305,7 @@ class MspLiberoEnv:
         # the episode's own (``live``). Not this module's class, so that a snapshot of this object
         # (``sim_snapshot.take_graph``) holds it as it is and leaves the two runs to rehearse_take / rehearse_put.
         self._at = SimpleNamespace(run=None, step=0, ended=False, actions=[], live=None)
+        self._reset_in_place = True
         self._once = False
         self._elapsed = 0
         self._return = 0.0
@@ -532,9 +533,29 @@ class MspLiberoEnv:
 
     # ---- what the facade asks of LiberoEnv ----
 
-    def reset(self):
+    def _reopen(self) -> None:
+        """The next episode at step 0: in the run's live worker when the service has ``reset_run`` (the same
+        task, this seed, no new process), else a new run."""
+        at = self._at
+        if at.run is not None and at.live is None and self._reset_in_place:
+            try:
+                state = self._link.call("reset_run", run_id=at.run, seed=self._seed)
+            except Exception:  # noqa: BLE001  (a service without the tool, or a run that cannot take it)
+                self._reset_in_place = False
+            else:
+                if state.get("step_index") != 0:
+                    raise Refusal(
+                        f"MSP run {at.run} is at step {state.get('step_index')!r} after reset_run, not 0"
+                    )
+                at.step, at.ended, at.actions = 0, bool(state.get("ended")), []
+                return
         self._close_run()
         self._open()
+
+    def reset(self, seed: int | None = None):
+        if seed is not None:
+            self._seed = int(seed)
+        self._reopen()
         idle = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0])
         raw = None
         for _ in range(RESET_STEPS):

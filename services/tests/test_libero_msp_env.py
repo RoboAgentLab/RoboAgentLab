@@ -281,6 +281,35 @@ def test_a_reset_is_a_new_run_with_the_seed_and_rlinfs_fifteen_idle_steps():
     assert not service.runs["run-1"]["open"] and service.closed
 
 
+class Resetting(Service):
+    """A service whose worker begins a new episode of a run in place (Open X-Simulation's ``reset_run``)."""
+
+    def reset_run(self, run_id, seed=None):
+        run = self._live(run_id)
+        if seed is not None:
+            run["seed"] = seed
+        run.update(step=0, pos=np.array([0.0, 0.0, 0.2]), grip=0.04, once=False)
+        run["actions"] = []
+        return self._state(run)
+
+
+def test_a_reset_reuses_the_run_of_a_service_that_resets_in_place():
+    service, e = env(Resetting())
+    e.reset()
+    e.step(np.array([0, 0, 1.0, 0, 0, 0, -1]))
+    obs, info = e.reset(seed=7)
+    # The same run and worker, at the new seed, after the fifteen idle steps of any reset.
+    assert list(service.runs) == ["run-0"] and service.runs["run-0"]["open"]
+    run = service.runs["run-0"]
+    assert (run["seed"], run["step"], len(run["actions"])) == (7, 15, 15)
+    assert info == {} and obs["states"].shape == (1, 8)
+    _, _, _, truncated, info = e.step(np.array([0, 0, 0, 0, 0, 0, -1.0]))
+    assert info["episode"]["episode_len"][0] == 1 and not truncated[0]
+    # A run that was closed starts anew.
+    e.env.close()
+    assert not run["open"]
+
+
 def test_a_step_clips_the_action_latches_success_and_truncates_at_the_limit():
     service, e = env(max_episode_steps=8)
     e.reset()
