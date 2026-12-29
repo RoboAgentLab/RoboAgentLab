@@ -8,7 +8,7 @@
  *
  * When a motion tool times out or returns an ambiguous result (`unknownOutcome`), the next motion
  * call is refused until an observation tool (`OBSERVE`: view_env_state, RoboTwin's render, HumanCLAW's look,
- * MotorMind's mm_observe, LIBERO's setpoint_state, eta0_observe and prime_observe) has run
+ * MotorMind's mm_observe, LIBERO's setpoint_state, eta0_observe, prime_observe, ruar1_brief and ruar1_perceive) has run
  * successfully. Without an active observation tool (pure units or code mode) there is nothing to
  * re-observe with: the gate stays open, and its hooks are only registered at the first session start
  * that has one. Each unknown outcome, refusal and re-observation is a
@@ -40,6 +40,8 @@ export const OBSERVE = [
 	"setpoint_state",
 	"eta0_observe",
 	"prime_observe",
+	"ruar1_brief",
+	"ruar1_perceive",
 ] as const;
 
 /** Robot tools that never move the robot: observation, perception, planning, checks, metadata, and halting an arm. */

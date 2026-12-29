@@ -191,6 +191,7 @@ export const EVALUATION_FLAGS: ReadonlySet<string> = new Set([
 	"vla-alone-steps",
 	"ft-max-steps",
 	"prime-max-turns",
+	"ruar1-max-turns",
 	"eta0-max-actions",
 	"eta0-max-calls",
 	"spar-max-steps",

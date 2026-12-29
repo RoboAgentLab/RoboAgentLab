@@ -39,6 +39,8 @@ from pi_embodied_services.robots.libero import eta0, setpoint, timed
 from pi_embodied_services.robots.libero import motormind_rig as rig
 from pi_embodied_services.robots.libero.prime import bridge as prime_bridge
 from pi_embodied_services.robots.libero.prime import sim as prime_sim
+from pi_embodied_services.robots.libero.ruar1 import bridge as ruar1_bridge
+from pi_embodied_services.robots.libero.ruar1 import sim as ruar1_sim
 from pi_embodied_services.utils import (
     collision,
     ground_truth,
@@ -891,10 +893,14 @@ def make_env(
                 fns = [recording(fn, record_dir) for fn in fns]
             return [
                 _rehearsal_worker(
-                    prime_sim.on_worker(
-                        eta0.on_worker(
-                            setpoint.on_worker(
-                                _motormind_worker(_exposing_poses(_seeding_globals(fn)))
+                    ruar1_sim.on_worker(
+                        prime_sim.on_worker(
+                            eta0.on_worker(
+                                setpoint.on_worker(
+                                    _motormind_worker(
+                                        _exposing_poses(_seeding_globals(fn))
+                                    )
+                                )
                             )
                         )
                     )
@@ -963,6 +969,7 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         setpoints: bool = False,
         eta0_tools: bool = False,
         prime_tools: bool = False,
+        ruar1_tools: bool = False,
     ):
         self._env = env
         # --record-dir: the env's worker records every step; the facade tells it where an episode
@@ -997,12 +1004,16 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         # python_exec (prime/).
         self._prime_on = bool(prime_tools)
         self._prime = prime_bridge.Episode(self)
+        # --ruar1: env.ruar1_brief and env.ruar1_call, RUA-R1's prompt, opening observation and four tools (ruar1/).
+        self._ruar1_on = bool(ruar1_tools)
+        self._ruar1 = ruar1_bridge.Episode(self)
         self._meta = {
             **meta,
             "touch": self._touch,
             "setpoints": self._setpoints,
             "eta0": self._eta0_on,
             "prime": self._prime_on,
+            "ruar1": self._ruar1_on,
         }
         # Code mode: the episode state its primitives read (LIBERO's latched success and
         # truncation, the last commanded gripper, the latest obs) and the SAM3 server `segment`
@@ -1138,6 +1149,9 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
             self._rpc["env.prime_brief"] = self.prime_brief
             self._rpc["env.prime_observe"] = self.prime_observe
             self._rpc["env.prime_exec"] = self._for_tools("prime_exec", self.prime_exec)
+        if self._ruar1_on:
+            self._rpc["env.ruar1_brief"] = self.ruar1_brief
+            self._rpc["env.ruar1_call"] = self._for_tools("ruar1_call", self.ruar1_call)
         if self._eta0_on:
             self._rpc["env.eta0_observe"] = self.eta0_observe
             self._rpc["env.eta0_segment"] = self._for_tools(
@@ -1251,6 +1265,7 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
             "setpoints": self._setpoints,
             "eta0": self._eta0_on,
             "prime": self._prime_on,
+            "ruar1": self._ruar1_on,
             "privileged": True,
         }.get(capability, False)
 
@@ -1358,6 +1373,7 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         self._grip = -1.0
         self._eta0 = {"view": 0, "ticks": 0, "previous": None, "observation": None}
         self._prime.begin()
+        self._ruar1.begin()
         steps = self._mm_begin_episode(self._grip, record=bool(tool_call))
         info["settle_ticks"] = self._mm_settled
         if tool_call:
@@ -2243,6 +2259,25 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
             "terminated": self._terminated,
             "truncated": self._truncated,
         }
+
+    def ruar1_brief(self) -> dict:
+        """What a RUA-R1 rollout is opened with (``--ruar1``): ``system`` and ``user``, the prompt RPent's harness
+        writes for a LIBERO episode, ``tools`` (view_env, segment, back_project, execute_actions, in centimetres),
+        ``config`` (the settings of RUA-R1's evaluation), ``initial_observation`` (the task, the measured state and
+        the coordinates block as text) and ``images`` (the step-0 picture of each of ``image_cameras``, base64 PNG).
+        It moves nothing."""
+        return {
+            **self._ruar1.brief(),
+            "terminated": self._terminated,
+            "truncated": self._truncated,
+        }
+
+    def ruar1_call(self, name: str, arguments: dict | None = None) -> dict:
+        """One tool call of a RUA-R1 model, by RPent's name and with its arguments in centimetres: ``text`` is what
+        the model reads and ``images`` the pictures of a view. A call its schema refuses is not run: ``invalid``
+        names the kind and ``text`` is the feedback. ``execute_actions`` steps the simulator."""
+        steps, cancelled, fields = self._ruar1.call(name, arguments)
+        return self._motion_result("ruar1_call", steps, cancelled, **fields)
 
     def prime_exec(self, code: str) -> dict:
         """Run one ``python_exec`` call of a PRIME model: ``code`` runs in the episode's Python namespace, in a
@@ -3953,6 +3988,11 @@ def main():
     add_grasp_arguments(p)
     add_align_wrist_argument(p)
     p.add_argument(
+        "--ruar1",
+        action="store_true",
+        help="env.ruar1_brief and env.ruar1_call: RUA-R1's prompt, opening observation and its four tools (ruar1/)",
+    )
+    p.add_argument(
         "--prime",
         action="store_true",
         help="env.prime_brief, env.prime_observe and env.prime_exec: a PRIME model's prompt, observation and "
@@ -4113,6 +4153,7 @@ def main():
         setpoints=args.setpoints,
         eta0_tools=args.eta0,
         prime_tools=args.prime,
+        ruar1_tools=args.ruar1,
         side_camera=args.side_camera,
         settle_ticks=args.settle_ticks,
         mm_home=args.mm_home,

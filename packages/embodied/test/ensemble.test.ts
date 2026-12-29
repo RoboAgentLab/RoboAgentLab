@@ -14,6 +14,7 @@ import eta0 from "../src/modes/eta0/index.ts";
 import finetuned from "../src/modes/finetuned/index.ts";
 import { motormindProvider } from "../src/modes/motormind/provider.ts";
 import prime from "../src/modes/prime/index.ts";
+import ruar1 from "../src/modes/ruar1/index.ts";
 import spar from "../src/modes/spar/index.ts";
 import { API_GATE_EVENT } from "../src/planner/api-gate.ts";
 import ensembleExtension, {
@@ -814,7 +815,7 @@ test("ensemble/fallback/<primary> plans every candidate and the synthesis throug
 });
 
 /** The providers of the package's planner models, which take every request of the session for a turn of their episode. */
-const PLAYERS = ["eta0", "flash", "finetuned", "humanclaw-psv", "motormind", "prime", "replay", "spar"];
+const PLAYERS = ["eta0", "flash", "finetuned", "humanclaw-psv", "motormind", "prime", "replay", "ruar1", "spar"];
 /** The configuration error a turn gets when a delegate it would ask is one of them. */
 const refusal = (provider: string) =>
 	`ensemble: a ${provider} model plays the session's own episode and takes each request of the session for a turn of it, so it can be neither an ensemble candidate nor the synthesis model`;
@@ -1048,6 +1049,7 @@ test("PLAYS_TURNS names the providers the package's planner models register", ()
 	spar(f.pi, BASE);
 	eta0(f.pi, BASE);
 	prime(f.pi, BASE);
+	ruar1(f.pi, BASE);
 	assert.deepEqual(f.providers.map((p) => p.id).sort(), [...PLAYERS].sort());
 	assert.deepEqual([...PLAYS_TURNS].sort(), [...PLAYERS].sort());
 });

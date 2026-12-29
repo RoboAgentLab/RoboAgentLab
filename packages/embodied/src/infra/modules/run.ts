@@ -36,6 +36,7 @@ const PLANNER_MODULES: Record<string, string> = {
 	spar: "loop/finetuned",
 	eta0: "loop/finetuned",
 	prime: "loop/finetuned",
+	ruar1: "loop/finetuned",
 	flash: "loop/replay",
 	replay: "loop/replay",
 	human: "loop/human",

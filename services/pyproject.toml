@@ -328,6 +328,7 @@ include = ["pi_embodied_services*"]
 "pi_embodied_services.robots.gym_bridge.adapters" = ["*.mjs"]
 "pi_embodied_services.robots.ros2_bridge" = ["profiles/*.json"]
 "pi_embodied_services.robots.robolab" = ["assets/*.usda", "assets/Props/*.usd"]
+"pi_embodied_services.robots.libero.ruar1" = ["prompts/*.md"]
 "pi_embodied_services.components" = ["xpolicy_env_cfg/*.yml", "xpolicy_env_cfg/robot/*.json"]
 "pi_embodied_services.symbolic" = ["worlds/*/*.pddl", "worlds/*/*.md"]
 

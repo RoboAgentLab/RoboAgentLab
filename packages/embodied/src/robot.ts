@@ -425,6 +425,7 @@ const NO_LANGUAGE_MODEL = new Set([
 	"spar",
 	"eta0",
 	"prime",
+	"ruar1",
 ]);
 
 /**

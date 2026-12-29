@@ -1156,6 +1156,52 @@ answer took about three minutes (some 4,000 generated tokens at 24 a second), so
 A grasp at the simulator's own pose of that can lifts it, and the cloud lies within 2 cm of it: the miss was the
 model's. Three episodes are a check that the port works, not a success rate to set beside the paper's.
 
+`loop/finetuned` has a fifth provider: a RUA-R1 model as the planner (`--model ruar1/<provider>/<id>`,
+`src/modes/ruar1`, arXiv 2612.41437, Apache-2.0). Its harness is RPent's `robots/rl` (`RLinf/RPent`, branch
+`reproduce/rua-r1` at `b732f22`), ported for LIBERO. RUA-R1 makes one tool call an answer against four tools and
+reads positions in centimetres in the robot's base frame (x forward, y left, z up, origin at the mount), with the
+tool point between the finger pads: `view_env` shows the latest pictures, `segment` asks SAM 3 for one object's mask
+on a recorded picture and measures its visible surface, `back_project` gives the position of a pixel, a box or a
+mask, and `execute_actions` runs up to four `move_to` and `set_gripper` items in order. LIBERO serves this with
+`--ruar1=true`: `ruar1_brief`, `ruar1_perceive` and `ruar1_execute` (`robots/libero/ruar1`). The server writes what
+RPent's harness writes: the system prompt from RPent's own prompt files, the four tool schemas, the opening with the
+task, the measured state, the coordinates block and the step-0 agentview and wrist pictures (512 px, visual geoms
+only, metric depth), and every result text. A motion is RPent's servo on the native delta OSC_POSE action (steps of
+at most 3 cm and 0.12 rad, reached within 4 mm and 0.02 rad at rest, stopped after 15 steps without progress or 300
+steps), the gripper is a normalized opening with `jaw_mm`, a move that falls short stops the list, and a gripper
+stopped by what it holds does not. `segment` goes through the platform's SAM 3 service (`--sam3`, the same
+`sam3.segment` call RPent's client makes, lowest score 0.2). The provider keeps the conversation as RPent's rollout
+does (tool results as a JSON list, a view's pictures in a following `<tool_response>` user message, `Validation
+feedback:` for a call that is not run, at most one such answer in a row) and its compaction: past 115,000 prompt
+tokens the pictures of all but the opening and the last four picture messages and the reasoning of all but the last
+four answers are dropped, and only then the history is cut to its last ten messages behind the opening. It asks the
+base model with the settings of RUA-R1's evaluation (temperature 0.6, top_p 0.9, top_k 20, 8,192 tokens an answer,
+thinking kept, 100 answers, a 131,072-token window).
+
+```bash
+pi -p -e src/robots/libero -e src/modes/ruar1 --ruar1=true --libero-type standard --suite libero_object --task 0 \
+  --seed 0 --libero-max-steps 25000 --model ruar1/<provider>/rua-r1 "Solve the task."
+```
+
+What differs from RPent's own runtime. The model: pi parses the answer, so a call's arguments go back into the
+history re-serialized, and arguments that are no JSON reach the schema check as pi repaired them instead of getting
+RPent's malformed-call feedback; the prompt size between requests is the last request's measured tokens plus RPent's
+character estimate of what was added, without its tokenizer; `top_k` and `chat_template_kwargs` are sent to every
+server (RPent sends them to SGLang only; `--ruar1-openai` leaves them out); a transport error is retried by pi and
+is then the turn's error, without RPent's episode retry. The tools: the four schemas are written out by hand in
+pydantic's layout and checked by a validator of our own in python-jsonschema's wording (pydantic and jsonschema are
+not dependencies here; 60,000 random calls gave the same first error as python-jsonschema); a whole-valued float is
+taken where an integer is asked; a failure inside a motion is the call's error, not a latched infrastructure error;
+an operator's stop ends the call; parallel read calls, the seen-view rule, the sim-to-real perturbation, the robust
+depth filter and the mask erosion (all off in RUA-R1's LIBERO evaluation) are not ported. The episode: it starts
+from the platform's reset (the same 15 open-gripper steps) on the platform's task and seed; its step limit is
+`--libero-max-steps` (10,000 unless set; RUA-R1's evaluation uses 25,000); the pictures come from a second MuJoCo
+renderer beside robosuite's own. pi's session shows three tools (`ruar1_brief`, `ruar1_perceive`, `ruar1_execute`)
+and its own `finish`; the model sees RPent's four and never `finish`. Serve the weights with SGLang or vLLM with
+tool-call and reasoning parsing for Qwen3 (`--enable-auto-tool-choice --tool-call-parser qwen3_xml
+--reasoning-parser qwen3` on vLLM), and start a SAM 3 server for `--sam3`. No episode has been run with the
+released weights yet.
+
 `exec/policy` also runs under a dexterous hand: DexSkydive's pen spinning behind the gym bridge
 (`pi_embodied_services/robots/gym_bridge/adapters/dexskydive.py`). DexSkydive (`gulucaptain/DexSkydive`, Apache-2.0)
 lets a computer-use agent press buttons on a web page while a Wuji Hand 2 (20 joints) spins a pen in MuJoCo. A button
