@@ -82,7 +82,14 @@ class StdioLink:
     """The service as a child process speaking MCP on stdio. The MCP client is asynchronous and the bridge is not:
     the connection lives on a loop in a thread of its own, and :meth:`call` waits for each answer."""
 
-    def __init__(self, command: Sequence[str], timeout_s: float = 600.0):
+    def __init__(
+        self,
+        command: Sequence[str],
+        timeout_s: float = 600.0,
+        env: Mapping[str, str] | None = None,
+    ):
+        """``env``: variables the service gets besides :data:`PASSED`."""
+        more = dict(env or {})
         if not command:
             raise Refusal("the MSP launcher is an empty command")
         try:
@@ -100,7 +107,7 @@ class StdioLink:
 
         async def serve() -> None:
             self._stop = asyncio.Event()
-            env = {k: os.environ[k] for k in PASSED if k in os.environ}
+            env = {**{k: os.environ[k] for k in PASSED if k in os.environ}, **more}
             server = StdioServerParameters(
                 command=str(command[0]), args=[str(a) for a in command[1:]], env=env
             )

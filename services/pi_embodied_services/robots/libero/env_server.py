@@ -4049,7 +4049,6 @@ def main():
             flag
             for flag, on in (
                 ("--record-dir", bool(args.record_dir)),
-                ("--setpoints", args.setpoints),
                 ("--side-camera", args.side_camera),
                 ("--privileged", args.privileged),
                 ("--mm-truth", bool(args.mm_truth)),

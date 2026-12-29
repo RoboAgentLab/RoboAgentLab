@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -72,8 +73,12 @@ class Service:
     0.7 m above a table looking straight down (depth 0.7 m everywhere, a marker in the top-left pixel), success
     once the arm is above z = 0.5. It keeps the protocol's refusals and a log of every call."""
 
-    def __init__(self, horizon=10000, shape=(7,), scene=None, drift=0.0):
+    def __init__(
+        self, horizon=10000, shape=(7,), scene=None, drift=0.0, extensions=None
+    ):
         self.horizon, self.shape = horizon, shape
+        # What the launcher's extensions added in the worker: name -> function of the run and the arguments.
+        self.extensions = extensions
         # How far apart two runs of the task start (a service whose runs do not repeat).
         self.drift = drift
         # (model, data) of a MuJoCo scene the service also serves, as Open X-Simulation's mujoco_io.py does.
@@ -138,6 +143,19 @@ class Service:
         run["grip"] = 0.04 if a[6] < 0 else 0.01
         run["step"] += 1
         return self._state(run)
+
+    def call_extension(self, run_id, method, expected_step, args, kwargs):
+        run = self._live(run_id)
+        if self.extensions is None:
+            raise AttributeError("call_extension")  # an older service has no such tool
+        if expected_step != run["step"]:
+            raise Refusal("MSP call_extension: stale_step")
+        if method not in self.extensions:
+            raise Refusal("MSP call_extension: unknown_extension_call")
+        result = self.extensions[method](
+            run, *msp_env.unwire(args), **msp_env.unwire(kwargs)
+        )
+        return {"result": msp_env.wire(result), "step_index": run["step"]}
 
     def close_run(self, run_id):
         self._live(run_id)["open"] = False
@@ -307,7 +325,7 @@ def test_the_facades_tools_run_on_the_service():
     }
     assert f._robot_base()["pos"] == [-0.6, 0.0, 0.9]
     with pytest.raises(
-        RuntimeError, match="setpoint_clock needs the simulator's own process"
+        RuntimeError, match="setpoint_clock is not among the calls the MSP service"
     ):
         f._worker_call("setpoint_clock")
     f.close()
@@ -410,10 +428,47 @@ def test_a_second_run_that_is_not_where_the_episode_is_refuses_the_rehearsal():
     f.close()
 
 
+def test_any_other_worker_call_goes_to_the_services_extensions():
+    def scaled(run, values, by=1.0):
+        return {"at": run["step"], "values": np.asarray(values) * by, "pos": run["pos"]}
+
+    service, e = env(Service(extensions={"scaled": scaled}))
+    f = LiberoEnvFacade(e, meta={})
+    f.reset()
+    out = f._worker_call("scaled", np.array([1.0, 2.0]), by=3)
+    assert out["at"] == 15 and isinstance(out["values"], np.ndarray)
+    assert out["values"].tolist() == [3.0, 6.0] and np.allclose(out["pos"], f._eef())
+    tool, sent = service.calls[-1]
+    assert tool == "call_extension" and sent["expected_step"] == 15
+    assert sent["args"][0]["shape"] == [2] and sent["kwargs"] == {"by": 3}
+    with pytest.raises(RuntimeError, match="unknown_extension_call"):
+        f._worker_call("mm_static")
+    f.close()
+
+
+def test_the_launcher_is_told_which_hooks_its_worker_loads(monkeypatch):
+    seen = {}
+
+    class Link(Service):
+        def __init__(self, command, timeout_s=600.0, env=None):
+            super().__init__()
+            seen.update(command=command, env=dict(env))
+
+    monkeypatch.setattr(msp_env.msp, "StdioLink", Link)
+    e = msp_env.make("libero_goal", 2, 0, launcher=[sys.executable, "server.py"])
+    assert e.task == "libero-goal-02"
+    assert (
+        seen["env"]["OXS_WORKER_EXTENSIONS"]
+        == "pi_embodied_services.robots.libero.msp_hooks:attach"
+    )
+    first = seen["env"]["PYTHONPATH"].split(":")[0]
+    assert (Path(first) / "pi_embodied_services" / "robots" / "libero").is_dir()
+
+
 @pytest.mark.parametrize(
     "flags, named",
     [
-        (["--record-dir", "x", "--setpoints"], "--record-dir, --setpoints"),
+        (["--record-dir", "x", "--setpoints"], "--record-dir"),
         (["--side-camera"], "--side-camera"),
         (["--privileged", "--mm-truth", "x"], "--privileged, --mm-truth"),
     ],
