@@ -14,7 +14,7 @@
 			"a Qwen3.8-27B trained by online reinforcement learning across seven simulators acts through typed tool calls: it looks, segments, back-projects a pixel to a position, and sends chunks of continuous end-effector actions to the simulator's own executor",
 			"the pinned branch (reproduce/rua-r1 of RLinf) is the training engine and the training-side agent loop; the tools, simulator pools, evaluation and real-robot code are in the paired RPent branch, and the trained checkpoint is public",
 			"here: on LIBERO the model plans as --model ruar1/<provider>/<id> with --ruar1 (src/modes/ruar1): the prompt, the four tools, the servo and the receipts of RPent's harness (robots/rl at b732f22) and its rollout's conversation and compaction, with the platform's SAM 3 service behind segment",
-			"not here: the other simulators and the real robot of its harness, the training engine, parallel read calls, its tokenizer-counted compaction trigger; no episode has been run with the released weights yet"
+			"not here: the other simulators and the real robot of its harness, the training engine, parallel read calls, its tokenizer-counted compaction trigger"
 		]
 	},
 	"mode": "catalog",
@@ -76,8 +76,12 @@
 				"value": 0.89,
 				"source": "abstract of arXiv 2612.41437"
 			},
-			"level": "not_run",
-			"measured": null
+			"level": "runnable",
+			"measured": {
+				"value": 0.925,
+				"episodes": 40,
+				"run": "2026-12-29, RUA-R1 BF16 on vLLM with SAM 3 on one A100, seed 0 of the 40 tasks, 25,000 control steps, 100 answers; object 10/10, spatial 10/10, goal 9/10, long 8/10 (docs/modules-and-papers.md)"
+			}
 		},
 		{
 			"suite": "libero-pro",

@@ -1199,8 +1199,15 @@ from the platform's reset (the same 15 open-gripper steps) on the platform's tas
 renderer beside robosuite's own. pi's session shows three tools (`ruar1_brief`, `ruar1_perceive`, `ruar1_execute`)
 and its own `finish`; the model sees RPent's four and never `finish`. Serve the weights with SGLang or vLLM with
 tool-call and reasoning parsing for Qwen3 (`--enable-auto-tool-choice --tool-call-parser qwen3_xml
---reasoning-parser qwen3` on vLLM), and start a SAM 3 server for `--sam3`. No episode has been run with the
-released weights yet.
+--reasoning-parser qwen3` on vLLM), and start a SAM 3 server for `--sam3`.
+
+A first run with the released weights (2026-12-29: RUA-R1 in BF16 on vLLM and the SAM 3 server on one A100, a
+131,072-token window, seed 0 of the ten tasks of each of the four suites, a 25,000-step limit, four simulators at
+once) succeeded in 37 of 40 episodes: 10 of 10 on `libero_object`, 10 of 10 on `libero_spatial`, 9 of 10 on
+`libero_goal` and 8 of 10 on `libero_10`. A successful episode took a median of 7 answers, 263 control steps and
+about three minutes. The three failures (opening the middle drawer, the two mugs on the two plates, the mug into
+the microwave) each used all 100 answers, with most action lists stopped at a stalled move; their prompts ended
+near 114,000 tokens, just under the compaction threshold, so compaction has not yet run with the model.
 
 `exec/policy` also runs under a dexterous hand: DexSkydive's pen spinning behind the gym bridge
 (`pi_embodied_services/robots/gym_bridge/adapters/dexskydive.py`). DexSkydive (`gulucaptain/DexSkydive`, Apache-2.0)
