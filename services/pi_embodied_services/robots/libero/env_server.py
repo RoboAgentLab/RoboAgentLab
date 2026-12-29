@@ -3652,11 +3652,6 @@ def main():
         "the launcher's path, or nothing for $OXS_MSP_LAUNCHER / $OXS_SCENE_ROOT",
     )
     args = p.parse_args()
-    if args.msp is not None:
-        # What reads the simulator's own process, which the service does not open (msp_env.py).
-        if os.environ.get("LIBERO_TYPE", "standard").lower() == "plus":
-            # LIBERO-plus starts its episodes its own way; the service starts LIBERO's released states.
-            p.error("--msp does not serve LIBERO_TYPE=plus yet")
 
     # --cuda-device (else the deployment's, else the first CUDA_VISIBLE_DEVICES entry) pins CUDA
     # and the EGL renderer to one GPU (utils/gpu.py; EGL ignores CUDA_VISIBLE_DEVICES).
@@ -3680,6 +3675,8 @@ def main():
             launcher=args.msp or None,
             max_episode_steps=args.max_episode_steps,
             record_dir=args.record_dir,
+            # LIBERO-plus keeps LIBERO's suite names for its own task lists; the service has them apart.
+            plus=os.environ.get("LIBERO_TYPE", "standard").lower() == "plus",
         )
     else:
         raw_env = make_env(

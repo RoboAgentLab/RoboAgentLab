@@ -254,6 +254,17 @@ def test_a_suite_and_a_task_number_name_the_services_task():
         msp_env.task_id("libero_90_swap", 0)
 
 
+def test_libero_plus_has_its_own_tasks_under_liberos_suite_names():
+    assert msp_env.task_id("libero_spatial", 0, plus=True) == "libero-spatial-plus-0000"
+    assert msp_env.task_id("libero_10", 2518, plus=True) == "libero-10-plus-2518"
+    for suite in ("libero_90", "libero_goal_swap"):
+        with pytest.raises(Refusal, match="LIBERO-plus"):
+            msp_env.task_id(suite, 0, plus=True)
+    service, e = env(plus=True)
+    e.reset()
+    assert service.runs["run-0"]["task"] == "libero-spatial-plus-0003"
+
+
 def test_a_reset_is_a_new_run_with_the_seed_and_rlinfs_fifteen_idle_steps():
     service, e = env()
     obs, info = e.reset()
@@ -478,15 +489,27 @@ def test_the_launcher_is_told_which_hooks_its_worker_loads(monkeypatch):
     assert (Path(first) / "pi_embodied_services" / "robots" / "libero").is_dir()
 
 
-def test_the_server_refuses_libero_plus_which_the_service_does_not_serve(
-    monkeypatch, capsys
+@pytest.mark.parametrize("kind, plus", [("plus", True), ("pro", False), (None, False)])
+def test_the_server_asks_for_libero_plus_tasks_when_that_is_the_libero_it_runs(
+    monkeypatch, kind, plus
 ):
-    monkeypatch.setattr(sys, "argv", ["env_server", "--msp", "/nowhere/oxs"])
-    monkeypatch.setenv("LIBERO_TYPE", "plus")
+    seen = {}
+
+    def make(suite, task, seed, **kw):
+        seen.update(kw, suite=suite, task=task)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(
+        sys, "argv", ["env_server", "--msp", "/nowhere/oxs", "--task", "7"]
+    )
+    monkeypatch.delenv("LIBERO_TYPE", raising=False)
+    if kind:
+        monkeypatch.setenv("LIBERO_TYPE", kind)
     monkeypatch.setattr(env_server, "pin_egl", lambda device: None)
+    monkeypatch.setattr(msp_env, "make", make)
     with pytest.raises(SystemExit):
         env_server.main()
-    assert "--msp does not serve LIBERO_TYPE=plus" in capsys.readouterr().err
+    assert (seen["plus"], seen["task"]) == (plus, 7)
 
 
 def test_the_hooks_add_motorminds_scene_calls_without_loading_the_env_server():

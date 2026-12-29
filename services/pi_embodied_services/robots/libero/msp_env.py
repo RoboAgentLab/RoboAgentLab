@@ -14,12 +14,14 @@
 
 """LIBERO from an MSP service, in the place of RLinf's ``LiberoEnv`` under the env server's facade (``--msp``).
 
-The simulator runs where the service runs it (Open X-Simulation's LIBERO tasks, ``libero-<suite>-<NN>``); this
+The simulator runs where the service runs it (Open X-Simulation's LIBERO tasks, ``libero-<suite>-<NN>``, and
+LIBERO-plus's, ``libero-<suite>-plus-<NNNN>``); this
 process only speaks the protocol (``gym_bridge/adapters/msp.py``). The facade and every tool on it stay as they
 are: this class answers what the facade asks of ``LiberoEnv``, in the same shapes.
 
 - ``reset()`` closes the run and starts another with the same seed (the task's released initial state number
-  seed modulo their count), then takes RLinf's fifteen zero-action steps with the gripper open.
+  seed modulo their count; a LIBERO-plus task's own reset, its placement drawn from the seed, as RLinf starts
+  it), then takes RLinf's fifteen zero-action steps with the gripper open.
 - ``step`` clips the action to [-1, 1], as robosuite does, and reads the cameras and the arm at the new step.
   Success is the task's own predicate, latched (``info["episode"]["success_once"]``); the reward is 1 on a step
   where it holds; the episode is truncated ``max_episode_steps`` steps after the reset, or when the run ends.
@@ -75,6 +77,8 @@ SUITES.update(
         for kind in ("lan", "object", "swap", "task")
     }
 )
+#: LIBERO-plus's suites: the package gives LIBERO's four names to its own, far longer, task lists.
+PLUS_SUITES = ("libero_spatial", "libero_object", "libero_goal", "libero_10")
 #: LIBERO's camera names and the service's channel names for them.
 CAMERAS = {"agentview": "agentview", "robot0_eye_in_hand": "wrist"}
 #: The sizes the service renders: the last step's frame, and two it renders when read.
@@ -108,12 +112,17 @@ CONTACTS = "mujoco/contacts"
 STATE = "mujoco/state"
 
 
-def task_id(suite: str, task: int) -> str:
-    """The service's id of ``task`` in ``suite``."""
+def task_id(suite: str, task: int, plus: bool = False) -> str:
+    """The service's id of ``task`` in ``suite``; with ``plus`` in LIBERO-plus's suite of that name."""
+    if plus:
+        if suite not in PLUS_SUITES:
+            raise Refusal(
+                f"--msp serves LIBERO-plus's {sorted(PLUS_SUITES)}, not {suite!r}"
+            )
+        return f"libero-{SUITES[suite]}-plus-{int(task):04d}"
     if suite not in SUITES:
         raise Refusal(
-            f"--msp serves {sorted(SUITES)}, not {suite!r} (LIBERO-PRO's other suites and LIBERO-plus are not "
-            "registered)"
+            f"--msp serves {sorted(SUITES)}, not {suite!r} (LIBERO-PRO's other suites are not registered)"
         )
     return f"libero-{SUITES[suite]}-{int(task):02d}"
 
@@ -285,9 +294,10 @@ class MspLiberoEnv:
         max_episode_steps: int = 10000,
         wait_s: float = 600.0,
         poll_s: float = 0.5,
+        plus: bool = False,
     ):
         self._link = link
-        self.task = task_id(suite, task)
+        self.task = task_id(suite, task, plus)
         self._seed = int(seed)
         self._max = int(max_episode_steps)
         self._wait, self._poll = float(wait_s), float(poll_s)
@@ -707,9 +717,11 @@ def make(
     max_episode_steps: int = 10000,
     timeout_s: float = 600.0,
     record_dir: str | None = None,
+    plus: bool = False,
 ) -> MspLiberoEnv:
     """The LIBERO task behind the service that ``launcher`` starts (``gym_bridge/adapters/msp.py``). With
-    ``record_dir`` the service's worker records every episode there (``oxs/record.py``): a folder it can write."""
+    ``record_dir`` the service's worker records every episode there (``oxs/record.py``): a folder it can write.
+    With ``plus`` the task is LIBERO-plus's of that suite and number."""
     # The service's worker loads this package's hooks (msp_hooks.py), from where this process has the package.
     package = Path(__file__).resolve().parents[3]
     paths = filter(None, [str(package), os.environ.get("PYTHONPATH")])
@@ -728,7 +740,12 @@ def make(
     )
     try:
         return MspLiberoEnv(
-            link, suite=suite, task=task, seed=seed, max_episode_steps=max_episode_steps
+            link,
+            suite=suite,
+            task=task,
+            seed=seed,
+            max_episode_steps=max_episode_steps,
+            plus=plus,
         )
     except BaseException:
         link.close()
