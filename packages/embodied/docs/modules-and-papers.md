@@ -2588,6 +2588,51 @@ set cannot tell these apart. What the runs do show:
   pixels (7 looks). A `point` argument on a 0-1000 grid, which was 3 px off alone, was 127 mm off in the episodes (6
   looks), so it is not offered.
 
+## Back-projection: one implementation, three sources
+
+`obs/back_project` turns a pixel into a 3-D point. On the env servers all of it is
+`services/pi_embodied_services/utils/back_projection.py`: every server with an `env.back_project` (LIBERO, robosuite,
+ManiSkill, Metaworld, Genesis, BEHAVIOR-1K, RoboLab, RoboDojo, nav_sim) reads its view and hands the question to that
+module. RoboCasa, RoboTwin and the real arms (Franka, the dual Franka, UR5e) back-project in pi, through the
+pixel-to-world matrix of pi's world map, and are not moved. LIBERO, robosuite, Genesis, BEHAVIOR-1K and RoboDojo each
+had a copy of the rule; `services/tests/test_back_project_pins.py` keeps those copies as
+they were and holds the servers to the same values and the same error texts on random cameras and depth images with
+holes. What a server keeps is its convention, named in its file:
+
+| server | kept in the server |
+|---|---|
+| LIBERO, robosuite | raise on a question without an answer, in their own words (`BACK_PROJECT_TEXTS`); robosuite reads only two numbers as a range |
+| BEHAVIOR-1K | its OpenGL camera's world map (`project`, depth below 20 m), a pixel as the median of its 3x3 window with at least 3 valid pixels, no z band |
+| Genesis | a list of pixels only, to 0.01 mm, an `error` field for a single pixel without depth |
+| RoboDojo | `[col, row]` pixels that may lie between pixels, the median depth one pixel around, depth below 10 km, to 0.01 mm, the head camera only |
+| ManiSkill, Metaworld, RoboLab, nav_sim | nothing: `world_map` and `answer`, an `error` field where there is no answer |
+
+A point's distance along its pixel's ray comes from one of three sources:
+
+- Depth: the rendered metric depth image (`world_map` for a view, `point` for one pixel, `solve` for a pixel, a window
+  with a z band or a list). This is what every `env.back_project` answers from.
+- A plane: `on_plane`, where the ray meets a plane of known height, for a camera without depth looking at a table or a
+  floor. The answer says how far along the ray the point is and at what angle the ray meets the plane; a ray level
+  with the plane or meeting it behind the camera is not valid. RoboDojo's `back_project` takes `plane_z`, the height
+  in the env frame, and then answers on a server started with `--no-depth`, where it had only an error to give: its
+  head camera's calibration comes from the USD prim, not from the depth. The point is on the plane, so a pixel on the
+  side of an object standing on it lands behind the object.
+- Other views: `from_views`, the point that the same thing's pixel in two or more calibrated views names. Two views are
+  MotorMind's rule (`src/modes/motormind/geometry.ts`: the midpoint of the two rays' closest points, and the gap
+  between them), more are the least-squares point; the answer carries the largest distance from a ray and a limit on
+  it refuses pixels that are not of one thing. `test/fixtures/back-projection-golden.json` holds the Python functions
+  and MotorMind's TypeScript ones to the same numbers.
+
+`pixel_to_ray` and `project_point` are the camera's two directions. The plane, the views and these two are functions of
+the module: apart from RoboDojo's `plane_z` no tool or code primitive offers them yet, and MotorMind's mode still
+triangulates in TypeScript. The module stays `partial`.
+
+Of the ways the sheet's works back-project, this covers a pixel through depth, a window or many pixels at once, a
+pixel's ray on a plane of known height, two or more views of one point, and the inverse. Not covered: a homography or
+a linear fit from image to table, fitted without a calibration; feature matching between views; views fused into one
+cloud or volume (TSDF, visual hull) beyond `merge_views` of an object's points; the robot's own pixels masked out of
+the geometry; a person's click in a view turned into a coordinate; a top-down picture of a manipulation scene.
+
 ## Adding a paper
 
 1. Write `papers/<id>.json`. Use the registry's ids; when the method needs a function no module covers, add the

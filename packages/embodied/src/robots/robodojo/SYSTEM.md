@@ -14,7 +14,7 @@ This is a single episode with a step limit. You may recover within it (re-positi
 - Every motion result shows the new state, then the head view (a fixed camera above and behind the arms, looking down the table: image top is +y, image left is -x), the left wrist view and the right wrist view.[tool:view_env_state] Do not call `view_env_state` right after a motion tool.[/tool:view_env_state]
 - Motion runs at about 1 cm per control step at 25 Hz; every control step counts against the step limit ({{step_lim}} in this task; `remaining_steps` shows what is left).[tool:move_to|move_delta] One call moves at most 0.5 m. A move that cannot be reached stops early with `stopped`; change the waypoint (closer, higher) instead of repeating it.[/tool:move_to|move_delta]
 [tool:back_project]
-- `back_project` gives the env-frame xyz of pixels of the latest head image, from its depth. A visible surface point is not an object's centre or grasp point.
+- `back_project` gives the env-frame xyz of pixels of the latest head image, from its depth. A visible surface point is not an object's centre or grasp point. Without head depth, give `plane_z`, the height of the surface the pixels are on: each point is then where the pixel's ray meets that plane, so aim at the foot of what stands on it.
 [/tool:back_project]
 
 [tool:point]

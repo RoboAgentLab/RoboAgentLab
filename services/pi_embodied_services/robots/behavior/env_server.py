@@ -69,7 +69,7 @@ import numpy as np
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
 from pi_embodied_services.robots.behavior import sim
 from pi_embodied_services.robots.behavior.tasks import LANGUAGE, TASK_INDEX, TASK_NAMES
-from pi_embodied_services.utils import ground_truth
+from pi_embodied_services.utils import back_projection, ground_truth
 from pi_embodied_services.utils.code_exec import CodeRunMixin
 from pi_embodied_services.utils.gpu import pin_isaac
 from pi_embodied_services.utils.perception import (
@@ -167,6 +167,17 @@ def _png_base64(rgb: np.ndarray) -> str:
     buf = io.BytesIO()
     Image.fromarray(np.ascontiguousarray(rgb, dtype=np.uint8)).save(buf, format="PNG")
     return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+#: Fewest valid pixels of a window a pixel's point is the median of.
+AROUND_MIN_VALID = 3
+
+#: This server's words for what ``back_project`` cannot answer (utils/back_projection.py NoAnswer).
+BACK_PROJECT_TEXTS = {
+    "few_pixels": "too few valid pixels in the region ({n}); widen the window",
+    "out_of_bounds": "pixel ({row}, {col}) out of bounds for {w}x{h}",
+    "no_depth": "no depth at ({row}, {col}); pick another pixel",
+}
 
 
 def _median_xyz(pts: np.ndarray) -> list[float]:
@@ -959,13 +970,8 @@ class BehaviorEnvFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         self, xyz: np.ndarray, row: int, col: int, k: int
     ) -> list[float] | None:
         """Median world xyz of the valid pixels in a (2k+1)^2 window, or None (< 3 valid)."""
-        h, w = xyz.shape[:2]
-        win = xyz[
-            max(0, row - k) : min(h, row + k + 1), max(0, col - k) : min(w, col + k + 1)
-        ]
-        pts = win.reshape(-1, 3)
-        pts = pts[np.all(np.isfinite(pts), axis=1)]
-        return None if len(pts) < 3 else _median_xyz(pts)
+        p = back_projection.window_median(xyz, row, col, k, AROUND_MIN_VALID)
+        return None if p is None else _median_xyz(p[None])
 
     def point(self, query: str, camera: str = "head") -> dict:
         """Molmo points at what a short noun phrase names in the latest image of ``camera``:
@@ -1018,43 +1024,17 @@ class BehaviorEnvFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         [first, last)) returns the midpoint of the window's world x and y with its median z
         (center_xyz), the median (median_xyz) and n_valid."""
         _rgb, xyz = self._world_map(camera)
-        h, w = xyz.shape[:2]
-
-        def span(r):
-            return r if r is not None and len(r) == 2 and max(r) > min(r) else None
-
-        rows, cols = span(row_range), span(col_range)
-        if rows is not None or cols is not None:
-            if rows is None or cols is None:
-                raise ValueError("region mode needs both row_range and col_range")
-            r0, r1 = (int(np.clip(v, 0, h)) for v in (min(rows), max(rows)))
-            c0, c1 = (int(np.clip(v, 0, w)) for v in (min(cols), max(cols)))
-            pts = xyz[r0:r1, c0:c1].reshape(-1, 3)
-            pts = pts[np.all(np.isfinite(pts), axis=1)]
-            if len(pts) < 8:
-                raise ValueError(
-                    f"too few valid pixels in the region ({len(pts)}); widen the window"
-                )
-            return {
-                "camera": camera,
-                "mode": "region",
-                "center_xyz": [
-                    round(float((pts[:, 0].min() + pts[:, 0].max()) / 2), 4),
-                    round(float((pts[:, 1].min() + pts[:, 1].max()) / 2), 4),
-                    round(float(np.median(pts[:, 2])), 4),
-                ],
-                "median_xyz": _median_xyz(pts),
-                "n_valid": len(pts),
-            }
-        if row is None or col is None:
-            raise ValueError("give row and col, or row_range and col_range")
-        row, col = int(row), int(col)
-        if not (0 <= row < h and 0 <= col < w):
-            raise ValueError(f"pixel ({row}, {col}) out of bounds for {w}x{h}")
-        p = self._around(xyz, row, col, 1)
-        if p is None:
-            raise ValueError(f"no depth at ({row}, {col}); pick another pixel")
-        return {"camera": camera, "pixel": [row, col], "world_xyz": p}
+        return back_projection.ask(
+            back_projection.MapView(xyz, finite=True, around=(1, AROUND_MIN_VALID)),
+            {"camera": camera},
+            BACK_PROJECT_TEXTS,
+            row=row,
+            col=col,
+            row_range=row_range,
+            col_range=col_range,
+            pairs_only=True,
+            whole_pixels=True,
+        )
 
     # ---- the challenge control mode: a published policy's observation and actions ----
 

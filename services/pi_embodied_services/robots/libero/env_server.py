@@ -42,6 +42,7 @@ from pi_embodied_services.robots.libero.prime import sim as prime_sim
 from pi_embodied_services.robots.libero.ruar1 import bridge as ruar1_bridge
 from pi_embodied_services.robots.libero.ruar1 import sim as ruar1_sim
 from pi_embodied_services.utils import (
+    back_projection,
     collision,
     ground_truth,
     motion,
@@ -169,6 +170,13 @@ MM_KINDS = ("translate", "rotate", "gripper", "wait", "home")
 class Refused(ValueError):
     """A motion refused before anything moved (too long in xy, unreachable, no collision-free
     path): a program gets the error, pi's tool shows it as the result's ``refused``."""
+
+
+#: This server's words for what ``back_project`` cannot answer (utils/back_projection.py NoAnswer).
+BACK_PROJECT_TEXTS = {
+    "out_of_bounds": "pixel ({row}, {col}) out of bounds for {h}x{w}",
+    "no_depth": "no depth at pixel ({row}, {col}); pick another pixel",
+}
 
 
 def _current_only(resolution, step) -> None:
@@ -1402,14 +1410,9 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         return out
 
     def _world_xyz(self, view: dict, row: int, col: int) -> np.ndarray | None:
-        z = float(view["depth"][row, col])
-        if not (z > 0) or not np.isfinite(z):
-            return None
-        K = view["intrinsic_K"]
-        p = np.array(
-            [(col - K[0, 2]) * z / K[0, 0], (row - K[1, 2]) * z / K[1, 1], z, 1.0]
+        return back_projection.point(
+            view["depth"], view["intrinsic_K"], view["extrinsic_cam2world"], row, col
         )
-        return (view["extrinsic_cam2world"] @ p)[:3]
 
     def back_project(
         self,
@@ -1426,62 +1429,28 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         """World xyz of pixel (row, col) of the current 512x512 image of `camera` (row 0 = top),
         or region mode: row_range + col_range (+ z_min / z_max) give ``center_xyz`` (midpoint of
         world x and y over the window's pixels with depth, median z) and ``median_xyz``.
-        `resolution` and `step` are pi's tool's (its 1024 images and state history)."""
+        `resolution` and `step` are pi's tool's (its 1024 images and state history). The rule is
+        utils/back_projection.py's; a question without an answer raises, in this server's words."""
         _current_only(resolution, step)
         self._camera(camera)
-        span = lambda r: r if r is not None and max(r) > min(r) else None  # noqa: E731
-        rows, cols = span(row_range), span(col_range)
-        if rows is not None or cols is not None:
-            if rows is None or cols is None:
-                raise ValueError("region mode needs both row_range and col_range")
+
+        def load():
             view = self._view(camera)
-            r0, r1 = (int(np.clip(v, 0, CODE_RES)) for v in (min(rows), max(rows)))
-            c0, c1 = (int(np.clip(v, 0, CODE_RES)) for v in (min(cols), max(cols)))
-            pts = [
-                p
-                for p in (
-                    self._world_xyz(view, r, c)
-                    for r in range(r0, r1)
-                    for c in range(c0, c1)
-                )
-                if p is not None
-            ]
-            if z_min is not None:
-                pts = [p for p in pts if p[2] >= float(z_min)]
-            if z_max is not None:
-                pts = [p for p in pts if p[2] <= float(z_max)]
-            if len(pts) < 8:
-                raise ValueError(
-                    f"too few valid pixels in region ({len(pts)}); widen the window or the z band"
-                )
-            arr = np.asarray(pts)
-            lo, hi = arr.min(axis=0), arr.max(axis=0)
-            return {
-                "camera": camera,
-                "mode": "region",
-                "center_xyz": [
-                    round(float((lo[0] + hi[0]) / 2), 4),
-                    round(float((lo[1] + hi[1]) / 2), 4),
-                    round(float(np.median(arr[:, 2])), 4),
-                ],
-                "median_xyz": [round(float(v), 4) for v in np.median(arr, axis=0)],
-                "n_valid": len(pts),
-            }
-        if row is None or col is None:
-            raise ValueError("give row and col, or row_range and col_range")
-        row, col = int(row), int(col)
-        if not (0 <= row < CODE_RES and 0 <= col < CODE_RES):
-            raise ValueError(
-                f"pixel ({row}, {col}) out of bounds for {CODE_RES}x{CODE_RES}"
-            )
-        p = self._world_xyz(self._view(camera), row, col)
-        if p is None:
-            raise ValueError(f"no depth at pixel ({row}, {col}); pick another pixel")
-        return {
-            "camera": camera,
-            "pixel": [row, col],
-            "world_xyz": [round(float(v), 4) for v in p],
-        }
+            return view["depth"], view["intrinsic_K"], view["extrinsic_cam2world"]
+
+        return back_projection.ask(
+            back_projection.DepthView((CODE_RES, CODE_RES), load),
+            {"camera": camera},
+            BACK_PROJECT_TEXTS,
+            row=row,
+            col=col,
+            row_range=row_range,
+            col_range=col_range,
+            z_min=z_min,
+            z_max=z_max,
+            whole_pixels=True,
+            band=float,
+        )
 
     def _sam3_mask(self, view: dict, prompt, point, min_score: float) -> dict:
         """SAM3's top mask of an upright view by a text prompt or a point [row, col]:

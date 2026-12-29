@@ -40,6 +40,11 @@ from typing import Any
 import numpy as np
 import yaml
 
+from pi_embodied_services.utils import back_projection
+
+#: Depths from here on are the annotator's far plane, not a surface.
+FAR_M = 1e4
+
 #: RoboDojo's capability dimensions (scripts/internal/task_inventory.py DIMENSION_TASKS); a
 #: ``<task>_random`` variant inherits its base task's.
 DIMENSIONS: dict[str, tuple[str, ...]] = {
@@ -482,29 +487,12 @@ def back_project(
     ``distance_to_image_plane`` annotator), the median over a ``radius`` neighbourhood of valid
     depths; None where it has none."""
     depth = np.asarray(depth, dtype=np.float64)
-    if depth.ndim == 3:
-        depth = depth[..., 0]
-    h, w = depth.shape
-    K = np.asarray(K, dtype=float)
-    out: list = []
-    for col, row in pixels:
-        c, r = int(round(col)), int(round(row))
-        if not (0 <= c < w and 0 <= r < h):
-            out.append(None)
-            continue
-        patch = depth[
-            max(0, r - radius) : r + radius + 1, max(0, c - radius) : c + radius + 1
-        ]
-        valid = patch[np.isfinite(patch) & (patch > 0) & (patch < 1e4)]
-        if valid.size == 0:
-            out.append(None)
-            continue
-        z = float(np.median(valid))
-        p = np.array(
-            [(col - K[0, 2]) * z / K[0, 0], (row - K[1, 2]) * z / K[1, 1], z, 1.0]
-        )
-        out.append([round(float(v), 5) for v in (np.asarray(cam2world_cv) @ p)[:3]])
-    return out
+    K, T = np.asarray(K, dtype=float), np.asarray(cam2world_cv)
+    points = (
+        back_projection.point(depth, K, T, row, col, radius=radius, max_depth=FAR_M)
+        for col, row in pixels
+    )
+    return [None if p is None else [round(float(v), 5) for v in p] for p in points]
 
 
 # -- readers over a live EvalEnv (need Isaac) ------------------------------------
