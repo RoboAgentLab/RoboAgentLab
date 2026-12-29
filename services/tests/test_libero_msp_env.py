@@ -244,8 +244,14 @@ def env(service=None, **kw):
 def test_a_suite_and_a_task_number_name_the_services_task():
     assert msp_env.task_id("libero_spatial", 0) == "libero-spatial-00"
     assert msp_env.task_id("libero_90", 89) == "libero-90-89"
-    with pytest.raises(Refusal, match="libero_goal_swap"):
-        msp_env.task_id("libero_goal_swap", 0)
+    # LIBERO-PRO's published suites; its others are not registered.
+    assert msp_env.task_id("libero_goal_swap", 3) == "libero-goal-swap-03"
+    assert msp_env.task_id("libero_10_lan", 9) == "libero-10-lan-09"
+    assert len(msp_env.SUITES) == 5 + 16
+    with pytest.raises(Refusal, match="libero_goal_temp"):
+        msp_env.task_id("libero_goal_temp", 0)
+    with pytest.raises(Refusal, match="libero_90_swap"):
+        msp_env.task_id("libero_90_swap", 0)
 
 
 def test_a_reset_is_a_new_run_with_the_seed_and_rlinfs_fifteen_idle_steps():
