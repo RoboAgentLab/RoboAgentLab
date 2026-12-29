@@ -697,8 +697,10 @@ def make(
     launcher: Sequence[str] | str | None = None,
     max_episode_steps: int = 10000,
     timeout_s: float = 600.0,
+    record_dir: str | None = None,
 ) -> MspLiberoEnv:
-    """The LIBERO task behind the service that ``launcher`` starts (``gym_bridge/adapters/msp.py``)."""
+    """The LIBERO task behind the service that ``launcher`` starts (``gym_bridge/adapters/msp.py``). With
+    ``record_dir`` the service's worker records every episode there (``oxs/record.py``): a folder it can write."""
     # The service's worker loads this package's hooks (msp_hooks.py), from where this process has the package.
     package = Path(__file__).resolve().parents[3]
     paths = filter(None, [str(package), os.environ.get("PYTHONPATH")])
@@ -708,6 +710,11 @@ def make(
         env={
             "OXS_WORKER_EXTENSIONS": msp_hooks.ENTRY,
             "PYTHONPATH": os.pathsep.join(paths),
+            **(
+                {msp_hooks.RECORD_DIR: str(Path(record_dir).resolve())}
+                if record_dir
+                else {}
+            ),
         },
     )
     try:

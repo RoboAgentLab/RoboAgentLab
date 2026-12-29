@@ -174,6 +174,23 @@ def test_begin_without_an_initial_state_is_an_error(recorded):
     assert "no initial state" in env.record_begin()["error"]
 
 
+def test_an_env_placed_before_it_records_starts_from_where_it_is(recorded, tmp_path):
+    # An MSP service's worker places the initial state, then loads the recorder (libero/msp_hooks.py).
+    out = tmp_path / "placed"
+    env = oxs_record.recording(Env, str(out), placed=True)()
+    (out / "server.json").write_text(json.dumps({"language": "pick", "seed": 3}))
+    assert "no observation" in env.record_begin()["error"]
+    for _ in range(2):
+        env.step(action(0))
+    assert env.record_begin() == {}
+    env.step(action(0.1))
+    env.close()
+    (e,) = oxs_write.load(out)
+    assert e["steps"]["actions"][:, 0].tolist() == [0.1]
+    assert e["frames"]["agentview"][:, 0, 0, 0].tolist() == [2]
+    assert len(np.load(e["folder"] / "init.npz")["warmup_actions"]) == 2
+
+
 def test_a_record_cut_off_is_refused(recorded):
     env, out = recorded
     episode(env)
