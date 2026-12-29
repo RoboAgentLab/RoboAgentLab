@@ -479,7 +479,8 @@ class MspLiberoEnv:
             "wrist_images": np.ascontiguousarray(
                 raw["robot0_eye_in_hand_image"][::-1, ::-1]
             )[None],
-            "states": state[None],
+            # Single precision, as RLinf's.
+            "states": state.astype(np.float32)[None],
             "task_descriptions": list(self.task_descriptions),
         }
 
