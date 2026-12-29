@@ -258,7 +258,7 @@ const DECLARABLE = [
 	"max-cost", "max-tokens", "max-tool-calls", "max-turns", "memory-profile", "mm", "mm-budget", "mm-monitor", "mm-role-models",
 	"mm-step-timeout", "molmo-set", "nav-back-project", "nav-map", "nav-scan", "object-memory", "only-tools", "place", "point",
 	"preferences", "preferences-write", "prime", "probe-axes", "progress", "replay", "replay-thinking", "require-skills",
-	"robotwin-mm-arm", "roles", "roles-timeout", "ros-limits-mode", "score-by", "score-context", "score-models",
+	"robotwin-mm-arm", "roles", "roles-timeout", "ros-limits-mode", "ruar1", "ruar1-openai", "score-by", "score-context", "score-models",
 	"score-n", "score-temperature", "score-timeout", "score-when", "scripted", "segment", "setpoints", "stateless", "step-history",
 	"time-limit", "touch", "unit-tol", "units", "units-ablation", "units-coarse-step", "units-plugins",
 	"units-point-verify", "units-rt", "units-stage-steps", "units-verify", "units-video-ref", "units-video-ref-frames",

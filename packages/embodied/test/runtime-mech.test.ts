@@ -280,6 +280,7 @@ test("motion classification over every robot's tools", () => {
 		"rotate_pitch",
 		"rotate_wrist",
 		"rotate_yaw",
+		"ruar1_execute",
 		"scripted_grasp",
 		"set_gripper",
 		"setpoint_delta",

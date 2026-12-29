@@ -36,7 +36,9 @@
 		"env.eta0_segment",
 		"env.prime_brief",
 		"env.prime_observe",
-		"env.prime_exec"
+		"env.prime_exec",
+		"env.ruar1_brief",
+		"env.ruar1_call"
 	],
 	"primitives": [
 		{
@@ -1300,6 +1302,67 @@
 			},
 			"doc": {
 				"tool": "Run one Python program of a PRIME model in the episode's persistent namespace. Its robot functions (move_tcp, close_gripper, release_gripper, set_gripper, wait, look, check_reachable) run in the simulator while the code runs, for at most 300 control steps a call; get_observation, get_cloud, get_eef_geometry and show read data. The result is the text PRIME's runtime answers with and the pictures show() made."
+			},
+			"result": "motion"
+		},
+		{
+			"name": "ruar1_brief",
+			"side": "ts",
+			"tier": "low",
+			"requires": [
+				"ruar1"
+			],
+			"doc": {
+				"tool": "What a RUA-R1 rollout is opened with: the system prompt of RPent's harness, its four tool definitions (view_env, segment, back_project, execute_actions, in centimetres), the settings of RUA-R1's evaluation, and the opening observation: the task, the measured state, the coordinates block and the step-0 agentview and wrist pictures (512 px). It moves nothing."
+			},
+			"result": "read"
+		},
+		{
+			"name": "ruar1_perceive",
+			"side": "ts",
+			"tier": "low",
+			"requires": [
+				"ruar1"
+			],
+			"params": {
+				"name": {
+					"type": "enum",
+					"values": [
+						"view_env",
+						"segment",
+						"back_project"
+					],
+					"required": true,
+					"description": "The harness tool"
+				},
+				"arguments": {
+					"type": "object",
+					"required": true,
+					"description": "Its arguments, as the model wrote them"
+				}
+			},
+			"doc": {
+				"tool": "Run one perception call of a RUA-R1 model as it writes it: view_env (the latest pictures), segment (SAM 3 on a recorded picture, with the mask's measured surface) or back_project (the position of a pixel, a box or a mask), with RPent's arguments in centimetres. The result is the text the model reads and a view's pictures. A call the harness's schema refuses is not run and is answered with the feedback. It moves nothing."
+			},
+			"result": "read"
+		},
+		{
+			"name": "ruar1_execute",
+			"side": "ts",
+			"tier": "low",
+			"mutating": true,
+			"requires": [
+				"ruar1"
+			],
+			"params": {
+				"arguments": {
+					"type": "object",
+					"required": true,
+					"description": "The arguments of execute_actions, as the model wrote them"
+				}
+			},
+			"doc": {
+				"tool": "Run the execute_actions call of a RUA-R1 model as it writes it: 1 to 4 move_to (xyz in cm and orientation_rpy in rad, base frame, grip-site TCP) or set_gripper (opening 0 to 1) items in order, each servoed and measured before the next; a partial motion stops the list, a gripper stopped by contact does not. `observe` adds pictures after the list. The result is the text the model reads. A call the harness's schema refuses takes no step and is answered with the feedback."
 			},
 			"result": "motion"
 		},

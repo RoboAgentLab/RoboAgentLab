@@ -48,6 +48,7 @@ so a session, its `robot_result` row and the eval scripts never notice which pla
 | SPAR model (`--model spar/<provider>/<id>`) | — | implemented on LIBERO, released checkpoint (`--setpoints`) | — |
 | ETA0 model (`--model eta0/<provider>/<id>`) | — | implemented on LIBERO, minimal loop (`--eta0`) | — |
 | PRIME model (`--model prime/<provider>/<id>`) | — | implemented on LIBERO, without cuRobo (`--prime`) | — |
+| RUA-R1 model (`--model ruar1/<provider>/<id>`) | — | implemented on LIBERO, its harness with the platform's SAM 3 service (`--ruar1`) | — |
 | No-model replay (`--model flash/replay`) | implemented: `<name>_units.json`, a pure replay (nothing to re-anchor) | implemented: `<name>_plan.json` / `_recipe.jsonl`, re-anchored by the robot's Flash hook | implemented: `<name>_program.py` named with `--flash-plan` or in `dirs.flash_plans`, run once through `run_code` |
 
 - The student (`src/modes/finetuned`) sends one stateless request per step on every surface: the observation's

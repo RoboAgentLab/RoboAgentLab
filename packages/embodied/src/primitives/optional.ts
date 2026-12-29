@@ -44,6 +44,7 @@ const PLANNERS_WITHOUT_OPERATOR_LINES: Readonly<Record<string, string>> = {
 	spar: "a SPAR model reads the robot's setpoint results and nothing else",
 	eta0: "an ETA0 model reads the robot's own observations and segment results and nothing else",
 	prime: "a PRIME model reads the robot's own observations and program results and nothing else",
+	ruar1: "a RUA-R1 model reads the robot's own opening and tool results and nothing else",
 };
 
 /**

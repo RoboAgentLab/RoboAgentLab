@@ -89,6 +89,17 @@ import {
 	primeResult,
 	registerPrimeFlag,
 } from "../../primitives/prime.ts";
+import {
+	RUAR1_READS,
+	RUAR1_TOOLS,
+	type Ruar1Answer,
+	type Ruar1Brief,
+	registerRuar1Flag,
+	ruar1Args,
+	ruar1Missing,
+	ruar1On,
+	ruar1Result,
+} from "../../primitives/ruar1.ts";
 import { scriptedArgs, scriptedOn, scriptedTools } from "../../primitives/scripted.ts";
 import {
 	registerSetpointsFlag,
@@ -619,6 +630,8 @@ export default function libero(pi: ExtensionAPI) {
 	registerEta0Flag(pi);
 	// --prime: a PRIME model's observation and Python tool (../primitives/prime.ts).
 	registerPrimeFlag(pi);
+	// --ruar1: the opening and the tools of RUA-R1's harness (../primitives/ruar1.ts).
+	registerRuar1Flag(pi);
 
 	let env: RpcClient;
 	let vla: RpcClient;
@@ -712,6 +725,7 @@ export default function libero(pi: ExtensionAPI) {
 				setpoints: setpointsOn(pi),
 				eta0: eta0On(pi),
 				prime: primeOn(pi),
+				ruar1: ruar1On(pi),
 			})[c] ?? false,
 		// The touch summary rides in every observation under --touch, whether or not touch_state is a tool or a
 		// primitive of the run's code tier (the start refused a server that disagrees with the flag).
@@ -2116,6 +2130,46 @@ export default function libero(pi: ExtensionAPI) {
 			return primeResult({ ...r, terminated, truncated });
 		},
 	);
+	// --ruar1: the env server writes the texts of RPent's harness and runs its four tools (libero/ruar1).
+	robot.tool(
+		"ruar1_brief",
+		"What a RUA-R1 rollout is opened with: the system prompt of RPent's harness, its four tool definitions (view_env, segment, back_project, execute_actions, in centimetres), the settings of RUA-R1's evaluation, and the opening observation: the task, the measured state, the coordinates block and the step-0 agentview and wrist pictures (512 px). It moves nothing.",
+		Type.Object({}),
+		async () => {
+			if (terminated || truncated) return ruar1Result({ terminated, truncated });
+			const { images, ...brief } = await call<Ruar1Brief & Ruar1Answer>(env, "env.ruar1_brief");
+			return ruar1Result({ images, terminated, truncated }, brief as Ruar1Brief);
+		},
+	);
+	robot.tool(
+		"ruar1_perceive",
+		"Run one perception call of a RUA-R1 model as it writes it: view_env (the latest pictures), segment (SAM 3 on a recorded picture, with the mask's measured surface) or back_project (the position of a pixel, a box or a mask), with RPent's arguments in centimetres. The result is the text the model reads and a view's pictures. A call the harness's schema refuses is not run and is answered with the feedback. It moves nothing.",
+		Type.Object({
+			name: StringEnum(RUAR1_READS, { description: "The harness tool" }),
+			arguments: Type.Object(
+				{},
+				{ additionalProperties: true, description: "Its arguments, as the model wrote them" },
+			),
+		}),
+		async (params) => {
+			const r = await call<Ruar1Answer>(env, "env.ruar1_call", { name: params.name, arguments: params.arguments });
+			return ruar1Result({ ...r, terminated, truncated });
+		},
+	);
+	robot.tool(
+		"ruar1_execute",
+		"Run the execute_actions call of a RUA-R1 model as it writes it: 1 to 4 move_to (xyz in cm and orientation_rpy in rad, base frame, grip-site TCP) or set_gripper (opening 0 to 1) items in order, each servoed and measured before the next; a partial motion stops the list, a gripper stopped by contact does not. `observe` adds pictures after the list. The result is the text the model reads. A call the harness's schema refuses takes no step and is answered with the feedback.",
+		Type.Object({
+			arguments: Type.Object(
+				{},
+				{ additionalProperties: true, description: "The arguments of execute_actions, as the model wrote them" },
+			),
+		}),
+		async (params) => {
+			const r = await serverMotion("env.ruar1_call", { name: "execute_actions", arguments: params.arguments });
+			return ruar1Result({ ...r, terminated, truncated });
+		},
+	);
 	const advisor = graspAdvisorTool(
 		pi,
 		{
@@ -2316,6 +2370,7 @@ export default function libero(pi: ExtensionAPI) {
 					...(flag("libero-msp", "") ? ["--msp", flag("libero-msp", "")] : []),
 					...eta0Args(pi),
 					...primeArgs(pi),
+					...ruar1Args(pi),
 					// MotorMind's scene; in MotorMind mode its home, its truth log, and its debug RPCs only for a
 					// privileged run (the interface checks).
 					...(side === "true" ? ["--side-camera"] : []),
@@ -2337,15 +2392,19 @@ export default function libero(pi: ExtensionAPI) {
 			});
 		}
 		// An attached server must run what the flags ask for (one this robot started does).
-		const served = await call<{ touch?: boolean; setpoints?: boolean; eta0?: boolean; prime?: boolean }>(
-			env,
-			"env.get_env_meta",
-		);
+		const served = await call<{
+			touch?: boolean;
+			setpoints?: boolean;
+			eta0?: boolean;
+			prime?: boolean;
+			ruar1?: boolean;
+		}>(env, "env.get_env_meta");
 		const differs =
 			touchDiffers(pi, served) ||
 			setpointsMissing(pi, served) ||
 			eta0Missing(pi, served) ||
-			primeMissing(pi, served);
+			primeMissing(pi, served) ||
+			ruar1Missing(pi, served);
 		if (differs) throw new Error(`the env server runs ${differs}, not what the flags ask for`);
 		await resetEpisode();
 		language = await call<string>(env, "env.get_task_language");
@@ -2368,6 +2427,7 @@ export default function libero(pi: ExtensionAPI) {
 			...(setpointsOn(pi) ? SETPOINT_TOOLS : []),
 			...(eta0On(pi) ? ETA0_TOOLS : []),
 			...(primeOn(pi) ? PRIME_TOOLS : []),
+			...(ruar1On(pi) ? RUAR1_TOOLS : []),
 			...adapters.keys(),
 			...extra,
 		];
