@@ -26,22 +26,31 @@ are: this class answers what the facade asks of ``LiberoEnv``, in the same shape
 - ``render_camera`` and ``get_camera_meta`` serve the sizes the service renders (256, 512 and 1024, square), as
   LIBERO hands them over: the bottom row first and the depth buffer normalized between the near and far planes.
 - ``env.workers[0].env_call`` answers ``ground_truth_poses`` and ``robot_base_pose`` from the service's ground
-  truth channels. What needs the simulator itself (collision world, grip geometry, touch, setpoints, MotorMind's
-  rig, a rehearsal's snapshot, recording) is not served: the call returns ``{"error": ...}``, which the facade
-  raises, and ``main`` refuses the flags that depend on them.
+  truth channels, and ``collision_world``, ``grip_geometry`` and ``touch_state`` from its MuJoCo channels
+  (``mujoco/...``): the model is compiled here once from its MJCF text, without its textures, for its names and
+  fixed sizes; the poses, sensor values and contacts are the simulator's own at this step, not recomputed.
+  What needs the simulator itself (setpoints, MotorMind's rig, a rehearsal's snapshot, recording) is not
+  served: the call returns ``{"error": ...}``, which the facade raises, and ``main`` refuses the flags that
+  depend on them.
 """
 
 from __future__ import annotations
 
+import os
+import sys
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 
 from pi_embodied_services.robots.gym_bridge.adapters import msp
 from pi_embodied_services.robots.gym_bridge.adapters.clone import Refusal
-from pi_embodied_services.utils import ground_truth
+from pi_embodied_services.utils import collision, ground_truth
+from pi_embodied_services.utils.geometry import mujoco_grip_state
+from pi_embodied_services.utils.touch import mujoco_touch_state
 
 #: The suites the service registers, and the short name in its task ids.
 SUITES = {
@@ -68,6 +77,18 @@ ARM = {
 STEP_CHANNELS = ("rgb/agentview", "rgb/wrist", *ARM.values())
 TRUTH = "truth/pose/"
 BASE = "robot0_base"
+#: The service's MuJoCo channels (Open X-Simulation's ``msp/mujoco_io.py``): the model's text, and what the
+#: simulator holds at a step. A contact row is geom1, geom2, efc_address, dist, pos 3, frame 9, force 6.
+MODEL = "mujoco/xml"
+HELD = {
+    "xpos": "mujoco/xpos",
+    "geom_xpos": "mujoco/geom_xpos",
+    "geom_xmat": "mujoco/geom_xmat",
+    "site_xpos": "mujoco/site_xpos",
+    "site_xmat": "mujoco/site_xmat",
+    "sensordata": "mujoco/sensordata",
+}
+CONTACTS = "mujoco/contacts"
 
 
 def task_id(suite: str, task: int) -> str:
@@ -89,11 +110,69 @@ def axis_angle(quat_xyzw) -> np.ndarray:
     return (q[:3] * 2.0 * np.arccos(q[3])) / den
 
 
+def load_mujoco():
+    """The mujoco package, loaded without a GL library: nothing renders in this process (the env server
+    names EGL for the simulator it otherwise runs itself, and a host may have none)."""
+    if "mujoco" not in sys.modules:
+        held = os.environ.get("MUJOCO_GL")
+        os.environ["MUJOCO_GL"] = "disable"
+        try:
+            import mujoco  # noqa: F401
+        except ImportError as e:
+            raise Refusal(
+                "the collision world, grip geometry and touch of an MSP run need the mujoco package here"
+            ) from e
+        finally:
+            if held is None:
+                del os.environ["MUJOCO_GL"]
+            else:
+                os.environ["MUJOCO_GL"] = held
+    return sys.modules["mujoco"]
+
+
+class _Model:
+    """A compiled model under the names robosuite's wrapper gives it (``<kind>_name2id``, ``<kind>_id2name``);
+    everything else is the model's own."""
+
+    def __init__(self, raw):
+        self._model = raw
+
+    def __getattr__(self, name: str):
+        kind, _, way = name.rpartition("_")
+        if way in ("name2id", "id2name") and kind:
+            mujoco = load_mujoco()
+            obj = getattr(mujoco.mjtObj, "mjOBJ_" + kind.upper())
+            if way == "id2name":
+                return lambda i: mujoco.mj_id2name(self._model, obj, int(i))
+
+            def name2id(text: str) -> int:
+                i = mujoco.mj_name2id(self._model, obj, text)
+                if i < 0:
+                    raise ValueError(f"the model has no {kind} {text!r}")
+                return i
+
+            return name2id
+        return getattr(self._model, name)
+
+
+def compile_model(text: str) -> _Model:
+    """The model of an MJCF text, without its textures (they change no pose, size or contact)."""
+    mujoco = load_mujoco()
+    root = ET.fromstring(text)
+    for asset in root.iter("asset"):
+        for texture in list(asset.findall("texture")):
+            asset.remove(texture)
+        for material in asset.findall("material"):
+            material.attrib.pop("texture", None)
+    return _Model(mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode")))
+
+
 class _Worker:
     """What the facade asks of the env's worker process: ``env_call``."""
 
     def __init__(self, env: MspLiberoEnv):
         self._env = env
+        self._touch_ids: dict = {}
 
     def env_call(self, method: str, args=(), kwargs=None, target: str = "self"):
         try:
@@ -101,6 +180,21 @@ class _Worker:
                 return self._env.truth_poses()
             if method == "robot_base_pose":
                 return self._env.truth_poses((BASE,))[BASE]
+            if method == "collision_world":
+                sim = self._env.sim()
+                base = sim.data.xpos[sim.model.body_name2id(BASE)]
+                return {"obstacles": collision.mujoco_collision_world(sim, base)}
+            if method == "grip_geometry":
+                return mujoco_grip_state(self._env.sim(contacts=True))
+            if method == "touch_state":
+                given = dict(zip(("objects",), args or ()), **(kwargs or {}))
+                sim = self._env.sim(contacts=True)
+                return mujoco_touch_state(
+                    sim,
+                    objects=bool(given.get("objects", False)),
+                    cache=self._touch_ids,
+                    force=lambda i: sim.data.contact[i].force,
+                )
         except Exception as e:  # noqa: BLE001  as the worker's own calls: a result, not a dead worker
             return {"error": f"{type(e).__name__}: {e}"}
         return {
@@ -146,6 +240,7 @@ class MspLiberoEnv:
         self._return = 0.0
         self._channels: dict[str, dict] = {}
         self._range: tuple[float, float] | None = None
+        self._model: _Model | None = None
         self.receipt: dict | None = None
         self.current_raw_obs: list = [None]
         self.task_descriptions: list = [None]
@@ -399,6 +494,43 @@ class MspLiberoEnv:
         return {
             n: ground_truth.pose(got[TRUTH + n][:3], got[TRUTH + n][3:]) for n in names
         }
+
+    def sim(self, contacts: bool = False) -> SimpleNamespace:
+        """The simulator at this step as the ``sim.model`` / ``sim.data`` pair the MuJoCo helpers read
+        (``utils/collision.py``, ``geometry.py``, ``touch.py``): the model compiled once per process from the
+        service's MJCF text (every run of a task has the same one), the data the service's own arrays."""
+        if self._model is None:
+            text = self._read([MODEL])[MODEL]
+            self._model = compile_model(text.tobytes().decode("utf-8"))
+        m = self._model
+        wanted = {k: c for k, c in HELD.items() if c in self._channels}
+        got = self._read([*wanted.values(), *([CONTACTS] if contacts else [])])
+        data = SimpleNamespace(**{k: got[c] for k, c in wanted.items()})
+        for k, n in (("xpos", m.nbody), ("geom_xpos", m.ngeom), ("site_xpos", m.nsite)):
+            if len(getattr(data, k)) != n:
+                raise Refusal(
+                    f"the model compiled from {MODEL} has {n} rows of {k}, the service {len(getattr(data, k))}"
+                )
+        data.body_xpos = data.xpos
+        if not hasattr(data, "sensordata"):
+            data.sensordata = np.zeros(0)
+        if contacts:
+            rows = got[CONTACTS]
+            rows = rows[rows[:, 0] >= 0]
+            data.contact = [
+                SimpleNamespace(
+                    geom1=int(r[0]),
+                    geom2=int(r[1]),
+                    efc_address=int(r[2]),
+                    dist=float(r[3]),
+                    pos=r[4:7],
+                    frame=r[7:16],
+                    force=r[16:22],
+                )
+                for r in rows
+            ]
+            data.ncon = len(data.contact)
+        return SimpleNamespace(model=m, data=data)
 
 
 def make(

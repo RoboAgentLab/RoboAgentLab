@@ -4049,8 +4049,6 @@ def main():
             flag
             for flag, on in (
                 ("--record-dir", bool(args.record_dir)),
-                ("--touch", args.touch),
-                ("--geometry", args.geometry),
                 ("--setpoints", args.setpoints),
                 ("--side-camera", args.side_camera),
                 ("--privileged", args.privileged),
@@ -4077,10 +4075,6 @@ def main():
             pass
     ik_motion = motion.planner_from_args(args, "panda_libero")
     if args.msp is not None:
-        if ik_motion is not None:
-            p.error(
-                "--msp does not serve --ik yet (its planner reads the collision world)"
-            )
         from pi_embodied_services.robots.libero import msp_env
 
         raw_env = msp_env.make(
