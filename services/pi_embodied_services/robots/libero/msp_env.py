@@ -29,9 +29,11 @@ are: this class answers what the facade asks of ``LiberoEnv``, in the same shape
   truth channels, and ``collision_world``, ``grip_geometry`` and ``touch_state`` from its MuJoCo channels
   (``mujoco/...``): the model is compiled here once from its MJCF text, without its textures, for its names and
   fixed sizes; the poses, sensor values and contacts are the simulator's own at this step, not recomputed.
-  What needs the simulator itself (setpoints, MotorMind's rig, a rehearsal's snapshot, recording) is not
-  served: the call returns ``{"error": ...}``, which the facade raises, and ``main`` refuses the flags that
-  depend on them.
+- A rehearsal (``rehearse_take`` / ``rehearse_put``, code mode's ``rehearse``) runs in a second run of the
+  task: the same seed and the episode's actions so far, checked against the episode's simulator state, takes
+  the calls until the rehearsal ends and is then closed. The episode's own run is never stepped by it.
+  What needs the simulator itself (setpoints, MotorMind's rig, recording) is not served: the call returns
+  ``{"error": ...}``, which the facade raises, and ``main`` refuses the flags that depend on them.
 """
 
 from __future__ import annotations
@@ -89,6 +91,8 @@ HELD = {
     "sensordata": "mujoco/sensordata",
 }
 CONTACTS = "mujoco/contacts"
+#: What two runs of a task are compared by: the simulator's integration state, else the arm.
+STATE = "mujoco/state"
 
 
 def task_id(suite: str, task: int) -> str:
@@ -195,6 +199,10 @@ class _Worker:
                     cache=self._touch_ids,
                     force=lambda i: sim.data.contact[i].force,
                 )
+            if method == "rehearse_take":
+                return self._env.rehearse_take()
+            if method == "rehearse_put":
+                return self._env.rehearse_put()
         except Exception as e:  # noqa: BLE001  as the worker's own calls: a result, not a dead worker
             return {"error": f"{type(e).__name__}: {e}"}
         return {
@@ -232,9 +240,10 @@ class MspLiberoEnv:
         self._seed = int(seed)
         self._max = int(max_episode_steps)
         self._wait, self._poll = float(wait_s), float(poll_s)
-        self._run: str | None = None
-        self._step = 0
-        self._ended = False
+        # The run the calls go to (its id, step, whether it ended, the actions it took), and under a rehearsal
+        # the episode's own (``live``). Not this module's class, so that a snapshot of this object
+        # (``sim_snapshot.take_graph``) holds it as it is and leaves the two runs to rehearse_take / rehearse_put.
+        self._at = SimpleNamespace(run=None, step=0, ended=False, actions=[], live=None)
         self._once = False
         self._elapsed = 0
         self._return = 0.0
@@ -248,34 +257,49 @@ class MspLiberoEnv:
 
     # ---- the run ----
 
-    def _open(self) -> dict:
+    _run = property(
+        lambda self: self._at.run, lambda self, v: setattr(self._at, "run", v)
+    )
+    _step = property(
+        lambda self: self._at.step, lambda self, v: setattr(self._at, "step", v)
+    )
+    _ended = property(
+        lambda self: self._at.ended, lambda self, v: setattr(self._at, "ended", v)
+    )
+
+    def _start(self, at: SimpleNamespace) -> tuple[dict, dict]:
+        """A new run of the task into ``at``, at step 0: its receipt and its first state."""
         receipt = self._link.call(
             "start_run", task_id=self.task, controller="agent", seed=self._seed
         )
-        self._run = receipt["run_id"]
-        self.receipt = receipt
+        at.run, at.step, at.ended, at.actions = receipt["run_id"], 0, False, []
         deadline = time.monotonic() + self._wait
         while receipt["state"] not in msp.LIVE:
             if receipt["state"] in msp.TERMINAL or receipt["state"] == "unknown":
                 raise Refusal(
-                    f"MSP run {self._run} of {self.task} is {receipt['state']} before any action: {receipt!r}"
+                    f"MSP run {at.run} of {self.task} is {receipt['state']} before any action: {receipt!r}"
                 )
             if time.monotonic() >= deadline:
                 raise Refusal(
-                    f"MSP run {self._run} of {self.task} was not ready within {self._wait:g} s"
+                    f"MSP run {at.run} of {self.task} was not ready within {self._wait:g} s"
                 )
             time.sleep(self._poll)
-            self.receipt = receipt = self._link.call("get_run", run_id=self._run)
-        state = self._link.call("observe", run_id=self._run)
+            receipt = self._link.call("get_run", run_id=at.run)
+        state = self._link.call("observe", run_id=at.run)
         if state.get("step_index") != 0:
             raise Refusal(
-                f"MSP run {self._run} starts at step {state.get('step_index')!r}, not 0"
+                f"MSP run {at.run} starts at step {state.get('step_index')!r}, not 0"
             )
         spec = state.get("action_spec") or {}
         if list(spec.get("shape") or []) != [7]:
             raise Refusal(
                 f"{self.task} states the action {spec!r}, not LIBERO's seven numbers"
             )
+        at.ended = bool(state.get("ended"))
+        return receipt, state
+
+    def _open(self) -> dict:
+        self.receipt, state = self._start(self._at)
         described = self._link.call("describe_sensors", run_id=self._run)
         self._channels = dict(described.get("channels") or described)
         missing = [c for c in STEP_CHANNELS if c not in self._channels]
@@ -283,13 +307,19 @@ class MspLiberoEnv:
             raise Refusal(f"{self.task} has no channel {missing}")
         text = (state.get("native_state") or {}).get("instruction")
         self.task_descriptions = [text if isinstance(text, str) else None]
-        self._step, self._ended = 0, bool(state.get("ended"))
         return state
 
     def _close_run(self) -> None:
-        run, self._run = self._run, None
-        if run is not None:
-            self.receipt = self._link.call("close_run", run_id=run)
+        at, live = self._at, self._at.live
+        twin = at.run if live is not None else None
+        run = live.run if live is not None else at.run
+        at.run, at.live = None, None
+        try:
+            if twin is not None:
+                self._link.call("close_run", run_id=twin)
+        finally:
+            if run is not None:
+                self.receipt = self._link.call("close_run", run_id=run)
 
     def shut(self) -> None:
         try:
@@ -297,23 +327,88 @@ class MspLiberoEnv:
         finally:
             self._link.close()
 
-    def _read(self, channels: Sequence[str]) -> dict[str, np.ndarray]:
-        if self._run is None:
+    def _read(
+        self, channels: Sequence[str], at: SimpleNamespace | None = None
+    ) -> dict[str, np.ndarray]:
+        at = self._at if at is None else at
+        if at.run is None:
             raise Refusal("no episode is open: reset first")
         unknown = [c for c in channels if c not in self._channels]
         if unknown:
             raise Refusal(f"{self.task} has no channel {unknown}")
         frame = self._link.call(
             "read_sensors",
-            run_id=self._run,
+            run_id=at.run,
             channels=list(channels),
-            expected_step=self._step,
+            expected_step=at.step,
         )
-        if frame.get("step_index") != self._step:
+        if frame.get("step_index") != at.step:
             raise Refusal(
-                f"MSP read step {frame.get('step_index')!r} of run {self._run}, not step {self._step}"
+                f"MSP read step {frame.get('step_index')!r} of run {at.run}, not step {at.step}"
             )
         return {c: msp.decode(frame["samples"][c]) for c in channels}
+
+    # ---- a rehearsal: a second run of the task, brought to where the episode is ----
+
+    def rehearse_take(self) -> dict:
+        """Start a second run with the episode's seed, give it the episode's actions so far, check that its
+        simulator is where the episode's is, and send the calls there until ``rehearse_put``."""
+        at = self._at
+        if at.live is not None:
+            raise Refusal("a rehearsal is already open")
+        if at.run is None:
+            raise Refusal("no episode is open: reset first")
+        twin = SimpleNamespace(run=None, step=0, ended=False, actions=[])
+        try:
+            self._start(twin)
+            for action in at.actions:
+                state = self._link.call(
+                    "step", run_id=twin.run, expected_step=twin.step, action=action
+                )
+                twin.step += 1
+                twin.ended = bool(state.get("ended"))
+            twin.actions = list(at.actions)
+            same = [STATE] if STATE in self._channels else list(ARM.values())
+            here, there = self._read(same), self._read(same, twin)
+            if not all(np.array_equal(here[c], there[c]) for c in same):
+                raise Refusal(
+                    f"a second run of {self.task} with the same seed and the same {len(at.actions)} actions is "
+                    "not where the episode is, so a rehearsal in it would say nothing of the episode"
+                )
+        except BaseException:
+            if twin.run is not None:
+                try:
+                    self._link.call("close_run", run_id=twin.run)
+                except Exception:  # noqa: BLE001  the first failure is the one to report
+                    pass
+            raise
+        at.live = SimpleNamespace(
+            run=at.run, step=at.step, ended=at.ended, actions=at.actions
+        )
+        at.run, at.step, at.ended, at.actions = (
+            twin.run,
+            twin.step,
+            twin.ended,
+            twin.actions,
+        )
+        return {}
+
+    def rehearse_put(self) -> dict:
+        """Close the rehearsal's run; the calls go to the episode's own again, which it never stepped."""
+        at, live = self._at, self._at.live
+        if live is None:
+            raise Refusal("no rehearsal is open")
+        twin = at.run
+        at.run, at.step, at.ended, at.actions = (
+            live.run,
+            live.step,
+            live.ended,
+            live.actions,
+        )
+        at.live = None
+        if twin is not None:
+            self._link.call("close_run", run_id=twin)
+        return {}
 
     # ---- the observation ----
 
@@ -355,11 +450,12 @@ class MspLiberoEnv:
             raise Refusal(
                 f"a LIBERO action is seven finite numbers, not {a.tolist()!r}"
             )
+        sent = np.clip(a, -1.0, 1.0).tolist()
         state = self._link.call(
             "step",
             run_id=self._run,
             expected_step=self._step,
-            action=np.clip(a, -1.0, 1.0).tolist(),
+            action=sent,
         )
         if state.get("step_index") != self._step + 1:
             raise Refusal(
@@ -367,6 +463,7 @@ class MspLiberoEnv:
             )
         self._step += 1
         self._ended = bool(state.get("ended"))
+        self._at.actions.append(sent)
         raw = self._raw()
         self.current_raw_obs = [raw]
         return raw, bool(state.get("success"))
