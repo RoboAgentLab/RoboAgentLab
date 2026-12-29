@@ -555,7 +555,7 @@ export default function libero(pi: ExtensionAPI) {
 		type: "string",
 		default: "",
 		description:
-			"Take the simulator from an Open X-Simulation MSP service: the launcher's path (libero/msp_env.py). Not with --record-dir",
+			"Take the simulator from an Open X-Simulation MSP service: the launcher's path (libero/msp_env.py)",
 	});
 	pi.registerFlag("libero-prompt", {
 		type: "string",

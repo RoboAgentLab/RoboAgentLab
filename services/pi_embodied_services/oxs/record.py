@@ -150,6 +150,10 @@ class Recorder:
             raise RuntimeError(
                 "no initial state was seen: this reset cannot be recorded"
             )
+        if self.obs is None:
+            raise RuntimeError(
+                "no observation was seen since the initial state: this reset cannot be recorded"
+            )
         rob = inner(self.env)
         folder = self.out / f"episode_{self.count:06d}"
         folder.mkdir()
@@ -387,11 +391,16 @@ def _version(package: str) -> str:
     return version(package)
 
 
-def recording(env_fn: Callable[[], Any], out: str) -> Callable[[], Any]:
+def recording(
+    env_fn: Callable[[], Any], out: str, placed: bool = False
+) -> Callable[[], Any]:
     """Wraps a worker's ``env_fn`` so its env records its episodes under ``out``. It adds ``record_begin()``,
     ``record_turn(name, arguments, start)`` and ``record_steps()``, which like the server's other worker calls answer
     ``{"error"}`` instead of raising. A step that cannot be recorded does raise: a record with a hole would pass for
-    a whole one."""
+    a whole one.
+
+    ``placed``: the env was given its initial state before it got here and has not stepped since (an MSP service's
+    worker, ``libero/msp_hooks.py``), so the episode's initial state is the present one."""
 
     def fn():
         env = env_fn()
@@ -432,6 +441,9 @@ def recording(env_fn: Callable[[], Any], out: str) -> Callable[[], Any]:
             lambda: {"steps": len(recorder.actions) if recorder.dir else 0}
         )
         env.record_hold, env.record_back = safe(recorder.hold), safe(recorder.back)
+        if placed:
+            # The first step taken (RLinf's settling, before ``record_begin``) brings the observation.
+            recorder.drawn(None)
         return env
 
     return fn

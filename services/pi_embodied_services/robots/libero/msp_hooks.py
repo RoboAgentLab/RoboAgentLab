@@ -19,19 +19,30 @@ calls to what they add to its environment (its ``msp/extensions.py``). :func:`at
 own worker carries for the same modes: SPAR's setpoint motions (``setpoint.py``), ETA0's measurement and goal
 (``eta0.py``) and MotorMind's scene (``motormind_worker.py``). The first two read the robot's controller at
 every step, which no sensor channel carries; MotorMind mounts a camera, renders at its own size and, for its
-interface checks, casts rays and places bodies.
+interface checks, casts rays and places bodies. With a folder in ``PI_EMBODIED_RECORD_DIR`` (``--record-dir``)
+the env also records its episodes there (``oxs/record.py``), innermost as in the env server's worker.
 
 This module is imported in the worker's Python, after MuJoCo: it must not import the env server.
 """
 
 from __future__ import annotations
 
+import os
+
+from pi_embodied_services.oxs.record import recording
 from pi_embodied_services.robots.libero import eta0, motormind_worker, setpoint
 
 #: The entry ``msp_env.make`` gives the service's launcher.
 ENTRY = __name__ + ":attach"
+#: The launcher's variable for ``--record-dir``.
+RECORD_DIR = "PI_EMBODIED_RECORD_DIR"
 
 
 def attach(env) -> None:
     """Add the modes' calls to ``env`` (LIBERO's env around robosuite's), as attributes."""
-    motormind_worker.on_worker(eta0.on_worker(setpoint.on_worker(lambda: env)))()
+    fn = lambda: env  # noqa: E731
+    out = os.environ.get(RECORD_DIR)
+    if out:
+        # The service placed the episode's initial state before it loaded this.
+        fn = recording(fn, out, placed=True)
+    motormind_worker.on_worker(eta0.on_worker(setpoint.on_worker(fn)))()

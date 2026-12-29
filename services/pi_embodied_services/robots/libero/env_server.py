@@ -3654,12 +3654,9 @@ def main():
     args = p.parse_args()
     if args.msp is not None:
         # What reads the simulator's own process, which the service does not open (msp_env.py).
-        beyond = ["--record-dir"] if args.record_dir else []
         if os.environ.get("LIBERO_TYPE", "standard").lower() == "plus":
             # LIBERO-plus starts its episodes its own way; the service starts LIBERO's released states.
-            beyond.append("LIBERO_TYPE=plus")
-        if beyond:
-            p.error(f"--msp does not serve {', '.join(beyond)} yet")
+            p.error("--msp does not serve LIBERO_TYPE=plus yet")
 
     # --cuda-device (else the deployment's, else the first CUDA_VISIBLE_DEVICES entry) pins CUDA
     # and the EGL renderer to one GPU (utils/gpu.py; EGL ignores CUDA_VISIBLE_DEVICES).
@@ -3682,6 +3679,7 @@ def main():
             args.seed,
             launcher=args.msp or None,
             max_episode_steps=args.max_episode_steps,
+            record_dir=args.record_dir,
         )
     else:
         raw_env = make_env(

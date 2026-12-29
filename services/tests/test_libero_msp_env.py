@@ -459,7 +459,11 @@ def test_the_launcher_is_told_which_hooks_its_worker_loads(monkeypatch):
 
     monkeypatch.setattr(msp_env.msp, "StdioLink", Link)
     e = msp_env.make("libero_goal", 2, 0, launcher=[sys.executable, "server.py"])
-    assert e.task == "libero-goal-02"
+    assert e.task == "libero-goal-02" and "PI_EMBODIED_RECORD_DIR" not in seen["env"]
+    msp_env.make(
+        "libero_goal", 2, 0, launcher=[sys.executable, "server.py"], record_dir="rec"
+    )
+    assert seen["env"]["PI_EMBODIED_RECORD_DIR"] == str(Path("rec").resolve())
     assert (
         seen["env"]["OXS_WORKER_EXTENSIONS"]
         == "pi_embodied_services.robots.libero.msp_hooks:attach"
@@ -468,22 +472,15 @@ def test_the_launcher_is_told_which_hooks_its_worker_loads(monkeypatch):
     assert (Path(first) / "pi_embodied_services" / "robots" / "libero").is_dir()
 
 
-@pytest.mark.parametrize(
-    "flags, named",
-    [
-        (["--record-dir", "x", "--setpoints"], "--record-dir"),
-        (["--record-dir", "x", "--side-camera", "--privileged"], "--record-dir"),
-    ],
-)
-def test_the_server_refuses_what_the_service_does_not_serve(
-    flags, named, monkeypatch, capsys
+def test_the_server_refuses_libero_plus_which_the_service_does_not_serve(
+    monkeypatch, capsys
 ):
-    monkeypatch.setattr(sys, "argv", ["env_server", "--msp", "/nowhere/oxs", *flags])
-    monkeypatch.delenv("LIBERO_TYPE", raising=False)
+    monkeypatch.setattr(sys, "argv", ["env_server", "--msp", "/nowhere/oxs"])
+    monkeypatch.setenv("LIBERO_TYPE", "plus")
     monkeypatch.setattr(env_server, "pin_egl", lambda device: None)
     with pytest.raises(SystemExit):
         env_server.main()
-    assert f"--msp does not serve {named}" in capsys.readouterr().err
+    assert "--msp does not serve LIBERO_TYPE=plus" in capsys.readouterr().err
 
 
 def test_the_hooks_add_motorminds_scene_calls_without_loading_the_env_server():
