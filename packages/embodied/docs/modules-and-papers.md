@@ -1289,7 +1289,13 @@ embodiment kind for an arm with a hand, so the run is recorded as `arm`.
 Checked on a real simulator (2026-12-29, MuJoCo 4.2.0 on a CPU; the clone pins 4.0.1): over six robots (three of
 them with a hand or an arm the shared policy never saw), the three bundled objects and two seeds, all eight programs
 gave the same result through the adapter as through the clone's own `simulation.rollout.run`, 36 comparisons of 36.
-An attempt takes about half a second. No planner has driven it yet.
+An attempt takes about half a second.
+
+A planner has driven it (2026-12-29, Qwen3.8-27B on vLLM on one A100, six pairs of robot and object, seeds 0 and
+1): 10 of 12 episodes succeeded, nine of them at the first attempt. On the Sharpa hand with a UR5 and the box at seed
+0, where three of the eight programs lift it, the planner's first program failed and its second succeeded. The two
+failures are the Sharpa hand with the mug, where none of the eight programs lifts it: the planner tried four
+different programs and the episode ended at the attempt limit. The twelve episodes shared one memory folder.
 
 `act/symbolic` over `exec/pddl` on a symbolic world (`env/mock`; `src/infra/symbolic.ts`) splits the work as LLM+P
 does: a writer turns an instruction into PDDL, a planner finds the actions, and the world runs them:
