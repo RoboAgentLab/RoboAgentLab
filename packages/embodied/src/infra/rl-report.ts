@@ -120,6 +120,15 @@ export function rlReport(t: Training): EvalReport {
 	const { verdicts, judge } = verdictsOf(t);
 	const lengths: unknown = t.evaluation.lengths;
 	const steps = Array.isArray(lengths) && lengths.length === verdicts.length ? (lengths as number[]) : null;
+	// Per-episode measurements a gate may compare (./gate.ts `metric`). A displacement is kept only when no episode
+	// ended unstable: such an episode reports 0 m, which is no measurement, and the account does not say which it was.
+	const each = (v: unknown) =>
+		Array.isArray(v) && v.length === verdicts.length && v.every((x) => typeof x === "number" && Number.isFinite(x))
+			? (v as number[])
+			: null;
+	const returns = each(t.evaluation.task_returns);
+	const moved = t.evaluation.unstable_episodes ? null : each(t.evaluation.x_displacements);
+	const metrics = { ...(returns ? { task_return: returns } : {}), ...(moved ? { x_displacement: moved } : {}) };
 	return jobReport(
 		{
 			robot: `gym:${t.env}`,
@@ -140,6 +149,8 @@ export function rlReport(t: Training): EvalReport {
 		},
 		verdicts,
 		steps,
+		null,
+		metrics,
 	);
 }
 
@@ -155,6 +166,7 @@ export function jobReport(
 	verdicts: boolean[],
 	steps: number[] | null,
 	limits: string | null = null,
+	metrics: Record<string, number[]> = {},
 ): EvalReport {
 	const composition: Composition = {
 		...of,
@@ -185,6 +197,10 @@ export function jobReport(
 		cost_usd: null,
 		tokens: null,
 		exit_code: null,
+		// Written only for a job with such numbers, so every other report keeps its bytes.
+		...(Object.keys(metrics).length
+			? { metrics: Object.fromEntries(Object.entries(metrics).map(([k, v]) => [k, v[e]])) }
+			: {}),
 	}));
 	const successes = verdicts.filter(Boolean).length;
 	return {

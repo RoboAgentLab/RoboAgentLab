@@ -1785,3 +1785,383 @@ test("a harness revision whose folders differ in tools names them and asks for n
 	const d = report(dir, [same.id], [true, true], { over: ranOn(same) });
 	assert.doesNotMatch(decide(dir, three.id, [c, d]).reason ?? "", /tools/);
 });
+
+test("a gate on a metric: its name and direction, a threshold in its unit, and only where a rate would be read", () => {
+	const { dir, ids } = store();
+	const [m0, m1] = ids;
+	const gate = (g: object, parent: string | null = m0) =>
+		propose(
+			dir,
+			proposal(m1, { type: "parent_vs_candidate", suite: "libero", episodes: 2, threshold: 0, ...g }, { parent }),
+			{ suites: SUITE_IDS },
+		);
+	// A gate without the new fields is stored as it was, and has the id it had.
+	const plain = gate({});
+	assert.deepEqual(Object.keys(plain.gate), ["type", "suite", "episodes", "threshold", "regressions_suite"]);
+	assert.equal(gate({ metric: undefined, max_lost: undefined }).id, plain.id);
+	assert.equal(gate({ metric: null, max_lost: null }).id, plain.id);
+	const m = gate({ metric: { better: "lower", name: "env_steps" }, threshold: -250.5, max_lost: 0 });
+	assert.deepEqual(m.gate.metric, { name: "env_steps", better: "lower" });
+	assert.deepEqual(Object.keys(m.gate.metric ?? {}), ["name", "better"]);
+	assert.equal(m.gate.max_lost, 0);
+	assert.notEqual(m.id, plain.id);
+	assert.deepEqual(readRevision(dir, m.id), m);
+	// A threshold in the metric's unit is any finite number; a rate's is held to its range as before.
+	assert.equal(gate({ metric: { name: "task_return", better: "higher" }, threshold: 37 }).gate.threshold, 37);
+	assert.throws(() => gate({ threshold: 37 }), /threshold from -1 to 1/);
+	for (const t of [Number.NaN, Number.POSITIVE_INFINITY, undefined])
+		assert.throws(
+			() => gate({ metric: { name: "task_return", better: "higher" }, threshold: t }),
+			/on a metric needs a threshold, a number in the metric's unit \(how much better/,
+		);
+	assert.throws(
+		() => gate({ type: "train_success", metric: { name: "x", better: "lower" }, threshold: Number.NaN }, null),
+		/what the candidate's mean must reach/,
+	);
+	for (const name of ["", "Return", "9lives", "a-b", "a".repeat(41), 3, undefined])
+		assert.throws(() => gate({ metric: { name, better: "higher" } }), /is not a metric's name/);
+	assert.equal(gate({ metric: { name: "a".repeat(40), better: "higher" } }).gate.metric?.name.length, 40);
+	for (const better of ["up", "", undefined, true])
+		assert.throws(() => gate({ metric: { name: "x", better } }), /metric.better is higher or lower/);
+	assert.throws(() => gate({ metric: { name: "x", better: "lower", weight: 2 } }), /not weight/);
+	for (const bad of ["env_steps", ["env_steps"], 3])
+		assert.throws(() => gate({ metric: bad }), /metric is \{name, better\}/);
+	for (const type of ["none", "human"])
+		assert.throws(
+			() => propose(dir, proposal(m1, { type, metric: { name: "x", better: "lower" } }, { parent: m0 })),
+			new RegExp(`a ${type} gate takes no metric`),
+		);
+	assert.throws(() => propose(dir, proposal(m1, { type: "none", max_lost: 0 })), /a none gate takes no max_lost/);
+	for (const bad of [-1, 0.5, Number.NaN]) assert.throws(() => gate({ max_lost: bad }), /max_lost is a whole number/);
+	assert.throws(
+		() => gate({ type: "train_success", threshold: 0.5, max_lost: 1 }, null),
+		/a train_success gate takes no max_lost/,
+	);
+	assert.throws(
+		() => gate({ type: "held_out", threshold: 0.5, max_lost: 1 }, null),
+		/a held_out gate takes no max_lost/,
+	);
+});
+
+test("parent_vs_candidate on a metric: the means over the counted episodes, by its direction and the margin", () => {
+	const { dir, ids } = store();
+	const [m0, m1] = ids;
+	const [t, f] = [true, false];
+	const steps = (v: number[]) => ({ each: (i: number) => ({ env_steps: v[i], metrics: { err: v[i] / 100 } }) });
+	// Fewer steps in three episodes, more in one, one tie: the candidate's mean is 30 lower.
+	const parent = report(dir, [m0], [t, t, f, t, t], steps([100, 200, 300, 400, 500]));
+	const cand = report(dir, [m1], [t, f, f, t, t], steps([50, 100, 300, 250, 650]));
+	const gate = (g: object) =>
+		propose(
+			dir,
+			proposal(
+				m1,
+				{
+					type: "parent_vs_candidate",
+					suite: "libero",
+					episodes: 5,
+					threshold: 30,
+					metric: { name: "env_steps", better: "lower" },
+					...g,
+				},
+				{ parent: m0 },
+			),
+		);
+	const said = (how: string) =>
+		`libero: mean env_steps (lower is better) candidate 270 vs parent 300, ${how} better; the candidate did better in 3 episodes, the parent in 1`;
+	const ok = decide(dir, gate({}).id, [parent, cand]);
+	assert.deepEqual(
+		[ok.decision, ok.reason],
+		[
+			"accepted",
+			`${said("at least 30")} (by chance 31.3%); success, which this gate does not compare: candidate 60.0% vs parent 80.0%`,
+		],
+	);
+	assert.deepEqual(ok.evidence, [cand, parent]);
+	const more = decide(dir, gate({ threshold: 30.5 }).id, [parent, cand]);
+	assert.deepEqual(
+		[more.decision, more.reason],
+		[
+			"rejected",
+			`${said("less than 30.5")} (by chance 31.3%); success, which this gate does not compare: candidate 60.0% vs parent 80.0%`,
+		],
+	);
+	// The same numbers read the other way: the candidate is 30 worse, and wins one episode to the parent's three.
+	const up = decide(dir, gate({ metric: { name: "env_steps", better: "higher" }, threshold: -30 }).id, [parent, cand]);
+	assert.deepEqual(
+		[up.decision, up.reason],
+		[
+			"accepted",
+			"libero: mean env_steps (higher is better) candidate 270 vs parent 300, at least -30 better; the candidate did better in 1 episodes, the parent in 3 (by chance 93.8%); success, which this gate does not compare: candidate 60.0% vs parent 80.0%",
+		],
+	);
+	assert.equal(
+		decide(dir, gate({ metric: { name: "env_steps", better: "higher" }, threshold: 0 }).id, [parent, cand]).decision,
+		"rejected",
+	);
+	// The sign test under a metric, and a metric of the episodes' own `metrics`.
+	const strict = decide(dir, gate({ max_chance: 0.05 }).id, [parent, cand]);
+	assert.deepEqual(
+		[strict.decision, strict.reason],
+		[
+			"rejected",
+			`${said("at least 30")} (by chance 31.3%, more than the 5.0% allowed); success, which this gate does not compare: candidate 60.0% vs parent 80.0%`,
+		],
+	);
+	const err = decide(dir, gate({ metric: { name: "err", better: "lower" }, threshold: 0.3 }).id, [parent, cand]);
+	assert.match(
+		err.reason ?? "",
+		/^libero: mean err \(lower is better\) candidate 2\.7 vs parent 3, at least 0\.3 better; /,
+	);
+	assert.equal(err.decision, "accepted");
+	// max_lost counts successes whatever the metric: the parent solved episode 1 and the candidate did not.
+	const none = decide(dir, gate({ max_lost: 0 }).id, [parent, cand]);
+	assert.deepEqual(
+		[none.decision, none.reason],
+		[
+			"rejected",
+			`${said("at least 30")} (by chance 31.3%); success, which this gate does not compare: candidate 60.0% vs parent 80.0%; the parent solved 1 the candidate did not, more than the 0 allowed`,
+		],
+	);
+	const one = decide(dir, gate({ max_lost: 1 }).id, [parent, cand]);
+	assert.match(one.reason ?? "", /; the parent solved 1 the candidate did not, at most the 1 allowed$/);
+	assert.equal(one.decision, "accepted");
+});
+
+test("max_lost without a metric rejects a candidate that fails what its parent solved, whatever the rates", () => {
+	const { dir, ids } = store();
+	const [m0, m1] = ids;
+	const [t, f] = [true, false];
+	const parent = report(dir, [m0], [t, f, f, f]);
+	const cand = report(dir, [m1], [f, t, t, t]);
+	const gate = (max_lost?: number) =>
+		propose(
+			dir,
+			proposal(
+				m1,
+				{ type: "parent_vs_candidate", suite: "libero", episodes: 4, threshold: 0, max_lost },
+				{ parent: m0 },
+			),
+		);
+	const said =
+		"libero: candidate 75.0% vs parent 25.0%, at least the margin +0.0%; only the candidate solved 3, only the parent 1 (by chance 31.3%)";
+	assert.deepEqual(decide(dir, gate().id, [parent, cand]).reason, said);
+	const kept = decide(dir, gate(0).id, [parent, cand]);
+	assert.deepEqual(
+		[kept.decision, kept.reason],
+		["rejected", `${said}; the parent solved 1 the candidate did not, more than the 0 allowed`],
+	);
+	const loose = decide(dir, gate(1).id, [parent, cand]);
+	assert.deepEqual(
+		[loose.decision, loose.reason],
+		["accepted", `${said}; the parent solved 1 the candidate did not, at most the 1 allowed`],
+	);
+});
+
+test("a metric gate decides nothing on an episode without the number, and counts what a rate counts", () => {
+	const { dir, ids } = store();
+	const [m0, m1] = ids;
+	const [t, f] = [true, false];
+	const gate = (g: object, parent: string | null = m0) =>
+		propose(
+			dir,
+			proposal(
+				m1,
+				{
+					type: "parent_vs_candidate",
+					suite: "libero",
+					episodes: 2,
+					threshold: 0,
+					metric: { name: "err", better: "lower" },
+					...g,
+				},
+				{ parent },
+			),
+		);
+	const err = (v: (number | null)[]) => ({ each: (i: number) => (v[i] === null ? {} : { metrics: { err: v[i] } }) });
+	const parent = report(dir, [m0], [t, f, t], err([3, 2, 1]));
+	const cand = report(dir, [m1], [t, t, t], err([1, null, 1]));
+	const pending = (id: string, evidence: string[], why: RegExp) => {
+		assert.throws(() => decide(dir, id, evidence), why);
+		assert.equal(readRevision(dir, id).decision, "pending");
+	};
+	pending(
+		gate({}).id,
+		[parent, cand],
+		new RegExp(`${cand} \\(the candidate\\): the episode libero_spatial_t1_s0 has no err, the gate's metric`),
+	);
+	const bare = report(dir, [m0], [t, f, t]);
+	const full = report(dir, [m1], [t, t, t], err([1, 1, 1]));
+	pending(
+		gate({}).id,
+		[bare, full],
+		new RegExp(`${bare} \\(the parent\\): the episode libero_spatial_t0_s0 has no err`),
+	);
+	// An episode's own number that the run did not record is none either.
+	const free = { each: () => ({ cost_usd: null }) };
+	pending(
+		gate({ metric: { name: "cost_usd", better: "lower" } }).id,
+		[report(dir, [m0], [t, f, t], free), report(dir, [m1], [t, t, t])],
+		/the episode libero_spatial_t0_s0 has no cost_usd, the gate's metric/,
+	);
+	// An episode no split of the suite claims is in neither mean, as it is in neither rate: its missing number is no matter.
+	const stray = (v: (number | null)[]) => ({
+		each: (i: number) => ({
+			...(v[i] === null ? {} : { metrics: { err: v[i] } }),
+			...(i === 2 ? { suite: "elsewhere", split: "elsewhere" } : {}),
+		}),
+	});
+	const one = report(dir, [m0], [t, f, t], stray([3, 2, null]));
+	const two = report(dir, [m1], [t, t, t], stray([1, 3, 100]));
+	const d = decide(dir, gate({}).id, [one, two]);
+	assert.deepEqual(
+		[d.decision, d.reason],
+		[
+			"accepted",
+			"libero: mean err (lower is better) candidate 2 vs parent 2.5, at least 0 better; the candidate did better in 1 episodes, the parent in 1 (by chance 75.0%); success, which this gate does not compare: candidate 100.0% vs parent 50.0%",
+		],
+	);
+	// A threshold gate: the candidate's mean against the threshold, by the direction.
+	const alone = (g: object) => gate({ type: "train_success", ...g }, null);
+	const low = decide(dir, alone({ threshold: 1 }).id, [full]);
+	assert.deepEqual(
+		[low.decision, low.reason],
+		["accepted", "libero (train_success): mean err (lower is better) candidate 1, at most the threshold 1"],
+	);
+	const lower = decide(dir, alone({ threshold: 0.9 }).id, [full]);
+	assert.deepEqual(
+		[lower.decision, lower.reason],
+		["rejected", "libero (train_success): mean err (lower is better) candidate 1, above the threshold 0.9"],
+	);
+	const high = (threshold: number) =>
+		decide(dir, alone({ type: "held_out", metric: { name: "err", better: "higher" }, threshold }).id, [full]);
+	assert.deepEqual(
+		high(1).reason,
+		"libero (held_out): mean err (higher is better) candidate 1, at least the threshold 1",
+	);
+	const over = high(1.5);
+	assert.deepEqual(
+		[over.decision, over.reason],
+		["rejected", "libero (held_out): mean err (higher is better) candidate 1, below the threshold 1.5"],
+	);
+	pending(alone({ threshold: 7 }).id, [cand], /the episode libero_spatial_t1_s0 has no err/);
+});
+
+test("a regressions suite under a metric: the candidate's mean there is not worse than its parent's", () => {
+	const { dir, ids } = store();
+	const [m0, m1] = ids;
+	const err = (v: number[]) => ({ each: (i: number) => ({ metrics: { err: v[i] } }) });
+	const on = (id: string, v: number[], suite: string) =>
+		report(dir, [id], [true, true], {
+			...err(v),
+			suite,
+			...(suite === "libero-pro" ? { over: { suite: "libero_spatial_swap" } } : {}),
+		});
+	const gate = () =>
+		propose(
+			dir,
+			proposal(
+				m1,
+				{
+					type: "parent_vs_candidate",
+					suite: "libero",
+					episodes: 2,
+					threshold: 1,
+					metric: { name: "err", better: "lower" },
+					regressions_suite: "libero-pro",
+				},
+				{ parent: m0 },
+			),
+			{ suites: SUITE_IDS },
+		);
+	const main = [on(m0, [4, 4], "libero"), on(m1, [2, 2], "libero")];
+	const held = decide(dir, gate().id, [...main, on(m0, [3, 3], "libero-pro"), on(m1, [3, 3], "libero-pro")]);
+	assert.equal(held.decision, "accepted");
+	assert.match(held.reason ?? "", /; libero-pro \(regressions\): mean err candidate 3 vs parent 3, no regression$/);
+	const { dir: d2, ids: i2 } = store();
+	const again = (id: string, v: number[], suite: string) =>
+		report(d2, [id], [true, true], {
+			...err(v),
+			suite,
+			...(suite === "libero-pro" ? { over: { suite: "libero_spatial_swap" } } : {}),
+		});
+	const r2 = propose(
+		d2,
+		proposal(
+			i2[1],
+			{
+				type: "parent_vs_candidate",
+				suite: "libero",
+				episodes: 2,
+				threshold: 1,
+				metric: { name: "err", better: "lower" },
+				regressions_suite: "libero-pro",
+			},
+			{ parent: i2[0] },
+		),
+	);
+	const worse = decide(d2, r2.id, [
+		again(i2[0], [4, 4], "libero"),
+		again(i2[1], [2, 2], "libero"),
+		again(i2[0], [3, 3], "libero-pro"),
+		again(i2[1], [3, 3.5], "libero-pro"),
+	]);
+	assert.equal(worse.decision, "rejected");
+	assert.match(worse.reason ?? "", /mean err candidate 3\.25 vs parent 3, a regression$/);
+});
+
+test("an eval cell's metrics are finite numbers by name, refused otherwise, and absent from a report without any", () => {
+	const build = (metrics: unknown) =>
+		buildReport(
+			evalDir({ libero_spatial_t0_s0: result({ task: 0, ...(metrics === undefined ? {} : { metrics }) }) }),
+		);
+	assert.ok(!("metrics" in build(undefined).episodes[0]));
+	assert.ok(!("metrics" in build(null).episodes[0]));
+	assert.ok(!("metrics" in build({}).episodes[0]));
+	assert.deepEqual(build({ b: 2, a: -0.5 }).episodes[0].metrics, { a: -0.5, b: 2 });
+	assert.deepEqual(Object.keys(build({ b: 2, a: -0.5 }).episodes[0].metrics ?? {}), ["a", "b"]);
+	assert.throws(() => build({ Err: 1 }), /libero_spatial_t0_s0: metrics names "Err", which is no metric's name/);
+	assert.throws(() => build({ err: "1" }), /libero_spatial_t0_s0: metrics.err is not a finite number/);
+	assert.throws(() => build({ err: null }), /metrics.err is not a finite number/);
+	assert.throws(() => build([1]), /metrics is not an object of numbers by name/);
+	assert.throws(() => build(3), /metrics is not an object of numbers by name/);
+});
+
+test("gate.mjs takes --metric with --better and --max-lost", () => {
+	const { dir, ids } = store();
+	const [m0, m1] = ids;
+	const gate = (...args: string[]) =>
+		spawnSync(process.execPath, [GATE, ...args, "--store", dir], {
+			encoding: "utf8",
+			env: { ...process.env, PI_EMBODIED_DIRS_RECORDS: "" },
+		});
+	const base = ["propose", "--kind", "memory", "--parent", m0, "--candidate", m1, "--gate", "parent_vs_candidate"];
+	const p = (...more: string[]) => gate(...base, "--suite", "libero", "--episodes", "2", "--threshold", "25", ...more);
+	const made = p("--metric", "env_steps", "--better", "lower", "--max-lost", "0");
+	assert.equal(made.status, 0, made.stderr);
+	const r = JSON.parse(made.stdout);
+	assert.deepEqual(
+		[r.gate.metric, r.gate.max_lost, r.gate.threshold],
+		[{ name: "env_steps", better: "lower" }, 0, 25],
+	);
+	for (const half of [
+		["--metric", "env_steps"],
+		["--better", "lower"],
+	]) {
+		const bad = p(...half);
+		assert.equal(bad.status, 1);
+		assert.match(bad.stderr, /--metric and --better \(higher or lower\) go together/);
+	}
+	assert.match(p("--metric", "env_steps", "--better", "less").stderr, /metric.better is higher or lower/);
+	assert.match(p("--max-lost", "x").stderr, /--max-lost x is not a number/);
+	assert.match(p().stderr, /threshold from -1 to 1/);
+	const steps = (v: number[]) => ({ each: (i: number) => ({ env_steps: v[i] }) });
+	const parent = report(dir, [m0], [true, true], steps([100, 100]));
+	const cand = report(dir, [m1], [true, true], steps([70, 80]));
+	const d = gate("decide", r.id, "--evidence", parent, "--evidence", cand);
+	assert.equal(d.status, 0, d.stderr);
+	assert.match(
+		JSON.parse(d.stdout).reason,
+		/mean env_steps \(lower is better\) candidate 75 vs parent 100, at least 25 better/,
+	);
+});

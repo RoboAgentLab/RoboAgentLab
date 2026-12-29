@@ -14,7 +14,22 @@
  *   composition but for what the revision's kind changes (`ALLOWED_DIFF`, widened per revision by `allowed_diff`):
  *   accepted when the candidate's rate minus the parent's reaches `threshold`.
  * - `human`: a person decides (`judge`), never `decide`.
- * With `regressions_suite` the candidate must also not score below its parent there (same checks). Every gate but
+ * A threshold gate (`train_success`, `held_out`, `parent_vs_candidate`) may name a `metric` (`{name, better}`): then
+ * it reads, in place of the rate, the mean of that number over the report's counted episodes (the scored ones, with a
+ * suite those a split of it claims: a plain mean over episodes, whatever the suite's scoring rule). The number is one
+ * of an episode's own (`env_steps`, `turns`, `tool_calls`, `cost_usd`) or one of its `metrics` (./eval-report.ts: an
+ * eval cell's `metrics`, a training job's `task_return` and `x_displacement`). `threshold` is then in the metric's
+ * unit: what the candidate's mean must reach (at least it when higher is better, at most it when lower is), or under
+ * `parent_vs_candidate` the improvement (the candidate's mean minus the parent's when higher is better, the parent's
+ * minus the candidate's when lower is). A counted episode without the number decides nothing. The sign test then
+ * counts the episodes in which one of the two did strictly better. Success is then not compared (the reason states
+ * both rates): a candidate that spends fewer steps because it gives up sooner passes, unless `max_lost` or a
+ * `regressions_suite` holds it. A mean hides the spread: two candidates with the
+ * same mean and very different worst episodes pass alike, and the sign test is the only test made.
+ * `max_lost` (`parent_vs_candidate`, with or without a metric): the candidate is rejected when the parent solved more
+ * than that many episodes the candidate did not (0: no success of the incumbent is lost).
+ * With `regressions_suite` the candidate must also not score below its parent there (same checks; under a metric, its
+ * mean there is not worse than the parent's). Every gate but
  * `held_out` may name no suite: then its reports are of episodes run without one (a robot with no suite file, or the
  * candidate's own training episodes).
  *
@@ -170,7 +185,19 @@ export type Gate = {
 	regressions_suite: string | null;
 	/** Only when given (so a gate without it keeps its bytes): the highest `chanceOf` a parent_vs_candidate gate accepts. */
 	max_chance?: number;
+	/**
+	 * Only when given: the number the gate reads in place of the success rate, as the mean over the counted episodes,
+	 * and whether more or less of it is better.
+	 */
+	metric?: Metric;
+	/** Only when given: the most episodes the parent solved and the candidate did not that a parent_vs_candidate gate accepts. */
+	max_lost?: number;
 };
+
+export type Metric = { name: string; better: "higher" | "lower" };
+
+/** An episode's own numbers a gate's metric may name; any other name is one of the episode's `metrics`. */
+export const EPISODE_NUMBERS = ["env_steps", "turns", "tool_calls", "cost_usd"] as const;
 
 export type Revision = {
 	id: string;
@@ -204,6 +231,8 @@ const pathOf = (store: string, id: string) => {
 	return join(dirOf(store), `${id}.json`);
 };
 
+const METRIC_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+
 /** What is wrong with a gate for a revision with or without a parent, or undefined. */
 export function gateError(
 	g: Omit<Partial<Gate>, "type"> & { type: string },
@@ -213,7 +242,9 @@ export function gateError(
 	if (!(GATES as readonly string[]).includes(g.type)) return `gate ${g.type} is not one of ${GATES.join(", ")}`;
 	const given = (k: keyof Gate) => g[k] !== undefined && g[k] !== null;
 	if (g.type === "none" || g.type === "human") {
-		const extra = (["suite", "episodes", "threshold", "regressions_suite", "max_chance"] as const).filter(given);
+		const extra = (
+			["suite", "episodes", "threshold", "regressions_suite", "max_chance", "metric", "max_lost"] as const
+		).filter(given);
 		return extra.length ? `a ${g.type} gate takes no ${extra.join(", ")}` : undefined;
 	}
 	if (g.type === "parent_vs_candidate" && !hasParent) return "a parent_vs_candidate gate needs the parent";
@@ -226,9 +257,27 @@ export function gateError(
 	if (!Number.isInteger(g.episodes) || (g.episodes as number) < 1)
 		return `a ${g.type} gate needs episodes, a whole number of at least 1`;
 	const t = g.threshold;
-	const [lo, hi] = g.type === "parent_vs_candidate" ? [-1, 1] : [0, 1];
-	if (typeof t !== "number" || !Number.isFinite(t) || t < lo || t > hi)
-		return `a ${g.type} gate needs a threshold from ${lo} to ${hi}${g.type === "parent_vs_candidate" ? " (the candidate's rate minus the parent's)" : " (the candidate's rate)"}`;
+	if (given("metric")) {
+		const m = g.metric as unknown;
+		if (typeof m !== "object" || Array.isArray(m)) return "metric is {name, better}";
+		const { name, better, ...rest } = m as Record<string, unknown>;
+		if (typeof name !== "string" || !METRIC_NAME.test(name))
+			return `metric.name ${JSON.stringify(name)} is not a metric's name (a lower-case letter, then at most 39 lower-case letters, digits or _)`;
+		if (better !== "higher" && better !== "lower") return "metric.better is higher or lower";
+		if (Object.keys(rest).length) return `metric takes name and better, not ${Object.keys(rest).join(", ")}`;
+		if (typeof t !== "number" || !Number.isFinite(t))
+			return `a ${g.type} gate on a metric needs a threshold, a number in the metric's unit${g.type === "parent_vs_candidate" ? " (how much better the candidate's mean must be than the parent's)" : " (what the candidate's mean must reach)"}`;
+	} else {
+		const [lo, hi] = g.type === "parent_vs_candidate" ? [-1, 1] : [0, 1];
+		if (typeof t !== "number" || !Number.isFinite(t) || t < lo || t > hi)
+			return `a ${g.type} gate needs a threshold from ${lo} to ${hi}${g.type === "parent_vs_candidate" ? " (the candidate's rate minus the parent's)" : " (the candidate's rate)"}`;
+	}
+	if (given("max_lost")) {
+		const m = g.max_lost;
+		if (g.type !== "parent_vs_candidate")
+			return `a ${g.type} gate takes no max_lost: it compares no episodes with a parent's`;
+		if (!Number.isInteger(m) || (m as number) < 0) return "max_lost is a whole number of at least 0";
+	}
 	if (given("max_chance")) {
 		const c = g.max_chance;
 		if (g.type !== "parent_vs_candidate")
@@ -327,9 +376,13 @@ export function propose(store: string, p: Proposal, o: { suites?: string[]; now?
 		threshold: p.gate.threshold ?? null,
 		regressions_suite: p.gate.regressions_suite ?? null,
 		...(p.gate.max_chance === undefined || p.gate.max_chance === null ? {} : { max_chance: p.gate.max_chance }),
+		...(p.gate.metric === undefined || p.gate.metric === null ? {} : { metric: p.gate.metric }),
+		...(p.gate.max_lost === undefined || p.gate.max_lost === null ? {} : { max_lost: p.gate.max_lost }),
 	};
 	const bad = gateError(gate, parent !== null, o.suites);
 	if (bad) throw new Error(bad);
+	// Stored with its two fields alone and in one order, so the same metric always gives the same revision.
+	if (gate.metric) gate.metric = { name: gate.metric.name, better: gate.metric.better };
 	const allowed = [...new Set(p.allowed_diff ?? [])].sort();
 	const unknown = allowed.filter((f) => !FIELDS.includes(f));
 	if (unknown.length)
@@ -611,6 +664,29 @@ function split(p: Report, c: Report): { won: number; lost: number } {
 	};
 }
 
+/** The episodes a gate counts: the scored ones, with a suite those its splits claim. */
+const counted = (x: Report) =>
+	x.report.episodes.filter((e) => e.success !== null && (x.report.suite === null || e.split !== null));
+
+/** The metric's number in every counted episode of a report, by episode; throws on the first episode without it. */
+function numbersOf(x: Report, m: Metric, role: string): Map<string, number> {
+	const own = (EPISODE_NUMBERS as readonly string[]).includes(m.name);
+	const out = new Map<string, number>();
+	for (const e of counted(x)) {
+		const v = own ? (e as unknown as Record<string, unknown>)[m.name] : e.metrics?.[m.name];
+		if (typeof v !== "number" || !Number.isFinite(v))
+			throw new Error(`${x.id} (the ${role}): the episode ${e.id} has no ${m.name}, the gate's metric`);
+		out.set(e.id, v);
+	}
+	if (!out.size) throw new Error(`${x.id} (the ${role}) has no episode the gate counts`);
+	return out;
+}
+
+const meanOf = (v: Map<string, number>) => [...v.values()].reduce((a, b) => a + b, 0) / v.size;
+
+/** A metric's value as a reason shows it: six significant digits. */
+const shown = (v: number) => String(Number(v.toPrecision(6)));
+
 /**
  * Decide a pending revision from the evidence (eval_report ids). Accepted or rejected, the decision, its reason and
  * the reports it read are stored and final; when the evidence cannot decide it, this throws and the revision stays
@@ -660,7 +736,56 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 			const tools = to && (from || r.parent === null) ? toolChange(from, to, cand, r.kind === "tool") : undefined;
 			const cr = reportRate(cand.report) as number;
 			const on = g.suite ?? "without a suite";
-			if (g.type === "parent_vs_candidate") {
+			const m = g.metric;
+			// How much better b is than a, by the metric's direction.
+			const gain = (a: number, b: number) => (m?.better === "lower" ? a - b : b - a);
+			const lostMost = (par: Report) => {
+				if (g.max_lost === undefined) return;
+				const { lost } = split(par, cand);
+				const kept = lost <= g.max_lost;
+				reasons.push(
+					`the parent solved ${lost} the candidate did not, ${kept ? "at most" : "more than"} the ${g.max_lost} allowed`,
+				);
+				accepted &&= kept;
+			};
+			if (m && g.type === "parent_vs_candidate") {
+				const par = pick(r.parent as string, g.suite, "parent");
+				used.push(par.id);
+				const bodies = ownBody(store, par, "parent") !== null && body !== null;
+				pair = [par, cand];
+				const may = bodies ? { ...terms, fields: [...terms.fields, ...BODY_DIFF] } : terms;
+				for (const f of comparable(r, par, cand, may)) differ.add(f);
+				const [pv, cv] = [numbersOf(par, m, "parent"), numbersOf(cand, m, "candidate")];
+				const [pm, cm] = [meanOf(pv), meanOf(cv)];
+				accepted = gain(pm, cm) >= t - 1e-12;
+				reasons.push(
+					`${on}: mean ${m.name} (${m.better} is better) candidate ${shown(cm)} vs parent ${shown(pm)}, ${accepted ? "at least" : "less than"} ${shown(t)} better`,
+				);
+				let [won, lost] = [0, 0];
+				for (const [id, c] of cv) {
+					const d = gain(pv.get(id) as number, c);
+					if (d > 0) won++;
+					else if (d < 0) lost++;
+				}
+				const chance = chanceOf(won, lost);
+				const most = g.max_chance;
+				const rare = most === undefined || chance <= most + 1e-12;
+				reasons.push(
+					`the candidate did better in ${won} episodes, the parent in ${lost} (by chance ${chance < 0.0005 ? "under 0.1%" : pct(chance)}${most === undefined ? "" : `, ${rare ? "at most" : "more than"} the ${pct(most)} allowed`})`,
+				);
+				accepted &&= rare;
+				// The metric says nothing of success: a candidate may spend less because it gives up sooner.
+				reasons.push(
+					`success, which this gate does not compare: candidate ${pct(cr)} vs parent ${pct(reportRate(par.report) as number)}`,
+				);
+				lostMost(par);
+			} else if (m) {
+				const cm = meanOf(numbersOf(cand, m, "candidate"));
+				accepted = m.better === "lower" ? cm <= t + 1e-12 : cm >= t - 1e-12;
+				reasons.push(
+					`${on} (${g.type}): mean ${m.name} (${m.better} is better) candidate ${shown(cm)}, ${accepted ? (m.better === "lower" ? "at most" : "at least") : m.better === "lower" ? "above" : "below"} the threshold ${shown(t)}`,
+				);
+			} else if (g.type === "parent_vs_candidate") {
 				const par = pick(r.parent as string, g.suite, "parent");
 				used.push(par.id);
 				// Both reports were checked against their own bodies, or the difference in assets is not allowed.
@@ -681,6 +806,7 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 					`only the candidate solved ${won}, only the parent ${lost} (by chance ${chance < 0.0005 ? "under 0.1%" : pct(chance)}${most === undefined ? "" : `, ${rare ? "at most" : "more than"} the ${pct(most)} allowed`})`,
 				);
 				accepted &&= rare;
+				lostMost(par);
 			} else {
 				accepted = cr >= t - 1e-12;
 				reasons.push(
@@ -695,11 +821,20 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 				pair ??= [par, cnd];
 				regressions = { suite: g.regressions_suite, reports: [par, cnd] };
 				for (const f of comparable(r, par, cnd, terms)) differ.add(f);
-				const [pr, cr2] = [reportRate(par.report) as number, reportRate(cnd.report) as number];
-				const held = cr2 >= pr - 1e-12;
-				reasons.push(
-					`${g.regressions_suite} (regressions): candidate ${pct(cr2)} vs parent ${pct(pr)}, ${held ? "no regression" : "a regression"}`,
-				);
+				let held: boolean;
+				if (m) {
+					const [pm, cm] = [meanOf(numbersOf(par, m, "parent")), meanOf(numbersOf(cnd, m, "candidate"))];
+					held = gain(pm, cm) >= -1e-12;
+					reasons.push(
+						`${g.regressions_suite} (regressions): mean ${m.name} candidate ${shown(cm)} vs parent ${shown(pm)}, ${held ? "no regression" : "a regression"}`,
+					);
+				} else {
+					const [pr, cr2] = [reportRate(par.report) as number, reportRate(cnd.report) as number];
+					held = cr2 >= pr - 1e-12;
+					reasons.push(
+						`${g.regressions_suite} (regressions): candidate ${pct(cr2)} vs parent ${pct(pr)}, ${held ? "no regression" : "a regression"}`,
+					);
+				}
 				accepted &&= held;
 			}
 			if (from && to) {

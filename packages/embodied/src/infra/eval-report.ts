@@ -130,7 +130,34 @@ export type Episode = {
 	 * own word (the result's `code_tools.calls`), which is a lower bound.
 	 */
 	tools?: Record<string, number>;
+	/**
+	 * Only when the episode has any: its measurements by name (an eval cell's result `metrics`; a training job's
+	 * `task_return` and `x_displacement`, ./rl-report.ts), which a gate may compare in place of success (./gate.ts).
+	 */
+	metrics?: Record<string, number>;
 };
+
+const METRIC_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+
+/**
+ * A result row's `metrics`: finite numbers by name, or undefined without any. A name or value that is none is
+ * refused, not dropped: a gate that compared the rest would take the episode for one measured.
+ */
+function metricsOf(id: string, v: unknown): Record<string, number> | undefined {
+	if (v === undefined || v === null) return undefined;
+	if (typeof v !== "object" || Array.isArray(v)) throw new Error(`${id}: metrics is not an object of numbers by name`);
+	const out: Record<string, number> = {};
+	for (const k of Object.keys(v).sort()) {
+		const x = (v as Record<string, unknown>)[k];
+		if (!METRIC_NAME.test(k))
+			throw new Error(
+				`${id}: metrics names ${JSON.stringify(k)}, which is no metric's name (a lower-case letter, then at most 39 lower-case letters, digits or _)`,
+			);
+		if (typeof x !== "number" || !Number.isFinite(x)) throw new Error(`${id}: metrics.${k} is not a finite number`);
+		out[k] = x;
+	}
+	return Object.keys(out).length ? out : undefined;
+}
 
 export type EvalReport = {
 	suite: string | null;
@@ -324,6 +351,7 @@ export function buildReport(out: string, suite?: Suite): EvalReport {
 			exit_code: num(r.exit_code),
 			// Written only for such a row, so every other report keeps its bytes.
 			...(toolCalls(r.code_tools) ? { tools: toolCalls(r.code_tools) } : {}),
+			...(metricsOf(id, r.metrics) ? { metrics: metricsOf(id, r.metrics) } : {}),
 		};
 	});
 	const scored = episodes.filter((e) => e.success !== null);
