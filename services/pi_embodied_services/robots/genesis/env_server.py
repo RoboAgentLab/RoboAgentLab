@@ -55,8 +55,13 @@ from typing import Any
 import numpy as np
 
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
+from pi_embodied_services.utils import (
+    back_projection,
+    ground_truth,
+    reach,
+    sam3_segment,
+)
 from pi_embodied_services.utils import grasp_chain as chain
-from pi_embodied_services.utils import ground_truth, reach, sam3_segment
 from pi_embodied_services.utils.code_exec import CodeRunMixin
 from pi_embodied_services.utils.gpu import add_cuda_argument, pin_egl
 from pi_embodied_services.utils.grasp import (
@@ -307,22 +312,12 @@ def back_project(
     depth: np.ndarray, K: np.ndarray, cam2world: np.ndarray, pixels
 ) -> list:
     """World xyz of each (row, col) pixel from a metric depth image (null where the depth
-    is missing or the pixel is out of the image)."""
-    fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
-    out: list = []
-    h, w = depth.shape[:2]
-    for row, col in pixels:
-        r, c = int(row), int(col)
-        if not (0 <= r < h and 0 <= c < w):
-            out.append(None)
-            continue
-        z = float(depth[r, c])
-        if not np.isfinite(z) or z <= 0:
-            out.append(None)
-            continue
-        p = cam2world @ np.array([(c - cx) * z / fx, (r - cy) * z / fy, z, 1.0])
-        out.append([round(float(v), 5) for v in p[:3]])
-    return out
+    is missing or the pixel is out of the image), to 0.01 mm (utils/back_projection.py)."""
+    points = (
+        back_projection.point(depth, K, cam2world, int(row), int(col))
+        for row, col in pixels
+    )
+    return [None if p is None else [round(float(v), 5) for v in p] for p in points]
 
 
 class GenesisEnvFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):

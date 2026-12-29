@@ -567,10 +567,19 @@ export default function robodojo(pi: ExtensionAPI) {
 	robot.primitive("go_home", async (_p, signal) => over() ?? observe(await motion("env.go_home", {}, signal)));
 
 	// `locate` before the manifest: one name for the tool and the program (env.back_project).
-	robot.primitive("back_project", async ({ pixels }) => {
-		const r = await env.call<{ xyz: (number[] | null)[] }>("env.back_project", { pixels }, READ_MS, [], robot.signal);
+	robot.primitive("back_project", async ({ pixels, plane_z }) => {
+		// With plane_z the server meets each pixel's ray with that plane instead of reading the depth.
+		const onPlane = typeof plane_z === "number" ? { plane_z } : {};
+		const r = await env.call<{ xyz: (number[] | null)[] }>(
+			"env.back_project",
+			{ pixels, ...onPlane },
+			READ_MS,
+			[],
+			robot.signal,
+		);
 		const out = {
 			frame: "env",
+			...(typeof plane_z === "number" ? { source: "plane", plane_z } : {}),
 			points: (pixels as number[][]).map((p, i) => ({ pixel: p, xyz: r.xyz[i] })),
 		};
 		return { content: [{ type: "text" as const, text: JSON.stringify(out) }], details: out };
