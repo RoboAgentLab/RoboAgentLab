@@ -13,12 +13,14 @@
 		"also": [
 			"a coding agent in a sandbox rewrites closed-loop Python policies for dexterous grasping, and a paired comparison of the old and the new policy on the same simulated cases decides which is kept; a kept policy runs without any model",
 			"the release holds the development loop with its tool server, the Isaac Sim and MuJoCo evaluation, the kept policies, robot descriptions for 80 arm, hand and mount combinations and the result tables; the two object banks of the paper's protocol are not in it",
-			"not here: nothing of it runs here yet; its MuJoCo scenes and kept policies would run behind the gym bridge"
+			"here: its MuJoCo cross-embodiment grasp behind a gym bridge adapter, over the experiment's own modules from a clone at the pinned commit: one robot of the 80 and one object an episode, the planner picks one of the repository's eight preset variations of its shared policy per attempt, and success is the experiment's own lift-and-contact rule",
+			"not here: the coding agent's development loop with its sandbox, tool server and judge, the Isaac Sim tasks, the dynamic scenes and the two object banks of the paper's protocol"
 		]
 	},
 	"mode": "catalog",
 	"compose": {
 		"env": [
+			"env/gym-bridge",
 			"env/isaac-lab"
 		],
 		"obs": [
