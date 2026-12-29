@@ -32,17 +32,21 @@ are: this class answers what the facade asks of ``LiberoEnv``, in the same shape
 - A rehearsal (``rehearse_take`` / ``rehearse_put``, code mode's ``rehearse``) runs in a second run of the
   task: the same seed and the episode's actions so far, checked against the episode's simulator state, takes
   the calls until the rehearsal ends and is then closed. The episode's own run is never stepped by it.
-  What needs the simulator itself (setpoints, MotorMind's rig, recording) is not served: the call returns
-  ``{"error": ...}``, which the facade raises, and ``main`` refuses the flags that depend on them.
+- Any other call goes to the service's ``call_extension``: what ``msp_hooks.attach`` added in the service's
+  worker (SPAR's setpoint motions, ETA0's measurement and goal). ``make`` names that function to the launcher.
+  What is not among them (MotorMind's rig, recording) comes back as ``{"error": ...}``, which the facade
+  raises, and ``main`` refuses the flags that depend on them.
 """
 
 from __future__ import annotations
 
+import base64
 import os
 import sys
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -50,6 +54,7 @@ import numpy as np
 
 from pi_embodied_services.robots.gym_bridge.adapters import msp
 from pi_embodied_services.robots.gym_bridge.adapters.clone import Refusal
+from pi_embodied_services.robots.libero import msp_hooks
 from pi_embodied_services.utils import collision, ground_truth
 from pi_embodied_services.utils.geometry import mujoco_grip_state
 from pi_embodied_services.utils.touch import mujoco_touch_state
@@ -112,6 +117,40 @@ def axis_angle(quat_xyzw) -> np.ndarray:
     if np.isclose(den, 0.0):
         return np.zeros(3)
     return (q[:3] * 2.0 * np.arccos(q[3])) / den
+
+
+def wire(value):
+    """A call's arguments as the service's extensions take them: JSON, an array as its bytes."""
+    if isinstance(value, np.ndarray):
+        data = base64.b64encode(np.ascontiguousarray(value).tobytes()).decode("ascii")
+        return {
+            "__ndarray__": data,
+            "dtype": str(value.dtype),
+            "shape": list(value.shape),
+        }
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, Mapping):
+        return {str(k): wire(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [wire(v) for v in value]
+    return value
+
+
+def unwire(value):
+    """A call's result, its arrays as arrays again."""
+    if isinstance(value, dict):
+        if "__ndarray__" in value:
+            raw = base64.b64decode(value["__ndarray__"])
+            return (
+                np.frombuffer(raw, dtype=value["dtype"]).reshape(value["shape"]).copy()
+            )
+        if "__bytes__" in value:
+            return base64.b64decode(value["__bytes__"])
+        return {k: unwire(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [unwire(v) for v in value]
+    return value
 
 
 def load_mujoco():
@@ -205,9 +244,12 @@ class _Worker:
                 return self._env.rehearse_put()
         except Exception as e:  # noqa: BLE001  as the worker's own calls: a result, not a dead worker
             return {"error": f"{type(e).__name__}: {e}"}
-        return {
-            "error": f"{method} needs the simulator's own process, which an MSP service does not open"
-        }
+        try:
+            return self._env.extension(method, args or (), kwargs or {})
+        except Exception as e:  # noqa: BLE001
+            return {
+                "error": f"{method} is not among the calls the MSP service's worker answers ({e})"
+            }
 
 
 class _Inner:
@@ -592,6 +634,22 @@ class MspLiberoEnv:
             n: ground_truth.pose(got[TRUTH + n][:3], got[TRUTH + n][3:]) for n in names
         }
 
+    def extension(
+        self, method: str, args: Sequence = (), kwargs: Mapping | None = None
+    ):
+        """A call to what the launcher's extensions added in the service's worker (``msp_hooks.py``)."""
+        if self._run is None:
+            raise Refusal("no episode is open: reset first")
+        answer = self._link.call(
+            "call_extension",
+            run_id=self._run,
+            method=method,
+            expected_step=self._step,
+            args=wire(list(args)),
+            kwargs=wire(dict(kwargs or {})),
+        )
+        return unwire(answer["result"])
+
     def sim(self, contacts: bool = False) -> SimpleNamespace:
         """The simulator at this step as the ``sim.model`` / ``sim.data`` pair the MuJoCo helpers read
         (``utils/collision.py``, ``geometry.py``, ``touch.py``): the model compiled once per process from the
@@ -640,7 +698,17 @@ def make(
     timeout_s: float = 600.0,
 ) -> MspLiberoEnv:
     """The LIBERO task behind the service that ``launcher`` starts (``gym_bridge/adapters/msp.py``)."""
-    link = msp.StdioLink(msp.launcher_command(launcher), timeout_s=timeout_s)
+    # The service's worker loads this package's hooks (msp_hooks.py), from where this process has the package.
+    package = Path(__file__).resolve().parents[3]
+    paths = filter(None, [str(package), os.environ.get("PYTHONPATH")])
+    link = msp.StdioLink(
+        msp.launcher_command(launcher),
+        timeout_s=timeout_s,
+        env={
+            "OXS_WORKER_EXTENSIONS": msp_hooks.ENTRY,
+            "PYTHONPATH": os.pathsep.join(paths),
+        },
+    )
     try:
         return MspLiberoEnv(
             link, suite=suite, task=task, seed=seed, max_episode_steps=max_episode_steps
