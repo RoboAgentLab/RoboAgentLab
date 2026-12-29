@@ -72,8 +72,10 @@ class Service:
     0.7 m above a table looking straight down (depth 0.7 m everywhere, a marker in the top-left pixel), success
     once the arm is above z = 0.5. It keeps the protocol's refusals and a log of every call."""
 
-    def __init__(self, horizon=10000, shape=(7,), scene=None):
+    def __init__(self, horizon=10000, shape=(7,), scene=None, drift=0.0):
         self.horizon, self.shape = horizon, shape
+        # How far apart two runs of the task start (a service whose runs do not repeat).
+        self.drift = drift
         # (model, data) of a MuJoCo scene the service also serves, as Open X-Simulation's mujoco_io.py does.
         self.scene = scene
         self.calls: list = []
@@ -94,7 +96,7 @@ class Service:
             "task": task_id,
             "seed": seed,
             "step": 0,
-            "pos": np.array([0.0, 0.0, 0.2]),
+            "pos": np.array([self.drift * len(self.runs), 0.0, 0.2]),
             "grip": 0.04,
             "once": False,
             "open": True,
@@ -305,9 +307,9 @@ def test_the_facades_tools_run_on_the_service():
     }
     assert f._robot_base()["pos"] == [-0.6, 0.0, 0.9]
     with pytest.raises(
-        RuntimeError, match="rehearse_take needs the simulator's own process"
+        RuntimeError, match="setpoint_clock needs the simulator's own process"
     ):
-        f._worker_call("rehearse_take")
+        f._worker_call("setpoint_clock")
     f.close()
     assert service.closed
 
@@ -367,6 +369,45 @@ def test_a_simulator_of_another_size_than_its_model_text_is_refused(mujoco):
     f.reset()
     with pytest.raises(RuntimeError, match="rows of geom_xpos"):
         f._scene()
+
+
+def test_a_rehearsal_runs_in_a_second_run_and_leaves_the_episode_where_it_was():
+    service, e = env()
+    f = LiberoEnvFacade(e, meta={})
+    f.reset()
+    f.move_delta([0.05, 0.0, 0.0])
+    before, steps = f._eef().copy(), service.runs["run-0"]["step"]
+    saved = f._snapshot()
+    # The second run: the same seed, the episode's actions, and from here the calls.
+    twin = service.runs["run-1"]
+    assert e._run == "run-1" and twin["seed"] == 5 and twin["step"] == steps
+    assert np.array_equal(twin["actions"], service.runs["run-0"]["actions"])
+    f.move_delta([0.0, 0.1, 0.0])
+    assert twin["step"] > steps and service.runs["run-0"]["step"] == steps
+    assert not np.allclose(f._eef(), before)
+    f._restore(saved)
+    assert e._run == "run-0" and not twin["open"]
+    assert np.allclose(f._eef(), before)
+    out = f.move_delta([0.0, 0.0, 0.05])
+    assert service.runs["run-0"]["step"] == steps + out["steps_used"]
+    with pytest.raises(RuntimeError, match="no rehearsal is open"):
+        f._worker_call("rehearse_put")
+    # A reset inside a rehearsal closes both runs.
+    f._snapshot()
+    f.reset()
+    assert [r["open"] for r in service.runs.values()] == [False, False, False, True]
+    f.close()
+
+
+def test_a_second_run_that_is_not_where_the_episode_is_refuses_the_rehearsal():
+    service, e = env(Service(drift=1e-6))
+    f = LiberoEnvFacade(e, meta={})
+    f.reset()
+    with pytest.raises(RuntimeError, match="not where the episode is"):
+        f._snapshot()
+    assert e._run == "run-0" and not service.runs["run-1"]["open"]
+    f.move_delta([0.0, 0.0, 0.05])
+    f.close()
 
 
 @pytest.mark.parametrize(
