@@ -18,6 +18,9 @@ service: the run per episode, RLinf's shapes, the cameras as LIBERO hands them o
 from __future__ import annotations
 
 import base64
+import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -253,7 +256,7 @@ def test_a_reset_is_a_new_run_with_the_seed_and_rlinfs_fifteen_idle_steps():
     assert all(np.array_equal(a, [0, 0, 0, 0, 0, 0, -1]) for a in run["actions"])
     assert info == {}
     assert obs["main_images"].shape == (1, 256, 256, 3)
-    assert obs["states"].shape == (1, 8)
+    assert obs["states"].shape == (1, 8) and obs["states"].dtype == np.float32
     assert e.task_descriptions == [TASK]
     e.reset()
     assert not run["open"] and service.runs["run-1"]["open"]
@@ -469,8 +472,7 @@ def test_the_launcher_is_told_which_hooks_its_worker_loads(monkeypatch):
     "flags, named",
     [
         (["--record-dir", "x", "--setpoints"], "--record-dir"),
-        (["--side-camera"], "--side-camera"),
-        (["--privileged", "--mm-truth", "x"], "--privileged, --mm-truth"),
+        (["--record-dir", "x", "--side-camera", "--privileged"], "--record-dir"),
     ],
 )
 def test_the_server_refuses_what_the_service_does_not_serve(
@@ -482,3 +484,38 @@ def test_the_server_refuses_what_the_service_does_not_serve(
     with pytest.raises(SystemExit):
         env_server.main()
     assert f"--msp does not serve {named}" in capsys.readouterr().err
+
+
+def test_the_hooks_add_motorminds_scene_calls_without_loading_the_env_server():
+    # The service's worker imports the hooks after MuJoCo; the env server refuses to load then.
+    code = (
+        "import sys, json\n"
+        "from types import SimpleNamespace\n"
+        "from pi_embodied_services.robots.libero import msp_hooks\n"
+        "env = SimpleNamespace()\n"
+        "msp_hooks.attach(env)\n"
+        "assert 'pi_embodied_services.robots.libero.env_server' not in sys.modules\n"
+        "print(json.dumps({'names': sorted(n for n in vars(env) if n.startswith('mm_')),"
+        " 'static': env.mm_static()}))\n"
+    )
+    root = Path(msp_env.__file__).resolve().parents[3]
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "PYTHONPATH": str(root)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    seen = json.loads(out.stdout)
+    assert seen["names"] == [
+        "mm_frames",
+        "mm_mount_side",
+        "mm_project",
+        "mm_rays",
+        "mm_scene",
+        "mm_set_body",
+        "mm_static",
+        "mm_truth",
+    ]
+    # Nothing raises in the worker: a scene without a simulator answers with the error.
+    assert set(seen["static"]) == {"error"}

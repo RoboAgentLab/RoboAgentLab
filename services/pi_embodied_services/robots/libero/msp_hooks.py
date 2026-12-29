@@ -16,15 +16,17 @@
 
 An Open X-Simulation worker loads the functions its launcher names in ``OXS_WORKER_EXTENSIONS`` and answers
 calls to what they add to its environment (its ``msp/extensions.py``). :func:`attach` adds what the env server's
-own worker carries for the same modes: SPAR's setpoint motions (``setpoint.py``) and ETA0's measurement and goal
-(``eta0.py``). Both read the robot's controller at every step, which no sensor channel carries.
+own worker carries for the same modes: SPAR's setpoint motions (``setpoint.py``), ETA0's measurement and goal
+(``eta0.py``) and MotorMind's scene (``motormind_worker.py``). The first two read the robot's controller at
+every step, which no sensor channel carries; MotorMind mounts a camera, renders at its own size and, for its
+interface checks, casts rays and places bodies.
 
 This module is imported in the worker's Python, after MuJoCo: it must not import the env server.
 """
 
 from __future__ import annotations
 
-from pi_embodied_services.robots.libero import eta0, setpoint
+from pi_embodied_services.robots.libero import eta0, motormind_worker, setpoint
 
 #: The entry ``msp_env.make`` gives the service's launcher.
 ENTRY = __name__ + ":attach"
@@ -32,4 +34,4 @@ ENTRY = __name__ + ":attach"
 
 def attach(env) -> None:
     """Add the modes' calls to ``env`` (LIBERO's env around robosuite's), as attributes."""
-    eta0.on_worker(setpoint.on_worker(lambda: env))()
+    motormind_worker.on_worker(eta0.on_worker(setpoint.on_worker(lambda: env)))()
