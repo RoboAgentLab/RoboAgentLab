@@ -67,6 +67,14 @@ SUITES = {
     "libero_10": "10",
     "libero_90": "90",
 }
+#: LIBERO-PRO's suites the service registers: four of LIBERO's, each perturbed four ways (the published task files).
+SUITES.update(
+    {
+        f"{suite}_{kind}": f"{SUITES[suite]}-{kind}"
+        for suite in ("libero_spatial", "libero_object", "libero_goal", "libero_10")
+        for kind in ("lan", "object", "swap", "task")
+    }
+)
 #: LIBERO's camera names and the service's channel names for them.
 CAMERAS = {"agentview": "agentview", "robot0_eye_in_hand": "wrist"}
 #: The sizes the service renders: the last step's frame, and two it renders when read.
@@ -104,7 +112,8 @@ def task_id(suite: str, task: int) -> str:
     """The service's id of ``task`` in ``suite``."""
     if suite not in SUITES:
         raise Refusal(
-            f"--msp serves {sorted(SUITES)}, not {suite!r} (LIBERO-PRO and LIBERO-plus are not registered)"
+            f"--msp serves {sorted(SUITES)}, not {suite!r} (LIBERO-PRO's other suites and LIBERO-plus are not "
+            "registered)"
         )
     return f"libero-{SUITES[suite]}-{int(task):02d}"
 
