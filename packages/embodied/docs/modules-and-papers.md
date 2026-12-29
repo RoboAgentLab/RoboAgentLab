@@ -1696,8 +1696,8 @@ node packages/embodied/src/scripts/gate.mjs current --kind memory --store <dir>
 | gate | accepted when |
 | --- | --- |
 | `none` | always, without evidence |
-| `train_success`, `held_out` | the candidate's rate on the gate's suite reaches the threshold |
-| `parent_vs_candidate` | over the same episodes and the same composition, the candidate's rate minus the parent's reaches the threshold |
+| `train_success`, `held_out` | the candidate's rate on the gate's suite (or the mean of its `--metric`) reaches the threshold |
+| `parent_vs_candidate` | over the same episodes and the same composition, the candidate's rate minus the parent's (or the improvement of the mean of its `--metric`) reaches the threshold |
 | `human` | a person accepts it (`judge --accept --by <name> --reason <text>`) |
 
 Every gate but `held_out` may name no suite; its reports are then of episodes run without one (a robot without a
@@ -1715,7 +1715,34 @@ for the others, unless the revision names the field (`--allow`). With
 decision counts the episodes only one of the two solved, and gives how often a fair coin would favour the candidate at
 least that much: `only the candidate solved 4, only the parent 1 (by chance 18.8%)`. By default this decides nothing.
 `--max-chance 0.05` also rejects a candidate above that. The number is right for one comparison whose episodes were
-chosen beforehand: with many candidates, or episodes added after a look at the result, luck passes more often. A
+chosen beforehand: with many candidates, or episodes added after a look at the result, luck passes more often.
+
+A threshold gate can read a number in place of the success rate (`--metric <name> --better higher|lower`): the mean of
+that number over the episodes the rate would count (the scored ones, with a suite those a split of it claims; a plain
+mean over episodes, whatever the suite's scoring rule weights). The number is one of an episode's own (`env_steps`,
+`turns`, `tool_calls`, `cost_usd`) or one of its `metrics`: an eval cell's `result.json` may hold `metrics`, finite
+numbers by name (a lower-case letter, then lower-case letters, digits or `_`; another name or value is refused when the
+report is built), and a training job's report holds each evaluation episode's `task_return`, and its `x_displacement`
+when no episode ended unstable (an unstable episode reports 0 m, which is no measurement, and the job's account does
+not say which episode it was, so such a report has no displacement at all). `--threshold` is then in the metric's unit:
+what the candidate's mean must reach (at least it when higher is better, at most it when lower is), and for
+`parent_vs_candidate` how much better the candidate's mean must be than the parent's. An episode without the number
+decides nothing, and the refusal names it. The reason gives both means, and the count beside it is of the episodes in
+which one of the two did strictly better (`--max-chance` reads that count); under `--regressions-suite` the candidate's
+mean there must not be worse than its parent's.
+
+```bash
+node packages/embodied/src/scripts/gate.mjs propose --kind reward --parent <record> --candidate <record> \
+  --gate parent_vs_candidate --episodes 20 --metric task_return --better higher --threshold 5 --store <dir>
+```
+
+`--max-lost <n>` (`parent_vs_candidate`, with or without a metric) rejects a candidate that fails more than n episodes
+its parent solved; 0 keeps every success of the incumbent. A metric gate does not compare success: a candidate that
+spends fewer steps because it gives up sooner passes, so the reason states both success rates, and `--max-lost` or a
+`--regressions-suite` is what holds success. What this does not do: a mean hides the spread (two
+candidates with the same mean and very different worst episodes pass alike), the sign test is the only test made, a
+gate reads one metric (a rule over two, or per group of episodes, takes one revision each or a person), the margin is
+absolute and not a share of the parent's value, and "strictly better" is a small positive threshold. A
 decision is stored with its reason and evidence and is final (`decide` exits 0 accepted, 2 rejected, 1 when the
 evidence cannot decide). `current` gives the record a run of that kind reads: the accepted candidates followed from
 the parent (where two were accepted on one parent, the one decided last). Revisions are kept under
