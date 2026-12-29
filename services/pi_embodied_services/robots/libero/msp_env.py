@@ -26,22 +26,38 @@ are: this class answers what the facade asks of ``LiberoEnv``, in the same shape
 - ``render_camera`` and ``get_camera_meta`` serve the sizes the service renders (256, 512 and 1024, square), as
   LIBERO hands them over: the bottom row first and the depth buffer normalized between the near and far planes.
 - ``env.workers[0].env_call`` answers ``ground_truth_poses`` and ``robot_base_pose`` from the service's ground
-  truth channels. What needs the simulator itself (collision world, grip geometry, touch, setpoints, MotorMind's
-  rig, a rehearsal's snapshot, recording) is not served: the call returns ``{"error": ...}``, which the facade
+  truth channels, and ``collision_world``, ``grip_geometry`` and ``touch_state`` from its MuJoCo channels
+  (``mujoco/...``): the model is compiled here once from its MJCF text, without its textures, for its names and
+  fixed sizes; the poses, sensor values and contacts are the simulator's own at this step, not recomputed.
+- A rehearsal (``rehearse_take`` / ``rehearse_put``, code mode's ``rehearse``) runs in a second run of the
+  task: the same seed and the episode's actions so far, checked against the episode's simulator state, takes
+  the calls until the rehearsal ends and is then closed. The episode's own run is never stepped by it.
+- Any other call goes to the service's ``call_extension``: what ``msp_hooks.attach`` added in the service's
+  worker (SPAR's setpoint motions, ETA0's measurement and goal). ``make`` names that function to the launcher.
+  What is not among them (MotorMind's rig, recording) comes back as ``{"error": ...}``, which the facade
   raises, and ``main`` refuses the flags that depend on them.
 """
 
 from __future__ import annotations
 
+import base64
+import os
+import sys
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 
 from pi_embodied_services.robots.gym_bridge.adapters import msp
 from pi_embodied_services.robots.gym_bridge.adapters.clone import Refusal
-from pi_embodied_services.utils import ground_truth
+from pi_embodied_services.robots.libero import msp_hooks
+from pi_embodied_services.utils import collision, ground_truth
+from pi_embodied_services.utils.geometry import mujoco_grip_state
+from pi_embodied_services.utils.touch import mujoco_touch_state
 
 #: The suites the service registers, and the short name in its task ids.
 SUITES = {
@@ -68,6 +84,20 @@ ARM = {
 STEP_CHANNELS = ("rgb/agentview", "rgb/wrist", *ARM.values())
 TRUTH = "truth/pose/"
 BASE = "robot0_base"
+#: The service's MuJoCo channels (Open X-Simulation's ``msp/mujoco_io.py``): the model's text, and what the
+#: simulator holds at a step. A contact row is geom1, geom2, efc_address, dist, pos 3, frame 9, force 6.
+MODEL = "mujoco/xml"
+HELD = {
+    "xpos": "mujoco/xpos",
+    "geom_xpos": "mujoco/geom_xpos",
+    "geom_xmat": "mujoco/geom_xmat",
+    "site_xpos": "mujoco/site_xpos",
+    "site_xmat": "mujoco/site_xmat",
+    "sensordata": "mujoco/sensordata",
+}
+CONTACTS = "mujoco/contacts"
+#: What two runs of a task are compared by: the simulator's integration state, else the arm.
+STATE = "mujoco/state"
 
 
 def task_id(suite: str, task: int) -> str:
@@ -89,11 +119,103 @@ def axis_angle(quat_xyzw) -> np.ndarray:
     return (q[:3] * 2.0 * np.arccos(q[3])) / den
 
 
+def wire(value):
+    """A call's arguments as the service's extensions take them: JSON, an array as its bytes."""
+    if isinstance(value, np.ndarray):
+        data = base64.b64encode(np.ascontiguousarray(value).tobytes()).decode("ascii")
+        return {
+            "__ndarray__": data,
+            "dtype": str(value.dtype),
+            "shape": list(value.shape),
+        }
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, Mapping):
+        return {str(k): wire(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [wire(v) for v in value]
+    return value
+
+
+def unwire(value):
+    """A call's result, its arrays as arrays again."""
+    if isinstance(value, dict):
+        if "__ndarray__" in value:
+            raw = base64.b64decode(value["__ndarray__"])
+            return (
+                np.frombuffer(raw, dtype=value["dtype"]).reshape(value["shape"]).copy()
+            )
+        if "__bytes__" in value:
+            return base64.b64decode(value["__bytes__"])
+        return {k: unwire(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [unwire(v) for v in value]
+    return value
+
+
+def load_mujoco():
+    """The mujoco package, loaded without a GL library: nothing renders in this process (the env server
+    names EGL for the simulator it otherwise runs itself, and a host may have none)."""
+    if "mujoco" not in sys.modules:
+        held = os.environ.get("MUJOCO_GL")
+        os.environ["MUJOCO_GL"] = "disable"
+        try:
+            import mujoco  # noqa: F401
+        except ImportError as e:
+            raise Refusal(
+                "the collision world, grip geometry and touch of an MSP run need the mujoco package here"
+            ) from e
+        finally:
+            if held is None:
+                del os.environ["MUJOCO_GL"]
+            else:
+                os.environ["MUJOCO_GL"] = held
+    return sys.modules["mujoco"]
+
+
+class _Model:
+    """A compiled model under the names robosuite's wrapper gives it (``<kind>_name2id``, ``<kind>_id2name``);
+    everything else is the model's own."""
+
+    def __init__(self, raw):
+        self._model = raw
+
+    def __getattr__(self, name: str):
+        kind, _, way = name.rpartition("_")
+        if way in ("name2id", "id2name") and kind:
+            mujoco = load_mujoco()
+            obj = getattr(mujoco.mjtObj, "mjOBJ_" + kind.upper())
+            if way == "id2name":
+                return lambda i: mujoco.mj_id2name(self._model, obj, int(i))
+
+            def name2id(text: str) -> int:
+                i = mujoco.mj_name2id(self._model, obj, text)
+                if i < 0:
+                    raise ValueError(f"the model has no {kind} {text!r}")
+                return i
+
+            return name2id
+        return getattr(self._model, name)
+
+
+def compile_model(text: str) -> _Model:
+    """The model of an MJCF text, without its textures (they change no pose, size or contact)."""
+    mujoco = load_mujoco()
+    root = ET.fromstring(text)
+    for asset in root.iter("asset"):
+        for texture in list(asset.findall("texture")):
+            asset.remove(texture)
+        for material in asset.findall("material"):
+            material.attrib.pop("texture", None)
+    return _Model(mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode")))
+
+
 class _Worker:
     """What the facade asks of the env's worker process: ``env_call``."""
 
     def __init__(self, env: MspLiberoEnv):
         self._env = env
+        self._touch_ids: dict = {}
 
     def env_call(self, method: str, args=(), kwargs=None, target: str = "self"):
         try:
@@ -101,11 +223,33 @@ class _Worker:
                 return self._env.truth_poses()
             if method == "robot_base_pose":
                 return self._env.truth_poses((BASE,))[BASE]
+            if method == "collision_world":
+                sim = self._env.sim()
+                base = sim.data.xpos[sim.model.body_name2id(BASE)]
+                return {"obstacles": collision.mujoco_collision_world(sim, base)}
+            if method == "grip_geometry":
+                return mujoco_grip_state(self._env.sim(contacts=True))
+            if method == "touch_state":
+                given = dict(zip(("objects",), args or ()), **(kwargs or {}))
+                sim = self._env.sim(contacts=True)
+                return mujoco_touch_state(
+                    sim,
+                    objects=bool(given.get("objects", False)),
+                    cache=self._touch_ids,
+                    force=lambda i: sim.data.contact[i].force,
+                )
+            if method == "rehearse_take":
+                return self._env.rehearse_take()
+            if method == "rehearse_put":
+                return self._env.rehearse_put()
         except Exception as e:  # noqa: BLE001  as the worker's own calls: a result, not a dead worker
             return {"error": f"{type(e).__name__}: {e}"}
-        return {
-            "error": f"{method} needs the simulator's own process, which an MSP service does not open"
-        }
+        try:
+            return self._env.extension(method, args or (), kwargs or {})
+        except Exception as e:  # noqa: BLE001
+            return {
+                "error": f"{method} is not among the calls the MSP service's worker answers ({e})"
+            }
 
 
 class _Inner:
@@ -138,14 +282,16 @@ class MspLiberoEnv:
         self._seed = int(seed)
         self._max = int(max_episode_steps)
         self._wait, self._poll = float(wait_s), float(poll_s)
-        self._run: str | None = None
-        self._step = 0
-        self._ended = False
+        # The run the calls go to (its id, step, whether it ended, the actions it took), and under a rehearsal
+        # the episode's own (``live``). Not this module's class, so that a snapshot of this object
+        # (``sim_snapshot.take_graph``) holds it as it is and leaves the two runs to rehearse_take / rehearse_put.
+        self._at = SimpleNamespace(run=None, step=0, ended=False, actions=[], live=None)
         self._once = False
         self._elapsed = 0
         self._return = 0.0
         self._channels: dict[str, dict] = {}
         self._range: tuple[float, float] | None = None
+        self._model: _Model | None = None
         self.receipt: dict | None = None
         self.current_raw_obs: list = [None]
         self.task_descriptions: list = [None]
@@ -153,34 +299,49 @@ class MspLiberoEnv:
 
     # ---- the run ----
 
-    def _open(self) -> dict:
+    _run = property(
+        lambda self: self._at.run, lambda self, v: setattr(self._at, "run", v)
+    )
+    _step = property(
+        lambda self: self._at.step, lambda self, v: setattr(self._at, "step", v)
+    )
+    _ended = property(
+        lambda self: self._at.ended, lambda self, v: setattr(self._at, "ended", v)
+    )
+
+    def _start(self, at: SimpleNamespace) -> tuple[dict, dict]:
+        """A new run of the task into ``at``, at step 0: its receipt and its first state."""
         receipt = self._link.call(
             "start_run", task_id=self.task, controller="agent", seed=self._seed
         )
-        self._run = receipt["run_id"]
-        self.receipt = receipt
+        at.run, at.step, at.ended, at.actions = receipt["run_id"], 0, False, []
         deadline = time.monotonic() + self._wait
         while receipt["state"] not in msp.LIVE:
             if receipt["state"] in msp.TERMINAL or receipt["state"] == "unknown":
                 raise Refusal(
-                    f"MSP run {self._run} of {self.task} is {receipt['state']} before any action: {receipt!r}"
+                    f"MSP run {at.run} of {self.task} is {receipt['state']} before any action: {receipt!r}"
                 )
             if time.monotonic() >= deadline:
                 raise Refusal(
-                    f"MSP run {self._run} of {self.task} was not ready within {self._wait:g} s"
+                    f"MSP run {at.run} of {self.task} was not ready within {self._wait:g} s"
                 )
             time.sleep(self._poll)
-            self.receipt = receipt = self._link.call("get_run", run_id=self._run)
-        state = self._link.call("observe", run_id=self._run)
+            receipt = self._link.call("get_run", run_id=at.run)
+        state = self._link.call("observe", run_id=at.run)
         if state.get("step_index") != 0:
             raise Refusal(
-                f"MSP run {self._run} starts at step {state.get('step_index')!r}, not 0"
+                f"MSP run {at.run} starts at step {state.get('step_index')!r}, not 0"
             )
         spec = state.get("action_spec") or {}
         if list(spec.get("shape") or []) != [7]:
             raise Refusal(
                 f"{self.task} states the action {spec!r}, not LIBERO's seven numbers"
             )
+        at.ended = bool(state.get("ended"))
+        return receipt, state
+
+    def _open(self) -> dict:
+        self.receipt, state = self._start(self._at)
         described = self._link.call("describe_sensors", run_id=self._run)
         self._channels = dict(described.get("channels") or described)
         missing = [c for c in STEP_CHANNELS if c not in self._channels]
@@ -188,13 +349,19 @@ class MspLiberoEnv:
             raise Refusal(f"{self.task} has no channel {missing}")
         text = (state.get("native_state") or {}).get("instruction")
         self.task_descriptions = [text if isinstance(text, str) else None]
-        self._step, self._ended = 0, bool(state.get("ended"))
         return state
 
     def _close_run(self) -> None:
-        run, self._run = self._run, None
-        if run is not None:
-            self.receipt = self._link.call("close_run", run_id=run)
+        at, live = self._at, self._at.live
+        twin = at.run if live is not None else None
+        run = live.run if live is not None else at.run
+        at.run, at.live = None, None
+        try:
+            if twin is not None:
+                self._link.call("close_run", run_id=twin)
+        finally:
+            if run is not None:
+                self.receipt = self._link.call("close_run", run_id=run)
 
     def shut(self) -> None:
         try:
@@ -202,23 +369,88 @@ class MspLiberoEnv:
         finally:
             self._link.close()
 
-    def _read(self, channels: Sequence[str]) -> dict[str, np.ndarray]:
-        if self._run is None:
+    def _read(
+        self, channels: Sequence[str], at: SimpleNamespace | None = None
+    ) -> dict[str, np.ndarray]:
+        at = self._at if at is None else at
+        if at.run is None:
             raise Refusal("no episode is open: reset first")
         unknown = [c for c in channels if c not in self._channels]
         if unknown:
             raise Refusal(f"{self.task} has no channel {unknown}")
         frame = self._link.call(
             "read_sensors",
-            run_id=self._run,
+            run_id=at.run,
             channels=list(channels),
-            expected_step=self._step,
+            expected_step=at.step,
         )
-        if frame.get("step_index") != self._step:
+        if frame.get("step_index") != at.step:
             raise Refusal(
-                f"MSP read step {frame.get('step_index')!r} of run {self._run}, not step {self._step}"
+                f"MSP read step {frame.get('step_index')!r} of run {at.run}, not step {at.step}"
             )
         return {c: msp.decode(frame["samples"][c]) for c in channels}
+
+    # ---- a rehearsal: a second run of the task, brought to where the episode is ----
+
+    def rehearse_take(self) -> dict:
+        """Start a second run with the episode's seed, give it the episode's actions so far, check that its
+        simulator is where the episode's is, and send the calls there until ``rehearse_put``."""
+        at = self._at
+        if at.live is not None:
+            raise Refusal("a rehearsal is already open")
+        if at.run is None:
+            raise Refusal("no episode is open: reset first")
+        twin = SimpleNamespace(run=None, step=0, ended=False, actions=[])
+        try:
+            self._start(twin)
+            for action in at.actions:
+                state = self._link.call(
+                    "step", run_id=twin.run, expected_step=twin.step, action=action
+                )
+                twin.step += 1
+                twin.ended = bool(state.get("ended"))
+            twin.actions = list(at.actions)
+            same = [STATE] if STATE in self._channels else list(ARM.values())
+            here, there = self._read(same), self._read(same, twin)
+            if not all(np.array_equal(here[c], there[c]) for c in same):
+                raise Refusal(
+                    f"a second run of {self.task} with the same seed and the same {len(at.actions)} actions is "
+                    "not where the episode is, so a rehearsal in it would say nothing of the episode"
+                )
+        except BaseException:
+            if twin.run is not None:
+                try:
+                    self._link.call("close_run", run_id=twin.run)
+                except Exception:  # noqa: BLE001  the first failure is the one to report
+                    pass
+            raise
+        at.live = SimpleNamespace(
+            run=at.run, step=at.step, ended=at.ended, actions=at.actions
+        )
+        at.run, at.step, at.ended, at.actions = (
+            twin.run,
+            twin.step,
+            twin.ended,
+            twin.actions,
+        )
+        return {}
+
+    def rehearse_put(self) -> dict:
+        """Close the rehearsal's run; the calls go to the episode's own again, which it never stepped."""
+        at, live = self._at, self._at.live
+        if live is None:
+            raise Refusal("no rehearsal is open")
+        twin = at.run
+        at.run, at.step, at.ended, at.actions = (
+            live.run,
+            live.step,
+            live.ended,
+            live.actions,
+        )
+        at.live = None
+        if twin is not None:
+            self._link.call("close_run", run_id=twin)
+        return {}
 
     # ---- the observation ----
 
@@ -260,11 +492,12 @@ class MspLiberoEnv:
             raise Refusal(
                 f"a LIBERO action is seven finite numbers, not {a.tolist()!r}"
             )
+        sent = np.clip(a, -1.0, 1.0).tolist()
         state = self._link.call(
             "step",
             run_id=self._run,
             expected_step=self._step,
-            action=np.clip(a, -1.0, 1.0).tolist(),
+            action=sent,
         )
         if state.get("step_index") != self._step + 1:
             raise Refusal(
@@ -272,6 +505,7 @@ class MspLiberoEnv:
             )
         self._step += 1
         self._ended = bool(state.get("ended"))
+        self._at.actions.append(sent)
         raw = self._raw()
         self.current_raw_obs = [raw]
         return raw, bool(state.get("success"))
@@ -400,6 +634,59 @@ class MspLiberoEnv:
             n: ground_truth.pose(got[TRUTH + n][:3], got[TRUTH + n][3:]) for n in names
         }
 
+    def extension(
+        self, method: str, args: Sequence = (), kwargs: Mapping | None = None
+    ):
+        """A call to what the launcher's extensions added in the service's worker (``msp_hooks.py``)."""
+        if self._run is None:
+            raise Refusal("no episode is open: reset first")
+        answer = self._link.call(
+            "call_extension",
+            run_id=self._run,
+            method=method,
+            expected_step=self._step,
+            args=wire(list(args)),
+            kwargs=wire(dict(kwargs or {})),
+        )
+        return unwire(answer["result"])
+
+    def sim(self, contacts: bool = False) -> SimpleNamespace:
+        """The simulator at this step as the ``sim.model`` / ``sim.data`` pair the MuJoCo helpers read
+        (``utils/collision.py``, ``geometry.py``, ``touch.py``): the model compiled once per process from the
+        service's MJCF text (every run of a task has the same one), the data the service's own arrays."""
+        if self._model is None:
+            text = self._read([MODEL])[MODEL]
+            self._model = compile_model(text.tobytes().decode("utf-8"))
+        m = self._model
+        wanted = {k: c for k, c in HELD.items() if c in self._channels}
+        got = self._read([*wanted.values(), *([CONTACTS] if contacts else [])])
+        data = SimpleNamespace(**{k: got[c] for k, c in wanted.items()})
+        for k, n in (("xpos", m.nbody), ("geom_xpos", m.ngeom), ("site_xpos", m.nsite)):
+            if len(getattr(data, k)) != n:
+                raise Refusal(
+                    f"the model compiled from {MODEL} has {n} rows of {k}, the service {len(getattr(data, k))}"
+                )
+        data.body_xpos = data.xpos
+        if not hasattr(data, "sensordata"):
+            data.sensordata = np.zeros(0)
+        if contacts:
+            rows = got[CONTACTS]
+            rows = rows[rows[:, 0] >= 0]
+            data.contact = [
+                SimpleNamespace(
+                    geom1=int(r[0]),
+                    geom2=int(r[1]),
+                    efc_address=int(r[2]),
+                    dist=float(r[3]),
+                    pos=r[4:7],
+                    frame=r[7:16],
+                    force=r[16:22],
+                )
+                for r in rows
+            ]
+            data.ncon = len(data.contact)
+        return SimpleNamespace(model=m, data=data)
+
 
 def make(
     suite: str,
@@ -411,7 +698,17 @@ def make(
     timeout_s: float = 600.0,
 ) -> MspLiberoEnv:
     """The LIBERO task behind the service that ``launcher`` starts (``gym_bridge/adapters/msp.py``)."""
-    link = msp.StdioLink(msp.launcher_command(launcher), timeout_s=timeout_s)
+    # The service's worker loads this package's hooks (msp_hooks.py), from where this process has the package.
+    package = Path(__file__).resolve().parents[3]
+    paths = filter(None, [str(package), os.environ.get("PYTHONPATH")])
+    link = msp.StdioLink(
+        msp.launcher_command(launcher),
+        timeout_s=timeout_s,
+        env={
+            "OXS_WORKER_EXTENSIONS": msp_hooks.ENTRY,
+            "PYTHONPATH": os.pathsep.join(paths),
+        },
+    )
     try:
         return MspLiberoEnv(
             link, suite=suite, task=task, seed=seed, max_episode_steps=max_episode_steps

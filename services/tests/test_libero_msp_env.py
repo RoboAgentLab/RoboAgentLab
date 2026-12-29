@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import base64
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -26,9 +28,44 @@ import pytest
 from pi_embodied_services.robots.gym_bridge.adapters.clone import Refusal
 from pi_embodied_services.robots.libero import env_server, msp_env
 from pi_embodied_services.robots.libero.env_server import LiberoEnvFacade
+from pi_embodied_services.utils import collision
+from pi_embodied_services.utils.geometry import mujoco_grip_state
+from pi_embodied_services.utils.touch import mujoco_touch_state
 
 NEAR, FAR = 0.01, 50.0
 TASK = "pick up the cube"
+#: A table, a cube on it squeezed one millimetre by two fixed finger pads, and the wrist's sensors, under the
+#: names robosuite gives a Panda's.
+SCENE = """
+<mujoco>
+  <asset>
+    <texture name="wood" type="2d" builtin="checker" width="8" height="8"/>
+    <material name="wood" texture="wood"/>
+  </asset>
+  <worldbody>
+    <geom name="floor" type="plane" size="2 2 0.1"/>
+    <body name="table" pos="0.3 0 0.2">
+      <geom name="table_top" type="box" size="0.3 0.3 0.2" material="wood"/>
+    </body>
+    <body name="cube_1" pos="0.3 0 0.43">
+      <freejoint/>
+      <geom name="cube_g" type="box" size="0.02 0.02 0.02"/>
+    </body>
+    <body name="robot0_base" pos="-0.3 0 0.4">
+      <geom name="robot0_link" type="box" size="0.05 0.05 0.05" pos="0 0 0.5"/>
+      <body name="gripper0_hand" pos="0.6 0 0.05">
+        <site name="gripper0_grip_site"/>
+        <geom name="gripper0_finger1_pad_collision" type="box" size="0.005 0.01 0.01" pos="-0.024 0 0"/>
+        <geom name="gripper0_finger2_pad_collision" type="box" size="0.005 0.01 0.01" pos="0.024 0 0"/>
+      </body>
+    </body>
+  </worldbody>
+  <sensor>
+    <force name="gripper0_force_ee" site="gripper0_grip_site"/>
+    <torque name="gripper0_torque_ee" site="gripper0_grip_site"/>
+  </sensor>
+</mujoco>
+"""
 
 
 class Service:
@@ -36,8 +73,16 @@ class Service:
     0.7 m above a table looking straight down (depth 0.7 m everywhere, a marker in the top-left pixel), success
     once the arm is above z = 0.5. It keeps the protocol's refusals and a log of every call."""
 
-    def __init__(self, horizon=10000, shape=(7,)):
+    def __init__(
+        self, horizon=10000, shape=(7,), scene=None, drift=0.0, extensions=None
+    ):
         self.horizon, self.shape = horizon, shape
+        # What the launcher's extensions added in the worker: name -> function of the run and the arguments.
+        self.extensions = extensions
+        # How far apart two runs of the task start (a service whose runs do not repeat).
+        self.drift = drift
+        # (model, data) of a MuJoCo scene the service also serves, as Open X-Simulation's mujoco_io.py does.
+        self.scene = scene
         self.calls: list = []
         self.runs: dict = {}
         self.closed = False
@@ -56,7 +101,7 @@ class Service:
             "task": task_id,
             "seed": seed,
             "step": 0,
-            "pos": np.array([0.0, 0.0, 0.2]),
+            "pos": np.array([self.drift * len(self.runs), 0.0, 0.2]),
             "grip": 0.04,
             "once": False,
             "open": True,
@@ -99,6 +144,19 @@ class Service:
         run["step"] += 1
         return self._state(run)
 
+    def call_extension(self, run_id, method, expected_step, args, kwargs):
+        run = self._live(run_id)
+        if self.extensions is None:
+            raise AttributeError("call_extension")  # an older service has no such tool
+        if expected_step != run["step"]:
+            raise Refusal("MSP call_extension: stale_step")
+        if method not in self.extensions:
+            raise Refusal("MSP call_extension: unknown_extension_call")
+        result = self.extensions[method](
+            run, *msp_env.unwire(args), **msp_env.unwire(kwargs)
+        )
+        return {"result": msp_env.wire(result), "step_index": run["step"]}
+
     def close_run(self, run_id):
         self._live(run_id)["open"] = False
         return {"run_id": run_id, "state": "closed"}
@@ -126,6 +184,21 @@ class Service:
                 out[f"camera/{tail}/intrinsics"] = np.array(
                     [[size / 2, 0, size / 2], [0, size / 2, size / 2], [0, 0, 1.0]]
                 )
+        if self.scene is not None:
+            mujoco = msp_env.load_mujoco()
+            m, d = self.scene
+            out["mujoco/xml"] = np.frombuffer(SCENE.encode(), dtype=np.uint8)
+            for name in ("xpos", "geom_xpos", "geom_xmat", "site_xpos", "site_xmat"):
+                out["mujoco/" + name] = np.array(getattr(d, name))
+            out["mujoco/sensordata"] = np.array(d.sensordata)
+            rows = np.zeros((16, 22))
+            rows[:, :3] = -1
+            force = np.zeros(6)
+            for i in range(d.ncon):
+                c = d.contact[i]
+                mujoco.mj_contactForce(m, d, i, force)
+                rows[i] = [*c.geom, c.efc_address, c.dist, *c.pos, *c.frame, *force]
+            out["mujoco/contacts"] = rows
         return out
 
     def describe_sensors(self, run_id):
@@ -148,6 +221,14 @@ class Service:
                 "data": base64.b64encode(v.tobytes()).decode() if image else v.tolist(),
             }
         return {"step_index": run["step"], "samples": samples}
+
+
+@pytest.fixture
+def mujoco():
+    try:
+        return msp_env.load_mujoco()
+    except Refusal:
+        pytest.skip("no mujoco package here")
 
 
 def env(service=None, **kw):
@@ -244,9 +325,9 @@ def test_the_facades_tools_run_on_the_service():
     }
     assert f._robot_base()["pos"] == [-0.6, 0.0, 0.9]
     with pytest.raises(
-        RuntimeError, match="touch_state needs the simulator's own process"
+        RuntimeError, match="setpoint_clock is not among the calls the MSP service"
     ):
-        f._worker_call("touch_state", objects=False)
+        f._worker_call("setpoint_clock")
     f.close()
     assert service.closed
 
@@ -261,13 +342,135 @@ def test_a_task_with_another_action_or_without_the_channels_is_refused():
         e.reset()
 
 
+def test_the_planning_world_the_grip_and_touch_come_from_the_services_simulator(
+    mujoco,
+):
+    m = mujoco.MjModel.from_xml_string(SCENE)
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    assert d.ncon >= 2
+    service, e = env(Service(scene=(m, d)))
+    f = LiberoEnvFacade(e, meta={})
+    f.reset()
+    # What the same helpers say of the simulator itself, read where the simulator runs.
+    there = SimpleNamespace(model=msp_env._Model(m), data=d)
+    base = d.xpos[m.body("robot0_base").id]
+    world = f._scene()
+    assert world == collision.mujoco_collision_world(there, base)
+    cube = next(b for b in world if b["name"] == "cube_1")
+    assert np.allclose(cube["position"], [0.3, 0.0, 0.43])
+    assert not any(b["name"].startswith(("robot0_", "gripper0_")) for b in world)
+    grip = f._grip_mech()
+    assert grip == mujoco_grip_state(there)
+    assert np.allclose(grip["site_xyz"], [0.3, 0.0, 0.45])
+    assert {c["other_geom"] for c in grip["contacts"]} == {"cube_g"}
+    touch = f._worker_call("touch_state", objects=True)
+    assert touch == mujoco_touch_state(there, objects=True)
+    assert [p["touching"] for p in touch["pads"]] == [["cube_g"], ["cube_g"]]
+    assert all(p["in_contact"] and p["normal_N"] > 0 for p in touch["pads"])
+    assert len(touch["wrist"]["force_N"]) == 3
+    # The model's text is read once; a second episode reads only what the simulator holds.
+    f.reset()
+    f._scene()
+    read = [a["channels"] for tool, a in service.calls if tool == "read_sensors"]
+    assert sum("mujoco/xml" in channels for channels in read) == 1
+
+
+def test_a_simulator_of_another_size_than_its_model_text_is_refused(mujoco):
+    m = mujoco.MjModel.from_xml_string(
+        SCENE.replace('<geom name="floor" type="plane" size="2 2 0.1"/>', "")
+    )
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    _, e = env(Service(scene=(m, d)))
+    f = LiberoEnvFacade(e, meta={})
+    f.reset()
+    with pytest.raises(RuntimeError, match="rows of geom_xpos"):
+        f._scene()
+
+
+def test_a_rehearsal_runs_in_a_second_run_and_leaves_the_episode_where_it_was():
+    service, e = env()
+    f = LiberoEnvFacade(e, meta={})
+    f.reset()
+    f.move_delta([0.05, 0.0, 0.0])
+    before, steps = f._eef().copy(), service.runs["run-0"]["step"]
+    saved = f._snapshot()
+    # The second run: the same seed, the episode's actions, and from here the calls.
+    twin = service.runs["run-1"]
+    assert e._run == "run-1" and twin["seed"] == 5 and twin["step"] == steps
+    assert np.array_equal(twin["actions"], service.runs["run-0"]["actions"])
+    f.move_delta([0.0, 0.1, 0.0])
+    assert twin["step"] > steps and service.runs["run-0"]["step"] == steps
+    assert not np.allclose(f._eef(), before)
+    f._restore(saved)
+    assert e._run == "run-0" and not twin["open"]
+    assert np.allclose(f._eef(), before)
+    out = f.move_delta([0.0, 0.0, 0.05])
+    assert service.runs["run-0"]["step"] == steps + out["steps_used"]
+    with pytest.raises(RuntimeError, match="no rehearsal is open"):
+        f._worker_call("rehearse_put")
+    # A reset inside a rehearsal closes both runs.
+    f._snapshot()
+    f.reset()
+    assert [r["open"] for r in service.runs.values()] == [False, False, False, True]
+    f.close()
+
+
+def test_a_second_run_that_is_not_where_the_episode_is_refuses_the_rehearsal():
+    service, e = env(Service(drift=1e-6))
+    f = LiberoEnvFacade(e, meta={})
+    f.reset()
+    with pytest.raises(RuntimeError, match="not where the episode is"):
+        f._snapshot()
+    assert e._run == "run-0" and not service.runs["run-1"]["open"]
+    f.move_delta([0.0, 0.0, 0.05])
+    f.close()
+
+
+def test_any_other_worker_call_goes_to_the_services_extensions():
+    def scaled(run, values, by=1.0):
+        return {"at": run["step"], "values": np.asarray(values) * by, "pos": run["pos"]}
+
+    service, e = env(Service(extensions={"scaled": scaled}))
+    f = LiberoEnvFacade(e, meta={})
+    f.reset()
+    out = f._worker_call("scaled", np.array([1.0, 2.0]), by=3)
+    assert out["at"] == 15 and isinstance(out["values"], np.ndarray)
+    assert out["values"].tolist() == [3.0, 6.0] and np.allclose(out["pos"], f._eef())
+    tool, sent = service.calls[-1]
+    assert tool == "call_extension" and sent["expected_step"] == 15
+    assert sent["args"][0]["shape"] == [2] and sent["kwargs"] == {"by": 3}
+    with pytest.raises(RuntimeError, match="unknown_extension_call"):
+        f._worker_call("mm_static")
+    f.close()
+
+
+def test_the_launcher_is_told_which_hooks_its_worker_loads(monkeypatch):
+    seen = {}
+
+    class Link(Service):
+        def __init__(self, command, timeout_s=600.0, env=None):
+            super().__init__()
+            seen.update(command=command, env=dict(env))
+
+    monkeypatch.setattr(msp_env.msp, "StdioLink", Link)
+    e = msp_env.make("libero_goal", 2, 0, launcher=[sys.executable, "server.py"])
+    assert e.task == "libero-goal-02"
+    assert (
+        seen["env"]["OXS_WORKER_EXTENSIONS"]
+        == "pi_embodied_services.robots.libero.msp_hooks:attach"
+    )
+    first = seen["env"]["PYTHONPATH"].split(":")[0]
+    assert (Path(first) / "pi_embodied_services" / "robots" / "libero").is_dir()
+
+
 @pytest.mark.parametrize(
     "flags, named",
     [
-        (["--touch"], "--touch"),
-        (["--record-dir", "x", "--geometry"], "--record-dir, --geometry"),
-        (["--setpoints", "--side-camera"], "--setpoints, --side-camera"),
-        (["--ik", "http://127.0.0.1:1"], "--ik"),
+        (["--record-dir", "x", "--setpoints"], "--record-dir"),
+        (["--side-camera"], "--side-camera"),
+        (["--privileged", "--mm-truth", "x"], "--privileged, --mm-truth"),
     ],
 )
 def test_the_server_refuses_what_the_service_does_not_serve(
