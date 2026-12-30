@@ -1,0 +1,262 @@
+"""``infra/real2sim``: where the things are about, whose each pixel is, and the pictures their meshes are made from. A thing's
+colour stands for what SAM 3 knows of it."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+import real2sim_recording as made
+from analytic_depth import box_mesh, cylinder_mesh, pose
+from scipy import ndimage
+
+from pi_embodied_services.scenes.real2sim import (
+    cutouts,
+    guess,
+    outlines,
+    render,
+    rigid,
+)
+from pi_embodied_services.scenes.real2sim.capture import Hold
+from pi_embodied_services.scenes.real2sim.things import Board, Thing
+from pi_embodied_services.scenes.real2sim.votes import HAND
+
+CAN, CARTON = Thing("can", "can"), Thing("carton", "carton")
+
+
+@pytest.fixture(scope="module")
+def bench(tmp_path_factory):
+    """The made-up recording, and the masks of its pictures by their indices."""
+    rec, masks = made.make(tmp_path_factory.mktemp("bench"), before=5, after=1, held=3, times=2)  # fmt: skip
+    return rec, dict(enumerate(masks))
+
+
+def about(thing: Thing, at: np.ndarray, size, off) -> Thing:
+    """A thing the list has a place for, that much off."""
+    turn = np.arctan2(at[1, 0], at[0, 0])
+    return replace(thing, rough=Board(at[:3, 3] + off, np.array(size), turn))
+
+
+def test_things_are_found_by_their_names(bench):
+    rec, masks = bench
+    got = outlines.found(rec, made.Colours(), [CAN, CARTON])
+    assert got.lost == got.missed == []
+    for name, at in ((made.TAKEN, made.CAN_AT), (made.STAYS, made.CARTON_AT)):
+        g = got.guesses[name]
+        assert g.sure and g.by == "its name" and g.found >= 2
+        assert np.linalg.norm(g.middle - at[:3, 3]) < 0.012
+    (hold,) = got.holds
+    assert hold.thing == made.TAKEN and len(got.ways[made.TAKEN].grasps) == 1
+    # Every picture says of a thing what it shows, but where nothing says that this is still that thing's place.
+    shown = 0
+    for p in rec.pictures:
+        for n, name in enumerate(got.labels.names, 1):
+            mask = got.labels.of[p.index] == n
+            if name == made.TAKEN and p.time_s > made.TO_S:
+                assert not mask.any()
+            else:
+                assert np.array_equal(mask, masks[p.index][name])
+                shown += mask.any()
+    assert shown >= 14
+
+
+def test_a_list_that_is_off_is_put_right(bench):
+    rec, _ = bench
+    # All of it lies three centimetres to the side, and the carton another one and a half.
+    things = [
+        about(CAN, made.CAN_AT, (0.06, 0.06, 0.09), (0.03, 0.01, 0.0)),
+        about(CARTON, made.CARTON_AT, made.CARTON, (0.03, 0.025, 0.0)),
+    ]
+    got = outlines.found(rec, made.Colours(), things).guesses
+    for name, at in ((made.TAKEN, made.CAN_AT), (made.STAYS, made.CARTON_AT)):
+        assert got[name].sure and got[name].by == "the list"
+        assert np.linalg.norm(got[name].middle - at[:3, 3]) < 0.006
+
+
+def test_what_no_name_finds_is_felt_for(bench):
+    rec, masks = bench
+    things = [CARTON, about(CAN, made.CAN_AT, (0.06, 0.06, 0.09), (0.03, -0.02, 0.0))]
+    seg = made.Colours(blind=[made.TAKEN])
+    got = outlines.found(rec, seg, things)
+    g = got.guesses[made.TAKEN]
+    assert g.sure and g.by == "a pixel"
+    assert np.linalg.norm(g.middle - made.CAN_AT[:3, 3]) < 0.02
+    # And its outline comes by a pixel too.
+    first = rec.pictures[0]
+    assert np.array_equal(got.labels.shows(first.index, made.TAKEN), masks[first.index][made.TAKEN])  # fmt: skip
+
+
+def test_like_things_each_get_their_own_place(tmp_path):
+    mesh, at = cylinder_mesh(0.02, 0.05, sides=16), [pose((x, y, 0.025)) for x, y in ((-0.06, 0), (0.05, 0.03), (0.05, -0.06))]  # fmt: skip
+    colour = (30, 160, 60)
+    things = [("table", box_mesh((1.2, 1.2, 0.04)), pose((0, 0, -0.02)), (150, 120, 90))]  # fmt: skip
+    things += [(f"cup_{k}", mesh, p, colour) for k, p in enumerate(at)]
+    rec, masks = made.of(tmp_path, things, made.ring(5))
+    seg = made.Colours({"table": (150, 120, 90), "green cup": colour}, many=["green cup"])  # fmt: skip
+    wanted = [Thing(f"cup_{k}", "green cup") for k in range(3)]
+    got = outlines.found(rec, seg, wanted)
+    places = np.array([got.guesses[t.name].middle[:2] for t in wanted])
+    off = np.linalg.norm(places[:, None] - np.array([p[:2, 3] for p in at])[None], axis=2)  # fmt: skip
+    assert sorted(off.argmin(axis=1)) == [0, 1, 2] and off.min(axis=1).max() < 0.012
+    # Told about where, each is the one that is there, also when all of the list is off.
+    wanted = [replace(t, rough=Board(p[:3, 3] + [0.02, 0.02, 0], np.array([0.04, 0.04, 0.05]))) for t, p in zip(wanted, at)]  # fmt: skip
+    got = outlines.found(rec, seg, wanted)
+    for k, p in enumerate(at):
+        off = got.guesses[f"cup_{k}"].middle - p[:3, 3]
+        assert np.linalg.norm(off[:2]) < 0.006 and abs(off[2]) < 0.012
+        # Where one stands before another they have one outline here; apart from that each has its own.
+        apart = [i for i, m in enumerate(masks) if ndimage.label(sum(m[f"cup_{n}"] for n in range(3)))[1] == 3]  # fmt: skip
+        assert len(apart) >= 2
+        for i in apart:
+            assert np.array_equal(got.labels.shows(i, f"cup_{k}"), masks[i][f"cup_{k}"])
+
+
+def test_a_hold_near_nothing_is_of_a_thing_the_list_missed(bench):
+    rec, masks = bench
+    got = outlines.found(rec, made.Colours(), [CARTON])
+    assert got.missed == ["held_right_1"]
+    assert [h.thing for h in got.holds] == ["held_right_1"]
+    assert got.labels.names == (made.STAYS, "held_right_1")
+    held = [p for p in rec.pictures if p.camera.name == "wrist"]
+    for p in held:
+        assert np.array_equal(got.labels.shows(p.index, "held_right_1"), masks[p.index][made.TAKEN])  # fmt: skip
+    # Of the one thing of the list that was found nowhere it is that one.
+    got = outlines.found(rec, made.Colours(blind=[made.TAKEN]), [CARTON, CAN])
+    assert got.missed == [] and [h.thing for h in got.holds] == [made.TAKEN]
+    assert got.guesses[made.TAKEN].by == "a gripper"
+
+
+def test_a_hand_is_no_thing(bench):
+    rec, _ = bench
+
+    class WithHand(made.Colours):
+        def named(self, rgb, words, least):
+            out = super().named(rgb, words, least)
+            if words == "hand":
+                mask = np.zeros(rgb.shape[:2], bool)
+                mask[:20, :30] = True
+                out = [(mask, 0.8)]
+            return out
+
+    got = outlines.found(rec, WithHand(), [CARTON])
+    label = got.labels.of[rec.pictures[0].index]
+    assert (label[:20, :30] == HAND).all() and (label == HAND).sum() == 600
+
+
+def test_when_a_picture_says_where_a_thing_is():
+    grippers = {"right": made_gripper()}
+    way = outlines.Way().taken(grippers["right"], 1.0, 3.0, grippers)
+    assert outlines.phase(way, CAN, 0.5) == 0 and outlines.phase(way, CAN, 0.9) is None
+    assert outlines.phase(way, CAN, 2.0) == 1 and outlines.phase(way, CAN, 3.5) is None
+    # A door's boards are looked at while it is shut, a cloth while it lies.
+    assert outlines.phase(way, replace(CAN, kind="hinge"), 2.0) is None
+    assert outlines.phase(way, replace(CAN, material="cloth"), 2.0) is None
+
+
+def made_gripper():
+    from pi_embodied_services.scenes.real2sim import capture
+
+    got = made.track()
+    return capture.Gripper("right", got["time_s"], got["base"], got["width"], got["force"], capture._pads(made.PADS, "pads"))  # fmt: skip
+
+
+def test_the_list_is_taken_at_its_word_without_a_depth(tmp_path):
+    shots = [made.shoot("head", 0.1 * k, eye, (0, 0, 0.02))[0] for k, eye in enumerate(made.ring(3))]  # fmt: skip
+    for s in shots:
+        del s["depth"]
+    from pi_embodied_services.scenes.real2sim import capture
+
+    rec = capture.write(tmp_path, "bench", {"head": {"K": made.K, "size": list(made.SIZE)}}, shots)  # fmt: skip
+    things = [about(CAN, made.CAN_AT, (0.06, 0.06, 0.09), (0.004, 0, 0)), CARTON]
+    got = outlines.found(rec, made.Colours(), things)
+    assert not got.guesses[made.TAKEN].sure and got.lost == [made.STAYS]
+    assert got.labels.shows(0, made.TAKEN).sum() > 200
+
+
+def test_the_cut_outs_look_at_the_thing_from_different_sides(bench):
+    rec, _ = bench
+    seg = made.Colours()
+    got = outlines.found(rec, seg, [CAN, CARTON])
+    cuts = cutouts.all_of(rec, seg, got.labels, got.guesses, got.ways, side=200)
+    assert len(cuts[made.TAKEN]) == 4 and any(c.hold == 1 for c in cuts[made.TAKEN])
+    scores = [c.score for c in cuts[made.TAKEN]]
+    assert scores == sorted(scores, reverse=True)
+    for name, (v, f), at in (
+        (made.TAKEN, cylinder_mesh(*made.CAN, sides=24), made.CAN_AT),
+        (made.STAYS, box_mesh(made.CARTON), made.CARTON_AT),
+    ):
+        looks = []
+        for c in cuts[name]:
+            # The thing as it stood at first is where the camera has it, though it has long gone with the gripper.
+            seen = rigid.put(rigid.inverse(c.camera) @ at, v)
+            depth = render.Cpu().depths(seen[None], f, c.K[None], (200, 200))[0]
+            true = depth > 0
+            other = c.other & true
+            assert (true & c.mask).sum() / (true | c.mask | other).sum() > 0.9
+            both = true & c.mask & (c.depth > 0)
+            assert both.sum() > 500 and np.median(np.abs(depth - c.depth)[both]) < 2e-3  # fmt: skip
+            assert abs(c.far / np.median(depth[true]) - 1) < 0.25
+            looks.append((at[:3, 3] - c.camera[:3, 3]) / np.linalg.norm(at[:3, 3] - c.camera[:3, 3]))  # fmt: skip
+        for i in range(len(looks)):
+            for j in range(i):
+                assert np.degrees(np.arccos(looks[i] @ looks[j])) > 10
+
+
+def test_a_cut_out_is_known_again(bench):
+    rec, _ = bench
+    seg = made.Colours()
+    got = outlines.found(rec, seg, [CAN, CARTON])
+    way, sharp = got.ways[made.STAYS], outlines.Sharp(rec)
+    g = got.guesses[made.STAYS]
+    a = cutouts.of(rec, seg, got.labels, g, way, sharp, side=200)[0]
+    label = got.labels.of[a.picture].copy()
+    # A little less of it is outlined: the camera turns with that, and it is still the same.
+    rows = np.flatnonzero((label == got.labels.number(made.STAYS)).any(axis=1))
+    label[rows[0] : rows[0] + 1] = 0
+
+    class Deaf(made.Colours):
+        def named(self, rgb, words, least):
+            return []
+
+        def at(self, rgb, row, col, least):
+            return []
+
+    labels = replace(got.labels, of={**got.labels.of, a.picture: label})
+    b = cutouts._cut(rec, Deaf(), labels, g, way, 1.0, *[rec.pictures[[p.index for p in rec.pictures].index(a.picture)]] * 2, 200)  # fmt: skip
+    assert not np.allclose(a.camera, b.camera)
+    assert 0.9 < cutouts.same(a, b) < 1 and cutouts.same(a, replace(b, picture=99)) == 0
+    assert cutouts.same(a, replace(b, hold=1)) == 0
+
+
+def test_a_sight_is_of_the_side_that_is_seen(bench):
+    rec, _ = bench
+    p = rec.pictures[0]
+    v, _ = box_mesh((0.1, 0.1, 0.1))
+    got = guess.sight(rigid.put(pose((0, 0, 0.05)), v), p)
+    assert got.whole and 0.09 < got.size < 0.16
+    # The camera is at +x and above: the middle of what it sees lies there.
+    assert got.place[0] > 0.02 and got.place[2] > 0.05
+    assert guess.sight(v + p.cam2world[:3, 3], p) is None
+    assert guess.sight(v + [0, 2.0, 0], p) is None
+
+
+def test_holds_of_one_thing_by_a_name_of_the_recording(bench):
+    rec, _ = bench
+    seen = outlines.guessed(rec, made.Colours(), [CAN, CARTON], [], {})
+    # The recording says the hold is of the carton: it is taken at its word.
+    _, _, named, ways, missed = outlines.handled(rec, [CAN, CARTON], seen, [Hold("right", 1.0, 3.0, made.STAYS)])  # fmt: skip
+    assert named[0].thing == made.STAYS and ways[made.STAYS].grasps and not missed
+
+
+def test_what_a_gripper_has_at_first_is_where_its_fingers_are(bench):
+    rec, _ = bench
+    seen = outlines.guessed(rec, made.Colours(), [CAN, CARTON], [], {})
+    _, guesses, _, ways, _ = outlines.handled(rec, [CAN, CARTON], seen, [Hold("right", 0.3, 0.9, made.TAKEN)])  # fmt: skip
+    # The pads spoke late: it was there from the first moment on.
+    assert ways[made.TAKEN].grasps[0].from_s == 0.0
+    a, b = rec.grippers["right"].pinch(0.0)
+    points = guesses[made.TAKEN].points
+    assert np.linalg.norm(points - (a + b) / 2, axis=1).min() < 0.05
+    assert np.linalg.norm(seen[made.TAKEN].points - (a + b) / 2, axis=1).min() > 0.15
+    assert np.allclose(guesses[made.STAYS].points, seen[made.STAYS].points)

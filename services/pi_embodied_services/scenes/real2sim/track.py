@@ -34,6 +34,8 @@ from pi_embodied_services.scenes.real2sim.things import Joint, Thing
 #: they have closed that is looked at (s).
 REACH = {"free": 0.045, "sheet": 0.045, "hinge": 0.075, "slide": 0.075, "fixed": 0.045}
 LOOK_AFTER = 0.2
+#: A cloth changes its shape as it goes.
+CLOTH_REACH = 0.14
 REST = "rest"
 CARRIES, WITH_THE_OTHER, HOLDS_STILL, SOMETHING_ELSE = "carries", "with the other", "holds it still", "something else"  # fmt: skip
 
@@ -199,7 +201,8 @@ def assigned(grippers: Mapping[str, Gripper], things: Mapping[str, tuple[Thing, 
             best = None
             for name, (thing, points) in things.items():
                 off = _off_line(rigid.put(way_of(name).gone(grippers, at), points), *ends)  # fmt: skip
-                if off < REACH[thing.kind] and (best is None or off < best[0]):
+                reach = CLOTH_REACH if thing.material == "cloth" else REACH[thing.kind]
+                if off < reach and (best is None or off < best[0]):
                     best = off, name
             h = replace(h, thing=best and best[1])
         named.append(h)

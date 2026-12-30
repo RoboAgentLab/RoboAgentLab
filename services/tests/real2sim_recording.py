@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import numpy as np
 from analytic_depth import box_mesh, cylinder_mesh, look_at, pose, scene_view
+from scipy import ndimage
 
 from pi_embodied_services.scenes.real2sim import (  # fmt: skip
     capture,
@@ -67,21 +68,57 @@ def can_at(time_s: float) -> np.ndarray:
     return base @ rigid.inverse(hand_at(CAN_AT)) @ CAN_AT
 
 
+#: What each thing's surface looks like; nothing else in a picture has its colour.
+COLOURS = {"table": (150, 120, 90), TAKEN: (200, 40, 40), STAYS: (40, 80, 200)}
+
+
 def meshes(time_s: float):
     """The things at a moment, as ``analytic_depth.scene_view`` takes them."""
     return [
-        ("table", box_mesh((1.2, 1.2, 0.04)), pose((0, 0, -0.02)), (150, 120, 90)),
-        (TAKEN, cylinder_mesh(*CAN, sides=24), can_at(time_s), (200, 40, 40)),
-        (STAYS, box_mesh(CARTON), CARTON_AT, (40, 80, 200)),
+        ("table", box_mesh((1.2, 1.2, 0.04)), pose((0, 0, -0.02)), COLOURS["table"]),
+        (TAKEN, cylinder_mesh(*CAN, sides=24), can_at(time_s), COLOURS[TAKEN]),
+        (STAYS, box_mesh(CARTON), CARTON_AT, COLOURS[STAYS]),
     ]
 
 
-K = [[FOCAL, 0, (SIZE[0] - 1) / 2], [0, FOCAL, (SIZE[1] - 1) / 2], [0, 0, 1]]
+class Colours:
+    """Stands for SAM 3 (``segment.Segmenter``): a thing is what has its colour, and of the names in ``many`` every piece that has it.
+    ``blind`` to some names, it finds those things by a pixel alone."""
+
+    def __init__(self, of=None, blind=(), many=()):
+        self.of, self.blind, self.many = of or COLOURS, set(blind), set(many)
+
+    def _pieces(self, rgb, name):
+        near = np.stack([np.abs(rgb.astype(int) - c).sum(axis=2) for c in self.of.values()])  # fmt: skip
+        mine = (near.argmin(axis=0) == list(self.of).index(name)) & (near.min(axis=0) < 90)  # fmt: skip
+        return ndimage.label(mine)[0] if name in self.many else mine.astype(int)
+
+    def named(self, rgb, words, least):
+        if words not in self.of or words in self.blind:
+            return []
+        pieces = self._pieces(rgb, words)
+        return [(pieces == k, 0.9) for k in range(1, pieces.max() + 1) if (pieces == k).sum() > 3]  # fmt: skip
+
+    def at(self, rgb, row, col, least):
+        for name in self.of:
+            pieces = self._pieces(rgb, name)
+            if pieces[row, col]:
+                return [(pieces == pieces[row, col], 0.8)]
+        return []
 
 
-def shoot(name: str, time_s: float, eye, target, noise: float = 0.0, seed: int = 0, things=None):  # fmt: skip
-    """One picture of the format's writer, and what it shows by name."""
-    view, masks = scene_view(things or meshes(time_s), eye, target, size=SIZE[::-1], focal=FOCAL, noise=noise, seed=seed)  # fmt: skip
+def lens(times: int = 1):
+    """The matrix of a camera whose pictures are ``times`` as large as :data:`SIZE`."""
+    return [[times * FOCAL, 0, (times * SIZE[0] - 1) / 2], [0, times * FOCAL, (times * SIZE[1] - 1) / 2], [0, 0, 1]]  # fmt: skip
+
+
+K = lens()
+
+
+def shoot(name: str, time_s: float, eye, target, noise: float = 0.0, seed: int = 0, things=None, times: int = 1):  # fmt: skip
+    """One picture of the format's writer, ``times`` as large as :data:`SIZE`, and what it shows by name."""
+    h, w = (times * n for n in SIZE[::-1])
+    view, masks = scene_view(things or meshes(time_s), eye, target, size=(h, w), focal=times * FOCAL, noise=noise, seed=seed)  # fmt: skip
     return {"camera": name, "time_s": time_s, "cam2world": view.T, "image": view.rgb, "depth": view.depth}, masks  # fmt: skip
 
 
@@ -98,14 +135,21 @@ def of(folder, things, eyes, target=(0, 0, 0.02), noise: float = 0.0):
     return recording, [masks for _, masks in shots]
 
 
-def make(folder, *, before: int = 6, after: int = 4, noise: float = 0.0, force: bool = True, holds=None):  # fmt: skip
-    """A recording under ``folder`` and the masks of each picture, in the order the recording has them."""
+def make(folder, *, before: int = 6, after: int = 4, held: int = 0, noise: float = 0.0, force: bool = True, holds=None, times: int = 1):  # fmt: skip
+    """A recording under ``folder`` and the masks of each picture, in the order the recording has them: from all around ``before``
+    the can is taken and ``after`` it was set down again, and ``held`` of the hold from the gripper's own camera and as many from the
+    others'."""
     shots = []
     for k in range(before + after):
         a = 2 * np.pi * k / before
         eye = (0.45 * np.cos(a), 0.45 * np.sin(a), 0.40)
         when = 0.1 * k if k < before else TO_S + 0.6 + 0.1 * (k - before)
-        shots.append(shoot("head", when, eye, (0, 0, 0.02), noise, k))
+        shots.append(shoot("head", when, eye, (0, 0, 0.02), noise, k, times=times))
+    for k in range(held):
+        when = FROM_S + 0.2 + (TO_S - FROM_S - 0.4) * k / max(held - 1, 1)
+        eye = aim(when)
+        shots.append(shoot("wrist", when, eye[:3, 3], eye[:3, 3] + eye[:3, 2], noise, 100 + k, times=times))  # fmt: skip
+        shots.append(shoot("head", when, (0.5, -0.3, 0.45), can_at(when)[:3, 3], noise, 200 + k, times=times))  # fmt: skip
     got = track()
     if not force:
         del got["force"]
@@ -113,9 +157,13 @@ def make(folder, *, before: int = 6, after: int = 4, noise: float = 0.0, force: 
         folder,
         "bench",
         {
-            "head": {"K": K, "size": list(SIZE)},
-            "wrist": {"K": K, "size": list(SIZE), "on": "right"},
-        },  # fmt: skip
+            "head": {"K": lens(times), "size": [times * n for n in SIZE]},
+            "wrist": {
+                "K": lens(times),
+                "size": [times * n for n in SIZE],
+                "on": "right",
+            },  # fmt: skip
+        },
         [s for s, _ in shots],
         grippers={"right": {"track": got, "pads": PADS}},
         holds=holds,
