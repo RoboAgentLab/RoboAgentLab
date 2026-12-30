@@ -859,6 +859,17 @@ export default function libero(pi: ExtensionAPI) {
 				worldMaps.clear();
 				return observe({ name: "run_code", status: r.status, env_steps: steps });
 			},
+			// The episode video has the run's own frames (`observe`): these go to the recorder alone.
+			recorded: (steps) => {
+				for (const t of steps as unknown as Transition[])
+					fly.transition(
+						t.action.toArray(),
+						flyObs(t.obs),
+						scalar(t.reward),
+						Boolean(t.terminated),
+						Boolean(t.truncated),
+					);
+			},
 		},
 		units: {
 			vectors: {

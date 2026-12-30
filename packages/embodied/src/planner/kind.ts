@@ -5,7 +5,8 @@
  * model that answered it (the acting role, the chosen candidate, the synthesis model), so the robot base marks those
  * runs from the planner module that played them (../robot.ts), and a team of agents (./team.ts) `team`: its transcript is
  * no single model's context, so no export for training takes it. `vla` is no provider: a VLA-alone baseline
- * (./vla-alone.ts) asks no planner, and the robot base records it. The robot's result (`planner`), the memory recipe
+ * (./vla-alone.ts) asks no planner, and the robot base records it. Nor is `expert`, a program of an `expert` record
+ * (../infra/expert.ts) run by `--code-oracle`: the robot base and the Flywheel's episode record it. The robot's result (`planner`), the memory recipe
  * sidecar (../capabilities/memory) and planner export (services flywheel/planner_export.py) read it, so a human or
  * replayed solve is never counted or trained on as a model's.
  */
@@ -27,6 +28,7 @@ export const PLANNERS = [
 	"motormind",
 	"replay",
 	"vla",
+	"expert",
 ] as const;
 export type Planner = (typeof PLANNERS)[number];
 

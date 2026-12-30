@@ -31,6 +31,7 @@ from pi_embodied_services.utils.code_exec import (
     OUTPUT_CAP,
     CodeRunner,
     Primitive,
+    StepRecord,
     decode,
     encode,
     jsonable,
@@ -1587,3 +1588,65 @@ def test_a_rehearsal_is_given_the_value_map_and_the_tools_a_run_is_given():
     code = "RESULT = [callable(value_map), twice(4)]"
     out = r.run(code, tools=[tool], value_map=True, rehearse=True)
     assert out["result"] == [True, 8] and out["tools"] == {"twice": 1}, out
+
+
+def test_a_recorded_program_leaves_its_steps_to_be_taken_once_in_slices():
+    toy = Toy()
+    kept = StepRecord()
+    move = toy.move
+
+    def stepping(dxyz):
+        for _ in range(3):
+            kept.add({"n": kept.count})
+        return move(dxyz)
+
+    toy.move = stepping
+    r = runner(toy, record=kept)
+    code = "move([0.01, 0, 0])\nmove([0.01, 0, 0])\n"
+    assert r.preflight()["record"] is True
+    assert "recorded" not in r.run(code, timeout_s=20)
+    assert kept.take(0, 9) == [], "a run without record keeps nothing"
+    out = r.run(code, timeout_s=20, record=True)
+    assert out["status"] == "ran" and out["recorded"] == {"steps": 6, "complete": True}
+    assert not kept.on
+    assert [s["n"] for s in kept.take(0, 4)] == [0, 1, 2, 3]
+    assert [s["n"] for s in kept.take(4, 4)] == [4, 5]
+    assert kept.take(6, 4) == []
+    with pytest.raises(ValueError, match="handed out already"):
+        kept.take(5, 1)
+    for start, count in ((-1, 1), (0, 0)):
+        with pytest.raises(ValueError, match="at least"):
+            kept.take(start, count)
+    # The next recorded run begins anew, whatever the last one left.
+    assert r.run(code, timeout_s=20, record=True)["recorded"]["steps"] == 6
+    # A program that failed was still an episode: its steps are there.
+    failed = r.run(code + "raise ValueError('no')\n", timeout_s=20, record=True)
+    assert failed["status"] == "error" and failed["recorded"]["steps"] == 6
+
+
+def test_a_recorded_run_over_the_cap_keeps_none_and_says_so():
+    kept = StepRecord(cap=2)
+    kept.add({"n": "off"})
+    assert kept.count == 0
+    kept.begin()
+    for n in range(2):
+        kept.add({"n": n})
+    with pytest.raises(RuntimeError, match="still running"):
+        kept.take(0, 1)
+    assert kept.end() == {"steps": 2, "complete": True} and len(kept.take(0, 9)) == 2
+    kept.begin()
+    for n in range(4):
+        kept.add({"n": n})
+    assert kept.end() == {"steps": 4, "complete": False} and kept.take(0, 9) == []
+
+
+def test_record_is_refused_where_it_would_record_nothing():
+    plain = runner(Toy())
+    assert "record" not in plain.preflight()
+    with pytest.raises(ValueError, match="does not keep a program's steps"):
+        plain.run("RESULT = 1", record=True)
+    r = runner(Toy(), record=StepRecord(), snapshot=lambda: 1, restore=lambda _: None)
+    with pytest.raises(ValueError, match="no part of the episode"):
+        r.run("RESULT = 1", record=True, rehearse=True)
+    with pytest.raises(ValueError, match="true or false"):
+        r.run("RESULT = 1", record=1)

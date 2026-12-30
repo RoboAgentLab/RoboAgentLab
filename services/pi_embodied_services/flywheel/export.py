@@ -125,6 +125,20 @@ def frame(data: Any, index: int, spec: dict[str, Any], task: str) -> dict[str, A
     }
 
 
+def planned_by(episodes: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """Who planned the episodes that say so (a scripted expert's do, packages/embodied/src/infra/expert.ts): how many
+    of each planner, the expert records, and how many had the simulator's state. Nothing for episodes that do not."""
+    marked = [m for m in episodes if m.get("planner")]
+    if not marked:
+        return {}
+    kinds = [m["planner"] for m in marked]
+    return {
+        "planners": {k: kinds.count(k) for k in sorted(set(kinds))},
+        "experts": sorted({m["expert"] for m in marked if m.get("expert")}),
+        "privileged_episodes": sum(m.get("privileged") is True for m in marked),
+    }
+
+
 def _successful_episodes(
     paths: Iterable[Path], *, spec: dict[str, Any], group: tuple[str, ...]
 ) -> list[tuple[Path, dict[str, Any]]]:
@@ -251,6 +265,7 @@ def export_lerobot(
         "source_episode_ids": source_ids,
         "episode_count": len(source_ids),
         "frame_count": frame_count,
+        **planned_by(metadata for _, metadata in episodes),
     }
     (partial / "meta" / "flywheel.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"

@@ -74,7 +74,7 @@ from pi_embodied_services.utils import (
     reach,
     sim_snapshot,
 )
-from pi_embodied_services.utils.code_exec import CodeRunMixin
+from pi_embodied_services.utils.code_exec import CodeRunMixin, StepRecord
 from pi_embodied_services.utils.geometry import (
     GripGeometry,
     jaw_frame,
@@ -494,6 +494,7 @@ class RobosuiteEnvFacade(
             )
         # The primitives are packages/embodied/src/primitives/manifests/robosuite.json (with
         # pi); code.api, the programs' whitelist and the startup self-check come from it.
+        self._run_record = StepRecord()
         self._manifest_code_run(
             "robosuite",
             have=self._has,
@@ -790,22 +791,25 @@ class RobosuiteEnvFacade(
         return ok
 
     def _step(self, action: np.ndarray) -> None:
-        """One control step; success latched. While a motion records, the step's cameras
+        """One control step; success latched. While a motion or a program records, the step's cameras
         (RECORD_SIZE), robot state, the composite ``action`` and the latched ``success``."""
         self._env.step(action)
         self._steps += 1
         self._success_step = tasks.latch(
             self._success_step, self._success(), self._steps
         )
-        if self._record is not None:
-            self._record.append(
-                {
-                    "agentview": self._render(self._cameras["agentview"], RECORD_SIZE),
-                    "wrist": self._render(self._cameras["wrist"], RECORD_SIZE),
-                    **self._robot_state(),
-                    "action": np.asarray(action, dtype=np.float32),
-                }
-            )
+        program = self._run_record is not None and self._run_record.on
+        if self._record is not None or program:
+            step = {
+                "agentview": self._render(self._cameras["agentview"], RECORD_SIZE),
+                "wrist": self._render(self._cameras["wrist"], RECORD_SIZE),
+                **self._robot_state(),
+                "action": np.asarray(action, dtype=np.float32),
+            }
+            if self._record is not None:
+                self._record.append(step)
+            if program:
+                self._run_record.add(step)
 
     def _render(self, camera: str, size: int, depth: bool = False):
         """Upright rgb (and metric depth) of a camera: robosuite renders bottom-up, its

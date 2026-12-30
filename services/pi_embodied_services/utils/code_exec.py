@@ -1234,6 +1234,55 @@ def _parse(msg: Any) -> tuple[str, Any]:
     raise ValueError(f"unknown message kind {msg[0][:40]!r}")
 
 
+#: The most control steps one recorded run keeps (:class:`StepRecord`).
+RECORD_MAX_STEPS = 2000
+
+
+class StepRecord:
+    """The control steps of one program, for the Flywheel (``code.run``'s ``record``).
+
+    The facade adds every env step it takes while :attr:`on` (its tools' own record is per call,
+    and a program makes many). A run over ``cap`` steps keeps none: part of an episode would read
+    as the whole of one. pi takes the steps afterwards in slices (``code.recorded``); a slice handed
+    out is let go here.
+    """
+
+    def __init__(self, cap: int = RECORD_MAX_STEPS) -> None:
+        self.on = False
+        self.cap = cap
+        self.count = 0
+        self._steps: list[Any] = []
+
+    def begin(self) -> None:
+        self.on, self.count, self._steps = True, 0, []
+
+    def end(self) -> dict:
+        self.on = False
+        return {"steps": self.count, "complete": self.count <= self.cap}
+
+    def add(self, step: dict) -> None:
+        if not self.on:
+            return
+        self.count += 1
+        if self.count <= self.cap:
+            self._steps.append(step)
+        else:
+            self._steps = []
+
+    def take(self, start: int, count: int) -> list:
+        """Steps ``start`` to ``start + count`` of the last run, each handed out once."""
+        if self.on:
+            raise RuntimeError("code.recorded: the program is still running")
+        start, count = int(start), int(count)
+        if start < 0 or count < 1:
+            raise ValueError("code.recorded: start is at least 0 and count at least 1")
+        out = self._steps[start : start + count]
+        if any(s is None for s in out):
+            raise ValueError("code.recorded: these steps were handed out already")
+        self._steps[start : start + count] = [None] * len(out)
+        return out
+
+
 class CodeRunner:
     """``code.api`` / ``code.run`` over a facade's primitives.
 
@@ -1259,8 +1308,11 @@ class CodeRunner:
         snapshot: Callable[[], Any] | None = None,
         restore: Callable[[Any], None] | None = None,
         steps: Callable[[], int | None] | None = None,
+        record: StepRecord | None = None,
     ) -> None:
         self._primitives = list(primitives)
+        # Where the facade keeps a program's control steps (None: it keeps none).
+        self._record = record
         # The env steps the running program has taken, by the facade's own count (None: it keeps
         # none): ``run``'s ``max_steps`` needs it, and ``preflight`` says whether it is there.
         self._steps = steps
@@ -1416,13 +1468,15 @@ class CodeRunner:
         refusal does not apply to this caller (:meth:`remote_waiver`). ``remote`` is what older pi
         said about itself; it is ignored -- the server decides from the call's peer address.
         Only a server that can rehearse a program (:meth:`run`'s ``rehearse``) adds
-        ``rehearse`` true, and only one that counts a program's env steps (``max_steps``)
-        ``max_steps`` true."""
+        ``rehearse`` true, only one that counts a program's env steps (``max_steps``)
+        ``max_steps`` true, and only one that can hand them back (``record``) ``record`` true."""
         out = self._preflight()
         if self.can_rehearse:
             out["rehearse"] = True
         if self.counts_steps:
             out["max_steps"] = True
+        if self._record is not None:
+            out["record"] = True
         return out
 
     @property
@@ -1473,6 +1527,7 @@ class CodeRunner:
         value_map: bool = False,
         rehearse: bool = False,
         max_steps: int | None = None,
+        record: bool = False,
     ) -> dict:
         """Run ``code`` (:meth:`_run`), or with ``rehearse`` run it and put the simulator back.
 
@@ -1483,7 +1538,16 @@ class CodeRunner:
         runs. One thing is not put back: a primitive that outlived the run on its server
         thread (``abandoned``) is still stepping, so the state is left as it is and the result
         says ``restored`` false; that server refuses every later call anyway.
+
+        ``record`` keeps the program's control steps for ``code.recorded``; the result then has
+        ``recorded``: how many there were, and whether all were kept (:class:`StepRecord`).
         """
+        if record is not True and record is not False:
+            raise ValueError("record must be true or false")
+        if record and self._record is None:
+            raise ValueError("record: this env server does not keep a program's steps")
+        if record and rehearse:
+            raise ValueError("record: a rehearsal is no part of the episode")
         if rehearse is not True and rehearse is not False:
             raise ValueError("rehearse must be true or false")
         if max_steps is not None:
@@ -1499,6 +1563,13 @@ class CodeRunner:
                 )
         args = (code, timeout_s, tier, max_calls, max_move_m, helpers, privileged)
         extra = {"tools": tools, "value_map": value_map, "max_steps": max_steps}
+        if record:
+            self._record.begin()
+            try:
+                result = self._run(*args, **extra)
+            finally:
+                kept = self._record.end()
+            return {**result, "recorded": kept}
         if not rehearse:
             return self._run(*args, **extra)
         if not self.can_rehearse:
@@ -2014,6 +2085,8 @@ class CodeRunMixin:
 
     REQUIRE_TOKEN = True
     _code: CodeRunner | None = None
+    #: Set by a facade that adds each env step it takes to it (``code.run``'s ``record``).
+    _run_record: StepRecord | None = None
 
     def _install_code_run(
         self,
@@ -2050,7 +2123,10 @@ class CodeRunMixin:
             snapshot=snapshot,
             restore=restore,
             steps=self._code_steps,
+            record=self._run_record,
         )
+        if self._run_record is not None:
+            self._rpc["code.recorded"] = self._run_record.take
         self._rpc["code.run"] = self._code.run
         self._rpc["code.preflight"] = self._code.preflight
         # It names the robot's primitives, so a manifest server serves it only once they are known.
