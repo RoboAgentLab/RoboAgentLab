@@ -95,6 +95,10 @@ def test_the_pads_face_each_other():
             "square to each other",
         ),  # fmt: skip
         (lambda b: b["grippers"]["right"].update(track="../right.npz"), "right.npz"),
+        (
+            lambda b: b["grippers"]["right"].update(force_from="guess"),
+            "force_from must be",
+        ),
     ],
 )
 def test_a_recording_that_is_none_is_refused_by_name(tmp_path, change, says):
@@ -250,6 +254,23 @@ def test_a_light_touch_stays_a_hold_until_the_jaw_opens():
     # A jaw that closes on goes tighter than what it had.
     f, w = signal((1, 0, 0.10), (0.5, 3, 0.04), (0.5, 0, 0.041), (1, 0, 0.02))
     assert spans(f, w) == [(1.0, 2.0)]
+
+
+def test_pads_that_only_look_pressed_have_let_go_when_the_jaw_opens():
+    t = np.arange(0, 6, 0.02)
+    # Shut on a cup of 40 mm that gives a little, open at 2.5 s, shut at 4 s on a stick of 15 mm; the pads look pressed throughout.
+    width = np.interp(t, [0, 0.8, 1.0, 2.5, 2.8, 3.6, 4.0, 6.0], [0.08, 0.08, 0.040, 0.044, 0.08, 0.08, 0.015, 0.015])  # fmt: skip
+    force = np.where(t > 1.0, 1.0, 0.0)
+    felt = holds.held(force, width, 0.02)
+    assert [(round(t[a], 1), b) for a, b in holds.runs(felt)] == [(1.0, len(t))]
+    seen = holds.held(force, width, 0.02, seen=True)
+    cup, stick = [(t[a], t[b - 1]) for a, b in holds.runs(seen)]
+    assert cup == pytest.approx((1.02, 2.52), abs=0.04)
+    assert stick == pytest.approx((4.0, 5.98), abs=0.06)
+    # A gap that would be one on a sensor is a flicker in a picture.
+    blink = np.where((t > 1.4) & (t < 1.6), 0.0, force)
+    assert len(holds.runs(holds.loaded(blink, 0.02, holds.FLICKER))) == 1
+    assert len(holds.runs(holds.loaded(blink, 0.02))) == 2
 
 
 def test_blinks_are_no_holds_and_no_gaps():

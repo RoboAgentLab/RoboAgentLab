@@ -36,6 +36,8 @@ degrees and 25 cm off.
   two faces are in the base's frame: the axis they close along, the axis toward the finger tips, a face's size
   (across, along), and the middle between them. A ``centre`` that moves as the jaw shuts is a list of
   ``[width, x, y, z]`` or ``[width, x, y, z, lean]``, where ``lean`` is how far (rad) the faces lean to each other.
+  ``force_from`` is ``"sensor"``, or ``"pictures"`` where the force was read from pictures of the pads' faces, which can go on
+  looking pressed after a thing was let go (``holds.py`` knows of that).
 - **holds** are the times a gripper had something in it, where somebody noted them. Left out, they are read from the
   pads and the jaw (``holds.py``).
 
@@ -84,6 +86,7 @@ ROTATION_TOL = 1e-3
 DEPTH_FROM = ("sensor", "stereo", "simulator", "model", "none")
 #: What the recording's z and its 0 are worth.
 UP = ("measured", "guessed")
+FORCE_FROM = ("sensor", "pictures")
 #: The widest opening of a gripper, in metres.
 WIDEST = 0.5
 
@@ -218,6 +221,8 @@ class Gripper:
     #: Newtons on the pads; None where they feel nothing.
     force: np.ndarray | None
     pads: Pads
+    #: Where the force is from: one of :data:`FORCE_FROM`.
+    force_from: str = "sensor"
 
     def at(self, time_s) -> np.ndarray:
         return rigid.between(self.time_s, self.base, time_s)
@@ -317,7 +322,10 @@ class Recording:
 
     def _gripper(self, name: str, value) -> Gripper:
         at = f"grippers.{name}"
-        base._object(value, at, ("track", "pads"), ())
+        base._object(value, at, ("track", "pads"), ("force_from",))
+        source = value.get("force_from", FORCE_FROM[0])
+        if source not in FORCE_FROM:
+            raise SpecError(f"{at}.force_from must be one of {', '.join(FORCE_FROM)}")
         if not isinstance(value["track"], str):
             raise SpecError(f"{at}.track must be the name of a file")
         got = arrays(read_below(self.root, value["track"], TRACK_BYTES), f"{at}.track", ("time_s", "base", "width"), ("force",))  # fmt: skip
@@ -336,7 +344,7 @@ class Recording:
         force = None
         if "force" in got:
             force = np.abs(np.nan_to_num(_reals(got["force"], (n,), f"{at}.track's force"), posinf=0.0, neginf=0.0))  # fmt: skip
-        return Gripper(name, time_s, _pose(poses, f"{at}.track's base"), np.maximum(width, 0.0), force, _pads(value["pads"], f"{at}.pads"))  # fmt: skip
+        return Gripper(name, time_s, _pose(poses, f"{at}.track's base"), np.maximum(width, 0.0), force, _pads(value["pads"], f"{at}.pads"), source)  # fmt: skip
 
     def _hold(self, i: int, value) -> Hold:
         at = f"holds[{i}]"

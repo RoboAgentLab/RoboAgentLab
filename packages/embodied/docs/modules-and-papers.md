@@ -1259,7 +1259,8 @@ node packages/embodied/src/scripts/real2sim.mjs <dir> --recording <dir> --things
 A **recording** is a folder with a `recording.json` (`scenes/real2sim/capture.py` states the format and is the authority
 on it): pinhole cameras, worn, standing or carried by a gripper; pictures with the time and the pose of their camera and,
 where there is one, a metric depth, a map of how much of it was measured, and a mask of the person and the grippers; and for
-each gripper its track, the opening of its jaw, the force on its pads and where its two pads are. It can come from anywhere, so
+each gripper its track, the opening of its jaw, the force on its pads (felt by a sensor, or read
+from pictures of the pads) and where its two pads are. It can come from anywhere, so
 every file is looked for below the folder and never through a link, every array's header is held to its bytes, nothing
 is unpickled, and a refusal names the field. `capture.write` makes one of arrays, for whoever turns another format into
 this one. Its z is up and its 0 about the height of the board; a recording that only guesses these says `"up": "guessed"`,
