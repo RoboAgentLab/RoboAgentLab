@@ -30,7 +30,7 @@ name and the prompt. A ``mass`` (kg) that was weighed goes before the volume tim
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -89,6 +89,10 @@ class Joint:
     #: Of unit length; a hinge opens about it, a slide along it.
     axis: np.ndarray
     range: tuple[float, float]
+
+    def moved(self, frame: np.ndarray) -> Joint:
+        """The same joint in another world."""
+        return replace(self, origin=rigid.put(frame, self.origin), axis=frame[:3, :3] @ self.axis)  # fmt: skip
 
 
 @dataclass(frozen=True)

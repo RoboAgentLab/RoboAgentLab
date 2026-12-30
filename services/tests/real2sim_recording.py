@@ -124,8 +124,8 @@ class Lots:
         self.asked.append((name, cut.picture, seed))
         (v, f), at = self.truth[name]
         stretch, shift = self.tries[seed % len(self.tries)]
-        # A shape comes in axes of its own.
-        own = rigid.motion([0.3, 1.1, -0.4])
+        # A shape comes in a frame of its own, whose axes are the thing's in another order.
+        own = rigid.motion([np.pi / 2, 0, 0], [0.02, -0.01, 0.03])
         colours = np.tile(np.uint8(COLOURS[name]), (len(v), 1))
         shape = Shape(rigid.put(own, v * stretch), f, colours)
         world = rigid.motion(shift=shift) @ at @ rigid.inverse(own)

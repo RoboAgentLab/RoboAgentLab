@@ -74,12 +74,12 @@ def draw(points: np.ndarray, faces: np.ndarray, size: tuple[int, int], parallel:
     return depth.reshape(h, w), face.reshape(h, w)
 
 
-def _ahead(points: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The triangles of a camera's frame, with what is behind it or too near cut off."""
+def ahead(points: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # fmt: skip
+    """The triangles of a camera's frame, with what is behind it or too near cut off, and which each was."""
     near = 1.01 * NEAREST
     front = points[faces, 2] > near
     count = front.sum(axis=1)
-    out, kept, n = [points], [faces[count == 3]], len(points)
+    out, kept, was, n = [points], [faces[count == 3]], [np.flatnonzero(count == 3)], len(points)  # fmt: skip
     for inside in (1, 2):
         rows = faces[count == inside]
         if not len(rows):
@@ -96,24 +96,35 @@ def _ahead(points: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarra
         ac = ab + len(rows)
         n += 2 * len(rows)
         kept += [np.stack(t, axis=1) for t in ([(a, ab, ac)] if inside == 1 else [(ab, b, c), (ab, c, ac)])]  # fmt: skip
-    return np.concatenate(out), np.concatenate(kept)
+        was += inside * [np.flatnonzero(count == inside)]
+    return np.concatenate(out), np.concatenate(kept), np.concatenate(was)
 
 
 class Cpu:
     """Depth pictures, one after another."""
 
-    def depths(self, points: np.ndarray, faces: np.ndarray, K: np.ndarray, size: tuple[int, int]) -> np.ndarray:  # fmt: skip
-        """The depth of a mesh in each of B pictures (B, H, W; 0 where it is not). ``points`` (B, N, 3) are its corners
-        in each camera's frame."""
+    def views(self, points: np.ndarray, faces: np.ndarray, K: np.ndarray, size: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+        """A mesh in each of B pictures: its depth (B, H, W; 0 where it is not) and the triangle there (-1). ``points``
+        (B, N, 3) are its corners in each camera's frame."""
         out = np.zeros((len(points), size[1], size[0]), np.float32)
+        which = np.full(out.shape, -1, dtype=np.int32)
         for i, p in enumerate(points):
-            p, f = _ahead(p, faces) if (p[:, 2] <= NEAREST).any() else (p, faces)
-            got, _ = draw(in_pixels(p, K[i]), f, size)
-            out[i] = np.where(np.isfinite(got), got, 0.0)
-        return out
+            if (p[:, 2] <= NEAREST).any():
+                p, f, was = ahead(p, faces)
+            else:
+                f, was = faces, None
+            got, face = draw(in_pixels(p, K[i]), f, size)
+            hit = face >= 0
+            out[i][hit] = got[hit]
+            which[i][hit] = face[hit] if was is None else was[face[hit]]
+        return out, which
+
+    def depths(self, points: np.ndarray, faces: np.ndarray, K: np.ndarray, size: tuple[int, int]) -> np.ndarray:  # fmt: skip
+        """The depths alone."""
+        return self.views(points, faces, K, size)[0]
 
 
-class Cuda:
+class Cuda(Cpu):
     """The same on a GPU, all at once."""
 
     def __init__(self) -> None:
@@ -128,7 +139,7 @@ class Cuda:
         self.torch, self.dr = torch, dr
         self.context = dr.RasterizeCudaContext()
 
-    def depths(self, points: np.ndarray, faces: np.ndarray, K: np.ndarray, size: tuple[int, int]) -> np.ndarray:  # fmt: skip
+    def views(self, points: np.ndarray, faces: np.ndarray, K: np.ndarray, size: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
         torch, (w, h), far = self.torch, size, 100.0
         p = torch.as_tensor(points, dtype=torch.float32, device="cuda")
         k = torch.as_tensor(K, dtype=torch.float32, device="cuda")[:, None]
@@ -148,7 +159,8 @@ class Cuda:
         )
         hit, _ = self.dr.rasterize(self.context, clip.contiguous(), f, (h, w))
         got, _ = self.dr.interpolate(z[..., None].contiguous(), hit, f)
-        return torch.where(hit[..., 3] > 0, got[..., 0], 0.0).cpu().numpy()
+        depth = torch.where(hit[..., 3] > 0, got[..., 0], 0.0)
+        return depth.cpu().numpy(), hit[..., 3].int().cpu().numpy() - 1
 
 
 def drawer(device: str):

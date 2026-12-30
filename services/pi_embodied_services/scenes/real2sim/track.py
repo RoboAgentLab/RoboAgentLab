@@ -80,6 +80,18 @@ class Way:
         grasp = Grasp(gripper.name, from_s, to_s, base)
         return Way((*self.grasps, grasp), self.joint, self.within)
 
+    def moved(self, frame: np.ndarray) -> Way:
+        """The same way in another world."""
+        grasps = tuple(replace(g, base=frame @ g.base) for g in self.grasps)
+        joint = self.joint and self.joint.moved(frame)
+        return Way(grasps, joint, self.within and self.within.moved(frame))
+
+    def off_by(self, moves: Mapping[int, np.ndarray]) -> Way:
+        """The way of a thing that sat a little otherwise in some of its grasps, counted from 1: there by a motion of the thing
+        where it was at first."""
+        grasps = tuple(replace(g, base=rigid.inverse(moves[n]) @ g.base) if n in moves else g for n, g in enumerate(self.grasps, 1))  # fmt: skip
+        return replace(self, grasps=grasps)
+
 
 def opened(joint: Joint, first: np.ndarray, now: np.ndarray) -> np.ndarray:
     """The motion on a joint, from where it is at first, that brings a point nearest to where it is now."""

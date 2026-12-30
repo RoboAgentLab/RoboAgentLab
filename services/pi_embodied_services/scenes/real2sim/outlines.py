@@ -110,13 +110,14 @@ def _spread(pictures: list[Picture], n: int) -> list[Picture]:
     return [pictures[i] for i in np.unique(np.linspace(0, len(pictures) - 1, n).round().astype(int))] if pictures else []  # fmt: skip
 
 
-def _first_moment(recording: Recording) -> float:
+def first_moment(recording: Recording) -> float:
+    """When the recording begins."""
     return min([p.time_s for p in recording.pictures[:1]] + [float(g.time_s[0]) for g in recording.grippers.values()], default=0.0)  # fmt: skip
 
 
 def guessed(recording: Recording, segmenter: Segmenter, things: list[Thing], given: list[Hold], known: Mapping[str, np.ndarray]) -> dict[str, Guess]:  # fmt: skip
     """Where the things are about, by what the list says and what SAM 3 finds; without those that are nowhere."""
-    first = _first_moment(recording)
+    first = first_moment(recording)
     until: dict[str, float] = {}
     for h in given:
         # A hold nobody named may be of any of them, but for one from the first moment on: what that has is on no table.
@@ -145,7 +146,7 @@ def guessed(recording: Recording, segmenter: Segmenter, things: list[Thing], giv
 
 def handled(recording: Recording, things: list[Thing], guesses: dict[str, Guess], given: list[Hold]) -> tuple[list[Thing], dict[str, Guess], list[Hold], dict[str, Way], list[str]]:  # fmt: skip
     """What each hold is of. Also the things and the guesses with those that only a gripper has shown, and their names."""
-    start = _first_moment(recording)
+    start = first_moment(recording)
     # What a gripper holds soon after the first moment it held then, whatever moment its pads speak.
     given = [replace(h, from_s=start) if h.from_s < start + AT_FIRST else h for h in given]  # fmt: skip
     things, guesses, missed = list(things), dict(guesses), []
