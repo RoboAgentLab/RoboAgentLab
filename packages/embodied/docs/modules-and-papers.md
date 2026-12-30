@@ -390,8 +390,20 @@ out a share of the data (episodes for LeRobot; rows for LLaMA-Factory, where ste
 (dev, test). `finetuned/train.sh` writes the same record for its adapter when there is a record store.
 
 LeRobot's result is served by `components/lerobot_policy_server.py --policy <the directory verify prints>`, an adapter
-by `finetuned/serve.sh`; RLinf's checkpoints are converted first, by RLinf's own scripts. RLinf reads LeRobot v2.0 and
-v2.1, and the flywheel writes v3.0: there is no converter here.
+by `finetuned/serve.sh`; RLinf's checkpoints are converted first, by RLinf's own scripts.
+
+RLinf reads LeRobot v2.0 and v2.1, and the flywheel writes v3.0. `to-v21` writes a v3.0 dataset again as v2.1, in the
+flywheel's environment: the rows, the images' bytes and the videos' packets are the source's, nothing is encoded again,
+and the source is only read. `--rename` gives columns the names a training configuration reads:
+
+```bash
+python -m pi_embodied_services.flywheel.cli to-v21 <dataset> --output <dir> --rename observation.images.agentview=image \
+  --rename observation.images.wrist=wrist_image --rename observation.state=state --rename action=actions
+```
+
+These are the names RLinf's LIBERO configuration reads by default. A name is all that changes: whether the state and the
+action mean what a configuration takes them to mean (rotation, gripper sign, absolute or relative) has to be checked for each.
+A video whose episode does not start at a key frame is refused.
 
 Corrections: a GUMI recording marks who acted at each step (`src`) and the steps from a takeover on (`dagger`), and the
 record counts them over the runs behind the data (`--runs`; a GUMI export names its own). A round of DAgger is then a

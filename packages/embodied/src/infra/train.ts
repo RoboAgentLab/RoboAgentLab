@@ -628,7 +628,7 @@ function rlinfPlan(r: Request, environ: Record<string, string | undefined>): Pla
 			const ds = lerobotDataset(r.data);
 			if (!/^v2\.[01]$/.test(ds.version))
 				throw new Error(
-					`${r.data} is LeRobot ${ds.version}: RLinf reads v2.0 and v2.1 alone, and neither it nor LeRobot 0.7.0 converts back (the flywheel writes v3.0: train it with --backend lerobot)`,
+					`${r.data} is LeRobot ${ds.version}: RLinf reads v2.0 and v2.1 alone: write it as v2.1 first (python -m pi_embodied_services.flywheel.cli to-v21 <dataset> --output <dir>), or train it with --backend lerobot`,
 				);
 			own2.push(["data.train_data_paths", r.data]);
 		}
