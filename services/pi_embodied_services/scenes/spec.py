@@ -57,6 +57,11 @@ read as it always was, and refuses these keys:
 
   in the world, or with ``"on": "<asset or robot>/<link>"`` in that link's frame. ``quat`` takes the place of
   ``look_at``, which is the world's. A camera looks along its own -z with +y up, as MuJoCo's do;
+- ``lights`` are at most :data:`MAX_LIGHTS`, each
+
+      {"name": "lamp", "pos": [0, 0, 2], "look_at": [0, 0, 0], "rgb": [0.7, 0.7, 0.7], "parallel": false, "shadow": true}
+
+  beside the light a renderer has at its camera anyway. ``parallel`` rays come from everywhere, as the sun's do;
 - a body, an asset or the robot may say what it stands on or in, instead of a pose:
 
       {"name": "cup", "place": {"on": "table", "at": [0.1, 0], "yaw": 0.5}, "geoms": [...]}
@@ -67,6 +72,8 @@ read as it always was, and refuses these keys:
   the boxes around their shapes (:func:`_seat`); ``part`` names the one link of an asset that counts. With ``in``
   it must end inside the parent's box and with ``on`` its lowest point above the parent's middle. With a ``pos``
   as well the pose is kept, and refused when it is not such a one.
+
+A spec with ``variants`` is a template of many scenes and none itself (``variants.py``).
 
 :func:`load` reads a spec's text and :func:`validate` a parsed object; both return a
 :class:`Scene`, the normal form the compiler takes (every default filled in, every number a float,
@@ -82,7 +89,7 @@ from dataclasses import dataclass
 
 #: The spec format this module reads (the spec's ``version``).
 FORMAT = 1
-#: The format that also has mesh assets, a robot, cameras and places.
+#: The format that also has mesh assets, a robot, cameras, lights and places.
 WIDE = 2
 #: The longest spec text taken.
 SPEC_BYTES = 256 << 10
@@ -91,6 +98,7 @@ MAX_GEOMS = 8
 #: Articulated assets in one scene.
 MAX_ASSETS = 8
 MAX_CAMERAS = 16
+MAX_LIGHTS = 8
 #: The shapes that collide in a scene of version 2, all together.
 MAX_SHAPES = 1024
 #: Degrees a camera sees upright, and the pixels of its picture along an edge.
@@ -166,6 +174,10 @@ class Scene:
     @property
     def cameras(self) -> list[dict]:
         return self.spec.get("cameras", [])
+
+    @property
+    def lights(self) -> list[dict]:
+        return self.spec.get("lights", [])
 
 
 def _object(value, where: str, required: tuple[str, ...], optional: tuple[str, ...]):
@@ -480,6 +492,27 @@ def _camera(value, where: str) -> dict:
     }
 
 
+def _light(value, where: str) -> dict:
+    _object(value, where, ("name", "pos", "look_at"), ("rgb", "parallel", "shadow"))
+    pos = _vector(value["pos"], f"{where}.pos", 3, -1e3, 1e3)
+    at = _vector(value["look_at"], f"{where}.look_at", 3, -1e3, 1e3)
+    way = [a - p for a, p in zip(at, pos)]
+    far = math.sqrt(sum(c * c for c in way))
+    if far < 1e-6:
+        raise SpecError(f"{where}.look_at is where the light is")
+    for key in ("parallel", "shadow"):
+        if not isinstance(value.get(key, False), bool):
+            raise SpecError(f"{where}.{key} must be true or false")
+    return {
+        "name": _name(value["name"], f"{where}.name"),
+        "pos": pos,
+        "dir": [c / far + 0.0 for c in way],
+        "rgb": _vector(value.get("rgb", [0.7, 0.7, 0.7]), f"{where}.rgb", 3, 0.0, 1.0),
+        "parallel": value.get("parallel", False),
+        "shadow": value.get("shadow", True),
+    }
+
+
 def _looking(eye, at, where: str) -> list[float]:
     """The rotation of a camera at ``eye`` that looks at ``at`` with the world's z up in its picture."""
     away = [e - a for e, a in zip(eye, at)]
@@ -596,11 +629,20 @@ def validate(value, store=None) -> Scene:
     from pi_embodied_services.scenes import asset_spec
 
     wide = isinstance(value, dict) and type(value.get("version")) is int and value["version"] == WIDE  # fmt: skip
+    if wide and "variants" in value:
+        raise SpecError("the spec has variants: draw them first (scenes.variants), each is a spec of its own")  # fmt: skip
+    # The things of one scene share what is read of the store.
+    store = store.for_one_scene() if wide and store is not None else store
     _object(
         value,
         "the spec",
         ("version", "name", "world", "bodies"),
-        ("description", "ground", "assets", *(("robot", "cameras") if wide else ())),
+        (
+            "description",
+            "ground",
+            "assets",
+            *(("robot", "cameras", "lights") if wide else ()),
+        ),
     )
     version = value["version"]
     if not wide and (
@@ -650,7 +692,7 @@ def validate(value, store=None) -> Scene:
     }
     if wide:
         out["robot"] = _placed(value["robot"], "robot", store, files) if "robot" in value else None  # fmt: skip
-        _widened(out, value.get("cameras", []))
+        _widened(out, value.get("cameras", []), value.get("lights", []))
     seen: set[str] = set()
     low = (-size[0] / 2, -size[1] / 2, 0.0)
     high = (size[0] / 2, size[1] / 2, size[2])
@@ -672,8 +714,13 @@ def validate(value, store=None) -> Scene:
     return Scene(out, tuple(sorted(files)))
 
 
-def _widened(out: dict, cameras) -> None:
-    """What only a version 2 spec has: the cameras, and the poses of what has a place."""
+def _widened(out: dict, cameras, lights) -> None:
+    """What only a version 2 spec has: the lights, the cameras, and the poses of what has a place."""
+    if not isinstance(lights, list) or len(lights) > MAX_LIGHTS:
+        raise SpecError(f"lights must be a list of at most {MAX_LIGHTS} lights")
+    out["lights"] = [_light(v, f"lights[{i}]") for i, v in enumerate(lights)]
+    if len({v["name"] for v in out["lights"]}) != len(lights):
+        raise SpecError("lights has a name twice")
     if not isinstance(cameras, list) or len(cameras) > MAX_CAMERAS:
         raise SpecError(f"cameras must be a list of at most {MAX_CAMERAS} cameras")
     out["cameras"] = [_camera(c, f"cameras[{i}]") for i, c in enumerate(cameras)]

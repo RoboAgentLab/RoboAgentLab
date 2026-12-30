@@ -50,6 +50,9 @@ MAX_GEOMS = 64
 MAX_VISUALS = 16
 #: Triangles of an asset's visual meshes, all together.
 MAX_TRIANGLES = 200_000
+#: Triangles of the visual meshes of one scene, one that is there twice counted once. The compiled scene has a limit
+#: of bytes as well (``compile.SCENE_BYTES``), which so many come to: here it is told before they are held.
+SCENE_TRIANGLES = 800_000
 ORIGINS = ("measured", "estimated", "prior", "unstated")
 OF = ("scale", "mass", "friction")
 SOURCES = ("urdf", "mjcf", "mesh", "views", "written")
@@ -117,15 +120,27 @@ def _shape(value: dict, where: str, files: _Files, collides: bool) -> dict:
         raise SpecError(f"{where} is {size.max():.4g} m long; at most {EXTENT:g} is taken (is its scale right?)")  # fmt: skip
     if collides and size.min() < base.DIMENSION[0]:
         raise SpecError(f"{where} is {size.min():.4g} m thin; nothing that collides is under {base.DIMENSION[0]:g}")  # fmt: skip
-    out = {"mesh": digest, "scale": scale, "points": tuple(map(tuple, points.tolist()))}
     if not collides:
-        # A mirrored mesh would show its inside: its triangles are turned.
-        faces = got.faces if math.prod(scale) > 0 else got.faces[:, ::-1]
-        files.triangles += len(faces)
+        files.triangles += len(got.faces)
         if files.triangles > MAX_TRIANGLES:
             raise SpecError(f"the asset's visuals have over {MAX_TRIANGLES} triangles together")  # fmt: skip
-        out["faces"] = tuple(map(tuple, faces.tolist()))
-    return out
+    # The things of one scene that show the same shape hold it once.
+    store, key = files.store, (digest, tuple(scale), collides)
+    store.hulls += collides
+    if store.shapes is not None and store.hulls > base.MAX_SHAPES:
+        raise SpecError(f"the scene has over {base.MAX_SHAPES} shapes that collide")
+    shared = store.shapes if store.shapes is not None else {}
+    if key not in shared:
+        if not collides and store.shapes is not None:
+            store.triangles += len(got.faces)
+            if store.triangles > SCENE_TRIANGLES:
+                raise SpecError(f"the scene's visuals have over {SCENE_TRIANGLES} triangles together")  # fmt: skip
+        shared[key] = {"points": tuple(map(tuple, points.tolist()))}
+        if not collides:
+            # A mirrored mesh would show its inside: its triangles are turned.
+            faces = got.faces if math.prod(scale) > 0 else got.faces[:, ::-1]
+            shared[key]["faces"] = tuple(map(tuple, faces.tolist()))
+    return {"mesh": digest, "scale": scale, **shared[key]}
 
 
 def _pose(value: dict, where: str) -> dict:

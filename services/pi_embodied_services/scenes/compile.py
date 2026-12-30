@@ -21,7 +21,7 @@ since MuJoCo lifts it for a parent that is fixed to the world. A scene without a
 line, and compiles to the bytes it always did.
 
 A version 2 scene (``spec.WIDE``) says so in its format number, and may have more: meshes, visuals, a link's
-own inertia, links held fixed, joints without an end, cameras, and pairs of links that do not touch. A mesh
+own inertia, links held fixed, joints without an end, cameras, lights, and pairs of links that do not touch. A mesh
 is written as numbers, read from the asset store by its digest and checked before (``asset_record.py``): a
 piece that collides as its vertices, whose hull MuJoCo makes itself, and one that is only seen with its
 triangles too. So the model still names no file, and is whole without the store.
@@ -55,6 +55,7 @@ from pi_embodied_services.scenes.spec import (
     MAX_BODIES,
     MAX_CAMERAS,
     MAX_GEOMS,
+    MAX_LIGHTS,
     WIDE,
     Scene,
     SpecError,
@@ -182,6 +183,20 @@ def _camera_tag(camera: dict) -> str:
             # Degrees, whatever the compiler's angles are.
             "fovy": _num(camera["fovy"]),
             "resolution": " ".join(map(str, camera["size"])),
+        },
+    )
+
+
+def _light_tag(light: dict) -> str:
+    return _tag(
+        "light",
+        {
+            "name": light["name"],
+            "pos": _nums(light["pos"]),
+            "dir": _nums(light["dir"]),
+            "directional": "true" if light["parallel"] else "false",
+            "castshadow": "true" if light["shadow"] else "false",
+            "diffuse": _nums(light["rgb"]),
         },
     )
 
@@ -322,8 +337,7 @@ def asset_mjcf(asset: Asset, hold: bool = False) -> str:
     """The MJCF text of a validated asset by itself, at rest. A standing asset is free on a ground plane
     with its lowest point on the ground; a mounted one is fixed with its root at the origin, and there
     is no ground. With ``hold`` a standing one is fixed where it stands, for a check that pushes its
-    joints and not the whole, and MuJoCo gets :data:`HELD_MEMORY`. TypeError for anything that is not ``asset_spec.validate``'s result.
-    Of an asset with mesh files it is the model for another MuJoCo program: the checks do not take one."""
+    joints and not the whole, and MuJoCo gets :data:`HELD_MEMORY`. TypeError for anything that is not ``asset_spec.validate``'s result."""
     if not isinstance(asset, Asset):
         raise TypeError(
             "asset_mjcf takes a validated asset (asset_spec.validate or asset_spec.load)"
@@ -396,6 +410,7 @@ def to_mjcf(scene: Scene) -> str:
         "\t</custom>",
         "\t<worldbody>",
         "\t\t" + _ground_tag((x, y), s["ground"]),
+        *("\t\t" + _light_tag(v) for v in scene.lights),
         *("\t\t" + _camera_tag(c) for c in scene.cameras if c["on"] is None),
     ]
     at = lines.index("\t<worldbody>")
@@ -537,6 +552,17 @@ def _camera_of(el) -> str:
     size = el.attrib["resolution"].split(" ")
     if len(size) != 2 or not all(_WHOLE.match(s) for s in size):
         raise SceneError("a camera's resolution is not two whole numbers")
+    return el.attrib["name"]
+
+
+def _light_of(el) -> str:
+    _children(_element(el, "light", ("name", "pos", "dir", "directional", "castshadow", "diffuse")), 0)  # fmt: skip
+    if not _NAME.match(el.attrib["name"]):
+        raise SceneError("a light's name is not one the compiler writes")
+    for key in ("pos", "dir", "diffuse"):
+        _floats(el.attrib[key], 3, f"a light's {key}")
+    if any(el.attrib[k] not in ("true", "false") for k in ("directional", "castshadow")):  # fmt: skip
+        raise SceneError("a light is neither parallel nor not, or casts neither a shadow nor none")  # fmt: skip
     return el.attrib["name"]
 
 
@@ -767,7 +793,11 @@ def read_scene(text: str | bytes) -> tuple[ET.Element, dict]:
     _children(ground, 0)
     if ground.attrib["name"] != GROUND:
         raise SceneError("the scene's first geom is not the ground")
-    cameras = []
+    lights, cameras = [], []
+    while wide and rest and rest[0].tag == "light":
+        lights.append(_light_of(rest.pop(0)))
+    if len(lights) > MAX_LIGHTS or len(set(lights)) != len(lights):
+        raise SceneError("the scene has too many lights, or two of one name")
     while wide and rest and rest[0].tag == "camera":
         cameras.append(_camera_of(rest.pop(0)))
     # The spec's bodies come first, then the assets, whose names alone hold a separator.

@@ -6,6 +6,7 @@ where MuJoCo is not installed.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import hashlib
 import itertools
@@ -29,6 +30,7 @@ from pi_embodied_services.scenes import (
 )
 from pi_embodied_services.scenes import compile as compiler
 from pi_embodied_services.scenes.asset_spec import load, validate
+from pi_embodied_services.scenes.asset_store import AssetStore
 from pi_embodied_services.scenes.compile import (
     SceneError,
     asset_mjcf,
@@ -1585,3 +1587,178 @@ def test_what_a_joint_moves_is_held_to_two_centimetres_of_the_rest(mujoco):
                               "origin": [0.35, -0.0275, 0], "range": [-1, 1]})  # fmt: skip
     got = apart(knobbed)
     assert got["hinge"] < 0.005 and got["twist"] == pytest.approx(0.01)
+
+
+# ---------------------------------------------------------------------------
+# Assets of the second format
+
+
+def wide(value: dict, store=None, **more) -> dict:
+    """The asset in the second format, each of its boxes a mesh of the store's when there is one."""
+    from pi_embodied_services.scenes import mesh
+
+    out = copy.deepcopy(value) | {"version": 2, "origin": dict.fromkeys(("scale", "mass", "friction"), "unstated")} | more  # fmt: skip
+    if store is not None:
+        corners = [[x, y, z] for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)]  # fmt: skip
+        cube = store.put(mesh.to_stl(mesh.hull(corners)))
+        for part in out["links"]:
+            for geom in part["geoms"]:
+                if geom["type"] == "box":
+                    geom |= {"type": "mesh", "mesh": cube, "scale": geom.pop("size")}
+    return out
+
+
+@pytest.fixture
+def store(tmp_path):
+    return AssetStore(tmp_path / "store")
+
+
+def look(value: dict, store=None) -> dict:
+    return asset_check.check(validate(value, store=store))
+
+
+@pytest.mark.parametrize("make", [cabinet, drawer, chest])
+def test_a_sound_mechanism_of_meshes_is_verified_as_the_one_of_boxes(mujoco, store, make):  # fmt: skip
+    boxes, meshes = checked(make()), look(wide(make(), store), store)
+    assert (boxes["verdict"], meshes["verdict"]) == ("verified", "verified"), meshes["reasons"]  # fmt: skip
+    for name, test in boxes["tests"].items():
+        other = meshes["tests"][name]
+        assert other["status"] == test["status"], name
+        if name in ("link_mass", "joint_ranges", "parts_are_together", "no_overlap_at_rest"):  # fmt: skip
+            for key, said in test["readings"].items():
+                assert other["readings"][key] == pytest.approx(said, rel=1e-4, abs=1e-5)
+
+
+@pytest.mark.parametrize("make", [pierced, panels, wheel])
+def test_a_bad_mechanism_of_meshes_fails_as_the_one_of_boxes(mujoco, store, make):
+    boxes, meshes = checked(make()), look(wide(make(), store), store)
+    assert boxes["verdict"] == meshes["verdict"] != "verified"
+    # Two boxes right through each other have no contact in MuJoCo; two meshes may, and then stop the push as well.
+    assert failed(boxes).keys() <= failed(meshes).keys() <= failed(boxes).keys() | {"falls_short"}  # fmt: skip
+
+
+def test_links_that_never_touch_are_not_held_against_each_other(mujoco):
+    bad = failed(look(wide(pierced())))
+    assert "name them in contact_free)" in bad["interpenetrates"]
+    assert "contact_free" not in failed(checked(pierced()))["interpenetrates"]
+    good = look(wide(pierced(), contact_free=[["part", "base"]]))
+    assert good["verdict"] == "verified", good["reasons"]
+    assert good["tests"]["sweep_is_clear"]["readings"]["deepest_seen_m"] == {"turn": 0.0}  # fmt: skip
+
+
+def held_door(**more) -> dict:
+    """The cabinet with a knob that is fixed to its door, and through it."""
+    value = wide(cabinet(), prior={}, **more)
+    value["links"].append({"name": "knob", "geoms": [{"type": "sphere", "radius": 0.012}]})  # fmt: skip
+    value["joints"].append({"name": "glue", "parent": "door", "child": "knob", "type": "fixed", "origin": [0.35, -0.01, 0]})  # fmt: skip
+    return value
+
+
+def test_what_a_fixed_joint_holds_is_one_with_what_it_is_held_to(mujoco):
+    report = look(held_door())
+    assert report["verdict"] == "verified", report["reasons"]
+    masses = report["tests"]["link_mass"]["readings"]["mass_kg"]
+    alone = checked(cabinet())["tests"]["link_mass"]["readings"]["mass_kg"]
+    knob = 1000 * 4 / 3 * math.pi * 0.012**3
+    assert masses == pytest.approx({**alone, "door": alone["door"] + knob})
+    assert set(report["tests"]["joints_move"]["readings"]["force_n"]) == {"hinge"}
+    # The knob goes round with the door, and into what is in its way.
+    value = held_door()
+    value["links"].append({"name": "post", "geoms": [box((0.03, 0.03, 0.5), (0.05, -0.4, 0.25))]})  # fmt: skip
+    value["joints"].append({"name": "stand", "parent": "case", "child": "post", "type": "fixed", "origin": [0, 0, 0]})  # fmt: skip
+    assert "collides_on_sweep" in failed(look(value))
+
+
+def test_a_light_link_counts_with_what_holds_it_and_not_by_itself(mujoco):
+    value = held_door()
+    value["links"][2] = {"name": "knob", "geoms": [], "inertial": {"mass": 1.1e-4, "inertia": [1e-10, 1e-10, 1e-10, 0, 0, 0]}}  # fmt: skip
+    assert look(value)["verdict"] == "verified"
+    value["joints"][1] = {**value["joints"][1], "type": "hinge", "axis": [0, 1, 0], "range": [-1, 1]}  # fmt: skip
+    bad = failed(look(value))
+    assert "the link knob weighs 0.00011 kg" in bad["implausible_mass"]
+    assert "the link knob has the principal inertias 1e-10" in bad["implausible_inertia"]  # fmt: skip
+
+
+def test_the_inertia_of_links_that_move_as_one_is_that_of_the_whole(mujoco):
+    # A slab in two halves, one of them turned about the vertical by a quarter.
+    whole = {"name": "a", "geoms": [box((0.4, 0.1, 0.02), mass=2)]}
+    half = {"name": "a", "geoms": [box((0.2, 0.1, 0.02), (-0.1, 0, 0), mass=1)]}
+    other = {"name": "b", "geoms": [box((0.1, 0.2, 0.02), mass=1)]}
+    glue = {"name": "glue", "parent": "a", "child": "b", "type": "fixed", "origin": [0.1, 0, 0], "quat": [math.sqrt(0.5), 0, 0, math.sqrt(0.5)]}  # fmt: skip
+
+    def least(links, joints):
+        asset = validate(wide({"name": "it", "mount": "mounted", "links": links, "joints": joints}))  # fmt: skip
+        return asset_check._weight(asset_check._Held(asset, hold=True), [v["name"] for v in links])  # fmt: skip
+
+    one, two = least([whole], []), least([half, other], [glue])
+    assert one[0] == pytest.approx(two[0]) and one[1] == pytest.approx(two[1])
+
+
+@pytest.mark.parametrize("mount", ["standing", "mounted"])
+def test_a_thing_without_joints_is_checked_at_rest(mujoco, store, mount):
+    block = {"name": "block", "mount": mount, "links": [{"name": "body", "geoms": [box((0.2, 0.2, 0.1))]}], "joints": []}  # fmt: skip
+    report = look(wide(block, store), store)
+    assert report["verdict"] == "verified", report["reasons"]
+    skipped = {n for n, t in report["tests"].items() if t["status"] == "not_applicable"}
+    motion = {n for n, (part, _) in asset_check.TESTS.items() if part == "motion"}
+    upright = {"stays_upright", "stays_put"} if mount == "mounted" else set()
+    assert skipped == motion | upright | {"joints_stay_at_rest", "mass_as_expected", "size_as_expected"}  # fmt: skip
+
+
+def test_a_hinge_without_an_end_is_swept_all_the_way_round_and_not_pushed(mujoco):
+    def spun(at, **more):
+        # A pointer on a disc's axle, and a post it meets half a turn from where it rests.
+        value = wide(pair(box((0.3, 0.3, 0.02)), box((0.12, 0.01, 0.01), (0.07, 0, 0.03)), range=None, friction_loss=0.1, **more))  # fmt: skip
+        value["links"][0]["geoms"].append(box((0.02, 0.02, 0.06), (at, 0, 0.03)))
+        return look(value)
+
+    clear = spun(-0.14)
+    assert clear["verdict"] == "verified", clear["reasons"]
+    for name in ("joints_move", "joints_stop_at_limits", "joint_ranges"):
+        assert clear["tests"][name]["status"] == "not_applicable"
+    assert clear["tests"]["sweep_is_clear"]["status"] == "passed"
+    for rest in (0.0, 1.0):
+        hit = failed(spun(-0.1, rest=rest))
+        assert set(hit) == {"collides_on_sweep"} and "base_1 and part_0 overlap" in hit["collides_on_sweep"]  # fmt: skip
+
+
+def test_what_is_only_seen_is_nothing_to_the_checks(mujoco, store):
+    value = wide(cabinet(), store)
+    # A visual as large as the case, all through the door.
+    cube = value["links"][0]["geoms"][0]["mesh"]
+    value["links"][0]["visuals"] = [{"mesh": cube, "scale": [0.9, 0.9, 0.9]}]
+    value["links"][1]["visuals"] = [{"mesh": cube, "scale": [0.9, 0.9, 0.9]}]
+    report = look(value, store)
+    assert report["verdict"] == "verified", report["reasons"]
+
+
+def test_a_joint_that_moves_only_a_weight_has_nothing_to_collide(mujoco):
+    value = wide(pair(box((0.1, 0.1, 0.1)), box((0.1, 0.1, 0.1))))
+    value["links"][1] = {"name": "part", "geoms": [], "inertial": {"mass": 1, "inertia": [0.01, 0.01, 0.01, 0, 0, 0]}}  # fmt: skip
+    report = look(value)
+    assert report["tests"]["sweep_is_clear"]["readings"] == {"deepest_seen_m": {"turn": 0.0}}  # fmt: skip
+    assert report["tests"]["link_mass"]["readings"]["density_kg_m3"]["part"] is None
+    assert report["tests"]["parts_are_together"]["status"] == "passed"
+    # A hand has nothing to push on.
+    assert report["tests"]["joints_move"]["status"] == "not_applicable"
+    assert report["tests"]["joint_ranges"]["status"] == "passed"
+
+
+def test_the_job_checks_a_record_of_the_store(mujoco, store, tmp_path, capsys):
+    raw = json.dumps(wide(cabinet(), store)).encode()
+    digest = store.put(raw)
+    at = ["--store", str(store.root)]
+    assert gen_asset.main(["--asset", digest, *at, "--out", str(tmp_path / "a")]) == 0
+    account = json.loads((tmp_path / "a" / "asset.json").read_text())
+    assert (account["format"], account["verdict"], account["spec"]["sha256"]) == (2, "verified", digest)  # fmt: skip
+    assert len(account["files"]) == 1 and (tmp_path / "a" / "spec.json").read_bytes() == raw  # fmt: skip
+    (tmp_path / "in.json").write_bytes(raw)
+    assert gen_asset.main(["--spec", str(tmp_path / "in.json"), *at, "--out", str(tmp_path / "b")]) == 0  # fmt: skip
+    capsys.readouterr()
+    for given, status, why in (
+        (["--asset", digest], 1, "it needs --store"),
+        (["--spec", str(tmp_path / "in.json")], 4, "no store was named"),
+        (["--asset", "0" * 64, *at], 4, "is not in the asset store"),
+    ):
+        assert gen_asset.main([*given, "--out", str(tmp_path / "c")]) == status
+        assert why in capsys.readouterr().err and not (tmp_path / "c").exists()

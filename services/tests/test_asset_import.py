@@ -159,6 +159,22 @@ def test_links_may_be_named_that_never_touch(folder, store):
             load_file(folder / "arm.urdf", store, free=[bad])
 
 
+def test_links_in_each_other_at_rest_are_reported_and_not_freed(folder, store):
+    # The slider is let down into the base: they are no neighbours.
+    text = URDF.replace('<child link="slider"/><origin xyz="0 0 0.05"/>', '<child link="slider"/><origin xyz="0 0 -0.3"/>')  # fmt: skip
+    (folder / "deep.urdf").write_text(text)
+    digest, report = load_file(folder / "deep.urdf", store)
+    (first, *_) = report["overlaps"]
+    assert first["links"] == ["Base.Link", "slider"] and first["free"] == "Base.Link:slider"  # fmt: skip
+    depths = [o["depth"] for o in report["overlaps"]]
+    assert depths == sorted(depths, reverse=True) and depths[-1] > 1e-3
+    free = asset_spec.fetch(digest, "it", store).spec["contact_free"]
+    assert ["base_link", "slider"] not in free and ["slider", "base_link"] not in free
+    # Named, each is no longer reported.
+    _, report = load_file(folder / "deep.urdf", store, free=[o["free"] for o in report["overlaps"]])  # fmt: skip
+    assert report["overlaps"] == []
+
+
 def test_a_collider_that_falls_short_is_reported_in_metres(folder, store):
     # A ball of 2 m in the file, used at a tenth and at a twentieth.
     rng = np.random.default_rng(0)

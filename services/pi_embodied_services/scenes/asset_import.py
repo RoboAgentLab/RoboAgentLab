@@ -5,8 +5,10 @@
 
 Prints one JSON object: ``asset``, the SHA-256 a scene names the record by, and what became of the file:
 ``renamed`` (names the format does not take), ``left_out`` (what the format has no place for, each with how often)
-and ``colliders`` (for each mesh that collides, its convex pieces and how far the farthest corner of it is
-outside of them, in metres). Exit 0, 4 when the file is refused, 1 on anything else.
+``colliders`` (for each mesh that collides, its convex pieces and how far the farthest corner of it is
+outside of them, in metres) and ``overlaps`` (the pairs of links that are in each other at rest by over a
+millimetre, the deepest first, each with the ``free`` that would name them as never touching: whether they
+do not is for whoever knows the object to say, so none is taken as such here). Exit 0, 4 when the file is refused, 1 on anything else.
 
 The XML may have no document type, so no entity, and nothing in it is included. A mesh it names is looked for
 under ``--root`` (the file's own folder when left out) and nowhere else: a name that leads out of it is refused, and
@@ -40,7 +42,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from pi_embodied_services.scenes import asset_record, asset_spec, mesh
+from pi_embodied_services.scenes import asset_record, asset_spec, layout, mesh
 from pi_embodied_services.scenes import spec as base
 from pi_embodied_services.scenes.asset_store import AssetStore
 from pi_embodied_services.scenes.spec import SpecError
@@ -48,6 +50,8 @@ from pi_embodied_services.scenes.spec import SpecError
 #: The longest XML file, and how deep its bodies may be in each other.
 XML_BYTES = 8 << 20
 DEPTH = asset_record.MAX_LINKS
+#: Metres two links may be in each other at rest and not be reported: what an audit allows.
+OVERLAP = 1e-3
 FORMATS = (".stl", ".obj")
 IDENTITY = [1.0, 0.0, 0.0, 0.0]
 
@@ -812,8 +816,21 @@ def load_file(
         "renamed": job.renamed,
         "left_out": dict(sorted(job.left_out.items())),
         "colliders": job.colliders,
+        "overlaps": overlaps(
+            asset, {ours: own for own, ours in job.names["link"].items()}
+        ),
     }
     return digest, report
+
+
+def overlaps(asset: asset_spec.Asset, names: dict[str, str]) -> list[dict]:
+    """The pairs of links of the asset that are in each other at rest, by ``names``, the file's own for each."""
+    thing = {"name": asset.name, "spec": asset.spec, "pos": [0.0] * 3, "quat": IDENTITY}
+    one = layout.solid(thing)
+    found: dict[tuple[str, str], float] = {}
+    for o in layout.overlapping([one], OVERLAP):
+        found.setdefault(tuple(sorted((names[one.links[o.i]], names[one.links[o.j]]))), o.depth)  # fmt: skip
+    return [{"links": list(pair), "depth": depth, "free": ":".join(pair)} for pair, depth in found.items()]  # fmt: skip
 
 
 def main(argv=None) -> int:

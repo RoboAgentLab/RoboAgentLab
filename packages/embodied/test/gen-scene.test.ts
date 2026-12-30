@@ -27,6 +27,7 @@ import {
 	MAX_SETTLE_S,
 	MIN_SETTLE_S,
 	readScene,
+	readVariants,
 	type SceneAccount,
 	type SceneBody,
 	SPEC_BYTES,
@@ -420,6 +421,23 @@ const fs = require("node:fs"), path = require("node:path"), crypto = require("no
 const a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(join(work, "calls"))}, JSON.stringify(a) + "\\n");
 const arg = (n) => a[a.indexOf(n) + 1];
+const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
+if (a[1].endsWith(".variants")) {
+	// The descriptions of the block, one variant after another.
+	const text = fs.readFileSync(arg("--spec")), { variants, ...rest } = JSON.parse(text), says = variants.set[0].choice, out = arg("--out");
+	if (says[0] === "nowhere") { console.error("scenes.variants: variant 0: none of 20 draws is a scene"); process.exit(4); }
+	if (says[0] === "late") { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(arg("--timeout")) * 1000); process.exit(128 + 14); }
+	fs.mkdirSync(path.join(out, "specs"), { recursive: true });
+	const listed = [];
+	for (let k = 0; k < Number(arg("--count")); k++) {
+		const file = "specs/" + String(k).padStart(5, "0") + ".json", spec = JSON.stringify({ ...rest, description: says[k % says.length] });
+		fs.writeFileSync(path.join(out, file), spec);
+		listed.push({ index: k, file, sha256: sha(spec), same_as: k < says.length ? null : k % says.length, draws: 1, drawn: [{ at: "description", value: says[k % says.length] }], placed: {} });
+	}
+	const seed = Number(arg("--seed"));
+	fs.writeFileSync(path.join(out, "index.json"), JSON.stringify({ format: 1, name: rest.name, template: { file: "template.json", sha256: sha(text) }, seed: says[0] === "other seed" ? seed + 1 : seed, variants: listed }));
+	process.exit(0);
+}
 const raw = fs.readFileSync(arg("--spec")), spec = JSON.parse(new TextDecoder().decode(raw)), says = spec.description || "";
 if (says.includes("diverge")) fs.writeFileSync("MUJOCO_LOG.TXT", JSON.stringify({ cwd: process.cwd(), path: process.env.PYTHONPATH }));
 if (says.includes("refuse")) { console.error("Traceback (most recent call last):\\nscenes.gen: bodies[0].geoms[0] reaches outside the world along z"); process.exit(4); }
@@ -429,17 +447,16 @@ if (says.includes("slow")) { sleep(Number(arg("--timeout"))); process.exit(128 +
 if (says.includes("hung")) sleep(60);
 if (says.includes("tight")) sleep(Number(arg("--timeout")));
 const unstepped = says.includes("unstepped"), passed = !says.includes("overlap") && !unstepped;
-const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
 const out = arg("--out"); fs.mkdirSync(out, { recursive: true });
 const xml = '<mujoco model="' + spec.name + '"/>\\n', model = passed ? "scene.xml" : "rejected.xml";
 fs.writeFileSync(path.join(out, "spec.json"), says.includes("liar") ? raw + " " : raw); fs.writeFileSync(path.join(out, model), xml);
 const reasons = passed ? [] : [unstepped ? "the scene was not stepped" : "1 pair(s) of geoms overlap at the start by more than 0.001 m: block_0 and ball_0 by 0.07 m"];
 const bodies = Object.fromEntries(spec.bodies.map((b) => [b.name, { pos: b.pos, quat: [1, 0, 0, 0], moved: 0.0001 }]));
 const placed = (spec.assets || []).map((x) => [x.name, { pos: x.pos, quat: [1, 0, 0, 0], moved: 0.0002, joints: {} }]);
-fs.writeFileSync(path.join(out, "scene.json"), JSON.stringify({ format: 1, name: spec.name, bodies: spec.bodies.length, ...(placed.length ? { assets: placed.length } : {}),
+fs.writeFileSync(path.join(out, "scene.json"), JSON.stringify({ format: spec.version, ...(spec.version === 2 ? { robot: null, cameras: [], files: [] } : {}), name: spec.name, bodies: spec.bodies.length, ...(placed.length ? { assets: placed.length } : {}),
 	spec: { file: "spec.json", sha256: sha(fs.readFileSync(path.join(out, "spec.json"))) }, xml: { file: model, sha256: sha(xml) }, mujoco: "3.3.0",
 	audit: { mujoco: "3.3.0", settle_s: Number(a.includes("--settle") ? arg("--settle") : 2), penetration_tolerance: 0.001, loads: true, error: null,
-		passed, reasons, steps: unstepped ? 0 : 1000, start: { deepest: passed || unstepped ? 0 : 0.07, count: passed || unstepped ? 0 : 1 }, non_finite: false, left_world: [],
+		passed, reasons, steps: unstepped ? 0 : 1000, start: { deepest: passed || unstepped ? 0 : 0.07, count: passed || unstepped ? 0 : 1, ...(says.includes("fixable") ? { fixes: [{ a: "block_0", b: "ball_0", depth: 0.07, text: "move ball up" }] } : {}) }, non_finite: false, left_world: [],
 		bodies, ...(placed.length ? { assets: Object.fromEntries(placed) } : {}), energy: { potential: 0.1, kinetic: 0 }, at_rest: true }, passed }));
 console.log(path.join(out, "scene.json"));
 `,
@@ -1156,4 +1173,199 @@ test("gen-scene.mjs: a scene is given an asset from the store or a file, and its
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}
+});
+
+/** A template of version 2 whose variants have these descriptions, one after another. */
+const template = (says: string[], over: Record<string, unknown> = {}) =>
+	text("desk", { version: 2, variants: { set: [{ at: "description", choice: says }] }, ...over });
+
+test("a template of variants is of version 2 with a block, and no other spec has one", () => {
+	assert.equal(specError(template(["a"]), true), undefined);
+	assert.equal(specError(template(["a"])), "the spec is a template of variants: draw its scenes with --variants");
+	assert.equal(specError(text("a", { version: 1, variants: {} })), "the spec is a template of variants: draw its scenes with --variants"); // biome-ignore format: one line
+	assert.equal(specError(text("a", { version: 2, variants: null })), "the spec is a template of variants: draw its scenes with --variants"); // biome-ignore format: one line
+	assert.equal(specError(text("a", { version: 2 }), true), "the template has no variants block");
+	assert.equal(specError(text("a", { version: 2, variants: [] }), true), "the template has no variants block");
+	assert.equal(specError(template(["a"], { version: 1 }), true), "a template of variants is of version 2");
+});
+
+test("variants are read only as the index of this template, seed and count names them", () => {
+	const dir = mkdtempSync(join(tmpdir(), "gen-scene-"));
+	try {
+		mkdirSync(join(dir, "specs"));
+		const good = () => ({
+			format: 1,
+			template: { sha256: sha("t") },
+			seed: 3,
+			variants: [
+				{ index: 0, file: "specs/00000.json", sha256: sha("{}"), same_as: null, draws: 1, drawn: [], placed: {} },
+			],
+		});
+		const want = { template: sha("t"), seed: 3, count: 1 };
+		const read = (edit: (i: any) => void = () => {}) => {
+			const index = good();
+			edit(index);
+			writeFileSync(join(dir, "index.json"), JSON.stringify(index));
+			return readVariants(dir, want);
+		};
+		writeFileSync(join(dir, "specs", "00000.json"), "{}");
+		assert.equal(read()[0].spec.toString(), "{}");
+		const cases: [(i: any) => void, RegExp][] = [
+			[(i) => { i.format = 2; }, /is no index of variants/],
+			[(i) => { i.variants = {}; }, /is no index of variants/],
+			[(i) => { i.template.sha256 = sha("u"); }, /of another template, seed or count/],
+			[(i) => { delete i.template; }, /of another template, seed or count/],
+			[(i) => { i.seed = 4; }, /of another template, seed or count/],
+			[(i) => { i.variants = []; }, /of another template, seed or count/],
+			[(i) => { i.variants[0].index = 1; }, /variant 0 is not specs\/00000.json/],
+			[(i) => { i.variants[0].file = "../00000.json"; }, /variant 0 is not specs\/00000.json/],
+			[(i) => { i.variants[0].sha256 = sha("[]"); }, /is not the spec .* names/],
+		]; // biome-ignore format: one case a line
+		for (const [edit, why] of cases) assert.throws(() => read(edit), why);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("gen-scene.mjs: scenes drawn from a template are proposals of their own, and a record names the template, the seed and the draw", () => {
+	const work = mkdtempSync(join(tmpdir(), "gen-scene-"));
+	try {
+		const { python } = standIns(work);
+		const [dir, store] = [join(work, "out"), join(work, "store")];
+		writeFileSync(join(work, "t.json"), template(["one", "overlap fixable", "two"]));
+		const r = run(work, [dir, "--variants", join(work, "t.json"), "--count", "4", "--seed", "7", "--task", "a desk", "--python", python, "--store", store]); // biome-ignore format: one line
+		assert.equal(r.status, 0, r.stderr);
+		const gen = JSON.parse(r.stdout);
+		const digest = sha(readFileSync(join(work, "t.json")));
+		assert.deepEqual(gen.proposer, {
+			kind: "variants",
+			file: join(work, "t.json"),
+			template_sha256: digest,
+			seed: 7,
+		});
+		// A template that names no asset is handed over as it was written.
+		assert.equal(sha(readFileSync(join(dir, "template.json"))), digest);
+		assert.deepEqual(gen.samples.map((s: Sample) => [s.source, s.status]), [
+			["specs/00000.json", "passed"],
+			["specs/00001.json", "failed"],
+			["specs/00002.json", "passed"],
+			["specs/00003.json", "passed"],
+		]); // biome-ignore format: a table
+		assert.deepEqual(gen.samples[1].fixes, ["move ball up"]);
+		assert.match(r.stderr, /^ {2}move ball up$/m);
+		assert.equal(gen.samples[0].fixes, undefined);
+		assert.equal(gen.samples[3].variant.same_as, 0);
+		const [first] = calls(work);
+		assert.deepEqual(first.slice(0, 10), ["-m", "pi_embodied_services.scenes.variants", "--spec", join(dir, "template.json"), "--out", join(dir, "variants"), "--count", "4", "--seed", "7"]); // biome-ignore format: one line
+		assert.equal(calls(work).length, 5);
+		const record = readArtifact(store, gen.samples[2].record);
+		assert.deepEqual(record.produced_by.params, {
+			proposer: {
+				kind: "variants",
+				file: "t.json",
+				template_sha256: digest,
+				seed: 7,
+				index: 2,
+				sha256: gen.samples[2].scene.spec_sha256,
+				same_as: null,
+				draws: 1,
+				drawn: [{ at: "description", value: "two" }],
+				placed: {},
+			},
+			task: "a desk",
+		});
+		assert.equal((record.body as SceneBody).spec_sha256, gen.samples[2].scene.spec_sha256);
+		assert.ok(!("variants" in ((record.body as SceneBody).spec as object)));
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("gen-scene.mjs: a template's assets are put in before its scenes are drawn, and are the parents of each", () => {
+	const work = mkdtempSync(join(tmpdir(), "gen-scene-"));
+	try {
+		const { python } = standIns(work);
+		const [dir, store] = [join(work, "out"), join(work, "store")];
+		const kept = writeArtifact(store, cabinetRecord()).record;
+		writeFileSync(join(work, "near.json"), JSON.stringify({ version: 1, name: "near" }));
+		writeFileSync(join(work, "t.json"), template(["one", "two"], { assets: [{ name: "a", record: kept.id, pos: [0, 0, 0] }, { name: "b", file: "near.json", pos: [1, 0, 0] }] })); // biome-ignore format: one line
+		const r = run(work, [
+			dir,
+			"--variants",
+			join(work, "t.json"),
+			"--count",
+			"2",
+			"--python",
+			python,
+			"--store",
+			store,
+		]);
+		assert.equal(r.status, 0, r.stderr);
+		const handed = JSON.parse(readFileSync(join(dir, "template.json"), "utf8"));
+		assert.deepEqual(handed.assets[1], { name: "b", pos: [1, 0, 0], spec: { version: 1, name: "near" } });
+		for (const s of JSON.parse(r.stdout).samples) {
+			assert.deepEqual(s.assets, [
+				{ name: "a", record: kept.id },
+				{ name: "b", file: "near.json" },
+			]);
+			assert.deepEqual(readArtifact(store, s.record).parents, [kept.id]);
+		}
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("gen-scene.mjs: a template that cannot be drawn from stops the run before a scene is made", () => {
+	const work = mkdtempSync(join(tmpdir(), "gen-scene-"));
+	try {
+		const { python } = standIns(work);
+		let n = 0;
+		const refused = (body: string, ...more: string[]) => {
+			writeFileSync(join(work, "t.json"), body);
+			const dir = join(work, `out${n++}`);
+			const r = run(work, [dir, "--variants", join(work, "t.json"), "--python", python, ...more]);
+			assert.equal(r.status, 1);
+			assert.ok(!existsSync(join(dir, "gen.json")));
+			return r.stderr.trim();
+		};
+		assert.match(refused(text("a", { version: 2 })), /the template has no variants block$/);
+		assert.match(refused(`${template(["a"])}${" ".repeat(SPEC_BYTES)}`), /at most 262144 are taken$/);
+		assert.match(
+			refused(template(["a"], { assets: [{ name: "x", file: "none.json" }] })),
+			/none.json cannot be read/,
+		);
+		assert.equal(calls(work).length, 0);
+		assert.match(refused(template(["nowhere"])), /t.json: variant 0: none of 20 draws is a scene$/);
+		assert.match(refused(template(["late"]), "--timeout", "0.3"), /1 scenes were not drawn in 0.3 s$/);
+		assert.match(refused(template(["other seed"])), /of another template, seed or count$/);
+		const usage = (args: string[], why: RegExp) => {
+			const r = run(work, [join(work, "u"), ...args]);
+			assert.equal(r.status, 1);
+			assert.match(r.stderr, why);
+		};
+		const t = join(work, "t.json");
+		usage(["--variants", t, "--proposals", work], /name one proposer/);
+		usage(["--variants", t, "--samples", "2"], /--samples is the model's/);
+		usage(["--proposals", work, "--count", "2"], /--count is the template's: it needs --variants/);
+		usage(["--proposals", work, "--seed", "2"], /--seed is the template's: it needs --variants/);
+		usage(["--variants", t, "--count", "0"], /--count must be a whole number from 1 to 10000, not 0/);
+		usage(["--variants", t, "--count", "10001"], /--count must be a whole number/);
+		usage(["--variants", t, "--seed", "1.5"], /--seed must be a whole number from 0 to 9007199254740991, not 1.5/);
+		usage(["--variants", work], /is not a file/);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("fixes are sentences, and only of a scene that failed", () => {
+	const audit = { mujoco: "3.3.0", settle_s: 2, penetration_tolerance: 0.001, loads: true, error: null, passed: false, reasons: ["1 pair"] }; // biome-ignore format: one object
+	const account = (start: unknown) => ({
+		format: 1, name: "a", bodies: 1, spec: { file: "spec.json", sha256: sha("s") }, xml: { file: "rejected.xml", sha256: sha("x") },
+		mujoco: "3.3.0", audit: { ...audit, start }, passed: false,
+	}); // biome-ignore format: one object
+	const why = "the audit's fixes are not a list of sentences of a scene that failed";
+	assert.equal(accountError(account({ deepest: 0.1, count: 1 })), undefined);
+	assert.equal(accountError(account({ deepest: 0.1, count: 1, fixes: [{ text: "up" }] })), undefined);
+	for (const fixes of [{}, ["up"], [null], [{ text: 1 }]])
+		assert.equal(accountError(account({ deepest: 0.1, count: 1, fixes })), why);
 });

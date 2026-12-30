@@ -318,9 +318,8 @@ def joint_pose(joint: dict) -> tuple[list[float], list[float]]:
     return list(joint["origin"]), [math.cos(half), *turned]
 
 
-def rest_boxes(asset: dict, pos=(0.0, 0.0, 0.0), quat=base.IDENTITY):
-    """Every geom's axis-aligned box with the asset at rest and its root at ``pos`` and ``quat``, as
-    ``(link name, geom index, low, high)``."""
+def frames(asset: dict, pos=(0.0, 0.0, 0.0), quat=base.IDENTITY) -> dict[str, dict]:
+    """Where each link's frame is with the asset at rest and its root at ``pos`` and ``quat``, parents first."""
     at: dict[str, dict] = {}
     for link, joint, _ in walk(asset):
         if joint is None:
@@ -337,9 +336,17 @@ def rest_boxes(asset: dict, pos=(0.0, 0.0, 0.0), quat=base.IDENTITY):
                 "quat": list(base._mul(parent["quat"], turn)),
             }
         at[link["name"]] = frame
-        for i, geom in enumerate(link["geoms"]):
+    return at
+
+
+def rest_boxes(asset: dict, pos=(0.0, 0.0, 0.0), quat=base.IDENTITY):
+    """Every geom's axis-aligned box with the asset at rest and its root at ``pos`` and ``quat``, as
+    ``(link name, geom index, low, high)``."""
+    links = {link["name"]: link for link in asset["links"]}
+    for name, frame in frames(asset, pos, quat).items():
+        for i, geom in enumerate(links[name]["geoms"]):
             low, high = base.world_box(frame, geom)
-            yield link["name"], i, low, high
+            yield name, i, low, high
 
 
 def extent(asset: dict) -> tuple[list[float], list[float]]:

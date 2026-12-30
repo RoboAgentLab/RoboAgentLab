@@ -1201,7 +1201,7 @@ test("infra/gen_asset is partial with its provider; SimSure and Artisan claim no
 		/links made of primitive shapes and the hinges and slides between them, validated, compiled to MJCF/,
 	);
 	assert.match(title, /a named reason per failed test/);
-	for (const gap of [/a model's proposals not yet run/, /imported from a URDF or an MJCF and audited in a scene, not checked as a mechanism/, /textures, objects from/, /text-to-3D or image-to-3D models/, /automatic refinement not yet/])
+	for (const gap of [/a model's proposals not yet run/, /imported from a URDF or an MJCF and checked in the same way/, /textures, objects from/, /text-to-3D or image-to-3D models/, /automatic refinement not yet/])
 		assert.match(title, gap); // biome-ignore format: one list
 	for (const [id, repo, sha, license, arxiv, gaps] of [
 		[

@@ -13,6 +13,9 @@
  * compiles, and the record that keeps it, need nothing else to be read. A spec of version 2 may also name assets with
  * mesh files, by the SHA-256 the services' asset store (`scenes/asset_store.py`) keeps each under: those stay names, and
  * the account and the record list every file the scene was made of.
+ *
+ * One spec of version 2 with a `variants` block is a template of many scenes: `scenes/variants.py` draws them by a seed
+ * and writes each as a spec of its own, and `readVariants` reads what it wrote. Each then goes the way of any proposal.
  */
 
 import { spawnSync } from "node:child_process";
@@ -32,6 +35,9 @@ export const MAX_BODIES = 64;
 /** The most articulated assets in one scene, and the longest file one is read from: the services' numbers. */
 export const MAX_ASSETS = 8;
 export const ASSET_BYTES = 64 << 10;
+/** The most scenes drawn from one template, and the largest seed: the services' numbers. */
+export const MAX_VARIANTS = 10_000;
+export const MAX_SEED = 2 ** 53 - 1;
 /** The gymnasium environment that loads a compiled scene, and the module whose import registers it. */
 export const ENV_ID = "PiScene-v0";
 export const ENV_MODULE = "pi_embodied_services.scenes.env";
@@ -91,9 +97,10 @@ export function extractSpec(reply: string): { text: string } | { error: string }
 
 /**
  * What is wrong with a spec's text that can be told without the services, or undefined. The scene job's validation is
- * the authority and runs on every spec that passes this: a spec is never kept on this check alone.
+ * the authority and runs on every spec that passes this: a spec is never kept on this check alone. A `template` is a
+ * spec with a `variants` block, which any other must not have.
  */
-export function specError(text: string | Buffer): string | undefined {
+export function specError(text: string | Buffer, template = false): string | undefined {
 	const bytes = Buffer.byteLength(text);
 	if (bytes > SPEC_BYTES) return `the spec is ${bytes} bytes; at most ${SPEC_BYTES} are taken`;
 	let v: unknown;
@@ -105,6 +112,9 @@ export function specError(text: string | Buffer): string | undefined {
 	if (!isObject(v)) return "the spec must be an object";
 	const wide = v.version === WIDE;
 	if (v.version !== FORMAT && !wide) return `version must be ${FORMAT}, or ${WIDE} for the wider format`;
+	if (template && !wide) return `a template of variants is of version ${WIDE}`;
+	if (template && !isObject(v.variants)) return "the template has no variants block";
+	if (!template && "variants" in v) return "the spec is a template of variants: draw its scenes with --variants";
 	if (typeof v.name !== "string" || !NAME.test(v.name))
 		return "name must be a name of lower-case letters, digits and underscores that starts with a letter, at most 32 long";
 	const least = wide ? 0 : 1;
@@ -209,6 +219,65 @@ function inlined(...[given, from]: Parameters<typeof inlineAssets>): ReturnType<
 	return { text: `${JSON.stringify(spec, null, 2)}\n`, placed };
 }
 
+/** One scene of a template, as `scenes.variants` lists it: which draw it was, what was drawn, where things were put. */
+export type Variant = {
+	index: number;
+	file: string;
+	sha256: string;
+	/** The first variant with the same bytes, or null. */
+	same_as: number | null;
+	draws: number;
+	drawn: unknown[];
+	placed: Record<string, unknown>;
+};
+
+/**
+ * What `scenes.variants` wrote into `dir` for the template with this digest, this seed and this many scenes. Throws
+ * when it is something else, or when a spec is not the one its index names.
+ */
+export function readVariants(
+	dir: string,
+	want: { template: string; seed: number; count: number },
+): (Variant & { spec: Buffer })[] {
+	const file = join(dir, "index.json");
+	const index = JSON.parse(readFileSync(file, "utf8")) as {
+		format?: unknown;
+		template?: { sha256?: unknown };
+		seed?: unknown;
+		variants?: Variant[];
+	};
+	if (!isObject(index) || index.format !== 1 || !Array.isArray(index.variants))
+		throw new Error(`${file} is no index of variants`);
+	if (index.template?.sha256 !== want.template || index.seed !== want.seed || index.variants.length !== want.count)
+		throw new Error(`${file} is of another template, seed or count`);
+	return index.variants.map((v, k) => {
+		const name = `specs/${String(k).padStart(5, "0")}.json`;
+		if (!isObject(v) || v.index !== k || v.file !== name) throw new Error(`${file}: variant ${k} is not ${name}`);
+		const spec = readFileSync(join(dir, name));
+		if (sha256(spec) !== v.sha256)
+			throw new Error(`${join(dir, name)} is not the spec ${file} names (its SHA-256 differs)`);
+		return { ...v, spec };
+	});
+}
+
+/** How two shapes in each other could be parted (`scenes/layout.py`); without `move` and `links`, no way was found. */
+export type Fix = {
+	a: string;
+	b: string;
+	depth: number;
+	/** The sentence for whoever corrects the spec. */
+	text: string;
+	/** What to move, by how much, and where to: its `pos`, or the `at` of its `place`. */
+	move?: string;
+	by?: number[];
+	pos?: number[];
+	at?: number[];
+	/** What stands on it and goes with it. */
+	with?: string[];
+	/** Two links of one asset, which only a change of the asset parts. */
+	links?: string[];
+};
+
 /** The audit's report in a scene job's account, as far as this side reads it. */
 export type Audit = {
 	mujoco: string;
@@ -219,7 +288,8 @@ export type Audit = {
 	passed: boolean;
 	reasons: string[];
 	steps?: number;
-	start?: { deepest: number; count: number };
+	/** `fixes`, of a scene that fails for its overlaps: how each could be parted. Only said, never done. */
+	start?: { deepest: number; count: number; fixes?: Fix[] };
 	non_finite?: boolean;
 	left_world?: string[];
 	bodies?: Record<string, { pos: number[]; quat: number[]; moved: number }>;
@@ -305,6 +375,9 @@ export function accountError(t: unknown): string | undefined {
 		)
 			return "the audit does not give every asset's resting pose";
 	}
+	const fixes = isObject(audit.start) ? audit.start.fixes : undefined;
+	if (fixes !== undefined && (audit.passed || !Array.isArray(fixes) || fixes.some((f) => typeof f?.text !== "string")))
+		return "the audit's fixes are not a list of sentences of a scene that failed";
 	return undefined;
 }
 
@@ -467,7 +540,7 @@ export function settleArgs(given: { settle?: string; penetration?: string }): st
 /** What a job of the services' `scenes` that exited non-zero said last of itself (`scenes.gen: ...`), capped. */
 export function jobReason(
 	stderr: string,
-	job: "scenes.gen" | "scenes.gen_asset" | "scenes.capture" | "scenes.reconstruct" = "scenes.gen",
+	job: "scenes.gen" | "scenes.gen_asset" | "scenes.variants" | "scenes.capture" | "scenes.reconstruct" = "scenes.gen",
 ): string {
 	const lines = stderr.trim().split("\n").filter(Boolean);
 	const own = lines.filter((l) => l.startsWith(`${job}: `)).at(-1);
