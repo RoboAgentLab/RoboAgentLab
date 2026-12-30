@@ -5,6 +5,7 @@
  *   gate.mjs propose --kind <kind> --candidate <record> [--parent <record>] --gate <type> [--suite <id>]
  *                    [--episodes <n>] [--threshold <x>] [--max-chance <p>] [--regressions-suite <id>] [--feedback <run>]...
  *                    [--allow <field>]... [--metric <name> --better higher|lower] [--max-lost <n>]
+ *                    [--validation <name>:<higher|lower>:<threshold>] [--disjoint]
  *   gate.mjs decide <revision> [--evidence <eval_report>]...      exit 0 accepted, 2 rejected, 1 not decided
  *   gate.mjs judge <revision> (--accept | --reject) --by <name> --reason <text> [--evidence <record>]...
  *   gate.mjs show <revision>
@@ -26,6 +27,12 @@
  * rate, and --threshold is in its unit. `--max-lost <n>`: a parent_vs_candidate gate rejects a candidate that fails
  * more than n episodes its parent solved.
  *
+ * `--validation loss:lower:0.01` (`--kind weights`, checkpoints of train.mjs): the trainer's validation number must also
+ * reach the threshold, or under parent_vs_candidate be that much better than the parent's; alone, with no --episodes and
+ * --threshold, it is all a parent_vs_candidate gate reads. `--disjoint`: an evaluation on a task instance the checkpoint
+ * was trained on decides nothing (always so for held_out); both sides must name their instances (admit.mjs --with-tasks,
+ * eval-report.mjs --instances).
+ *
  * Each prints the revision (or list) as JSON; a refusal goes to stderr with exit 1.
  */
 import { parseArgs } from "node:util";
@@ -38,6 +45,12 @@ const number = (name, v) => {
 	const n = Number(v);
 	if (v.trim() === "" || !Number.isFinite(n)) throw new Error(`--${name} ${v} is not a number`);
 	return n;
+};
+const validation = (v) => {
+	if (v === undefined) return undefined;
+	const parts = v.split(":");
+	if (parts.length !== 3) throw new Error(`--validation takes <name>:<higher|lower>:<threshold>, not ${v}`);
+	return { name: parts[0], better: parts[1], threshold: number("validation", parts[2]) };
 };
 const print = (v) => console.log(JSON.stringify(v, null, 2));
 
@@ -57,6 +70,8 @@ try {
 			metric: { type: "string" },
 			better: { type: "string" },
 			"max-lost": { type: "string" },
+			validation: { type: "string" },
+			disjoint: { type: "boolean" },
 			"regressions-suite": { type: "string" },
 			feedback: { type: "string", multiple: true },
 			allow: { type: "string", multiple: true },
@@ -97,6 +112,8 @@ try {
 							max_chance: number("max-chance", o["max-chance"]),
 							metric: o.metric === undefined ? undefined : { name: o.metric, better: o.better },
 							max_lost: number("max-lost", o["max-lost"]),
+							validation: validation(o.validation),
+							disjoint: o.disjoint,
 							regressions_suite: o["regressions-suite"],
 						},
 					},

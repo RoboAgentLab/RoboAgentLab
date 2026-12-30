@@ -409,7 +409,8 @@ GIT_PROXY=http://<proxy host>:<port> bash services/pi_embodied_services/finetune
 
 Then `train.sh` turns GUMI recordings (or `--from-lerobot` datasets, or `--from-rollouts`
 generated ones) into a LoRA adapter, `serve.sh` serves base + adapter on an OpenAI-compatible vLLM
-endpoint, and `episode.sh` runs pi episodes against it (usage in each script's header). Their
+endpoint, and `episode.sh` runs pi episodes against it (usage in each script's header). With a record store
+(`$PI_EMBODIED_DIRS_RECORDS`) `train.sh` also stores the adapter as a `checkpoint` record. Their
 machine-local defaults are under `<checkout>/.local` (gitignored; the checkout of
 `$PI_EMBODIED_SERVICES` when it is set, else the scripts' own): checkpoints `$PI_EMBODIED_WEIGHTS`
 first, venvs `services/.venv-<name>` from `setup.sh` where one exists (`llamafactory`), else
