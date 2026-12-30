@@ -1556,20 +1556,80 @@ run resumes over its own finished cells and refuses those of a run without it. A
 the planner's lines say so. Sounds of the environment (a collision, a motor stalling) are not part of this.
 
 `loop/roles` (`src/planner/roles.ts`) is the shape most multi-agent works take: a fixed sequence of prompts inside one
-decision (decompose, then act; an analyst before an actor; a planner model above a coder model), not concurrent agents:
+decision (decompose, then act; an analyst before an actor; a planner model above a coder model). Agents with contexts of
+their own are its other form, a team (below):
 
 ```bash
 pi -p -e packages/embodied/src/robots/<robot> --model roles/<provider/id> --roles roles.json "Solve the task."
 ```
 
-`roles.json` is `{"roles": [{"name", "prompt", "model"?, "when"?, "every"?}, ...]}`, one to eight roles in order. Each role is
+`roles.json` is `{"roles": [{"name", "prompt", "model"?, "when"?, "every"?, "tools"?}, ...]}`, one to eight roles in order. Each role is
 asked with the session's transcript plus a note: its place in the sequence, its prompt, and what the roles before it
 said. Only the last role acts; the others answer in text, and a tool call one of them makes anyway does not run. A
 `first_turn` role speaks once and is shown to every later turn (a plan written once, then followed). A role may name its
 own model. A failing role fails the turn, so pi's retry applies; `--roles-timeout` (180 s) bounds each role before the
 last. Each turn writes a `planner_roles` entry with every role's text, and the turn's message carries every call's
-cost. The last role's tools are the session's (restrict them with `--only-tools`); per-role tool subsets and concurrent
-agents with contexts of their own (separate pi sessions on one env server) are not part of this.
+cost. The last role's tools are the session's (restrict them with `--only-tools`).
+
+`"tools": ["segment", ...]` gives a role a set of its own out of the session's tools, as RobotUse gives each of its roles
+a prompt and a tool subset. The last role is then held to it, and to `finish`. A role before it may name only tools that
+look, measure or plan and move nothing, and calls them before it speaks: that reply is a turn of the session, its calls
+run under every rule of the run, and the next turn goes on with the same role, at most four times. A tool the run does
+not have, or an earlier role's that moves the robot, fails the start. A call outside a role's set does not run.
+
+`loop/roles:team` (`src/planner/team.ts`) is several planner agents, each with a context of its own, on one robot:
+
+```json
+{"team": "hierarchical", "agents": [
+  {"name": "lead", "prompt": "Decide what each arm does next."},
+  {"name": "left", "prompt": "Carry out your part.", "arms": ["left"]},
+  {"name": "right", "prompt": "Carry out your part.", "arms": ["right"], "model": "<provider/id>"}
+]}
+```
+
+The file and the command are those of the roles: `--model roles/<provider/id> --roles team.json`. RoboTeam's designs are the reference:
+
+| `team` | Who decides |
+|---|---|
+| `hierarchical` | The first agent leads: it moves nothing, speaks first in every cycle, says what each worker does (`TO <name>:` lines address some of them, the others then wait), and alone ends the episode. A worker's message, and a worker's `finish`, go to the leader |
+| `decentralised` | No leader. Each cycle starts with `rounds` (0 to 3, default 1) rounds of messages, each agent in order, over once the last message of every agent holds a line `AGREE`; then each has the floor. A `finish` runs once every other agent, asked in turn, answers `AGREE` |
+
+RoboTeam's single agent is any planner without a team; its adaptive design, in which the controller creates agents and
+hands arms over during the episode, is not part of this. RoCo's agents talk in order in the same way until one closes the
+round.
+
+One agent acts at a time. The agents share one pi session, so one reply's calls run at a time, in order, under the
+robot's one lock, and a motion never starts beside another. An agent has the floor until a reply of its own moved the
+robot, until it replies without a tool call (a message), or for `replies` replies (default 4). The run's tools, tiers,
+budgets, approval, finish check and the operator's stop hold for all agents together as for one planner, and an env
+server that drops its detections after a motion drops them for all. Two cycles in which nobody calls a tool end
+the run, as a reply without a call does; a `finish` the others still object to runs then.
+
+`arms` names the arms an agent moves (`"all"`: the whole robot), no arm twice; without it the agent only looks. An agent that
+has not every arm moves only through tools that take an `arm`, and names its own: any other call that moves the robot
+does not run and is answered with the reason. So a robot whose motion tools name no arm takes one mover with `"all"`, as
+do code mode and the resets. What a tool that takes an arm moves besides it (a base, a torso) is not checked. `tools` narrows an
+agent further. The start fails when an agent's arm or tool is not the run's, or nothing could move its arm.
+
+An agent sees the task, its own calls and results whole, one line for each call of another agent with its outcome, the
+messages meant for it, and the newest pictures when another's call made them.
+
+- Records: a `planner_team` entry for each turn (every model call with its agent, text, calls, cost and tokens, and whose reply the turn
+  is) and the result's `team` with each agent's counts, tokens and cost. All costs count toward `--max-cost` and all
+  tokens toward `--max-tokens`, both checked at the next tool call, so one turn's messages may overshoot them.
+- The result's `planner` is `team`. Training exports take no such session: its transcript is no single agent's context.
+- `context_version.roles_digest` is the file's digest, for a team or a role with `tools`, and the evaluation report
+  compares it. The file is read at the start; a later edit changes nothing.
+- `--calls-per-turn one` holds for each reply. `--replan-every` and `--replan-on` hand the shortened call's result to the
+  agent that made it. `--ask-operator`'s tool is every agent's unless `tools` leaves it out. Units mode works with an
+  agent per arm.
+- Refused: `--text-actions` (as for all roles), and as an agent's model any planner that plays the session's own episode
+  (`flash/`, `replay/`, `finetuned/`, `motormind/` and the like) or `roles/...` itself.
+- A resumed session knows whose reply was whose; the messages between agents start anew.
+
+Two arms moving at the same moment is not part of this: that is one call to a tool that moves both. The only environment
+here with more than one robot is robosuite's two-arm tasks, two Panda arms facing each other: `arms` then names `robot0`
+and `robot1`. No environment runs several mobile robots. No success rate has been measured with a team.
 
 `loop/hierarchy` is the same planner with an upper role, `"when": "at_boundary"`: a strong model sets a subgoal and a
 cheaper one, the last role, acts on it turn after turn.
@@ -3220,7 +3280,7 @@ Franka; the backend is the one the service names, `pyroki` or `curobo`, also rec
 every robot run with `--ik`); `act/subgoal` and
 `exec/vla` when a VLA skill is among the tools; the planner kind when it is a loop feature (`loop/finetuned`, a
 fine-tuned student or a SPAR model,
-`loop/replay`, `loop/human`, `loop/search:ensemble`, `loop/search:sample_and_score`, `loop/roles`); `loop/critic`
+`loop/replay`, `loop/human`, `loop/search:ensemble`, `loop/search:sample_and_score`, `loop/roles`, `loop/roles:team`); `loop/critic`
 with `--critic after_failure` or `after_action` (a model's diagnosis is appended to a failed robot call's result: one that ended in an
 error, or whose details report an error or
 `ok: false`; a `success` field is the task's on most robots and is read only by a robot that declares `failedCall`; `after_action` also judges each motion that reported no failure,

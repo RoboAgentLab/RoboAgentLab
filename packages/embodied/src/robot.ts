@@ -77,7 +77,7 @@ import {
 	replayThinking,
 	replayThinkingError,
 } from "./planner/replay-thinking.ts";
-import { roles } from "./planner/roles.ts";
+import { type RolesRun, roles } from "./planner/roles.ts";
 import { score } from "./planner/score.ts";
 import { textActions } from "./planner/text-actions.ts";
 import { type VerifyOptions, verify } from "./planner/verify.ts";
@@ -480,6 +480,15 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		// After a `finish` that ran or a spent budget the episode is over for this call too, as at the gate below.
 		const over = refusal(event.toolName);
 		return over === undefined ? { block: true, reason } : { block: true, reason: over, terminate: true };
+	});
+	// A role's own tools and an agent's own arm (./planner/roles.ts, ./planner/team.ts), as early for the same reason.
+	pi.on("tool_call", (event) => {
+		const reason = ro?.refuse(event.toolCallId);
+		if (reason === undefined) return undefined;
+		const over = refusal(event.toolName);
+		return over === undefined
+			? { block: true, reason, ...(finishing ? { terminate: true } : {}) }
+			: { block: true, reason: over, terminate: true };
 	});
 	const manifest: Manifest | undefined = spec.manifest ? loadManifest(spec.manifest) : undefined;
 	// --tier / --preset (./infra/tiers.ts) read as the flags they expand to from here on.
@@ -1050,10 +1059,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			Object.entries(task)
 				.map(([k, v]) => `${k} ${v}`)
 				.join(", "),
-		arms: () => {
-			const a = spec.units?.arms;
-			return (typeof a === "function" ? a() : a) ?? manifest?.embodiment?.arms ?? [];
-		},
+		arms: () => sessionArms(),
 		ownCheck: () => (un?.mode() ? "--units" : mm?.on() ? "--mm" : undefined),
 		unitsVerify: () => un?.verifying() === true,
 		subgoals: () => (prog.on() ? "--progress" : ro?.upper() ? "--roles" : undefined),
@@ -1270,7 +1276,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 							...(mode === "pure" ? [] : lis.tools()),
 						]),
 					];
-			const unstoppable = rp.startError(activated) ?? vf.startError(activated);
+			const unstoppable = rp.startError(activated) ?? vf.startError(activated) ?? ro?.startError(activated, crewRun);
 			if (unstoppable) throw new Error(unstoppable);
 			pi.setActiveTools(activated);
 			// One more look at the spool before the robot is up: what was said while it started is never heard.
@@ -1445,6 +1451,10 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		providers.push(m.provider);
 		tokens.input += (m.usage?.input ?? 0) + (m.usage?.cacheRead ?? 0) + (m.usage?.cacheWrite ?? 0);
 		tokens.output += m.usage?.output ?? 0;
+		// The replies of a team that are no message of the session (./planner/team.ts).
+		const beside = ro?.takeAside();
+		tokens.input += beside?.input ?? 0;
+		tokens.output += beside?.output ?? 0;
 		finishing = m.content.some((c) => c.type === "toolCall" && c.name === "finish");
 		cpt.reply(m.content.flatMap((c) => (c.type === "toolCall" ? [c.id] : [])));
 		// The model failing (after pi's own retries) makes the episode's outcome meaningless, whatever it is;
@@ -1533,6 +1543,30 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	/** Whether a tool moves the robot: the robot's own (units and code mode included) and the scene resets, less NON_MOTION. */
 	const moves = (t: string) =>
 		(robotTools.includes(t) || (RESETS as readonly string[]).includes(t)) && !NON_MOTION.has(t);
+	/** The arms this session's robot has; none for a robot that does not name its arm. */
+	function sessionArms(): readonly string[] {
+		const a = spec.units?.arms;
+		return (typeof a === "function" ? a() : a) ?? manifest?.embodiment?.arms ?? [];
+	}
+	/** A tool's `arm` parameter; undefined for a tool without one. */
+	const armOf = (t: string): { enum?: string[] } | undefined => {
+		const p = pi.getAllTools().find((x) => x.name === t)?.parameters as { properties?: object } | undefined;
+		return p?.properties && Object.hasOwn(p.properties, "arm") ? (p.properties as { arm: object }).arm : undefined;
+	};
+	/** What a --roles file is held to (./planner/roles.ts). A role that only looks is given no tool that waits, writes or halts. */
+	const crewRun: RolesRun = {
+		moves,
+		looks: (t) =>
+			t === "recall" || (robotTools.includes(t) && NON_MOTION.has(t) && !["halt_arm", "rehearse_code"].includes(t)),
+		takesArm: (t) => armOf(t) !== undefined,
+		// A robot that does not list its arms (piper's two, say) names them in its motion tools' own `arm`.
+		arms: () => {
+			const named = sessionArms();
+			return named.length
+				? named
+				: [...new Set(robotTools.filter(moves).flatMap((t) => armOf(t)?.enum ?? []))].filter((a) => a !== "both");
+		},
+	};
 	// After the budget gate: re-observe after a motion of unknown outcome (./closed-loop.ts).
 	const loop = closedLoop(pi, moves);
 	// --approval (./operator.ts): its gate joins the tool_call chain last, at the first session start that needs it.
@@ -1649,6 +1683,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			...(vf.digest() ? { verify_checks_digest: vf.digest() } : {}),
 			...(rc.digest() ? { retrieval_digest: rc.digest() } : {}),
 			...(dt.digest() ? { detector_digest: dt.digest() } : {}),
+			...(ro?.digest() ? { roles_digest: ro.digest() } : {}),
 			code_api_digest: api?.digest ?? null,
 			git_commit: gitCommit(),
 			git_dirty: gitDirty(),
@@ -1662,7 +1697,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				: { fields: {} };
 		const kind = plannerOf(providers);
 		// The planner module that played one of the run's turns (only the one --model names is mounted).
-		const played = ro?.planned() ? "roles" : sc?.planned() ? "score" : en?.planned() ? "ensemble" : undefined;
+		const played = ro?.planned() ?? (sc?.planned() ? "score" : en?.planned() ? "ensemble" : undefined);
 		const r =
 			failed !== undefined
 				? { robot: name, ...task, ...mark, env_error: true, error: failed }
