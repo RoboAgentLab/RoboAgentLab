@@ -13,6 +13,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { type ImageContent, validateToolArguments } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
+import { askOperator } from "./capabilities/ask-operator.ts";
 import { demos } from "./capabilities/demos.ts";
 import { explore } from "./capabilities/explore.ts";
 import { type FlashHook, flash } from "./capabilities/flash/index.ts";
@@ -20,7 +21,7 @@ import { type FlywheelSpec, flywheel } from "./capabilities/flywheel.ts";
 import { harness } from "./capabilities/harness.ts";
 import { type MemoryOptions, memory } from "./capabilities/memory/index.ts";
 import { objectMemory } from "./capabilities/objects.ts";
-import { approval, operator } from "./capabilities/operator.ts";
+import { approval, operator, operatorChannel } from "./capabilities/operator.ts";
 import { preferences } from "./capabilities/preferences.ts";
 import { progress } from "./capabilities/progress.ts";
 import {
@@ -697,8 +698,9 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			return r;
 		};
 	const operatorReset = spec.operator?.reset;
+	const channel = operatorChannel(pi);
 	const op = spec.operator
-		? operator(pi, { ...spec.operator, ...(operatorReset ? { reset: resetsUnits(operatorReset) } : {}) })
+		? operator(pi, { ...spec.operator, ...(operatorReset ? { reset: resetsUnits(operatorReset) } : {}) }, channel)
 		: {
 				tools: () => [],
 				check: () => {},
@@ -706,6 +708,15 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				sceneReset: async (..._args: unknown[]) => ({ error: "no operator is mounted" }),
 				refuse: (_name: string): string | undefined => undefined,
 			};
+	// --ask-operator, --operator-answers: the planner's questions to the operator, or to a script in their place
+	// (./capabilities/ask-operator.ts), on every robot.
+	const qu = askOperator(pi, {
+		channel,
+		check: () => op.check(),
+		fields: spec.task,
+		task: () => task,
+		step: () => (ready ? (spec.operator?.step() ?? spec.status?.().step) : undefined),
+	});
 
 	const vz = spec.viser ? viserView(pi, spec.viser) : undefined;
 	const status = (): RobotStatus => ({
@@ -1070,6 +1081,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				ap.configError(ctx.hasUI) ??
 				vf.configError() ??
 				ask.configError() ??
+				qu.configError() ??
 				cr.configError() ??
 				only.configError() ??
 				dm.configError() ??
@@ -1148,6 +1160,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 							...objs.tools(),
 							...prog.tools(),
 							...ask.tools(),
+							...qu.tools(),
 							...pf.tools(),
 							// Pure units and code mode keep --listen's messages and leave its tool out (./primitives/optional.ts).
 							...(mode === "pure" ? [] : lis.tools()),
@@ -1517,9 +1530,10 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			memory_digest: mem?.digest() ?? null,
 			flash_plans_digest: fl?.plansDigest() ?? null,
 			demos_digest: dm.digest(),
-			// Only with --preferences or --harness: a run without the flag keeps the record it had before its field existed.
+			// Only with --preferences, --harness or --operator-answers: a run without the flag keeps the record it had before its field existed.
 			...(pf.on() ? { preferences_digest: pf.digest() } : {}),
 			...(ha.on() ? { harness_digest: ha.digest() } : {}),
+			...(qu.digest() ? { operator_answers_digest: qu.digest() } : {}),
 			code_api_digest: api?.digest ?? null,
 			git_commit: gitCommit(),
 			git_dirty: gitDirty(),
@@ -1573,6 +1587,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...prog.result(),
 						...vf.result(),
 						...ask.result(),
+						...qu.result(),
 						...cr.result(),
 						...lis.result(),
 						...pf.result(),
@@ -1647,6 +1662,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				rehearsed: co?.rehearsed() === true,
 				skills: only.on(),
 				listen: lis.mode(),
+				asksOperator: qu.on(),
 				preferences: pf.on(),
 				planner: String(done.planner),
 				requires: exposed.flatMap((e) => (available(e, has) ? (e.requires ?? []) : [])),

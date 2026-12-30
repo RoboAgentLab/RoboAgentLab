@@ -169,7 +169,8 @@ do not compose with later ones: every later result records the `demos-file` flag
 A report written before `assets` existed lacks the field and compares as one with no assets, which is what it ran
 with, so it still composes with a later report that names none, and not with one that names a file. A report written
 before `preferences` existed lacks that field and compares as null: its runs read no user's preferences. So does one
-written before `harness` existed.
+written before `harness` existed. The scripted operator's answers (`operator_answers`: `--operator-answers`, below) are
+compared by digest too, and the field is in a report only when its runs had the flag.
 
 `infra/diagnose` (`src/infra/diagnose.ts`) turns the same dir into a `diagnosis`: every episode that did not
 succeed, with the cause its own records show.
@@ -2092,7 +2093,7 @@ harness could loosen what it is judged by, so the flags that pick the episode (`
 the task, the seed) and those that say what an episode is, how it is judged or when it ends (`EVALUATION_FLAGS`:
 `--gym-success`, `--libero-max-steps`) belong to the evaluation. `--privileged` and `--nav-scene-graph` give the planner
 the simulator's answers, and `--code-oracle` runs no model. The operator sets `--approval` and its options, `--listen`
-(a person's words in the episode), `--operator`, `--gumi-operator`, `--code-real`, and how far and where a real arm may
+(a person's words in the episode), `--ask-operator`, `--operator`, `--gumi-operator`, `--code-real`, and how far and where a real arm may
 move: in one call (`--max-move`, `--workspace-xy`), in one program (`--code-max-move`), and by a limits file
 (`--gym-limits`, `--ros-limits`), which can take the place of a robot profile's own limits. pi's own flags (the model,
 the thinking level) are the run's. `--tier` and `--preset` stand for other flags, so those are declared
@@ -2629,6 +2630,69 @@ robot is that user or may read that file, so the store is for a deployment whose
 it. Summarising a session into the store is not here either, and the benchmark's summary is scored and not kept. Nor is tidying up with a real robot, TidyBot's detector, classifier
 and primitives, or its baselines.
 
+## Asking a person
+
+`loop/human` has several ways in: a person confirms motions (`--approval`), judges and resets (`--operator`), corrects
+by voice (`--listen`), takes over (GUMI) or plans (`human/operator`). With `--ask-operator` the planner itself asks:
+
+```bash
+pi -e packages/embodied/src/robots/<robot> --ask-operator=true "Put my mug in the sink."
+pi -p -e packages/embodied/src/robots/<robot> --ask-operator --operator-answers answers.json "Put my mug in the sink."
+```
+
+`ask_operator(question, options?)` (`src/capabilities/ask-operator.ts`) puts one question to the operator and waits.
+Every robot has it, simulated ones too, with or without `--operator`. The question takes the way of
+`request_operator_verdict`: a dialog that the TUI shows and an RPC client answers, or `/operator <id> <answer>`, which
+also takes an answer that is none of the 2 to 10 options. The result is `{answer}`, with `option_index` when options
+were given (from 0; null for an answer in the person's own words). There is no time limit on the person but the run's:
+an abort or a spent `--time-limit` ends the wait, and so does `/success`, `/failure` or `/abort`. Without a UI and
+without a script the call returns an error at once; unlike an unanswered verdict it does not abort the run. The call
+moves nothing, and an answer is no verdict: the environment, or the operator when asked for one, still judges the run.
+
+`--operator-answers <file>` puts a script in the person's place, for a benchmark with a simulated person:
+
+```json
+{
+	"source": "written by hand",
+	"answers": [
+		{ "question": "Which mug do you mean?", "answer": "the blue mug", "task": { "suite": "libero_goal", "task": "3" } },
+		{ "pattern": "which .*(mug|cup)", "answer": "the red mug" }
+	],
+	"default": "I don't know"
+}
+```
+
+A `question` is matched whole, a `pattern` is a regular expression searched in any case; `task` limits an entry to the
+episodes with those task fields. Exact entries come before patterns, each in file order, and the first match answers.
+A question that nothing matches gets `default`; without one the planner gets an error, never a made-up answer. With a
+script the person is not asked, even with a UI, and the planner is not told which of the two answered. A file of another
+shape is refused at the start, as are an entry that could never answer (a repeated question, a task field the robot
+does not have) and the file without `--ask-operator`. Whoever writes a script decides how much it gives away: one that
+states where things are tells the planner what it would otherwise have to see, and no result field marks that.
+
+`--ask-operator` is refused where no planner would ask: pure units and code mode, MotorMind mode, `--vla-alone`,
+`--code-oracle`, and the planners that build their own requests or replay a recording. A replay leaves recorded
+questions out. A harness may declare neither flag: who is asked is the operator's, and what a simulated person says is
+the evaluation's.
+
+Each question is an `operator_event` entry of kind `question` (the question, the options, the answer or the error, the
+source, the script's entry, the time it took). The result has `operator_questions` `{asked, answered, source}` (`source`
+`person` or `script`) and `person_answered`, true when a person answered at least once; `ask-operator` is among its
+`extras` and `loop/human` among its modules. The script's digest is `context_version.operator_answers_digest`; the eval
+report compares it as `operator_answers` and leaves the path out of `params`, and it marks an episode in which a person
+answered with `person_answered`. A training export keeps such a run, as it keeps one with spoken corrections: its
+`operator` rule leaves out runs a person judged or ended, and here the environment's verdict stands.
+
+The method, not the code, is that of works whose agent asks: THEA's blocking `query_user`, SPINE's `clarify`, the
+clarification questions of OntoPlan, the help request of RAX, HALO's operator question, and picking one of several
+options as in KnowNo's dialogue. REAL and KnowNo evaluate with a simulated user, which the script stands in for as far
+as its answers can be written down beforehand. None of these works' numbers is reproduced by this.
+
+Not covered: asking because the model is uncertain (KnowNo's and UPS's prediction sets decide when to ask; here the
+planner does); a simulated person who reads the state of the simulator (InterPreT's explanations) or is a model;
+answering by pointing at the image (RobiButler), and showing the person a camera view with the question; approving a
+whole plan; pausing and resuming; a chat application as the channel (THEA's Feishu); speech to the person.
+
 ## The check
 
 ```bash
@@ -2758,7 +2822,8 @@ not the episode reached `finish`, so every episode of one configuration lists th
 memory's section was in the prompt;
 `mem/progress` with `--progress` (the planner keeps a subtask list with `update_progress`; the result's `progress` has
 the final list); `mem/preferences` with `--preferences` (the user's stored preferences were a section of the prompt,
-whether or not the file held any); `obs/audio:asr` with `--listen`, and `loop/human` as well when the operator's words go into the session
+whether or not the file held any); `loop/human` with `--ask-operator`, whether or not the planner asked;
+`obs/audio:asr` with `--listen`, and `loop/human` as well when the operator's words go into the session
 as corrections (`--listen-as correction`), whatever was said (the result's `heard` lists each utterance taken, `{text,
 clip, step, t}`: the text, the clip's file name, the robot's step and the Unix time when it was taken, and
 `listen_errors` counts the clips that could not be transcribed); `loop/demos` with `--demos` above 0 or `--demos-file`,

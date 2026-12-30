@@ -130,8 +130,17 @@ export type Turn = {
 /** `unread`: how many of the file's lines do not parse and are left out. */
 export type Recording = { path: string; turns: Turn[]; task?: Json; finished: boolean; unread: number };
 
-/** pi's tools that change the workstation, not the robot. */
-const SKIP = new Set(["write", "edit", "bash"]);
+/**
+ * Recorded calls a replay leaves out, and why: pi's tools that change the workstation, not the robot, and a question to
+ * the operator (../ask-operator.ts), which moved nothing.
+ */
+const FILES = "it would rewrite the recorded run's files";
+const SKIP: ReadonlyMap<string, string> = new Map([
+	["write", FILES],
+	["edit", FILES],
+	["bash", FILES],
+	["ask_operator", "the recorded run's operator was asked, and a replay asks nobody"],
+]);
 /**
  * Tools whose recorded call a replay cannot send: policy_goal (../policy) hands the goal to a policy that chooses each
  * move with the session's model while the call runs. A replay runs no model; and given the recorded run's store, the
@@ -971,8 +980,7 @@ export default function replay(pi: ExtensionAPI) {
 				);
 			}
 			const before = stops && cut ? turn.calls.slice(0, cut.at) : turn.calls;
-			for (const c of before)
-				if (SKIP.has(c.name)) notes.push(`skipped ${c.name} (it would rewrite the recorded run's files)`);
+			for (const c of before) if (SKIP.has(c.name)) notes.push(`skipped ${c.name} (${SKIP.get(c.name)})`);
 			const stopText =
 				stops && cut
 					? `Replay stopped at the recording's ${cut.name} (${cut.reason}): the recording does not say how far it ran, and recorded calls after it start from where it left the robot; no further recorded motion is sent (${cursor - 1} of ${recording.turns.length} turns replayed).`

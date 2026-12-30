@@ -68,6 +68,7 @@ test("which calls act: every tool but the readers and the ones that close the ep
 
 test("a preference written to the user's file is neither a segment nor an observation of the robot", () => {
 	assert.equal(acts("remember_preference"), false);
+	assert.equal(acts("ask_operator"), false);
 	const dir = mkdtempSync(join(tmpdir(), "annotate-"));
 	const lines = (...between: Line[]): Line[] => [
 		custom("robot_task", { robot: "nav_sim", task: "objectnav", seed: "0" }),

@@ -434,7 +434,7 @@
 		{
 			"id": "loop/human",
 			"state": "partial",
-			"title": "confirmation, correction or takeover by a person"
+			"title": "confirmation, correction, an answer to the planner's question (ask_operator under --ask-operator; a script may stand in for the person) or takeover by a person"
 		},
 		{
 			"id": "loop/replay",

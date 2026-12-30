@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { readHarness } from "../infra/harness.ts";
+import { readOperatorAnswers } from "../infra/operator-answers.ts";
 import { argvFlags, CELL_FLAGS as CELL, DEPLOYMENT, INTRODUCED, PI_FLAGS as PI, providerDefault } from "../infra/params.ts";
 import { choose } from "../infra/tiers.ts";
 
@@ -39,6 +40,11 @@ const DIGESTS = {
 		what: "a harness of digest",
 		of: (res) => res.context_version?.harness_digest,
 		read: (path) => readHarness(path).digest,
+	},
+	"operator-answers": {
+		what: "answers of digest",
+		of: (res) => res.context_version?.operator_answers_digest,
+		read: (path) => readOperatorAnswers(path).digest,
 	},
 };
 

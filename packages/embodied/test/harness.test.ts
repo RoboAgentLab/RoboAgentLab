@@ -206,7 +206,10 @@ test("a harness may not declare what an episode is judged by, the simulator's an
 	why(["privileged", "nav-scene-graph"], /^it gives the planner the simulator's answers$/);
 	why(["code-oracle"], /^it runs a reference program in place of the model$/);
 	why(["approval", "approval-large-move", "approval-model", "approval-timeout"], /^it is the operator's to set/);
-	why(["listen", "listen-as", "listen-wait", "listen-wake", "operator", "code-real"], /^it is the operator's to set/);
+	why(
+		["listen", "listen-as", "listen-wait", "listen-wake", "operator", "ask-operator", "code-real"],
+		/^it is the operator's to set/,
+	);
 	why(["gumi-operator", "gumi-operator-confidence", "gumi-operator-max-steps"], /^it is the operator's to set/);
 	// How far and where a real arm may go: in one call, in one program, and by a limits file.
 	why(["max-move", "max-rotate", "max-yaw", "workspace-xy", "z-floor"], /^it is the operator's to set/);

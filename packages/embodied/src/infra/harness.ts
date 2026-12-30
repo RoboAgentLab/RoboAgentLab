@@ -84,6 +84,7 @@ const REFUSED: Readonly<Record<string, string>> = {
 	"listen-wake": OPERATOR,
 	"listen-wait": OPERATOR,
 	operator: OPERATOR,
+	"ask-operator": OPERATOR,
 	"gumi-operator": OPERATOR,
 	"gumi-operator-confidence": OPERATOR,
 	"gumi-operator-max-steps": OPERATOR,

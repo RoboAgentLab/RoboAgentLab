@@ -110,6 +110,11 @@ export type RunFacts = {
 	 */
 	listen?: "correction" | "instruction";
 	/**
+	 * `--ask-operator` was on (../../capabilities/ask-operator.ts): the planner could ask the operator, or the script in
+	 * their place, whether or not it did, so every episode of one configuration lists the same modules.
+	 */
+	asksOperator?: boolean;
+	/**
 	 * `--preferences` was on (../../capabilities/preferences.ts): the user's stored preferences were a section of the
 	 * prompt, whether or not the file held any, so every episode of one configuration lists the same modules.
 	 */
@@ -164,7 +169,7 @@ export function runModules(f: RunFacts): string[] {
 	if (f.rehearsed) out.add("loop/search:rehearse");
 	// The operator's words as text; as corrections into the running session they are a person in the loop too.
 	if (f.listen) out.add("obs/audio:asr");
-	if (f.listen === "correction") out.add("loop/human");
+	if (f.listen === "correction" || f.asksOperator) out.add("loop/human");
 	if (f.safety) out.add("exec/safety");
 	for (const cap of f.requires) if (CAPABILITY_MODULES[cap]) out.add(CAPABILITY_MODULES[cap]);
 	for (const ref of f.provides ?? []) out.add(ref);

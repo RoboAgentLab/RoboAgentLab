@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { ASK_OPERATOR_TOOL_SCHEMA } from "../src/capabilities/ask-operator.ts";
 import { SEARCH_TOOLS } from "../src/capabilities/memory/index.ts";
 import { PREFERENCE_TOOL_SCHEMA } from "../src/capabilities/preferences.ts";
 import { MM_TOOL_SCHEMAS } from "../src/modes/motormind/index.ts";
@@ -90,6 +91,9 @@ const ROBOTS: Record<string, (pi: ExtensionAPI) => unknown> = {
 	// --listen's tool (../src/observation/listen.ts), which every robot registers at start with --listen set.
 	listen: (pi) =>
 		pi.registerTool({ ...LISTEN_TOOL_SCHEMA, execute: async () => ({ content: [], details: {} }) } as never),
+	// --ask-operator's tool (../src/capabilities/ask-operator.ts), which every robot registers at start with it on.
+	ask_operator: (pi) =>
+		pi.registerTool({ ...ASK_OPERATOR_TOOL_SCHEMA, execute: async () => ({ content: [], details: {} }) } as never),
 	// --preferences-write's tool (../src/capabilities/preferences.ts), which every robot registers at start with it on.
 	remember_preference: (pi) =>
 		pi.registerTool({ ...PREFERENCE_TOOL_SCHEMA, execute: async () => ({ content: [], details: {} }) } as never),

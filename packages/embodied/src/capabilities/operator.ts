@@ -6,6 +6,7 @@
  *   request_operator_verdict  success | failure | continue | abort (+ optional notes)
  *   request_scene_reset       done | abort  (only if the robot passes `reset`; `sceneReset` for a robot's own tool)
  *   finish                    without a verdict on the current state, pi asks for one first
+ * --ask-operator's ask_operator (./ask-operator.ts) puts the planner's own questions through the same channel.
  * A dismissed dialog can still be answered with /continue, /done or /operator <id> <answer>.
  * Unsolicited, /success /failure /abort end the episode at any time: in-flight motion stops at
  * its next env step (`check()`), later tool calls are refused, the verdict is recorded, and pi
@@ -20,7 +21,10 @@ import { Type } from "typebox";
 import { askVlm, VLM_COST_EVENT } from "../modes/units/vlm.ts";
 import { API_GATE_EVENT, acquire, release } from "../planner/api-gate.ts";
 
-type Kind = "reset" | "verdict";
+/** Session entry of every exchange with the operator, a question's included (`{ kind, step, timestamp, ... }`). */
+export const OPERATOR_ENTRY = "operator_event";
+
+type Kind = "reset" | "verdict" | "question";
 type Verdict = "success" | "failure" | "abort";
 type Robot = {
 	/** Env steps so far; a verdict holds only while this is unchanged. */
@@ -34,7 +38,73 @@ const text = (result: Record<string, unknown>) => ({
 	details: result,
 });
 
-export function operator(pi: ExtensionAPI, robot: Robot) {
+export type OperatorRequest = {
+	kind: Kind;
+	/** What the widget shows, and under it how to reply without the dialog (`id` is the request's). */
+	prompt: string;
+	hint: (id: string) => string;
+	/** The dialog; undefined or blank is a dismissal: a command or the tool's abort then answers. */
+	dialog: (signal: AbortSignal) => Promise<string | undefined>;
+};
+
+/** The way to the operator, one request at a time: a dialog, or the /operator command. The caller checks for a UI. */
+export function operatorChannel(pi: ExtensionAPI) {
+	let pending: { id: string; kind: Kind; resolve: (answer: string | null) => void } | undefined;
+	let mounted = false;
+
+	/** Ask, and wait for the answer: null when the session or the operator ended the wait; throws on an abort. */
+	async function ask(ctx: ExtensionContext, r: OperatorRequest, signal?: AbortSignal): Promise<string | null> {
+		if (pending) throw new Error("another operator request is pending");
+		// An abort that came before the listener would never be heard, and the wait would not end.
+		if (signal?.aborted) throw new Error("operator request cancelled");
+		const id = randomBytes(6).toString("hex");
+		const dialog = new AbortController();
+		const cancel = () => dialog.abort();
+		signal?.addEventListener("abort", cancel, { once: true });
+		ctx.ui.setWidget("operator", [r.prompt, r.hint(id)]);
+		try {
+			return await new Promise<string | null>((resolve, reject) => {
+				pending = { id, kind: r.kind, resolve };
+				signal?.addEventListener("abort", () => reject(new Error("operator request cancelled")), { once: true });
+				void (async () => {
+					const answer = await r.dialog(dialog.signal);
+					if (answer?.trim()) resolve(answer);
+				})().catch(reject);
+			});
+		} finally {
+			pending = undefined;
+			dialog.abort();
+			signal?.removeEventListener("abort", cancel);
+			ctx.ui.setWidget("operator", undefined);
+		}
+	}
+
+	return {
+		ask,
+		/** The kind of the open request. */
+		pending: () => pending?.kind,
+		/** Answer the open request (null: nobody will). */
+		answer: (answer: string | null) => pending?.resolve(answer),
+		/** Register /operator and the end of an open wait with its session (once, whoever mounts it first). */
+		mount() {
+			if (mounted) return;
+			mounted = true;
+			pi.registerCommand("operator", {
+				description: "Answer an operator request: /operator <request-id> <answer>",
+				handler: async (args, ctx) => {
+					const m = args.trim().match(/^(\S+)\s+([\s\S]+)$/);
+					if (pending && m && m[1] === pending.id) pending.resolve(m[2].trim());
+					else ctx.ui.notify("No matching operator request; use /operator <request-id> <answer>.", "warning");
+				},
+			});
+			pi.on("session_start", () => pending?.resolve(null));
+			pi.on("session_shutdown", () => pending?.resolve(null));
+		},
+	};
+}
+export type OperatorChannel = ReturnType<typeof operatorChannel>;
+
+export function operator(pi: ExtensionAPI, robot: Robot, channel: OperatorChannel = operatorChannel(pi)) {
 	pi.registerFlag("operator", {
 		type: "boolean",
 		default: false,
@@ -42,7 +112,6 @@ export function operator(pi: ExtensionAPI, robot: Robot) {
 	});
 	const on = () => pi.getFlag("operator") === true;
 
-	let pending: { id: string; kind: Kind; resolve: (answer: string | null) => void } | undefined;
 	let sealed: Verdict | undefined;
 	let verdict: { verdict: string; notes: string; step: number } | undefined;
 	let aborted = false;
@@ -50,43 +119,34 @@ export function operator(pi: ExtensionAPI, robot: Robot) {
 	let attempt = 1;
 
 	const event = (kind: string, fields: Record<string, unknown> = {}) =>
-		pi.appendEntry("operator_event", { kind, attempt, step: robot.step(), timestamp: Date.now() / 1000, ...fields });
+		pi.appendEntry(OPERATOR_ENTRY, { kind, attempt, step: robot.step(), timestamp: Date.now() / 1000, ...fields });
 
 	function check() {
 		if (sealed) throw new Error("operator submitted a terminal verdict; stopping");
 	}
 
 	/** Ask the operator with a select dialog; /operator <id>, /done or /continue answer it too. */
-	async function ask(ctx: ExtensionContext, prompt: string, kind: Kind, signal?: AbortSignal) {
+	async function ask(ctx: ExtensionContext, prompt: string, kind: Exclude<Kind, "question">, signal?: AbortSignal) {
 		check();
 		if (!ctx.hasUI) return null;
-		if (pending) throw new Error("another operator request is pending");
-		const id = randomBytes(6).toString("hex");
 		const options = kind === "reset" ? ["done", "abort"] : ["success", "failure", "continue", "abort"];
-		const dialog = new AbortController();
-		const cancel = () => dialog.abort();
-		signal?.addEventListener("abort", cancel, { once: true });
-		ctx.ui.setWidget("operator", [prompt, `Or reply: /operator ${id} <answer>; /success, /failure or /abort ends.`]);
-		try {
-			const answer = await new Promise<string | null>((resolve, reject) => {
-				pending = { id, kind, resolve };
-				signal?.addEventListener("abort", () => reject(new Error("operator request cancelled")), { once: true });
-				void (async () => {
-					const choice = await ctx.ui.select(prompt, options, { signal: dialog.signal });
-					if (choice === undefined) return; // dismissed: a command or the tool's abort answers
+		const answer = await channel.ask(
+			ctx,
+			{
+				kind,
+				prompt,
+				hint: (id) => `Or reply: /operator ${id} <answer>; /success, /failure or /abort ends.`,
+				dialog: async (dialog) => {
+					const choice = await ctx.ui.select(prompt, options, { signal: dialog });
 					const judged = choice === "success" || choice === "failure";
-					const notes = judged ? await ctx.ui.input("Notes (optional)", "", { signal: dialog.signal }) : "";
-					resolve(notes?.trim() ? `${choice} ${notes.trim()}` : choice);
-				})().catch(reject);
-			});
-			check();
-			return answer;
-		} finally {
-			pending = undefined;
-			dialog.abort();
-			signal?.removeEventListener("abort", cancel);
-			ctx.ui.setWidget("operator", undefined);
-		}
+					const notes = judged ? await ctx.ui.input("Notes (optional)", "", { signal: dialog }) : "";
+					return notes?.trim() ? `${choice} ${notes.trim()}` : choice;
+				},
+			},
+			signal,
+		);
+		check();
+		return answer;
 	}
 
 	/** Ask for a verdict on the current state; returns the tool result of request_operator_verdict. */
@@ -112,7 +172,7 @@ export function operator(pi: ExtensionAPI, robot: Robot) {
 	}
 
 	function reply(ctx: ExtensionCommandContext, kind: Kind, answer: string) {
-		if (pending?.kind === kind) pending.resolve(answer);
+		if (channel.pending() === kind) channel.answer(answer);
 		else ctx.ui.notify(`/${answer} refused: no pending ${kind} request.`, "warning");
 	}
 
@@ -124,7 +184,7 @@ export function operator(pi: ExtensionAPI, robot: Robot) {
 				"warning",
 			);
 		sealed = v;
-		pending?.resolve(null);
+		channel.answer(null);
 		ctx.ui.notify(`/${v} accepted: stopping actions, then recording the result and exiting.`, "info");
 		ctx.abort();
 		await ctx.waitForIdle();
@@ -156,14 +216,7 @@ export function operator(pi: ExtensionAPI, robot: Robot) {
 		description: "Continue from a pending operator verdict",
 		handler: async (_args, ctx) => reply(ctx, "verdict", "continue"),
 	});
-	pi.registerCommand("operator", {
-		description: "Answer an operator request: /operator <request-id> <answer>",
-		handler: async (args, ctx) => {
-			const m = args.trim().match(/^(\S+)\s+([\s\S]+)$/);
-			if (pending && m && m[1] === pending.id) pending.resolve(m[2].trim());
-			else ctx.ui.notify("No matching operator request; use /operator <request-id> <answer>.", "warning");
-		},
-	});
+	channel.mount();
 	pi.registerCommand("success", {
 		description: "Operator: finish the episode as a success",
 		handler: (_args, ctx) => seal(ctx, "success"),
@@ -286,13 +339,11 @@ export function operator(pi: ExtensionAPI, robot: Robot) {
 	// Not rebuilt from the branch (nor is the units state): the robot resets its scene at every
 	// session start, so a resumed or forked session is a new episode and starts unsealed.
 	pi.on("session_start", () => {
-		pending = undefined;
 		sealed = verdict = undefined;
 		aborted = false;
 		sceneReady = true;
 		attempt = 1;
 	});
-	pi.on("session_shutdown", () => pending?.resolve(null));
 
 	return {
 		/** Tool names to activate (empty without --operator). */

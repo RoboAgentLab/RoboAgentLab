@@ -10,7 +10,7 @@ import type { ToolDef } from "./steps.ts";
 /**
  * The extras' flags, as the result records them: OpenETA's (./waypoints.ts, ./wrist.ts, ./advisor.ts, ../objects.ts,
  * ../web.ts), the progress list (../capabilities/progress.ts), the question tool (../observation/ask-image.ts), the
- * operator's speech (../observation/listen.ts) and the tool that writes a user's preference
+ * question to the operator (../capabilities/ask-operator.ts), their speech (../observation/listen.ts) and the tool that writes a user's preference
  * (../capabilities/preferences.ts; reading them, --preferences, mounts no tool and is no extra).
  */
 export const EXTRAS = [
@@ -21,6 +21,7 @@ export const EXTRAS = [
 	"web-tools",
 	"progress",
 	"ask-image",
+	"ask-operator",
 	"listen",
 	"preferences-write",
 ] as const;
@@ -61,6 +62,24 @@ function listenUnread(pi: ExtensionAPI, provider?: string): string | undefined {
 	const why = provider === undefined ? undefined : PLANNERS_WITHOUT_OPERATOR_LINES[provider];
 	if (why)
 		return `--listen cannot run with a ${provider}/ model (${why}: its requests carry no operator line); drop --listen`;
+	return undefined;
+}
+
+/**
+ * Why --ask-operator cannot run here although it is on: no planner would call the tool. --vla-alone and --code-oracle
+ * run without one, and the planners above call only the tools they were made for, or replay a recording's calls (whose
+ * questions were answered then).
+ */
+function askOperatorUnused(pi: ExtensionAPI, provider?: string): string | undefined {
+	if (!extraOn(pi, "ask-operator")) return undefined;
+	for (const flag of ["vla-alone", "code-oracle"])
+		if (String(pi.getFlag(flag) ?? "").trim())
+			return `--ask-operator cannot run with --${flag} (it runs without a planner: nobody asks); drop one`;
+	const why =
+		provider !== undefined && Object.hasOwn(PLANNERS_WITHOUT_OPERATOR_LINES, provider)
+			? PLANNERS_WITHOUT_OPERATOR_LINES[provider]
+			: undefined;
+	if (why) return `--ask-operator cannot run with a ${provider}/ model (${why}: it asks nobody); drop --ask-operator`;
 	return undefined;
 }
 
@@ -114,7 +133,7 @@ export function extrasInPureMode(pi: ExtensionAPI, provider?: string): string | 
 		if (mode)
 			return `${extras} cannot run in pure ${mode} mode (only act / run_code are mounted); use ${mode}=both or drop them`;
 	}
-	return listenUnread(pi, provider);
+	return listenUnread(pi, provider) ?? askOperatorUnused(pi, provider);
 }
 
 export function optionalTools<D extends { name: string } = ToolDef>(
