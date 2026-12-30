@@ -1378,6 +1378,36 @@ def test_a_skill_calls_the_primitives_it_names_with_the_programs_budget_and_log(
     assert toy.pos[0] == pytest.approx(0.5)
 
 
+def test_a_skill_calls_another_skill_and_a_tool_within_the_runs_limits():
+    toy = Toy()
+    r = runner(toy)
+    # Sent before the ones it calls: the child is given them in the order they are called in.
+    outer = _tool(
+        "outer",
+        'def outer(robot, d):\n    """Moves twice d, twice."""\n    robot.twice(robot.scale(d))\n    return robot.move(d)\n',
+    )
+    tools = [outer, SCALE, TWICE]
+    by = {d["name"]: d for d in r.tools(tools)}
+    assert by["outer"]["uses"] == ["move"]
+    assert by["outer"]["skills"] == ["scale", "twice"]
+    out = r.run("twice = None\nRESULT = outer([0.1, 0, 0])\n", tools=tools)
+    assert out["status"] == "ran", out["traceback"]
+    assert [c["name"] for c in out["calls"]] == ["move"] * 3
+    # A call inside a skill is counted like the program's own.
+    assert out["tools"] == {"outer": 1, "scale": 1, "twice": 1}
+    out = r.run("outer([0.1, 0, 0])\n", tools=tools, max_calls=1)
+    assert out["limit"] == "max_calls" and out["n_calls"] == 1
+    peek = _tool(
+        "peek", 'def peek(robot):\n    """Looks."""\n    return robot.look()\n'
+    )
+    via = _tool("via", 'def via(robot):\n    """Looks."""\n    return robot.peek()\n')
+    # A primitive the tier lacks is refused wherever in the closure it is called.
+    with pytest.raises(ValueError, match="skill `peek` calls look"):
+        r.run("RESULT = 1\n", tools=[via, peek], tier="low")
+    with pytest.raises(ValueError, match="skill `via` calls peek, which this robot"):
+        r.run("RESULT = 1\n", tools=[via])
+
+
 def test_a_skill_that_calls_what_the_run_has_not_is_refused_before_anything_starts():
     toy = Toy()
     r = runner(toy)

@@ -140,6 +140,9 @@ const SKIP: ReadonlyMap<string, string> = new Map([
 	["edit", FILES],
 	["bash", FILES],
 	["recall", "it searched the recorded run's libraries for its planner, and a replay plans nothing"],
+	["load_skill", "it read the recorded run's skill library for its planner, and a replay plans nothing"],
+	["find_skills", "it searched the recorded run's skill library for its planner, and a replay plans nothing"],
+	["save_skill", "it proposed a skill of the recorded run, and a replay proposes none"],
 	["ask_operator", "the recorded run's operator was asked, and a replay asks nobody"],
 ]);
 /**
@@ -375,7 +378,7 @@ function didNothing(c: ToolCall, r: ToolResultMessage): boolean {
 	return (
 		d.ran === 0 ||
 		/^video_ref failed: /.test(said(r)) ||
-		(c.name === "run_code" && d.status === "error" && d.run === undefined) ||
+		((c.name === "run_code" || c.name === "use_skill") && d.status === "error" && d.run === undefined) ||
 		(typeof d.error === "string" && NOTHING_DONE.test(d.error)) ||
 		ENDED.test(said(r)) ||
 		(typeof d.error === "string" && ENDED.test(d.error)) ||

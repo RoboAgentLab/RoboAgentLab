@@ -1,6 +1,7 @@
 /**
  * Library records: a memory library (`memory`: the cross-episode notes a run reads, `mem/lessons`), a program library
- * (`skill`: the plans Flash replays from `dirs.flash_plans`, `mem/skills`) or a harness (`harness`: a prompt section and
+ * (`skill`: the plans Flash replays from `dirs.flash_plans`, or the skills a planner reads, `mem/skills`,
+ * ./skill-library.ts) or a harness (`harness`: a prompt section and
  * the flags it needs, `evo/harness`, ./harness.ts) as a record of its files (./records.ts), so that the revision gate
  * (./gate.ts) compares two versions and a run reads the one it accepted.
  *
@@ -8,7 +9,7 @@
  * its `/`-separated path there, less what is no library content (a memory library's `_internal/`: the explorer's
  * inboxes, merge archives and conflicts, which the memory sync leaves alone too). The record's `digest` is then the
  * library's digest, which a run records at its start (`context_version.memory_digest`, `flash_plans_digest`,
- * `harness_digest`) and the eval report carries in its composition (`memory`, `skills`, `harness`). Each file's bytes are
+ * `skills_digest`, `harness_digest`) and the eval report carries in its composition (`memory`, `skills`, `harness`). Each file's bytes are
  * kept once, by their digest, in the store's `blobs/`.
  *
  * A library holds files only: a snapshot refuses a symbolic link or any other entry, and the digest of a library that

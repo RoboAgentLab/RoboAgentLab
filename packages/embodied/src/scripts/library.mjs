@@ -5,19 +5,21 @@
  *   library.mjs snapshot <dir> --kind memory|skill|harness [--parent <record id>]... [--pipeline <name>] [--store <dir>]
  *       Record the library under <dir> (its files' bytes go into the store's blobs/) and print the record. --parent
  *       names the library record it was made from: a candidate of the revision gate (gate.mjs propose) names its parent.
- *       A harness folder is read as a run would read it first (src/infra/harness.ts), and one no run could is refused.
+ *       A harness folder is read as a run would read it first (src/infra/harness.ts), and one no run could is refused; so
+ *       is a skill library with a SKILL.md (src/infra/skill-library.ts), and any other is a program library.
  *   library.mjs checkout <id> [--current] [--to <dir>] [--store <dir>]
  *       Write record <id>'s files out and print the directory: the store's shared, read-only checkouts/<id>/, or with
  *       --to a new writable directory (a working copy to explore in). With --current, <id> is the root and the library
  *       checked out is the one its accepted revisions lead to (gate.mjs current).
  *   library.mjs digest <dir> --kind memory|skill|harness
  *       The digest a run records for the library under <dir> (context_version.memory_digest, flash_plans_digest,
- *       harness_digest).
+ *       skills_digest, harness_digest).
  *   library.mjs diff <dir> <id> [--store <dir>]
  *       How the library under <dir> differs from record <id>: exit 0 when it does not, 2 when it does.
  *
  * The store is --store, else $PI_EMBODIED_DIRS_RECORDS. A run reads a checked-out memory library through dirs.memory
- * (PI_EMBODIED_DIRS_MEMORY) with --memory-profile local, a program library through dirs.flash_plans, and a harness with
+ * (PI_EMBODIED_DIRS_MEMORY) with --memory-profile local, a program library through dirs.flash_plans, a
+ * skill library with --skill-library, and a harness with
  * the flags harness-flags.mjs prints for it. Exit 1 on an error.
  */
 import { parseArgs } from "node:util";
@@ -33,6 +35,7 @@ import {
 	snapshotLibrary,
 } from "../infra/libraries.ts";
 import { kindOfId, storeDir } from "../infra/records.ts";
+import { isSkillLibrary, libraryRunError, readSkillLibrary } from "../infra/skill-library.ts";
 
 const USAGE = [
 	"usage: library.mjs snapshot <dir> --kind memory|skill|harness [--parent <id>]... [--pipeline <name>] [--store <dir>]",
@@ -65,6 +68,10 @@ try {
 		want(1);
 		const store = storeDir(values.store);
 		if (kind() === "harness") readHarness(args[0]);
+		if (kind() === "skill" && isSkillLibrary(args[0])) {
+			const why = libraryRunError(readSkillLibrary(args[0]).skills);
+			if (why) throw new Error(`${args[0]}: ${why}`);
+		}
 		const { record, existed } = snapshotLibrary(store, kind(), args[0], {
 			pipeline: values.pipeline,
 			parents: values.parent ?? [],

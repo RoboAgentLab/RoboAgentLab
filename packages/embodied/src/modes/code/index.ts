@@ -101,8 +101,15 @@ export function codeTier(explicitApi: string, manifest: Manifest | undefined, pr
 export type Tier = (typeof TIERS)[number];
 /** A helper as the server's `code.helpers` lists it (services/.../utils/code_exec.py). */
 export type Helper = { name: string; signature: string; doc: string };
-/** A harness's tool as the server's `code.tools` describes it (services/.../utils/tool_check.py): the signature holds its name. `uses`: a skill (`evo/skill`), and the primitives it calls. */
-export type ToolDoc = { name: string; signature: string; doc: string; sha256: string; uses?: string[] };
+/** A harness's tool, or a library skill's function, as the server's `code.tools` describes it (services/.../utils/tool_check.py): the signature holds its name. `uses`: a skill (`evo/skill`), and the primitives it calls; `skills`: the others of the list it calls. */
+export type ToolDoc = {
+	name: string;
+	signature: string;
+	doc: string;
+	sha256: string;
+	uses?: string[];
+	skills?: string[];
+};
 /** `code.run`'s result (services/.../utils/code_exec.py `CodeRunner.run`), plus the robot's `finish` fields. */
 export type RunResult = {
 	status: "ran" | "error" | "timeout";
@@ -206,6 +213,24 @@ export type CodeSpec = {
 	timeoutS?: number;
 };
 
+/** The tool that calls a library skill's function outside code mode (`--skill-library`). */
+export const USE_SKILL_TOOL = "use_skill";
+export const USE_SKILL_SCHEMA = {
+	name: USE_SKILL_TOOL,
+	description:
+		"Run one of the run's callable skills: a short program that an earlier run left, which moves the robot through its primitives. `args` are the function's arguments by name, as its signature lists them (load_skill shows what they mean). Returns what the function returned, the log of its primitive calls and the new camera images and state.",
+	parameters: Type.Object({
+		name: Type.String({ description: "The skill's name" }),
+		args: Type.Optional(
+			Type.Object({}, { additionalProperties: true, description: "The function's arguments by name" }),
+		),
+	}),
+};
+
+/** The program `use_skill` runs: the arguments cross as a JSON text in a string literal, so nothing of them is code. */
+export const skillProgram = (fn: string, args: unknown) =>
+	`import json\nRESULT = ${fn}(**json.loads(${JSON.stringify(JSON.stringify(args ?? {}))}))\n`;
+
 /** The tool that rehearses a program (`--code-rehearse`). */
 export const REHEARSE_TOOL = "rehearse_code";
 
@@ -252,7 +277,10 @@ export function renderHelpers(helpers: Helper[]): string {
 /** A harness's tools as the prompt shows them: a `def` line, the docstring and, for a skill, the primitives it calls. */
 export function renderTools(tools: ToolDoc[]): string {
 	return tools
-		.map((t) => `def ${t.signature}:\n${indent(t.doc)}${t.uses ? `\n${indent(`Calls ${t.uses.join(", ")}.`)}` : ""}`)
+		.map((t) => {
+			const calls = [...(t.uses ?? []), ...(t.skills ?? [])].join(", ");
+			return `def ${t.signature}:\n${indent(t.doc)}${calls ? `\n${indent(`Calls ${calls}.`)}` : ""}`;
+		})
 		.join("\n\n");
 }
 
@@ -281,6 +309,11 @@ export function code(
 		confirmed?: (code: string) => boolean;
 		/** The tools of the run's harness (../../capabilities/harness.ts), as the session's start read them. */
 		harnessTools?: () => HarnessTool[];
+		/**
+		 * The functions of the run's skill library (../../capabilities/skill-library.ts), as the session's start read them. In code
+		 * mode the programs call them like the harness's tools; outside it `use_skill` calls one at a time.
+		 */
+		librarySkills?: () => HarnessTool[];
 		/**
 		 * --replan-every steps:<N> (../../planner/replan.ts): the env steps a program may take before it is stopped at its
 		 * next primitive call, and what the result of one that was says.
@@ -348,6 +381,9 @@ export function code(
 		if (v === true || v === "true" || v === "pure") return "pure";
 		return v === "both" ? "both" : undefined;
 	};
+	const libraryCode = () => base.librarySkills?.() ?? [];
+	/** No code mode, and a library whose skills have code: `use_skill` runs them where a program of code mode runs. */
+	const calling = () => mode() === undefined && libraryCode().length > 0;
 	/** --code-api as given (empty: not given). */
 	const explicitApi = () => String(pi.getFlag("code-api") ?? "").trim();
 	/** The base tiers the robot's manifest declares code primitives in, highest first. */
@@ -412,7 +448,7 @@ export function code(
 
 	function registerTool() {
 		const names = primitives.map((p) => p.name);
-		const description = `Execute a Python program on the robot (code mode, ${tier()} tier). It may call the primitives ${names.join(", ")}${helpersOn() ? " and the numpy helpers" : ""}${valueMapOn() ? " and value_map" : ""}${harnessTools.length ? ` and the harness's tools ${harnessTools.map((t) => t.name).join(", ")}` : ""}; assign RESULT to report a value. Returns stdout, stderr, the traceback, RESULT, the primitive call log and the new camera images and state. Limits: ${timeoutCap()} s, ${maxCalls()} primitive calls, ${maxMove()} m of translation per call.`;
+		const description = `Execute a Python program on the robot (code mode, ${tier()} tier). It may call the primitives ${names.join(", ")}${helpersOn() ? " and the numpy helpers" : ""}${valueMapOn() ? " and value_map" : ""}${harnessTools.length ? ` and the ${libraryCode().length ? "" : "harness's "}tools ${harnessTools.map((t) => t.name).join(", ")}` : ""}; assign RESULT to report a value. Returns stdout, stderr, the traceback, RESULT, the primitive call log and the new camera images and state. Limits: ${timeoutCap()} s, ${maxCalls()} primitive calls, ${maxMove()} m of translation per call.`;
 		const key = `${description}|${rehearseLimit()}`;
 		if (key === registered) return;
 		registered = key;
@@ -435,13 +471,33 @@ export function code(
 			);
 	}
 
+	/** Outside code mode: `use_skill`, whose program calls the one function under every limit a program has. */
+	function registerUseSkill() {
+		tool(
+			USE_SKILL_TOOL,
+			`${USE_SKILL_SCHEMA.description} Limits: ${timeoutCap()} s, ${maxCalls()} primitive calls, ${maxMove()} m of translation per call.`,
+			USE_SKILL_SCHEMA.parameters,
+			(params, signal, ctx) => {
+				const fn = libraryCode().find((t) => t.name === params.name.replaceAll("-", "_"));
+				if (!fn) {
+					const why = `${USE_SKILL_TOOL}: no callable skill is named ${params.name.slice(0, 80)}; they are ${libraryCode()
+						.map((t) => t.name.replaceAll("_", "-"))
+						.join(", ")}`;
+					return Promise.resolve({ content: [text(why)], details: { status: "error", error: why } });
+				}
+				return runCode({ code: skillProgram(fn.name, params.args) }, signal, ctx, false, USE_SKILL_TOOL);
+			},
+		);
+	}
+
 	async function runCode(
 		params: { code: string; timeout_s?: number },
 		signal: AbortSignal | undefined,
 		ctx: ExtensionContext,
 		rehearse = false,
+		as = "run_code",
 	): Promise<Result> {
-		const name = rehearse ? REHEARSE_TOOL : "run_code";
+		const name = rehearse ? REHEARSE_TOOL : as;
 		const refused =
 			spec.refuse?.() ??
 			(rehearse && rehearsed.used >= rehearseLimit()
@@ -614,7 +670,7 @@ export function code(
 	 * server says of isolation is recorded in the result (`code_isolated`).
 	 */
 	async function preflight(client: Pick<RpcClient, "call">): Promise<void> {
-		if (!mode() || preflighted) return;
+		if (!(mode() || calling()) || preflighted) return;
 		type Preflight = {
 			error?: string | null;
 			isolated?: unknown;
@@ -749,10 +805,8 @@ export function code(
 		mode,
 		/** Why the robot must not start with these flags, else undefined. */
 		configError: (): string | undefined => {
-			if (!mode())
-				return oracleRef()
-					? "--code-oracle runs a program instead of the model: it needs --code=true"
-					: rehearseError();
+			if (!mode() && oracleRef()) return "--code-oracle runs a program instead of the model: it needs --code=true";
+			if (!mode() && (rehearseError() || !calling())) return rehearseError();
 			if (base.unitsOn()) return "--code and --units are mutually exclusive: pick one mode";
 			const t = explicitApi();
 			if (t && !(TIERS as readonly string[]).includes(t))
@@ -776,7 +830,7 @@ export function code(
 		start: async (
 			answered: (entries: ManifestEntry[]) => Promise<ManifestEntry[]> = async (e) => e,
 		): Promise<string[]> => {
-			if (!mode()) return [];
+			if (!mode() && !calling()) return [];
 			const client = spec.rpc();
 			api = await fetchCodeApi(client as RpcClient, tier() as CodeApiTier);
 			if (!api) throw new Error("code mode needs an env server with a primitive registry (code.api)");
@@ -829,7 +883,8 @@ export function code(
 				}
 			}
 			// Only with tools: a run without them makes the calls it always made, and an older server lacks the method.
-			harnessTools = base.harnessTools?.() ?? [];
+			harnessTools = [...(base.harnessTools?.() ?? []), ...libraryCode()];
+			const whose = libraryCode().length ? "run" : "harness";
 			toolDocs = [];
 			resetToolCalls();
 			if (harnessTools.length) {
@@ -838,21 +893,25 @@ export function code(
 				} catch (err) {
 					if (!/unknown (RPC )?method/i.test(err instanceof Error ? err.message : String(err))) throw err;
 					throw new Error(
-						`the harness has tools (${harnessTools.map((t) => t.name).join(", ")}) and the env server does not serve code.tools: start the server from this checkout`,
+						`the ${whose} has tools (${harnessTools.map((t) => t.name).join(", ")}) and the env server does not serve code.tools: start the server from this checkout`,
 					);
 				}
 				for (const t of toolDocs) {
 					// A server from before the skills describes one as a tool whose first argument the program would owe.
 					if (!t.uses && /^\w+\(robot\b/.test(t.signature))
 						throw new Error(
-							`the harness's skill ${t.name} takes the robot's primitives, which this env server does not give a tool: start the server from this checkout`,
+							`the ${whose}'s skill ${t.name} takes the robot's primitives, which this env server does not give a tool: start the server from this checkout`,
 						);
 					const absent = (t.uses ?? []).filter((name) => !mine.includes(name));
 					if (absent.length)
 						throw new Error(
-							`the harness's skill ${t.name} calls ${absent.join(", ")}, which the ${tier()} primitives of this run do not have (they are ${mine.join(", ")}): choose the tier or the flag that gives it`,
+							`the ${whose}'s skill ${t.name} calls ${absent.join(", ")}, which the ${tier()} primitives of this run do not have (they are ${mine.join(", ")}): choose the tier or the flag that gives it`,
 						);
 				}
+			}
+			if (!mode()) {
+				registerUseSkill();
+				return [USE_SKILL_TOOL];
 			}
 			registerTool();
 			return rehearseLimit() > 0 ? ["run_code", REHEARSE_TOOL] : ["run_code"];
@@ -861,6 +920,25 @@ export function code(
 		rehearsed: () => rehearsed.used > 0,
 		/** The code-mode tools (pure mode adds finish). */
 		tools: () => (mode() ? (rehearseLimit() > 0 ? ["run_code", REHEARSE_TOOL] : ["run_code"]) : []),
+		/** The start's description of the tools and skills the session's programs were given. */
+		toolDocs: (): ToolDoc[] => toolDocs,
+		/** The tool a program runs through: `run_code`, or `use_skill` where a library's skills are called without code mode. */
+		programTool: (): string => (calling() ? USE_SKILL_TOOL : "run_code"),
+		/** How often the session's programs called each tool, and how many were killed before they said. */
+		toolCalls: () => ({ calls: { ...toolCalls }, uncounted }),
+		/** Outside code mode, the primitives a library's skills may call, and what a call of one runs under. */
+		skillEntries: (): ManifestEntry[] => (calling() ? entries : []),
+		skillRun: (): Json | undefined =>
+			calling()
+				? {
+						code_api: tier(),
+						timeout_s: timeoutCap(),
+						max_calls: maxCalls(),
+						max_move_m: maxMove(),
+						isolated,
+						...(api ? { code_tier_digest: api.digest } : {}),
+					}
+				: undefined,
 		/** The manifest entries of the primitives this session's programs may call (its tier's, fetched at `start`). */
 		entries: (): ManifestEntry[] => (mode() ? entries : []),
 		/** Pure mode: the whole prompt. Both mode: the section appended to the robot's prompt. */
@@ -873,6 +951,8 @@ export function code(
 			p = section(p, "tools", computing().length > 0);
 			p = section(p, "skills", skills().length > 0);
 			p = section(p, "rehearse", rehearseLimit() > 0);
+			// The template is the harness's words; with a library the functions are not all its own.
+			if (libraryCode().length) p = p.replaceAll("(this harness's own ", "(this run's own ");
 			// Both mode keeps the robot's prompt, which says this itself: there the notes would be a second copy.
 			const notes = m === "pure" ? (spec.notes?.().trim() ?? "") : "";
 			p = section(p, "notes", notes !== "");

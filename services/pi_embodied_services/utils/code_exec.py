@@ -653,7 +653,8 @@ def _load_tool(name: str, source: str) -> Callable[..., Any]:
 
 
 def _bound(fn: Callable[..., Any], stubs: dict[str, Callable[..., Any]]):
-    """Skill ``fn`` as the program calls it: its ``robot`` is the primitives it names, the program's own stubs."""
+    """Skill ``fn`` as the program calls it: its ``robot`` is what it names, the program's own stubs of the primitives
+    and the tools and skills loaded before it, each counted as the program's own call of it is."""
     robot = types.SimpleNamespace(**stubs)
 
     @functools.wraps(fn)
@@ -1101,9 +1102,11 @@ def _child_main(
         for tool in tools or []:
             try:
                 fn = _load_tool(tool["name"], tool["source"])
-                if tool.get("uses"):
-                    # A skill: the stubs as they are now, whatever the program does to its names.
-                    fn = _bound(fn, {n: g[n] for n in tool["uses"]})
+                given = [*tool.get("uses", ()), *tool.get("skills", ())]
+                if given:
+                    # A skill: the stubs as they are now, whatever the program does to its names. What it calls of
+                    # the other tools was loaded before it (the parent sends them in that order).
+                    fn = _bound(fn, {n: g[n] for n in given})
                 g[tool["name"]] = _counted(fn, counts, tool["name"])
             except BaseException as exc:  # whatever its text raised as it was defined
                 tb = (
@@ -1354,14 +1357,16 @@ class CodeRunner:
         ``{name, source, sha256}``, or a ValueError that says why one is refused
         (``utils/tool_check.py``). A tool may not have the name of a primitive of any tier of this
         robot. Nothing of a tool runs here. A skill (a tool that takes ``robot``) has ``kind`` ``skill``
-        and ``uses``, the primitives it calls, each one of this robot's in some tier."""
+        and ``uses``, the primitives it calls, each one of this robot's in some tier, and ``skills``, the
+        others of the list it calls, where it calls any."""
         known = {p.name for p in self._primitives}
         described = tool_check.check_all(tools, reserved_names(known))
         for d in described:
             unknown = [n for n in d.get("uses", ()) if n not in known]
             if unknown:
                 raise tool_check.ToolError(
-                    f"skill `{d['name']}` calls {', '.join(unknown)}, which this robot has in no tier"
+                    f"skill `{d['name']}` calls {', '.join(unknown)}, which this robot has in no tier "
+                    "and which is no other tool of the run"
                 )
         return [{**d, "kind": "skill" if "uses" in d else "tool"} for d in described]
 
@@ -1601,10 +1606,16 @@ class CodeRunner:
             "uid": uid,
         }
         if tools is not None:
-            uses = {d["name"]: d.get("uses", []) for d in described or ()}
+            source = {t["name"]: t["source"] for t in tools}
+            by_name = {d["name"]: d for d in described or ()}
             setup["tools"] = [
-                {"name": t["name"], "source": t["source"], "uses": uses[t["name"]]}
-                for t in tools
+                {
+                    "name": name,
+                    "source": source[name],
+                    "uses": by_name[name].get("uses", []),
+                    "skills": by_name[name].get("skills", []),
+                }
+                for name in tool_check.call_order(described or [])
             ]
         if self._begin:
             self._begin()

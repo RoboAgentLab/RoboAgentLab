@@ -267,7 +267,7 @@ const DECLARABLE = [
 	"preferences", "preferences-write", "prime", "probe-axes", "progress", "recall", "replan-every", "replan-on", "replay",
 	"replay-thinking", "require-skills", "retrieval", "retrieval-min-score",
 	"robotwin-mm-arm", "roles", "roles-timeout", "ros-limits-mode", "ruar1", "ruar1-openai", "score-by", "score-context", "score-models",
-	"score-n", "score-temperature", "score-timeout", "score-when", "scripted", "segment", "setpoints", "stateless", "step-history",
+	"score-n", "score-temperature", "score-timeout", "score-when", "scripted", "segment", "setpoints", "skill-library", "stateless", "step-history",
 	"text-actions", "time-limit", "touch", "unit-tol", "units", "units-ablation", "units-coarse-step", "units-plugins",
 	"units-point-verify", "units-rt", "units-stage-steps", "units-verify", "units-video-ref", "units-video-ref-frames",
 	"vdm", "vdm-timeout", "vdm-video", "vdm-video-frames", "vdm-wrist", "verify", "verify-evidence", "verify-refusals",

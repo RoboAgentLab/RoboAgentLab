@@ -97,6 +97,11 @@ export type RunFacts = {
 	safety?: boolean;
 	/** `--only-tools` narrowed the robot's tools to a fixed skill list. */
 	skills?: boolean;
+	/**
+	 * `--skill-library` was on (../../capabilities/skill-library.ts): the planner could read and call the library's skills,
+	 * whether or not it did and whatever the library held, so two versions of a library list the same modules.
+	 */
+	skillLibrary?: boolean;
 	/** `--critic` was on. */
 	critic?: boolean;
 	/**
@@ -172,6 +177,7 @@ export function runModules(f: RunFacts): string[] {
 		if (f.demos.kind === "retrieved") out.add("mem/retrieval");
 	}
 	if (f.recall) out.add("mem/retrieval");
+	if (f.skillLibrary) out.add("mem/skills");
 	if (f.recall?.episodes) out.add("mem/episodes");
 	if (f.verified) out.add("loop/verifier");
 	if (f.hierarchy) out.add("loop/hierarchy");

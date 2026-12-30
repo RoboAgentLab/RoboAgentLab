@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { probePerception, probeSkill, withSkillsOff } from "../src/capabilities/skills.ts";
+import { probePerception, probeSkill, withSkillsOff } from "../src/capabilities/optional-servers.ts";
 import { useDeployment } from "./helpers/deployment.ts";
 
 const pi = (flags: Record<string, unknown>) => ({ getFlag: (n: string) => flags[n] }) as unknown as ExtensionAPI;
