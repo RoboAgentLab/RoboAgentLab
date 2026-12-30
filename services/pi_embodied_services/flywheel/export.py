@@ -49,6 +49,7 @@ from typing import Any
 import numpy as np
 
 from pi_embodied_services.admit.rules import environment_success
+from pi_embodied_services.annotate.labels import Labels
 from pi_embodied_services.flywheel.episode import validate_episode
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -178,8 +179,10 @@ def export_lerobot(
     output_root: Path | str,
     dataset_id: str | None = None,
     videos: bool = False,
+    labels: Labels | None = None,
 ) -> dict[str, Any]:
-    """Validate selected episodes and export their successful training prefixes."""
+    """Validate selected episodes and export their successful training prefixes. ``labels`` gives each frame's task from
+    an ``annotations`` record in place of the episode's one instruction."""
     dataset_id = dataset_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     if not _NAME.fullmatch(dataset_id):
         raise ValueError(f"invalid dataset ID: {dataset_id!r}")
@@ -194,6 +197,14 @@ def export_lerobot(
                 for key, field in spec["arrays"].items()
             },
         }
+
+    # Before anything is written: an annotation that does not fit an episode stops the export.
+    frame_tasks = [
+        labels.tasks(path, metadata, metadata["training_step_count"], i)
+        if labels
+        else [metadata["task_language"]] * metadata["training_step_count"]
+        for i, (path, metadata) in enumerate(episodes)
+    ]
 
     parent = Path(output_root).expanduser().resolve()
     destination = parent / dataset_id
@@ -237,15 +248,14 @@ def export_lerobot(
     frame_count = 0
     source_ids = []
     tasks = set()
-    for path, metadata in episodes:
+    for (path, metadata), task_of in zip(episodes, frame_tasks, strict=True):
         count = metadata["training_step_count"]
-        task = metadata["task_language"]
-        tasks.add(task)
+        tasks.update(task_of)
         with np.load(path / "transitions.npz", allow_pickle=False) as npz:
             # One read of each array, not one per frame.
             data = {key: npz[key] for key in npz.files}
             for index in range(count):
-                dataset.add_frame(frame(data, index, spec, task))
+                dataset.add_frame(frame(data, index, spec, task_of[index]))
         dataset.save_episode()
         frame_count += count
         source_ids.append(metadata["episode_id"])
@@ -266,6 +276,7 @@ def export_lerobot(
         "episode_count": len(source_ids),
         "frame_count": frame_count,
         **planned_by(metadata for _, metadata in episodes),
+        **({"annotations": labels.record} if labels else {}),
     }
     (partial / "meta" / "flywheel.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"

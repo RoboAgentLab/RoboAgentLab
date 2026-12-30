@@ -3,6 +3,7 @@
  * the generators and proposers (gen-*.mjs, propose-*.mjs, morph.mjs, ...) ask with --model.
  */
 import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 
 /** The longest a question may take, in seconds, for every script that asks one; unset, the script's own default. */
 export const ASK_TIMEOUT = "PI_EMBODIED_ASK_TIMEOUT_S";
@@ -17,12 +18,13 @@ export function askSeconds(fallback: number): number {
 	return s;
 }
 
-/** The model's reply. `who` names it in an error ("the proposer"); `seconds` is the script's default limit. */
+/** The model's reply. `images` are PNG or JPEG files shown before the prompt, each named by its path. `who` names it in an error ("the proposer"); `seconds` is the script's default limit. */
 export function askPi(o: {
 	pi: string;
 	model: string;
 	system: string;
 	prompt: string;
+	images?: string[];
 	thinking?: string;
 	who: string;
 	seconds?: number;
@@ -31,6 +33,8 @@ export function askPi(o: {
 	const args = ["-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files"];
 	args.push("--model", o.model, "--system-prompt", o.system);
 	if (o.thinking) args.push("--thinking", o.thinking);
+	// `@<file>` attaches a file (coding-agent cli/file-processor.ts); a relative path would be looked up in pi's own way.
+	args.push(...(o.images ?? []).map((f) => `@${resolve(f)}`));
 	const asked = spawnSync(o.pi, [...args, o.prompt], {
 		encoding: "utf8",
 		timeout: Math.round(seconds * 1000),

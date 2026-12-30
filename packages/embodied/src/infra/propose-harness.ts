@@ -9,7 +9,8 @@
  * What the model gets of an episode is what the planner was told and saw as text: the request, its last calls with
  * their results, how it ended by its own account, and the cause and the signals of the diagnosis. The environment's
  * verdict is in there (the episode failed), so the eval dir is a development set: the gate's evidence should come from
- * other seeds. Images are not sent.
+ * other seeds. Images are not sent; a diagnosis whose origins were read from the pictures (./failure-origin.ts,
+ * --diagnosis) brings what that reader saw: the call the failure began at, the part responsible and its suggestion.
  */
 
 import { createHash } from "node:crypto";
@@ -17,6 +18,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Diagnosed, Diagnosis } from "./diagnose.ts";
 import { type Harness, type HarnessFolder, readHarness } from "./harness.ts";
+import { type Artifact, artifactError, canonical } from "./records.ts";
 import { sessionFiles } from "./session-files.ts";
 
 /** Failed episodes shown to the proposer at most, and the last calls of each. */
@@ -122,7 +124,22 @@ export function chosen(d: Diagnosis): Diagnosed[] {
 	return out;
 }
 
-function episodeText(out: string, e: Diagnosed, n: number): string {
+/** What a diagnosis says of where an episode failed, when it says it: a model's reading, else a rule's finding. */
+function originText(d: Diagnosis, id: string): string[] {
+	const o = d.origins?.episodes.find((x) => x.id === id);
+	if (o?.reading?.failed)
+		return [
+			`Another model's reading of the calls and camera pictures (not a measurement): it began at call ${o.reading.began} (${o.reading.tool}), ${o.reading.part}${o.reading.kind ? `, ${o.reading.kind}` : ""}. ${o.reading.what}`,
+			`Its suggestion: ${o.reading.suggestion}`,
+		];
+	if (o?.settled)
+		return [
+			`By rule (${o.settled.rule}): ${o.settled.part}${o.settled.call === null ? "" : `, from call ${o.settled.call} (${o.settled.tool})`}`,
+		];
+	return [];
+}
+
+function episodeText(out: string, d: Diagnosis, e: Diagnosed, n: number): string {
 	const sessions = sessionFiles(join(resolve(out), ...e.id.split("/")));
 	const x = sessions.length ? excerpt(sessions[sessions.length - 1]) : null;
 	const v = e.evidence;
@@ -130,6 +147,7 @@ function episodeText(out: string, e: Diagnosed, n: number): string {
 	const lines = [
 		`## Failed episode ${n}`,
 		`Cause: ${e.cause}${e.signals.length ? ` (${e.signals.join(", ")})` : ""}${turns}${v.env_steps === null ? "" : `, ${v.env_steps} environment steps`}`,
+		...originText(d, e.id),
 	];
 	if (x?.task) lines.push(`Request: ${x.task}`);
 	if (x?.language && x.language !== x.task) lines.push(`Task: ${x.language}`);
@@ -144,11 +162,24 @@ function episodeText(out: string, e: Diagnosed, n: number): string {
 	return lines.join("\n");
 }
 
+/**
+ * The diagnosis in `file` (diagnose.mjs's record), to be used in place of a new one of `out`. Throws unless it is of
+ * these episodes as they are: apart from its origins it must say what a new diagnosis says.
+ */
+export function givenDiagnosis(file: string, now: Diagnosis): Artifact<Diagnosis> {
+	const record = JSON.parse(readFileSync(file, "utf8")) as Artifact<Diagnosis>;
+	const wrong = artifactError(record) ?? (record.kind === "diagnosis" ? null : `its kind is ${record.kind}`);
+	if (wrong) throw new Error(`${file}: ${wrong}`);
+	const { origins: _, ...rest } = record.body;
+	if (canonical(rest) !== canonical(now)) throw new Error(`${file} is not a diagnosis of this eval dir as it is now`);
+	return record;
+}
+
 /** The proposer's prompt, with as many of the chosen episodes as fit it, and the ids of those. */
 export function proposePrompt(out: string, d: Diagnosis, parent: Harness): { prompt: string; shown: string[] } {
 	const picked = chosen(d);
 	if (!picked.length) throw new Error(`${out}: no scored episode failed: there is nothing to propose from`);
-	const texts = picked.map((e, i) => episodeText(out, e, i + 1));
+	const texts = picked.map((e, i) => episodeText(out, d, e, i + 1));
 	const failed = d.diagnosed.filter((e) => e.status === "failure").length;
 	const causes = Object.entries(d.causes)
 		.map(([c, n]) => `${c} ${n}`)
