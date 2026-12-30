@@ -34,6 +34,10 @@
 #   GPU=1  LOCK=<checkout>/.local/locks/gpu1.lock (LOCK= to skip)   STEP=all|prepare (stop before registering; no LLaMA-Factory needed)
 #   PREPARE_ARGS= (e.g. --robot maniskill; --from-lerobot: e.g. --include-failures)
 #   PYTHON= (any python3; the converter is stdlib only)
+#   ADMIT=     the dataset record of the admit step that decided this data (packages/embodied/src/scripts/admit.mjs:
+#              a record file, or an id in $PI_EMBODIED_DIRS_RECORDS). Checked before anything is read: a record that
+#              is not the admit step's, or keeps no episode, stops the run. Without it the run goes on with a notice
+#              (to refuse instead: replace the notice's echo with `exit 2`).
 #   LEROBOT_PYTHON= python with pyarrow, numpy and pillow for --from-lerobot (the flywheel venv), default $PYTHON
 # Machine-local files (venvs, checkpoints, locks, caches) default to <checkout>/.local (gitignored): the
 # checkout of $PI_EMBODIED_SERVICES when it is set, else the one this script is in.
@@ -60,6 +64,14 @@ FROM=gumi
 case "${1:-}" in --from-lerobot) FROM=lerobot; shift ;; --from-rollouts) FROM=rollouts; shift ;; esac
 [ $# -gt 0 ] || { echo "usage: NAME=... bash train.sh <gumi record dir>... | --from-lerobot <lerobot dataset dir>... | --from-rollouts <rollout dir>..." >&2; exit 2; }
 [ -d "$LOCAL/tools/node/bin" ] && export PATH="$LOCAL/tools/node/bin:$PATH"
+
+if [ -n "${ADMIT:-}" ]; then
+  node --experimental-strip-types "$PI/packages/embodied/src/scripts/admit.mjs" --check "$ADMIT" ||
+    { echo "ADMIT=$ADMIT is no admission record to train on" >&2; exit 2; }
+else
+  echo "notice: training on data without an admission record (ADMIT= unset): nothing recorded which episodes were kept or why." >&2
+  echo "        To have one: node packages/embodied/src/scripts/admit.mjs units <rollouts dir> --store <records dir>, then ADMIT=<record id or file>." >&2
+fi
 
 if [ "$FROM" = rollouts ]; then
   echo "[1/3] rollouts -> $DATA/rollouts"

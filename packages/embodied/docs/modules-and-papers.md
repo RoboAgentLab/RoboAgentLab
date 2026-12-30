@@ -204,6 +204,51 @@ reading calls came before it. Each episode carries its robot, task, the instruct
 its result said. Only successful episodes are kept unless `--include-failures`; the record lists what was left out
 and why. Relabelling by a model (captions, finer subtasks) is a later provider over the same record.
 
+`infra/admit` (`src/infra/admit.ts`, the services' `pi_embodied_services/admit/`) decides which recorded episodes
+may become training data and keeps the decision as a `dataset` record:
+
+```bash
+node packages/embodied/src/scripts/admit.mjs sessions <out dir | session.jsonl>... --parent <record> --store <dir>
+node packages/embodied/src/scripts/admit.mjs trajectories --robot libero <raw episodes dir> --store <dir>
+node packages/embodied/src/scripts/admit.mjs units <rollouts dir> --store <dir>
+node packages/embodied/src/scripts/admit.mjs --check <record id | record.json> --store <dir>
+```
+
+The record lists every episode with `kept` or `excluded`, the stage and provider that excluded it, the reason and
+the episode's content digest; its parameters are the providers that ran with theirs, and its parents the records
+the episodes came from. The rules run in the services (`python -m pi_embodied_services.admit`, which prints the same
+decisions without a record), in stages; an episode a stage excluded is not looked at again:
+
+| stage | provider | what it excludes | from |
+| --- | --- | --- | --- |
+| validity | `planner_session` | a session with no result or two, an env or planner error, a reply that left a tool call as text | the planner export's rule (`flywheel/planner_export.py`) |
+| validity | `flywheel_episode` | a raw episode whose arrays do not hold the robot's spec | `flywheel/episode.py` |
+| outcome | `planner_session`, `environment_success` | an episode the environment did not judge a success (`--include-failures` keeps it), one a person judged (`--include-operator`), a session no model planned (`--include-planner`) | the environment's success flag, as 22 of the 61 catalogued works with an admission step use it |
+| quality | `unit_tokens` | a unit-token rollout that breaks the dataset contract (ends on a retreat, no stalled or empty-handed steps) | Show-Harness's `check_dataset.py`, its code (vendored before) |
+| quality | `joint_motion` | a joint that jumps more than `--max-joint-jump-deg` between two steps (default 30), or reverses direction in more than `--max-reversal-frac` of its moves (off by default) | the kinds of check in open-evo-wam's action-quality filter; 30 degrees is its number, the method alone is reused |
+| quality | `robot_limits` | an episode with an action or joint step that the robot's limits file would refuse (`--limits`) | HALO's motion check has a limits check; here `components/limits.py` decides |
+| hygiene | `planner_session` | a run in which simulator ground truth was on offer (`--include-privileged`) | the planner export's rule |
+| hygiene | `eval_overlap` | an episode of a task instance an evaluation holds (`--against <instances.json or eval dir>`) | Real2SimLab's export against evaluation tasks, ActiveMoMa's and Robo-Harness_K1's held-out instances; method only |
+| selection | `score_threshold`, `top_share` | a score below `--min-score`, or outside the best `--top-share` (`--score`: a number of a session's result, a trajectory's `return`) | Hermes_Embodied keeps total reward of 0.5 or more, SPARC a score of 0.95 or more, InSight the top 70% of successful demonstrations; no default here |
+| dedup | `content_digest` | a second episode with the same bytes (`--keep-duplicates`) | |
+
+The exporters keep what they kept before and read the same rules: the planner export
+(`export-planner`) and the LeRobot export call them, the session converter (`sessions_to_sft.ts`) and `infra/annotate`
+use the TypeScript outcome rules of `src/infra/admit.ts`, which a fixture written by the services
+(`test/fixtures/admit-golden.json`) holds to the Python ones. They differ on purpose and are named apart: an
+evaluation's status for the planner export, the result's claim not judged otherwise for teacher sessions, the
+result's own `success` for a session read alone. The LeRobot export still stops on an episode that does not hold the
+spec, where the admit step leaves it out and goes on. The export's reasons `steering`, `empty` and `no_seed` belong
+to its row formats, not to admission.
+
+A trainer takes the record as `ADMIT=<record id or file>` (`finetuned/train.sh`) and checks it before it reads
+anything; without one it trains and prints a notice, since recordings made before the admit step have no record.
+Not here yet: a model's verdict on an episode (Tether, Zero2Skill, SOAR), admission by replaying the episode in the
+simulator (SPAR, REAL; `oxs/replay.py` replays but is not a provider), tournament ranking (MASS, InSight's Swiss
+rounds), mixing ratios between rounds (AuraWorld's 2:1), the group filters of RL updates (RUA-R1's equal-reward
+groups and invalid-tool masks, which act on rollout groups inside a trainer), a queue for a person's review, and a
+check that the files a trainer reads are the ones the record kept.
+
 `act/reward` and `exec/rl_train` (`src/infra/rl-train.ts`, the services' `pi_embodied_services/rl/`) train a policy
 under a reward program and keep both as records, a `reward` and the `checkpoint` made under it:
 

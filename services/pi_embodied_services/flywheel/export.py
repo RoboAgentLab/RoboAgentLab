@@ -48,6 +48,7 @@ from typing import Any
 
 import numpy as np
 
+from pi_embodied_services.admit.rules import environment_success
 from pi_embodied_services.flywheel.episode import validate_episode
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -132,7 +133,9 @@ def _successful_episodes(
         if not path.is_dir() or path.name.endswith(".partial"):
             continue
         metadata = validate_episode(path, spec=spec)
-        if metadata["is_success"]:
+        # Which episodes are training data is the admission rule's (admit/rules.py); an episode that does not
+        # hold the spec still stops the export here, where the admit step would leave it out and go on.
+        if environment_success(metadata) is None:
             episodes.append((path, metadata))
     if not episodes:
         raise ValueError("no successful episodes found")

@@ -23,6 +23,7 @@ import { basename, join, resolve } from "node:path";
 import { parseSessionEntries, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { NON_MOTION } from "../planner/closed-loop.ts";
 import { RESULT_ENTRY, TASK_ENTRY } from "../robot.ts";
+import { resultSuccess, statusSuccess } from "./admit.ts";
 import { readResults } from "./eval-report.ts";
 import { type Artifact, makeArtifact } from "./records.ts";
 import { sessionFiles } from "./session-files.ts";
@@ -177,7 +178,7 @@ export function annotate(inputs: string[], opts: { includeFailures?: boolean } =
 		if (!existsSync(path)) throw new Error(`${input}: no such file or eval dir`);
 		if (!statSync(path).isDirectory()) {
 			const ep = annotateSession(path);
-			take(ep, ep.success === true);
+			take(ep, resultSuccess({ success: ep.success }));
 			continue;
 		}
 		for (const { id, result } of readResults(path)) {
@@ -186,7 +187,7 @@ export function annotate(inputs: string[], opts: { includeFailures?: boolean } =
 				skipped.push({ id, why: "no session" });
 				continue;
 			}
-			take(annotateSession(sessions[sessions.length - 1], id), result.status === "success");
+			take(annotateSession(sessions[sessions.length - 1], id), statusSuccess(result.status));
 		}
 	}
 	const all = episodes.flatMap((e) => e.segments);

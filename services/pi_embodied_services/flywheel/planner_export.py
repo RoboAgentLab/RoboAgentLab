@@ -113,6 +113,16 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from pi_embodied_services.admit.rules import (
+    GROUND_TRUTH_MODULES,
+    MODEL_PLANNERS,
+    NON_MODEL_PROVIDERS,
+    excluded,
+    session_reason,
+)
+
+__all__ = ["GROUND_TRUTH_MODULES", "MODEL_PLANNERS", "excluded", "export_planner"]
+
 FORMATS = ("sharegpt", "openai", "verl-rl")
 IMAGE_PLACEHOLDER = "<image>"
 # What a literal "<image>" in recorded text becomes, so that only real images are placeholders.
@@ -123,24 +133,10 @@ TASK_ENTRY = "robot_task"
 RESULT_ENTRY = "robot_result"
 # What is left out unless asked for (export_planner's ``include``).
 INCLUDES = ("privileged", "operator", "explore_attempts")
-# The modules packages/embodied/src/infra/modules/registry.json tiers O3 (simulator truth): a run whose
-# ``modules`` hold one had simulator ground truth on offer, whatever its ``privileged`` says. The list is
-# kept here rather than read from the registry, since this package runs where it is installed, outside a
-# checkout too; services/tests/test_planner_export.py holds it to the registry's O3 ids.
-GROUND_TRUTH_MODULES = (
-    "obs/sim_state",
-    "obs/gt_poses",
-    "obs/success_query",
-    "obs/gt_scene_graph",
-    "obs/env_source",
-)
-# Planner providers that are not a model planning (flash and replay re-run a recording, human is a
-# person answering in the model's place); their sessions are not the planner's own data.
-NON_MODEL_PROVIDERS = ("flash", "replay", "human")
-# Planner types a robot result records (packages/embodied/src/planner/kind.ts) that are a model
-# planning: a fallback, ensemble, roles, sample-and-score or fine-tuned planner is still a model;
-# exported by default.
-MODEL_PLANNERS = ("model", "ensemble", "fallback", "roles", "score", "finetuned")
+# What is left out and why is the admission rule's (admit/rules.py): the O3 modules whose presence means simulator
+# ground truth was on offer (GROUND_TRUTH_MODULES; services/tests/test_planner_export.py holds the list to the
+# registry), the planner providers that are no model planning (NON_MODEL_PROVIDERS) and the planner types that
+# are (MODEL_PLANNERS, exported by default).
 # pi's summary framing (coding-agent/src/core/messages.ts).
 COMPACTION_SUMMARY_PREFIX = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n"
 COMPACTION_SUMMARY_SUFFIX = "\n</summary>"
@@ -745,38 +741,6 @@ def planner_type(result: dict[str, Any], entries: list[dict[str, Any]]) -> str:
     return turns[-1] if turns else "model"
 
 
-def excluded(
-    result: dict[str, Any], conv: dict[str, Any], include: set[str]
-) -> str | None:
-    """Why an episode is left out by default: ``privileged`` (``--privileged``: the simulator's
-    ground truth was on offer), ``ground_truth`` (its ``modules`` hold one the registry tiers O3,
-    ``GROUND_TRUTH_MODULES``, or it is a nav_sim run with ``nav_scene_graph``: simulator truth was on
-    offer another way), ``operator`` (a human judged or ended it), or None. ``include``
-    ``privileged`` takes both kinds of ground truth."""
-    if "privileged" not in include:
-        if result.get("privileged"):
-            return "privileged"
-        modules = result.get("modules")
-        # A reference may name its implementation after a colon (obs/segmenter:sam3).
-        if isinstance(modules, list) and any(
-            isinstance(m, str) and m.split(":")[0] in GROUND_TRUTH_MODULES
-            for m in modules
-        ):
-            return "ground_truth"
-        # nav_sim's scene graph was recorded as obs/scene_graph (or, in pure code runs, not at all)
-        # before it was tiered O3; its own field has said that the graph was on offer since it came.
-        if result.get("nav_scene_graph") is True:
-            return "ground_truth"
-    judged = (
-        result.get("operator_verdict")
-        or result.get("operator_finished")
-        or result.get("verdict_source")
-    )
-    if judged and "operator" not in include:
-        return "operator"
-    return None
-
-
 def export_planner(
     roots: Iterable[Path],
     output: Path,
@@ -815,28 +779,30 @@ def export_planner(
     for session in sessions:
         entries = branch(_read_jsonl(session))
         status, result = outcome(session, entries)
-        # A reply that held a tool call as text (the robot's note, or its result's key) is no training target.
-        if status in ("success", "failure") and unparsed_call(entries, result):
-            status = "planner_unparsed_call"
-        # RL rows are prompts: any validly finished episode's task is one, whatever its outcome.
-        wanted = (
-            status in ("success", "failure")
-            if fmt == "verl-rl" or include_failures
-            else status == "success"
-        )
-        if not wanted:
-            skipped.setdefault(status, []).append(str(session))
-            continue
-        conv = conversation(entries)
-        planner = planner_type(result, entries)
-        why = (
-            f"planner_{planner}"
-            if "all" not in planners and planner not in planners
-            else excluded(result, conv, include)
+        # Which sessions are training data is the admission rule's (admit/rules.py session_reason): a reply that
+        # held a tool call as text (the robot's note, or its result's key) is no training target; RL rows are
+        # prompts, so any validly finished episode's task is one, whatever its outcome.
+        read: dict[str, Any] = {}
+
+        def planner_of() -> str:
+            read["conv"] = conversation(entries)
+            read["planner"] = planner_type(result, entries)
+            return read["planner"]
+
+        why = session_reason(
+            status,
+            status in ("success", "failure") and unparsed_call(entries, result),
+            planner_of,
+            result,
+            {},
+            any_outcome=fmt == "verl-rl" or include_failures,
+            include=include,
+            planners=planners,
         )
         if why:
             skipped.setdefault(why, []).append(str(session))
             continue
+        conv, planner = read["conv"], read["planner"]
         # An RL prompt is the episode's start; SFT trains on the attempt that the export keeps.
         keep_all = fmt == "verl-rl" or "explore_attempts" in include
         dropped = 0 if keep_all else last_attempt(conv)
