@@ -584,7 +584,7 @@
 		{
 			"id": "infra/real2sim",
 			"state": "partial",
-			"title": "scans to a scene (posed depth views of things on a table or a floor, cast from a MuJoCo scene or recorded by a depth camera, become a scene spec of primitive bodies: each thing the simplest upright box, sphere, cylinder or capsule whose depth in every view is the depth that was read, with the sides no view bounds, the sizes made up and the things left out named, audited by the scene job of infra/gen_scene and stored as a scene record; depth estimated from RGB, segmentation by a model, meshes, articulated, tilted or hollow things, mass and friction, and a simulator other than MuJoCo not yet)"
+			"title": "recording to a scene (posed pictures of things on a table, with depth and, where there are some, the tracks of the grippers that moved them, become a MuJoCo scene of meshes: each thing's outline by SAM 3, its shape by SAM 3D Objects, and its size, its place and the way it was held fitted at once to every picture, the depth and the pads that closed on it; its colliders are convex pieces of the mesh with a measured gate on them; the support and the rest of the room come from the fused depth; doors and drawers are measured boards on a joint; the scene is settled, written as asset records and a scene spec, audited by the scene job of infra/gen_scene, and tried by driving the recorded grippers through it, with a rule that holds what they took and by friction alone; cloth, liquids, depth estimated from RGB, mass and friction measured from the motion, and a simulator other than MuJoCo not yet)"
 		},
 		{
 			"id": "infra/reward_loop",

@@ -23,7 +23,6 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isArticulatedAsset } from "./asset.ts";
-import type { SceneViews } from "./real2sim.ts";
 import { type Artifact, makeArtifact } from "./records.ts";
 
 /** The spec format (`version`), the longest spec taken and the most bodies in one: the services' numbers. */
@@ -440,21 +439,17 @@ export type SceneBody = {
 		kinetic_energy: number;
 		at_rest: boolean;
 	};
-	/** Only of a scene reconstructed from depth views (`infra/real2sim`): the views, and what they say of it. */
-	views?: SceneViews;
 };
 
 /**
  * A scene that passed its audit as a `scene` record. Refuses one that did not. `parents` are the records of the assets
- * it was given from the store, or of the scene its views were taken of; `max_moved` is over the bodies and the assets.
- * A scene with `views` was made by `infra/real2sim`, any other by `infra/gen_scene`.
+ * it was given from the store; `max_moved` is over the bodies and the assets.
  */
 export function sceneRecord(
 	dir: string,
 	read: { account: SceneAccount; spec: unknown },
 	params: Record<string, unknown> = {},
 	parents: string[] = [],
-	views?: SceneViews,
 ): Artifact<SceneBody> {
 	const a = read.account;
 	if (!a.passed)
@@ -479,9 +474,8 @@ export function sceneRecord(
 				kinetic_energy: audit.energy.kinetic,
 				at_rest: audit.at_rest,
 			},
-			...(views ? { views } : {}),
 		},
-		{ pipeline: views ? "infra/real2sim" : "infra/gen_scene", params, run: dir, parents },
+		{ pipeline: "infra/gen_scene", params, run: dir, parents },
 	);
 }
 
@@ -544,8 +538,6 @@ export function jobReason(
 		| "scenes.gen"
 		| "scenes.gen_asset"
 		| "scenes.variants"
-		| "scenes.capture"
-		| "scenes.reconstruct"
 		| "scenes.task_gen"
 		| "scenes.library"
 		| "scenes.generated"

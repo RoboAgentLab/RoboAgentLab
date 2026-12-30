@@ -1,0 +1,102 @@
+"""A made-up recording for the tests of ``infra/real2sim``: a cup-like block and a box on a table, seen from a ring of cameras and, once
+a gripper takes the block and sets it down elsewhere, from that gripper's own. Everything is computed, so the truth is known."""
+
+from __future__ import annotations
+
+import numpy as np
+from analytic_depth import box_mesh, cylinder_mesh, look_at, pose, scene_view
+
+from pi_embodied_services.scenes.real2sim import capture, rigid
+
+SIZE = (160, 120)
+FOCAL = 150.0
+#: What the gripper takes and when, and what stays.
+TAKEN, STAYS = "can", "carton"
+FROM_S, TO_S = 1.0, 3.0
+CAN = (0.03, 0.09)
+CARTON = (0.12, 0.08, 0.06)
+CAN_AT = pose((0.05, 0.02, CAN[1] / 2))
+CARTON_AT = pose((-0.10, 0.06, CARTON[2] / 2), (0, 0, 30))
+#: Where the can stands once the gripper has let go.
+CAN_LATER = pose((0.10, -0.12, CAN[1] / 2))
+PADS = {"closing": [0, 1, 0], "along": [0, 0, 1], "size": [0.02, 0.03], "centre": [0, 0, 0.12]}  # fmt: skip
+OPEN = 0.10
+
+
+def hand_at(can: np.ndarray) -> np.ndarray:
+    """The gripper's base when it has the can between its pads, coming from above at a slant."""
+    down = np.array([[1.0, 0, 0], [0, -1, 0], [0, 0, -1]])
+    turn = rigid.motion([0.0, 0.5, 0.0]) @ rigid.motion(down)
+    return rigid.motion(shift=can[:3, 3] + [0, 0, 0.02]) @ turn @ rigid.motion(shift=[0, 0, -0.12])  # fmt: skip
+
+
+def track(step: float = 0.02):
+    """The gripper's own record: time, base, opening, force."""
+    key = [0.0, FROM_S, FROM_S + 0.6, TO_S - 0.6, TO_S, TO_S + 1.0]
+    away, up = rigid.motion(shift=[0, 0, 0.25]), rigid.motion(shift=[0, 0, 0.12])
+    first, last = hand_at(CAN_AT), hand_at(CAN_LATER)
+    where = np.stack([away @ first, first, up @ first, up @ last, last, away @ last])
+    t = np.arange(0, key[-1] + step / 2, step)
+    shut = (t >= FROM_S) & (t < TO_S)
+    return {
+        "time_s": t,
+        "base": rigid.between(np.array(key), where, t),
+        "width": np.where(shut, 2 * CAN[0], OPEN),
+        "force": np.where(shut, 3.0, 0.0),
+    }
+
+
+def can_at(time_s: float) -> np.ndarray:
+    """Where the can is: it goes with the gripper while that has it."""
+    got = track()
+    base = rigid.between(got["time_s"], got["base"], np.clip(time_s, FROM_S, TO_S))
+    return base @ rigid.inverse(hand_at(CAN_AT)) @ CAN_AT
+
+
+def meshes(time_s: float):
+    """The things at a moment, as ``analytic_depth.scene_view`` takes them."""
+    return [
+        ("table", box_mesh((1.2, 1.2, 0.04)), pose((0, 0, -0.02)), (150, 120, 90)),
+        (TAKEN, cylinder_mesh(*CAN, sides=24), can_at(time_s), (200, 40, 40)),
+        (STAYS, box_mesh(CARTON), CARTON_AT, (40, 80, 200)),
+    ]
+
+
+def shoot(name: str, time_s: float, eye, target, noise: float = 0.0, seed: int = 0):
+    """One picture of the format's writer, and what it shows by name."""
+    view, masks = scene_view(meshes(time_s), eye, target, size=SIZE[::-1], focal=FOCAL, noise=noise, seed=seed)  # fmt: skip
+    return {"camera": name, "time_s": time_s, "cam2world": view.T, "image": view.rgb, "depth": view.depth}, masks  # fmt: skip
+
+
+def make(folder, *, before: int = 6, after: int = 4, noise: float = 0.0, force: bool = True, holds=None):  # fmt: skip
+    """A recording under ``folder`` and the masks of each picture, in the order the recording has them."""
+    K = [[FOCAL, 0, (SIZE[0] - 1) / 2], [0, FOCAL, (SIZE[1] - 1) / 2], [0, 0, 1]]
+    shots = []
+    for k in range(before + after):
+        a = 2 * np.pi * k / before
+        eye = (0.45 * np.cos(a), 0.45 * np.sin(a), 0.40)
+        when = 0.1 * k if k < before else TO_S + 0.6 + 0.1 * (k - before)
+        shots.append(shoot("head", when, eye, (0, 0, 0.02), noise, k))
+    got = track()
+    if not force:
+        del got["force"]
+    recording = capture.write(
+        folder,
+        "bench",
+        {
+            "head": {"K": K, "size": list(SIZE)},
+            "wrist": {"K": K, "size": list(SIZE), "on": "right"},
+        },  # fmt: skip
+        [s for s, _ in shots],
+        grippers={"right": {"track": got, "pads": PADS}},
+        holds=holds,
+    )
+    return recording, [masks for _, masks in shots]
+
+
+def aim(time_s: float) -> np.ndarray:
+    """The wrist camera's pose: beside the gripper, looking at what is between the pads."""
+    got = track()
+    base = rigid.between(got["time_s"], got["base"], time_s)
+    eye = rigid.put(base, np.array([0.10, 0.0, 0.0]))
+    return look_at(eye, rigid.put(base, np.array([0, 0, 0.12])))
