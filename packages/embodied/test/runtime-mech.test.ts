@@ -288,6 +288,7 @@ test("motion classification over every robot's tools", () => {
 		"stop_here",
 		"tilt_camera",
 		"turn",
+		"use_skill",
 		"vla_grasp",
 		"vla_handoff",
 		"vla_left_place",

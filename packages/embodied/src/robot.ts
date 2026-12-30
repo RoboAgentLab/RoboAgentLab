@@ -22,16 +22,17 @@ import { harness } from "./capabilities/harness.ts";
 import { type MemoryOptions, memory } from "./capabilities/memory/index.ts";
 import { objectMemory } from "./capabilities/objects.ts";
 import { approval, operator, operatorChannel } from "./capabilities/operator.ts";
-import { preferences } from "./capabilities/preferences.ts";
-import { progress } from "./capabilities/progress.ts";
-import { recall } from "./capabilities/recall.ts";
 import {
 	needsOffServer,
 	probePerception,
 	registerSkillFlags,
 	type SkillState,
 	withSkillsOff,
-} from "./capabilities/skills.ts";
+} from "./capabilities/optional-servers.ts";
+import { preferences } from "./capabilities/preferences.ts";
+import { progress } from "./capabilities/progress.ts";
+import { recall } from "./capabilities/recall.ts";
+import { libraryItems, skillLibrary } from "./capabilities/skill-library.ts";
 import { webTools } from "./capabilities/web.ts";
 import { robotCheck } from "./infra/check.ts";
 import { auxModels, configProblem, deploymentRecord, registerConfig, servicesDir } from "./infra/config.ts";
@@ -42,7 +43,7 @@ import { forgetUnresponsive, NdArray, type RpcClient, RpcUnavailable } from "./i
 import { type ServiceOptions, shutdown, startService } from "./infra/service-process.ts";
 import { tiers, VLA_SKILLS } from "./infra/tiers.ts";
 import { ownToolSet } from "./infra/tool-set.ts";
-import { type CodeSpec, code } from "./modes/code/index.ts";
+import { type CodeSpec, code, type ToolDoc, USE_SKILL_TOOL } from "./modes/code/index.ts";
 import { type MotorMindSpec, motormind } from "./modes/motormind/index.ts";
 import { motormindProvider } from "./modes/motormind/provider.ts";
 import { type UnitsSpec, units } from "./modes/units/index.ts";
@@ -76,7 +77,7 @@ import {
 	replayThinking,
 	replayThinkingError,
 } from "./planner/replay-thinking.ts";
-import { roles } from "./planner/roles.ts";
+import { type RolesRun, roles } from "./planner/roles.ts";
 import { score } from "./planner/score.ts";
 import { textActions } from "./planner/text-actions.ts";
 import { type VerifyOptions, verify } from "./planner/verify.ts";
@@ -480,6 +481,15 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		const over = refusal(event.toolName);
 		return over === undefined ? { block: true, reason } : { block: true, reason: over, terminate: true };
 	});
+	// A role's own tools and an agent's own arm (./planner/roles.ts, ./planner/team.ts), as early for the same reason.
+	pi.on("tool_call", (event) => {
+		const reason = ro?.refuse(event.toolCallId);
+		if (reason === undefined) return undefined;
+		const over = refusal(event.toolName);
+		return over === undefined
+			? { block: true, reason, ...(finishing ? { terminate: true } : {}) }
+			: { block: true, reason: over, terminate: true };
+	});
 	const manifest: Manifest | undefined = spec.manifest ? loadManifest(spec.manifest) : undefined;
 	// --tier / --preset (./infra/tiers.ts) read as the flags they expand to from here on.
 	const tr = tiers(pi, {
@@ -501,7 +511,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	let task: Record<string, string> = {};
 	let ready = false;
 	let failed: string | undefined;
-	/** The perception servers that were off at this session's start (capabilities/skills.ts). */
+	/** The perception servers that were off at this session's start (capabilities/optional-servers.ts). */
 	let perceptionOff: Record<string, SkillState> = {};
 	/** The ik service's backend (--ik, ./primitives/ik.ts), asked once the env server is up. */
 	let ikService: string | undefined;
@@ -625,7 +635,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	const privileged = () => spec.groundTruth !== undefined && pi.getFlag("privileged") === true;
 
 	// Registered before the modules, so the task is resolved before memory's session_start reads it.
-	// --require-skills: the optional skill and perception servers a run insists on (capabilities/skills.ts).
+	// --require-skills: the optional skill and perception servers a run insists on (capabilities/optional-servers.ts).
 	registerSkillFlags(pi);
 	pi.on("session_start", (_event, ctx) => {
 		// The session's planner provider: its PROVIDER_DEFAULTS (./infra/params.ts) stand in for the
@@ -715,6 +725,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		step: () => (ready ? spec.status?.().step : undefined),
 		memory: () => (mem?.section() === undefined ? undefined : mem.render("{{memory_dir}}")),
 		skills: () => ha.tools(),
+		library: () => libraryItems(ls.skills()),
+		finds: () => ls.searched(),
 		demos: () => {
 			const use = dm.use();
 			return use?.kind === "retrieved" ? use.source : undefined;
@@ -855,7 +867,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	) {
 		// A robot with a manifest: the manifest's schema and description win (a module-owned entry keeps the module's).
 		const declaredEntry = manifestTool(toolName);
-		if (manifest && !declaredEntry)
+		// use_skill is the platform's, on whichever robot runs programs: no manifest declares it.
+		if (manifest && !declaredEntry && toolName !== USE_SKILL_TOOL)
 			throw new Error(`${name}: tool ${toolName} is not declared in manifests/${spec.manifest}.json`);
 		if (declaredEntry && !declaredEntry.module) {
 			const vars = spec.vars?.() ?? {};
@@ -987,6 +1000,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				vars: () => spec.vars?.() ?? {},
 				// The harness's tools (--harness, mounted below): what the start read.
 				harnessTools: () => ha.tools(),
+				// And the skill library's functions (--skill-library, mounted below).
+				librarySkills: () => ls.code(),
 				replan: { steps: () => rp.programSteps(), stopped: (t, steps) => rp.programStopped(t, steps) },
 			})
 		: undefined;
@@ -1044,10 +1059,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			Object.entries(task)
 				.map(([k, v]) => `${k} ${v}`)
 				.join(", "),
-		arms: () => {
-			const a = spec.units?.arms;
-			return (typeof a === "function" ? a() : a) ?? manifest?.embodiment?.arms ?? [];
-		},
+		arms: () => sessionArms(),
 		ownCheck: () => (un?.mode() ? "--units" : mm?.on() ? "--mm" : undefined),
 		unitsVerify: () => un?.verifying() === true,
 		subgoals: () => (prog.on() ? "--progress" : ro?.upper() ? "--roles" : undefined),
@@ -1093,7 +1105,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			// own, in which the platform finds neither a pose nor a camera.
 			...(spec.lerobot ? { lerobot_act: {} } : {}),
 		}),
-		program: () => (co ? { tool: "run_code", counted: co.countsSteps() } : undefined),
+		program: () => (co ? { tool: co.programTool(), counted: co.countsSteps() } : undefined),
 		motormind: () => mm?.on() === true,
 		task: () =>
 			spec.status?.().language ||
@@ -1158,6 +1170,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				mem?.configError() ??
 				tr.configError() ??
 				ha.configError(ctx.model?.provider) ??
+				ls.configError(ctx.model?.provider) ??
 				un?.configError() ??
 				co?.configError() ??
 				mm?.configError(ctx) ??
@@ -1183,7 +1196,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			await lis.start();
 			// So must the embedding server of --retrieval dense | hybrid.
 			await rc.start();
-			// A perception tool whose server does not answer stays inactive (capabilities/skills.ts).
+			// A perception tool whose server does not answer stays inactive (capabilities/optional-servers.ts).
 			const probed = await probePerception(pi, servable(await spec.start(ctx)));
 			const tools = only.filter(name, probed.keep);
 			perceptionOff = probed.off;
@@ -1216,7 +1229,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			// A tier without the simulator's ground truth refuses a primitive of its own tier that gives the programs the
 			// simulator's object coordinates (./infra/tiers.ts `groundTruthConflict`). The tier's primitives follow the
 			// robot's capabilities, read after its start, so this is the first point that knows them.
-			const isolation = tr.primitivesError(co?.entries() ?? []);
+			const isolation = tr.primitivesError([...(co?.entries() ?? []), ...(co?.skillEntries() ?? [])]);
 			if (isolation) throw new Error(isolation);
 			// --xpolicy connects the policy server for this episode (fails closed) and adds xpolicy_act,
 			// as far as the manifest's `requires` for it are met.
@@ -1256,11 +1269,14 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 							...rc.tools(),
 							...dt.tools(),
 							...pf.tools(),
+							// A library's code outside code mode: use_skill, which code mode's start registered.
+							...(co?.mode() ? [] : coded),
+							...ls.tools(),
 							// Pure units and code mode keep --listen's messages and leave its tool out (./primitives/optional.ts).
 							...(mode === "pure" ? [] : lis.tools()),
 						]),
 					];
-			const unstoppable = rp.startError(activated) ?? vf.startError(activated);
+			const unstoppable = rp.startError(activated) ?? vf.startError(activated) ?? ro?.startError(activated, crewRun);
 			if (unstoppable) throw new Error(unstoppable);
 			pi.setActiveTools(activated);
 			// One more look at the spool before the robot is up: what was said while it started is never heard.
@@ -1435,6 +1451,10 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		providers.push(m.provider);
 		tokens.input += (m.usage?.input ?? 0) + (m.usage?.cacheRead ?? 0) + (m.usage?.cacheWrite ?? 0);
 		tokens.output += m.usage?.output ?? 0;
+		// The replies of a team that are no message of the session (./planner/team.ts).
+		const beside = ro?.takeAside();
+		tokens.input += beside?.input ?? 0;
+		tokens.output += beside?.output ?? 0;
 		finishing = m.content.some((c) => c.type === "toolCall" && c.name === "finish");
 		cpt.reply(m.content.flatMap((c) => (c.type === "toolCall" ? [c.id] : [])));
 		// The model failing (after pi's own retries) makes the episode's outcome meaningless, whatever it is;
@@ -1523,6 +1543,31 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	/** Whether a tool moves the robot: the robot's own (units and code mode included) and the scene resets, less NON_MOTION. */
 	const moves = (t: string) =>
 		(robotTools.includes(t) || (RESETS as readonly string[]).includes(t)) && !NON_MOTION.has(t);
+	/** The arms this session's robot has; none for a robot that does not name its arm. */
+	function sessionArms(): readonly string[] {
+		const a = spec.units?.arms;
+		return (typeof a === "function" ? a() : a) ?? manifest?.embodiment?.arms ?? [];
+	}
+	/** A tool's `arm` parameter; undefined for a tool without one. */
+	const armOf = (t: string): { enum?: string[] } | undefined => {
+		const p = pi.getAllTools().find((x) => x.name === t)?.parameters as { properties?: object } | undefined;
+		return p?.properties && Object.hasOwn(p.properties, "arm") ? (p.properties as { arm: object }).arm : undefined;
+	};
+	/** What a --roles file is held to (./planner/roles.ts). A role that only looks is given no tool that waits, writes or halts. */
+	const crewRun: RolesRun = {
+		moves,
+		looks: (t) =>
+			["recall", "load_skill", "find_skills"].includes(t) ||
+			(robotTools.includes(t) && NON_MOTION.has(t) && !["halt_arm", "rehearse_code"].includes(t)),
+		takesArm: (t) => armOf(t) !== undefined,
+		// A robot that does not list its arms (piper's two, say) names them in its motion tools' own `arm`.
+		arms: () => {
+			const named = sessionArms();
+			return named.length
+				? named
+				: [...new Set(robotTools.filter(moves).flatMap((t) => armOf(t)?.enum ?? []))].filter((a) => a !== "both");
+		},
+	};
 	// After the budget gate: re-observe after a motion of unknown outcome (./closed-loop.ts).
 	const loop = closedLoop(pi, moves);
 	// --approval (./operator.ts): its gate joins the tool_call chain last, at the first session start that needs it.
@@ -1634,10 +1679,12 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			// Only with --preferences, --harness, --operator-answers, --recall, --retrieval or --detector: a run without the flag keeps the record it had before its field existed.
 			...(pf.on() ? { preferences_digest: pf.digest() } : {}),
 			...(ha.on() ? { harness_digest: ha.digest() } : {}),
+			...(ls.on() ? { skills_digest: ls.digest() } : {}),
 			...(qu.digest() ? { operator_answers_digest: qu.digest() } : {}),
 			...(vf.digest() ? { verify_checks_digest: vf.digest() } : {}),
 			...(rc.digest() ? { retrieval_digest: rc.digest() } : {}),
 			...(dt.digest() ? { detector_digest: dt.digest() } : {}),
+			...(ro?.digest() ? { roles_digest: ro.digest() } : {}),
 			code_api_digest: api?.digest ?? null,
 			git_commit: gitCommit(),
 			git_dirty: gitDirty(),
@@ -1651,7 +1698,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				: { fields: {} };
 		const kind = plannerOf(providers);
 		// The planner module that played one of the run's turns (only the one --model names is mounted).
-		const played = ro?.planned() ? "roles" : sc?.planned() ? "score" : en?.planned() ? "ensemble" : undefined;
+		const played = ro?.planned() ?? (sc?.planned() ? "score" : en?.planned() ? "ensemble" : undefined);
 		const r =
 			failed !== undefined
 				? { robot: name, ...task, ...mark, env_error: true, error: failed }
@@ -1701,6 +1748,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...lis.result(),
 						...pf.result(),
 						...ha.result(),
+						...ls.result(),
 						tool_calls: toolCalls,
 						planner_tokens: { ...tokens },
 						max_tool_calls: Number(pi.getFlag("max-tool-calls")) || 0,
@@ -1747,6 +1795,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				...new Set([
 					...activated.flatMap((t) => (unitTools.includes(t) ? [] : (manifestTool(t) ?? []))),
 					...(co?.entries() ?? []),
+					// What the functions of a skill library call where use_skill runs them.
+					...(co?.skillEntries() ?? []),
 				]),
 			];
 			const pointed = unitTools.includes("point") ? (spec.units?.point?.provides ?? []) : [];
@@ -1771,6 +1821,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				monitor: mp?.monitoring() === true || rp.monitoring(),
 				rehearsed: co?.rehearsed() === true,
 				skills: only.on(),
+				skillLibrary: ls.on(),
 				listen: lis.mode(),
 				asksOperator: qu.on(),
 				recall: rc.on() ? { episodes: rc.episodes() } : undefined,
@@ -1817,6 +1868,33 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	// --harness: a harness's prompt after the robot's, and the check that the run has the flags it declares
 	// (./capabilities/harness.ts). Mounted before the sections below, so theirs follow it.
 	const ha = harness(pi, { real: () => spec.code?.real === true });
+	// --skill-library, --skill-inbox: what earlier runs left, by name in the prompt, and where an exploration proposes
+	// more (./capabilities/skill-library.ts).
+	const ls = skillLibrary(pi, {
+		robot: name,
+		real: () => spec.code?.real === true,
+		codeMode: () => co?.mode(),
+		runsPrograms: co !== undefined,
+		unitsOn: () => un?.mode() !== undefined,
+		exploring: () => exploring(),
+		harnessTools: () => ha.tools(),
+		docs: () => co?.toolDocs() ?? [],
+		calls: () => co?.toolCalls() ?? { calls: {}, uncounted: 0 },
+		run: () => co?.skillRun(),
+		check: async (tools) => {
+			const rpc = spec.code?.rpc();
+			if (!rpc) throw new Error(`${name} runs no programs`);
+			return exclusive(undefined, () => rpc.call<ToolDoc[]>("code.tools", { tools }, 30_000));
+		},
+		search: (items, query, k, sig) => rc.search("skills library", items, query, k, sig),
+		provenance: () => ({
+			task,
+			model: sessionCtx?.model ? `${sessionCtx.model.provider}/${sessionCtx.model.id}` : null,
+			solved: spec.status?.().solved ?? null,
+			git_commit: gitCommit(),
+		}),
+		step: () => (ready ? spec.status?.().step : undefined),
+	});
 	// --demos, --demos-file: in-context examples appended to the robot's prompt (./capabilities/demos.ts).
 	const dm = demos(pi, {
 		robot: name,

@@ -417,8 +417,9 @@ export function commandedTranslation(input: Record<string, unknown> | undefined)
  */
 export function highRisk(tool: string, input: Record<string, unknown> | undefined, real: boolean, largeM: number) {
 	if (real) return true;
-	if (GRASP_PLACE_TOOLS.has(tool) || RESET_TOOLS.has(tool) || tool === "run_code" || ABSOLUTE_MOVES.has(tool))
-		return true;
+	if (GRASP_PLACE_TOOLS.has(tool) || RESET_TOOLS.has(tool) || ABSOLUTE_MOVES.has(tool)) return true;
+	// A program, or a skill's: what it moves is not in the call's arguments.
+	if (tool === "run_code" || tool === "use_skill") return true;
 	return commandedTranslation(input) > largeM;
 }
 export type ApprovalMode = (typeof APPROVAL_MODES)[number];
@@ -506,7 +507,7 @@ type ApprovalRobot = {
  *   off       motion runs under the runtime's deterministic checks only (workspace, IK, move and
  *             step limits, budgets, the operator gate)
  *   standard  the operator confirms the high-risk motion calls only (`highRisk`: grasp/place
- *             execution, resets, run_code, moves to an absolute target, relative moves over
+ *             execution, resets, run_code, use_skill, moves to an absolute target, relative moves over
  *             --approval-large-move; on a real robot every motion)
  *   human     the operator confirms every motion call (`ui.confirm`); a declined call is blocked.
  *   Both need a UI: a run without one does not start. One prompt per call: code mode's own

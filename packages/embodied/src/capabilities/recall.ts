@@ -12,7 +12,7 @@
  *   by title, when they apply and body; not with memory off;
  * - `episodes`  the store `--demos-dir` or `dirs.episodes` names: this robot's successful episodes, by task fields and
  *   finish summary, never the same task instance;
- * - `skills`    the tools of the run's `--harness`, by name and source.
+ * - `skills`    the tools of the run's `--harness`, by name and source, and the skills of its `--skill-library`.
  * It looks at the libraries as they are at the call, reads nothing else and writes nothing but the vectors kept beside
  * the store (never in a memory library, which the vectors of its notes are kept in memory for). A failed embedding is
  * the call's error; it is never answered from the words alone instead.
@@ -128,6 +128,9 @@ export type RecallOptions = {
 	memory: () => string | undefined;
 	/** The tools of the run's harness. */
 	skills: () => readonly HarnessTool[];
+	/** The skills of the run's library (./skill-library.ts), and whether its find_skills ranks them. */
+	library?: () => Item[];
+	finds?: () => boolean;
 	/** Where --demos ranks its examples from in this run; undefined when it ranks none. */
 	demos: () => "store" | "file" | undefined;
 };
@@ -178,8 +181,8 @@ export function recall(pi: ExtensionAPI, o: RecallOptions) {
 		const min = minScore();
 		if (min !== undefined && !(min >= -1 && min <= 1)) return "--retrieval-min-score is a number from -1 to 1";
 		if (flag("embedding-model") && !embeds()) return "--embedding-model needs --retrieval dense or hybrid";
-		if ((embeds() || min !== undefined) && !o.demos() && !on())
-			return `--${embeds() ? `retrieval ${mode()}` : "retrieval-min-score"} ranks nothing here: give --demos <k> or --recall`;
+		if ((embeds() || min !== undefined) && !o.demos() && !on() && !o.finds?.())
+			return `--${embeds() ? `retrieval ${mode()}` : "retrieval-min-score"} ranks nothing here: give --demos <k> or --recall, or a --skill-library large enough to be searched`;
 		if (embeds() && !service(pi, "embed"))
 			return `--retrieval ${mode()} needs services.embed: the embedding server's address`;
 		if (on() && store())
@@ -198,7 +201,10 @@ export function recall(pi: ExtensionAPI, o: RecallOptions) {
 			return root === undefined ? undefined : lessonItems(root);
 		},
 		episodes: () => (store() ? episodeItems(episodePool(successes(), o.task())) : undefined),
-		skills: () => (o.skills().length ? skillItems(o.skills()) : undefined),
+		skills: () => {
+			const all = [...skillItems(o.skills()), ...(o.library?.() ?? [])];
+			return all.length ? all : undefined;
+		},
 	};
 	const libraries = () => RECALL_FROM.filter((f) => (f === "episodes" ? store() !== "" : items[f]() !== undefined));
 
@@ -222,7 +228,7 @@ export function recall(pi: ExtensionAPI, o: RecallOptions) {
 		if (!embeds() && !on()) return;
 		if (on() && !libraries().length)
 			throw new Error(
-				"--recall has nothing to search: no memory library, no episode store (--demos-dir) and no harness with tools",
+				"--recall has nothing to search: no memory library, no episode store (--demos-dir), no harness with tools and no skill library",
 			);
 		if (embeds()) {
 			const url = service(pi, "embed");
@@ -310,6 +316,14 @@ export function recall(pi: ExtensionAPI, o: RecallOptions) {
 			register();
 			return [RECALL_TOOL];
 		},
+		/** Rank `items` as the run ranks everything; `name` is the library whose vectors are kept for the session. */
+		search: (name: string, items: Item[], query: string, k: number, signal?: AbortSignal) =>
+			rankTexts(
+				items.map((x) => x.text),
+				query,
+				k,
+				{ mode: mode(), minScore: minScore(), index: indexOf(name), signal },
+			),
 		/** Whether the planner may search an episode store. */
 		episodes: () => on() && store() !== "",
 		/** How --demos ranks its examples: undefined for the TF-IDF it always used, with no limit. */

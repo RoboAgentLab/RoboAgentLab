@@ -454,7 +454,7 @@
 		{
 			"id": "loop/roles",
 			"state": "partial",
-			"title": "a fixed sequence of role prompts per decision, the last acting (concurrent agents not yet)"
+			"title": "a fixed sequence of role prompts per decision, the last acting and earlier ones looking with tools of their own; or a team, one planner agent per arm with a context of its own, with a leader or by rounds of messages, one acting at a time (two arms moving at once, several mobile robots, and a team that changes during the episode, not yet)"
 		},
 		{
 			"id": "loop/search",
@@ -473,8 +473,8 @@
 		},
 		{
 			"id": "mem/skills",
-			"state": "exists",
-			"title": "callable programs or prompts"
+			"state": "partial",
+			"title": "skills kept for later runs (a library folder read with --skill-library: a SKILL.md per skill whose name and description are in the prompt and whose text load_skill returns, an optional Python function that programs or use_skill call in code mode's sandbox, optional cases; save_skill proposes candidates in an exploration, skills.mjs admits them into a version the gate compares; and the plans Flash replays; trained policies, parameter sets, skills mined from sessions and code on real robots not yet)"
 		},
 		{
 			"id": "mem/lessons",
@@ -609,7 +609,7 @@
 		{
 			"id": "evo/skill",
 			"state": "partial",
-			"title": "retains a program or skill (a harness folder's tool whose first parameter is `robot`: one Python function that calls the robot's primitives by name through the program's own budget, limits and log, listed under SKILLS in the prompt of a code-mode run and kept by the gate as a tool is; propose-skill.mjs has a model write one from the programs of the episodes that succeeded; test cases beside a skill, skills that call each other, real robots and skill documents a planner reads not yet)"
+			"title": "retains a program or skill (a harness folder's tool whose first parameter is `robot`: one Python function that calls the robot's primitives by name through the program's own budget, limits and log, listed under SKILLS in the prompt of a code-mode run and kept by the gate as a tool is, or a skill library's folder with a SKILL.md, a function or both, kept by the gate as a library; a skill may call others, and skills.mjs runs the cases beside one; propose-skill.mjs has a model write one from the programs of the episodes that succeeded; the gate asking for a use of the changed library skill, revising whole task programs, and real robots not yet)"
 		},
 		{
 			"id": "evo/weights",
@@ -634,7 +634,7 @@
 		{
 			"id": "evo/tool",
 			"state": "partial",
-			"title": "retains a tool (a harness folder's tools/<name>.py: one Python function each, which a program of code mode calls beside the robot's primitives, checked by its form, loaded in the sandboxed program's own process and counted per call; kept by the gate on reports whose runs read the folder and called a tool the candidate adds or changes; propose-skill.mjs --kind tool has a model write one from the programs of the episodes that succeeded; test cases of a tool, a call inside an episode that keeps one, tools that call each other (one that calls primitives is a skill, evo/skill's), real robots and runs without code mode not yet)"
+			"title": "retains a tool (a harness folder's tools/<name>.py: one Python function each, which a program of code mode calls beside the robot's primitives, checked by its form, loaded in the sandboxed program's own process and counted per call; kept by the gate on reports whose runs read the folder and called a tool the candidate adds or changes; propose-skill.mjs --kind tool has a model write one from the programs of the episodes that succeeded; a call inside an episode that keeps one (one that calls primitives or other tools is a skill, evo/skill's), real robots and runs without code mode not yet)"
 		},
 		{
 			"id": "evo/morphology",

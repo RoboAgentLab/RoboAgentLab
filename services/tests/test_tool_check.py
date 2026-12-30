@@ -270,3 +270,69 @@ def test_the_robot_of_a_skill_has_no_default():
     ):
         with pytest.raises(ToolError, match="gives `robot` a default value"):
             check("s", text)
+
+
+# --- skills that call other tools and skills ----------------------------------------------------
+
+
+def calling(name: str, *others: str) -> dict:
+    lines = "".join(f"    robot.{o}()\n" for o in others)
+    return tool(name, f'def {name}(robot):\n    """Calls."""\n{lines}')
+
+
+def test_a_skill_calls_the_other_tools_of_its_list_by_the_same_form():
+    grasp = tool("grasp", 'def grasp(x):\n    """Where."""\n    return x\n')
+    out = check_all(
+        [calling("stack", "lift", "grasp", "place"), calling("lift", "pick"), grasp]
+    )
+    by = {d["name"]: d for d in out}
+    assert by["stack"]["uses"] == ["place"] and by["stack"]["skills"] == [
+        "grasp",
+        "lift",
+    ]
+    assert by["lift"]["uses"] == ["pick"] and "skills" not in by["lift"]
+    assert "uses" not in by["grasp"]
+    order = tool_check.call_order(out)
+    assert order.index("lift") < order.index("stack") > order.index("grasp")
+    # Alone, a name of no list is a primitive's, as before.
+    alone = check_all([calling("stack", "lift")])
+    assert alone[0]["uses"] == ["lift"] and "skills" not in alone[0]
+    # One that only calls skills is a skill still.
+    only = {d["name"]: d for d in check_all([calling("a", "b"), calling("b", "pick")])}
+    assert only["a"]["uses"] == [] and only["a"]["skills"] == ["b"]
+
+
+@pytest.mark.parametrize(
+    ("tools", "loop"),
+    [
+        ([calling("a", "a")], "a calls a"),
+        ([calling("a", "b"), calling("b", "a")], "a calls b calls a"),
+        (
+            [calling("a", "b"), calling("b", "c"), calling("c", "pick", "b")],
+            "b calls c calls b",
+        ),
+    ],
+)
+def test_a_skill_that_comes_to_call_itself_is_refused(tools, loop):
+    with pytest.raises(ToolError, match=f"comes to call itself: {loop}"):
+        check_all(tools)
+
+
+def test_two_skills_may_call_the_same_one():
+    diamond = [
+        calling("a", "b", "c"),
+        calling("b", "d"),
+        calling("c", "d"),
+        calling("d", "pick"),
+    ]
+    assert tool_check.call_order(check_all(diamond)) == ["d", "b", "c", "a"]
+
+
+def test_the_command_tells_a_loop_in_a_folder(tmp_path, capsys):
+    for t in (calling("a", "b"), calling("b", "a")):
+        (tmp_path / f"{t['name']}.py").write_text(t["source"])
+    assert tool_check.main([str(tmp_path)]) == 1
+    assert "comes to call itself" in capsys.readouterr().err
+    (tmp_path / "b.py").write_text(calling("b", "pick")["source"])
+    assert tool_check.main([str(tmp_path)]) == 0
+    assert '"skills": [' in capsys.readouterr().out

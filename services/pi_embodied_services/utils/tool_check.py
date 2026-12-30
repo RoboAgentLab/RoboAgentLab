@@ -10,6 +10,10 @@ budget, limits and log. So that its text says which, ``robot`` is used in no oth
 ``robot.<name>(...)`` and as the first argument of a function of the file whose first parameter is ``robot``
 too (:func:`_robot_uses`).
 
+A skill may also call the other tools and skills it is given with, in the same way: ``robot.<tool>(...)``. In a
+list (:func:`check_all`) a skill's ``uses`` are its primitives and ``skills`` the tools and skills it calls; a skill that
+would come to call itself is refused (:func:`compose`).
+
 :func:`check` reads a tool's text with ``ast.parse`` and never runs it. What it accepts:
 
 * at the top level a docstring, imports, constants and functions, nothing else, so loading a tool
@@ -300,10 +304,53 @@ def _checked(name: str, what: str, source: str, tree: ast.Module) -> dict:
     }
 
 
+def compose(described: list[dict]) -> list[dict]:
+    """``described`` (:func:`check`) with each skill's calls told apart: ``uses`` keeps the names that are none of
+    the list, the primitives, and ``skills`` has the others, where it calls any. A ToolError when a skill calls itself,
+    directly or through others: every call of one then ends without a limit on its depth."""
+    names = {d["name"] for d in described}
+    out = []
+    for d in described:
+        called = [n for n in d.get("uses", ()) if n in names]
+        if called:
+            d = {
+                **d,
+                "uses": [n for n in d["uses"] if n not in names],
+                "skills": called,
+            }
+        out.append(d)
+    call_order(out)
+    return out
+
+
+def call_order(described: list[dict]) -> list[str]:
+    """The names of ``described`` (:func:`compose`), each after the ones it calls; a ToolError names a loop."""
+    calls = {d["name"]: d.get("skills", []) for d in described}
+    order: list[str] = []
+    path: list[str] = []
+
+    def visit(name: str) -> None:
+        if name in order:
+            return
+        if name in path:
+            loop = [*path[path.index(name) :], name]
+            raise ToolError(
+                f"skill `{name}` comes to call itself: {' calls '.join(loop)}"
+            )
+        path.append(name)
+        for other in calls[name]:
+            visit(other)
+        order.append(path.pop())
+
+    for name in calls:
+        visit(name)
+    return order
+
+
 def check_all(tools: object, reserved: Iterable[str] = ()) -> list[dict]:
     """The descriptions of ``tools``, a list of ``{name, source, sha256}`` as a harness gives them, sorted by
-    name; a ToolError when it is no such list, holds too many or too much, or one is refused or is not the
-    text its digest names."""
+    name; a ToolError when it is no such list, holds too many or too much, or one is refused, is not the
+    text its digest names or comes to call itself (:func:`compose`)."""
     if not isinstance(tools, list) or not all(isinstance(t, dict) for t in tools):
         raise ToolError("tools is a list of {name, source, sha256}")
     if len(tools) > MAX_TOOLS:
@@ -327,7 +374,7 @@ def check_all(tools: object, reserved: Iterable[str] = ()) -> list[dict]:
         raise ToolError(
             f"the tools are {size} bytes of source together: at most {MAX_BYTES}"
         )
-    return sorted(out, key=lambda d: d["name"])
+    return compose(sorted(out, key=lambda d: d["name"]))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -355,6 +402,11 @@ def main(argv: list[str] | None = None) -> int:
             described.append(check(file.stem, source, reserved))
         except UnicodeDecodeError:
             refused.append(f"tool `{file.stem}` is not UTF-8 text")
+        except ToolError as e:
+            refused.append(str(e))
+    if not refused:
+        try:
+            described = compose(described)
         except ToolError as e:
             refused.append(str(e))
     for line in refused:

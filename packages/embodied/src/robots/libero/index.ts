@@ -27,7 +27,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
 import { type FlywheelObs, type FlywheelSpec, flywheelSuite } from "../../capabilities/flywheel.ts";
-import { probeSkill, type SkillState, skillsOff } from "../../capabilities/skills.ts";
+import { probeSkill, type SkillState, skillsOff } from "../../capabilities/optional-servers.ts";
 import { cudaDevice, python, service, servicesDir } from "../../infra/config.ts";
 import { MOLMO, pi05, SAM3 } from "../../infra/model-services.ts";
 import { trackFlags } from "../../infra/params.ts";

@@ -907,6 +907,11 @@ const DID_NOTHING: [string, Outcome, string][] = [
 		"run_code: aborted before it ran",
 	],
 	[
+		"use_skill",
+		{ said: "use_skill: aborted before it ran", details: { status: "error" } },
+		"use_skill: aborted before it ran",
+	],
+	[
 		"run_code",
 		{
 			said: "Episode already ended (terminated=True, truncated=False).",
@@ -1434,7 +1439,9 @@ test("a replayed result that is no error but reports a failure in its details is
 		}
 	}
 	// Every look-only tool alike; a question to the operator and a search of the libraries are not sent at all.
-	for (const tool of [...NON_MOTION].filter((t) => !["halt_arm", "ask_operator", "recall"].includes(t))) {
+	for (const tool of [...NON_MOTION].filter(
+		(t) => !["halt_arm", "ask_operator", "recall", "load_skill", "find_skills", "save_skill"].includes(t),
+	)) {
 		const p = fakePi(
 			{
 				replay: sessionOf([

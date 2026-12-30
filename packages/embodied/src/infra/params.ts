@@ -284,6 +284,9 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	preferences: { introduced: "", default: "" },
 	// Nor does a run with --harness: a result written before the flag read no harness folder.
 	harness: { introduced: "", default: "" },
+	// Nor does a run with --skill-library, or an exploration with --skill-inbox.
+	"skill-library": { introduced: "", default: "" },
+	"skill-inbox": { introduced: "", default: "" },
 	// Nor does a run with --ask-operator: before the flags the planner could ask nobody.
 	"ask-operator": { introduced: "false", default: "false" },
 	"operator-answers": { introduced: "", default: "" },

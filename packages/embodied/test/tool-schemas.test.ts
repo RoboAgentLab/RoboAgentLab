@@ -7,6 +7,8 @@ import { ASK_OPERATOR_TOOL_SCHEMA } from "../src/capabilities/ask-operator.ts";
 import { SEARCH_TOOLS } from "../src/capabilities/memory/index.ts";
 import { PREFERENCE_TOOL_SCHEMA } from "../src/capabilities/preferences.ts";
 import { RECALL_TOOL_SCHEMA } from "../src/capabilities/recall.ts";
+import { FIND_SKILLS_SCHEMA, LOAD_SKILL_SCHEMA, SAVE_SKILL_SCHEMA } from "../src/capabilities/skill-library.ts";
+import { USE_SKILL_SCHEMA } from "../src/modes/code/index.ts";
 import { MM_TOOL_SCHEMAS } from "../src/modes/motormind/index.ts";
 import { units } from "../src/modes/units/index.ts";
 import { LISTEN_TOOL_SCHEMA } from "../src/observation/listen.ts";
@@ -104,6 +106,11 @@ const ROBOTS: Record<string, (pi: ExtensionAPI) => unknown> = {
 	// --recall's tool (../src/capabilities/recall.ts), which every robot registers at start with it on.
 	recall: (pi) =>
 		pi.registerTool({ ...RECALL_TOOL_SCHEMA, execute: async () => ({ content: [], details: {} }) } as never),
+	// --skill-library's and --skill-inbox's tools (../src/capabilities/skill-library.ts, ../src/modes/code), likewise.
+	skill_library: (pi) => {
+		for (const t of [LOAD_SKILL_SCHEMA, FIND_SKILLS_SCHEMA, SAVE_SKILL_SCHEMA, USE_SKILL_SCHEMA])
+			pi.registerTool({ ...t, execute: async () => ({ content: [], details: {} }) } as never);
+	},
 	// --detector's tools (../src/primitives/detector.ts), which a robot with detect registers at start: with masks cut
 	// from a detector's boxes, and boxes alone from a model.
 	detector_masks: detectorOf({ boxes: "grounding-dino", masks: true }),

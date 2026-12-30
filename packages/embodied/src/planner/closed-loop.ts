@@ -98,6 +98,11 @@ export const NON_MOTION: ReadonlySet<string> = new Set([
 	"ask_operator",
 	// A search of the run's libraries (../capabilities/recall.ts): records, not the scene. No observation either (OUTSIDE).
 	"recall",
+	// The skill library's (../capabilities/skill-library.ts): a skill's text, a search of the library, and a candidate
+	// written to an inbox. None reads the scene (OUTSIDE); use_skill, which runs a skill's code, moves.
+	"load_skill",
+	"find_skills",
+	"save_skill",
 ]);
 
 /** Tools that restore the scene; ../robot.ts counts them as moving the robot next to its own. */

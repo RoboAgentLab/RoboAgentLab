@@ -70,6 +70,8 @@ test("a preference written to the user's file is neither a segment nor an observ
 	assert.equal(acts("remember_preference"), false);
 	assert.equal(acts("ask_operator"), false);
 	assert.equal(acts("recall"), false);
+	for (const t of ["load_skill", "find_skills", "save_skill"]) assert.equal(acts(t), false, t);
+	assert.equal(acts("use_skill"), true);
 	const dir = mkdtempSync(join(tmpdir(), "annotate-"));
 	const lines = (...between: Line[]): Line[] => [
 		custom("robot_task", { robot: "nav_sim", task: "objectnav", seed: "0" }),

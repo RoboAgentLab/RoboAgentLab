@@ -42,6 +42,11 @@ const DIGESTS = {
 		of: (res) => res.context_version?.harness_digest,
 		read: (path) => readHarness(path).digest,
 	},
+	"skill-library": {
+		what: "a skill library of digest",
+		of: (res) => res.context_version?.skills_digest,
+		read: (path) => skillLibrary.readSkillLibrary(path).digest,
+	},
 	"operator-answers": {
 		what: "answers of digest",
 		of: (res) => res.context_version?.operator_answers_digest,
@@ -59,6 +64,8 @@ if (!r.params || !r.params_default) process.exit(0);
 // Every `--name[=value]` given, by pi's rules (the robot's and tier-flags.mjs' parse).
 const given = argvFlags(JSON.parse(process.env.PI_ARGS_JSON || "[]"));
 const norm = (v) => (v === null || v === undefined ? "" : v === "pure" ? "true" : String(v));
+// Only with the flag: this runs once a cell, and the library's reader brings pi's YAML parser with it.
+const skillLibrary = given.has("skill-library") ? await import("../infra/skill-library.ts") : undefined;
 // The choice's flags read as its values unless given themselves (the robot's rule: tiers.ts `expand`).
 const choice = choose(given.get("tier"), given.get("preset"));
 const expanded = choice && !("error" in choice) ? choice.flags : {};

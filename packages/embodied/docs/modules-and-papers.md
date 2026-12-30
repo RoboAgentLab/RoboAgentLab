@@ -149,7 +149,7 @@ invalid episode), steps, turns, tool calls, cost and tokens; the totals; with a 
 suite's score. It also holds the composition every episode ran under: the robot, the model, thinking level and
 planner kind, the experiment flags (`params` without the cell's and the deployment's), the modules, the auxiliary
 models, the code-mode API, the prompt templates, the in-context examples' demos file by digest (`demos`), by digest
-the libraries it read (`memory`: the memory library; `skills`: the program library of a Flash replay; an exploring
+the libraries it read (`memory`: the memory library; `skills`: the program library of a Flash replay, or the `--skill-library`; an exploring
 run's report names no memory library, as it merges what it learns between cells), by digest the limits file the
 actions were held to (`limits`: the gym bridge's `--gym-limits`, the ROS 2 bridge's `--ros-limits`), and by digest the
 robot profile file the env server ran (`profile`: the ROS 2 bridge's `--ros-profile`, which `params` names only by its
@@ -1611,20 +1611,80 @@ run resumes over its own finished cells and refuses those of a run without it. A
 the planner's lines say so. Sounds of the environment (a collision, a motor stalling) are not part of this.
 
 `loop/roles` (`src/planner/roles.ts`) is the shape most multi-agent works take: a fixed sequence of prompts inside one
-decision (decompose, then act; an analyst before an actor; a planner model above a coder model), not concurrent agents:
+decision (decompose, then act; an analyst before an actor; a planner model above a coder model). Agents with contexts of
+their own are its other form, a team (below):
 
 ```bash
 pi -p -e packages/embodied/src/robots/<robot> --model roles/<provider/id> --roles roles.json "Solve the task."
 ```
 
-`roles.json` is `{"roles": [{"name", "prompt", "model"?, "when"?, "every"?}, ...]}`, one to eight roles in order. Each role is
+`roles.json` is `{"roles": [{"name", "prompt", "model"?, "when"?, "every"?, "tools"?}, ...]}`, one to eight roles in order. Each role is
 asked with the session's transcript plus a note: its place in the sequence, its prompt, and what the roles before it
 said. Only the last role acts; the others answer in text, and a tool call one of them makes anyway does not run. A
 `first_turn` role speaks once and is shown to every later turn (a plan written once, then followed). A role may name its
 own model. A failing role fails the turn, so pi's retry applies; `--roles-timeout` (180 s) bounds each role before the
 last. Each turn writes a `planner_roles` entry with every role's text, and the turn's message carries every call's
-cost. The last role's tools are the session's (restrict them with `--only-tools`); per-role tool subsets and concurrent
-agents with contexts of their own (separate pi sessions on one env server) are not part of this.
+cost. The last role's tools are the session's (restrict them with `--only-tools`).
+
+`"tools": ["segment", ...]` gives a role a set of its own out of the session's tools, as RobotUse gives each of its roles
+a prompt and a tool subset. The last role is then held to it, and to `finish`. A role before it may name only tools that
+look, measure or plan and move nothing, and calls them before it speaks: that reply is a turn of the session, its calls
+run under every rule of the run, and the next turn goes on with the same role, at most four times. A tool the run does
+not have, or an earlier role's that moves the robot, fails the start. A call outside a role's set does not run.
+
+`loop/roles:team` (`src/planner/team.ts`) is several planner agents, each with a context of its own, on one robot:
+
+```json
+{"team": "hierarchical", "agents": [
+  {"name": "lead", "prompt": "Decide what each arm does next."},
+  {"name": "left", "prompt": "Carry out your part.", "arms": ["left"]},
+  {"name": "right", "prompt": "Carry out your part.", "arms": ["right"], "model": "<provider/id>"}
+]}
+```
+
+The file and the command are those of the roles: `--model roles/<provider/id> --roles team.json`. RoboTeam's designs are the reference:
+
+| `team` | Who decides |
+|---|---|
+| `hierarchical` | The first agent leads: it moves nothing, speaks first in every cycle, says what each worker does (`TO <name>:` lines address some of them, the others then wait), and alone ends the episode. A worker's message, and a worker's `finish`, go to the leader |
+| `decentralised` | No leader. Each cycle starts with `rounds` (0 to 3, default 1) rounds of messages, each agent in order, over once the last message of every agent holds a line `AGREE`; then each has the floor. A `finish` runs once every other agent, asked in turn, answers `AGREE` |
+
+RoboTeam's single agent is any planner without a team; its adaptive design, in which the controller creates agents and
+hands arms over during the episode, is not part of this. RoCo's agents talk in order in the same way until one closes the
+round.
+
+One agent acts at a time. The agents share one pi session, so one reply's calls run at a time, in order, under the
+robot's one lock, and a motion never starts beside another. An agent has the floor until a reply of its own moved the
+robot, until it replies without a tool call (a message), or for `replies` replies (default 4). The run's tools, tiers,
+budgets, approval, finish check and the operator's stop hold for all agents together as for one planner, and an env
+server that drops its detections after a motion drops them for all. Two cycles in which nobody calls a tool end
+the run, as a reply without a call does; a `finish` the others still object to runs then.
+
+`arms` names the arms an agent moves (`"all"`: the whole robot), no arm twice; without it the agent only looks. An agent that
+has not every arm moves only through tools that take an `arm`, and names its own: any other call that moves the robot
+does not run and is answered with the reason. So a robot whose motion tools name no arm takes one mover with `"all"`, as
+do code mode and the resets. What a tool that takes an arm moves besides it (a base, a torso) is not checked. `tools` narrows an
+agent further. The start fails when an agent's arm or tool is not the run's, or nothing could move its arm.
+
+An agent sees the task, its own calls and results whole, one line for each call of another agent with its outcome, the
+messages meant for it, and the newest pictures when another's call made them.
+
+- Records: a `planner_team` entry for each turn (every model call with its agent, text, calls, cost and tokens, and whose reply the turn
+  is) and the result's `team` with each agent's counts, tokens and cost. All costs count toward `--max-cost` and all
+  tokens toward `--max-tokens`, both checked at the next tool call, so one turn's messages may overshoot them.
+- The result's `planner` is `team`. Training exports take no such session: its transcript is no single agent's context.
+- `context_version.roles_digest` is the file's digest, for a team or a role with `tools`, and the evaluation report
+  compares it. The file is read at the start; a later edit changes nothing.
+- `--calls-per-turn one` holds for each reply. `--replan-every` and `--replan-on` hand the shortened call's result to the
+  agent that made it. `--ask-operator`'s tool is every agent's unless `tools` leaves it out. Units mode works with an
+  agent per arm.
+- Refused: `--text-actions` (as for all roles), and as an agent's model any planner that plays the session's own episode
+  (`flash/`, `replay/`, `finetuned/`, `motormind/` and the like) or `roles/...` itself.
+- A resumed session knows whose reply was whose; the messages between agents start anew.
+
+Two arms moving at the same moment is not part of this: that is one call to a tool that moves both. The only environment
+here with more than one robot is robosuite's two-arm tasks, two Panda arms facing each other: `arms` then names `robot0`
+and `robot1`. No environment runs several mobile robots. No success rate has been measured with a team.
 
 `loop/hierarchy` is the same planner with an upper role, `"when": "at_boundary"`: a strong model sets a subgoal and a
 cheaper one, the last role, acts on it turn after turn.
@@ -1754,9 +1814,9 @@ fields with the task in the robot's words; `lexical` compares what it always did
 
 `--recall` gives the planner `recall(query, from, k?)`: the texts most like its own words, whole, from `lessons` (the
 notes in global/ and suite/ of the run's memory library), `episodes` (this robot's successful ones in the store, never
-the same task instance) or `skills` (the `--harness` folder's tools, by name and source). It works with every
+the same task instance) or `skills` (the `--harness` folder's tools, by name and source, and the `--skill-library`). It works with every
 `--retrieval`. At most 12,000 characters a call. It is refused where no planner would call it (as `--ask-operator`), and
-when the run has none of the three.
+when the run has none of these.
 
 The embeddings come from `services.embed` (port 18910): `components/embed_server.py`, `intfloat/e5-base-v2` by default,
 whose id is its name and a digest of its weights. It reads English, and the first 512 tokens of a text. The robots that start their own model servers start it with
@@ -1874,7 +1934,7 @@ composition names the record's digest), and for a harness folder (Harnesses, bel
 A report with an invalid episode or fewer scored episodes than the gate's
 `episodes` decides nothing, and neither do reports of parent and candidate that differ in episodes or composition.
 Only what the revision's kind changes may differ: the memory library and the user's preferences the runs read
-(`preferences`) for `memory`; the program library for `skill`;
+(`preferences`) for `memory`; the program or skill library for `skill`;
 the model for `weights`; the code, flags, modules, prompts, code-mode API, limits file, in-context examples (`demos`)
 and robot profile for `harness` (less between two harness folders, below); the robot profile for `environment`; nothing
 for the others, unless the revision names the field (`--allow`). With
@@ -2160,12 +2220,12 @@ nearly all of them ended by the instability test within a few steps.
 
 ### Memory and program libraries
 
-`mem/lessons` (the memory library) and `mem/skills` (the plans Flash replays from `dirs.flash_plans`) are versioned
+`mem/lessons` (the memory library) and `mem/skills` (the plans Flash replays from `dirs.flash_plans`, and the skill library below) are versioned
 as records (`src/infra/libraries.ts`, `src/scripts/library.mjs`). A library record's body is `{files: {"<path>":
 "<sha256>"}}`: every regular file of the library, less a memory library's `_internal/` (inboxes, merge archives,
 conflicts). Each file's bytes are kept once in the store's `blobs/`. A library holds files only: a snapshot refuses a
 link. A run records the digest of the library it read at its start (`context_version.memory_digest`,
-`flash_plans_digest`), which is the digest of that library's record.
+`flash_plans_digest`, `skills_digest`), which is the digest of that library's record.
 
 ```bash
 L=packages/embodied/src/scripts/library.mjs
@@ -2187,6 +2247,89 @@ lead to. `--memory-profile local` is needed: the default profile of a published 
 corpus, not `dirs.memory`. A program library is checked out the same way and named by `dirs.flash_plans`
 (`PI_EMBODIED_DIRS_FLASH_PLANS`). `digest <dir>` prints what a run on a directory records, and `diff <dir> <id>`
 how a directory differs from a record.
+
+### Skill library
+
+`mem/skills` also has a library a planner reads: `--skill-library <folder>` (`src/infra/skill-library.ts`,
+`src/capabilities/skill-library.ts`), one folder per skill in the form of the Agent Skills directories.
+
+```
+<library>/open-low-drawer/SKILL.md     frontmatter (name, description, when), then the text
+<library>/open-low-drawer/skill.py     optional: the function open_low_drawer(robot, ...)
+<library>/open-low-drawer/cases.json   optional, beside a skill.py: calls of it with canned answers
+```
+
+```yaml
+---
+name: open-low-drawer
+description: Opens a drawer whose handle is below the gripper's rest height.
+when: The handle is lower than 0.2 m and nothing stands in front of it.
+---
+```
+
+It merges what the catalogued works keep apart: a document whose name and description are in the prompt and whose text
+is loaded by the planner (THEA, PhyAgentOS), a document with a program beside it (AW-0, RoboRSI, Skill-RSI), a status
+with usage counts (RATs), skills that call each other (RATs, LYRA), tests beside a skill (The Harness), a tool with which an
+agent saves one (Agentic Policies Tutorial), and a review before others get it (SkillClaw). The name is the
+folder's; the function's is the same with `_` for `-`; `description` and `when` are one line each. `license`,
+`compatibility` and `metadata` may be there too, and any other key is refused, as are links, other files (`scripts/`,
+`references/`), a folder under `~/.pi`, more than 256 skills, a SKILL.md over 32 KiB, and code beyond what a harness's
+tools may have together with them (32 functions, 64 KiB). The code has a tool's or a skill's form (below).
+
+The planner chooses. The prompt gets one line per skill, and `load_skill(name)` returns its text, with the signature and
+the docstring of a callable one. Above 24 skills the prompt only says how many there are, and `find_skills(query, k?)`
+ranks them as `--retrieval` says; `recall` with `from: skills` searches the library as well. The section and every
+loaded skill say that this is a record of earlier work: the task, the prompt's rules and the robot's limits decide.
+
+The programs of code mode call a skill's function as they call a harness's tools. Without code mode the planner gets
+`use_skill(name, args)`, which runs that one function as a program: in the same sandbox, under `--code-timeout`,
+`--code-max-calls` and `--code-max-move`, with the primitives of `--code-api` (the highest tier by default), and behind
+the approval gate, which treats it as `run_code`. A skill may call the others and the harness's tools with
+`robot.<function>(...)`; one that comes to call itself is refused at the start, and a call inside a skill counts like
+the program's own. A library with code does not start on a real robot, on a robot without code mode, in units mode or
+with `--only-tools`; one of texts does. No library starts where no planner reads the prompt (as `--recall`), but a
+session replay takes one with code, since the calls it repeats need the functions.
+
+```bash
+S=packages/embodied/src/scripts
+<eval script> ... --explore --skill-library <live> --skill-inbox <inbox>      # save_skill proposes candidates
+node $S/skills.mjs admit <inbox>/<id> --library <live> --out <next>            # its form, its cases, a new version
+node $S/library.mjs snapshot <live> --kind skill                               # the parent
+node $S/library.mjs snapshot <next> --kind skill --parent <parent>             # the candidate
+node $S/gate.mjs propose --kind skill --parent <parent> --candidate <candidate> --gate parent_vs_candidate \
+  --suite libero --episodes 50 --threshold 0                                   # then runs with each, and decide
+node $S/skills.mjs stats <next> --evals <out> --root <parent>                  # standing, usage, successes
+```
+
+`save_skill` exists only in an exploration with `--skill-inbox`. It checks the form, writes one skill with `status:
+candidate` and where it came from (robot, task, model, whether the episode was solved by then, commit) into a folder of
+its own in the inbox, at most 8 a session, and never into a library. No run reads a library that holds a candidate.
+`admit` writes a new version beside the old one once every case of the result passes; code without a case needs
+`--untested`. An empty folder is a library too, so that a first version has a parent. `skills.mjs import` makes a library
+of a harness folder's tools or of the notes in a memory library's `global/`; the two keep their own forms and digests.
+
+A case is `{"name", "args", "robot": {"<primitive>": [<answer>, ...]}, "calls", "expect", "tolerance", "raises"}`: the
+function is called with `args`, each primitive answers with the next value of its list, and the primitives it called, what
+it returned or the error it ended with must be the stated ones (`utils/skill_cases.py`). It runs in the sandbox of code
+mode, and not at all on a host where that would refuse a program. It shows what a skill computes and calls, not that its
+motions work.
+
+Nothing in a file says that a skill is good. `status` there is `candidate` or `deprecated` (kept, neither shown nor
+called). `stats` calls a skill `verified` when an accepted revision brought these very bytes in and the library the gate
+accepts now still has them, and counts its uses from the results: the runs that had it, how often they loaded and called
+it, and how many of the runs that did succeeded, which does not show that it helped.
+
+A run records `context_version.skills_digest`, the library's digest as its `skill` record has it, and `skill_library`
+{dir, digest, skills, loaded, searches, calls, uncounted, run}; the eval report compares the digest as the composition's
+`skills`, and a resumed evaluation reads the folder again (`params-match.mjs`).
+
+Not covered: revising a whole task program over rounds, trained policies and motion primitives as skills, skills as
+parameter sets, evidence of use in the gate (a `skill` revision asks for no episode that loaded or called the changed
+skill, as a `tool` revision does), the other files of an Agent Skills directory, code on real robots and in units mode,
+running the cases when a skill is saved or a run starts, finding duplicates, mining skills from sessions into this form
+(`propose-skill.mjs`, below, writes a harness's), and the hand-written workflow skills of this repository
+(`packages/embodied/skills`), which are pi's own. The pieces were tested with stand-ins for the robot and the planner;
+no simulator or language model has used a library yet.
 
 ### Harnesses
 
@@ -2392,8 +2535,9 @@ reason lists each changed tool with its calls and the scored episodes that made 
 folders differ in tools lists them in the same words and asks for no call. Both kinds change the one record a run
 reads, so `gate.mjs current` and `library.mjs checkout --current` follow the accepted revisions of both as one line.
 
-Not covered: test cases beside a tool, a call inside an episode that keeps one, tools
-that call each other, SciPy and OpenCV in a tool, real robots, and runs without code mode. Mibot-RUA
+Not covered: a call inside an episode that keeps one, SciPy and OpenCV in a tool, real robots, and runs without code
+mode. A tool gets no other tool (a skill does, below), and test cases stand beside a function in a skill library
+(above), not in a harness. Mibot-RUA
 (`papers/mibot-rua.json`) keeps such tools in a snapshot its agent writes during development, behind a gate of cited
 evidence; of that, only where a kept tool lives and how it is kept is here.
 
@@ -2442,8 +2586,11 @@ parent's `stack_on` lets go 6 cm beside the green cube, the candidate's is the o
 candidate 5 of 5, and the gate accepted the candidate, its reason ending in `the candidate's tools: stack_on (5 calls in
 5 of 5 scored episodes)`.
 
-Not covered: test cases beside a skill, skills that call each other or a tool, a skill as a tool of the planner outside
-code mode, real robots, and the documents (`SKILL.md`) that RoboSkill and others keep.
+A skill calls the harness's other skills and tools the same way, `robot.<name>(...)`; the prompt names them after the
+primitives, and a skill that would come to call itself is refused.
+
+Not covered: real robots. Test cases beside a skill, a skill as a tool of the planner outside code mode, and a document
+beside one are the skill library's (above), which `skills.mjs import --harness` makes of a harness's tools.
 
 ### Proposing a skill
 
@@ -3170,7 +3317,7 @@ colon where the run names one.
 
 It is read from what ran (`src/infra/modules/run.ts`): the env; the action surface (`act/code`, `act/units`, or
 `act/tools` unless a mode with its own tools replaced them, `act/skills` in its place when `--only-tools` narrowed
-the robot's tools to a fixed list); `obs/keypoints:vlm` when the units' point plugin ran, read from the result's
+the robot's tools to a fixed list); `mem/skills` with `--skill-library`; `obs/keypoints:vlm` when the units' point plugin ran, read from the result's
 `units_plugins`; the feedback (`obs/rgb` when frames are kept or the
 anchor image is on, `obs/vqa` with VDM or `--ask-image` (the planner's own question about the views), `obs/gt_poses` with `--privileged`); the module behind each capability that
 an exposed manifest entry requires (an activated tool, or a code primitive of the run's tier), and the modules such an
@@ -3188,7 +3335,7 @@ Franka; the backend is the one the service names, `pyroki` or `curobo`, also rec
 every robot run with `--ik`); `act/subgoal` and
 `exec/vla` when a VLA skill is among the tools; the planner kind when it is a loop feature (`loop/finetuned`, a
 fine-tuned student or a SPAR model,
-`loop/replay`, `loop/human`, `loop/search:ensemble`, `loop/search:sample_and_score`, `loop/roles`); `loop/critic`
+`loop/replay`, `loop/human`, `loop/search:ensemble`, `loop/search:sample_and_score`, `loop/roles`, `loop/roles:team`); `loop/critic`
 with `--critic after_failure` or `after_action` (a model's diagnosis is appended to a failed robot call's result: one that ended in an
 error, or whose details report an error or
 `ok: false`; a `success` field is the task's on most robots and is read only by a robot that declares `failedCall`; `after_action` also judges each motion that reported no failure,

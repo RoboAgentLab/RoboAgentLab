@@ -1,6 +1,6 @@
 /**
  * The VLA-alone baseline (`--vla-alone <vla>`): a mounted VLA adapter (../primitives/vla-adapters.ts) or
- * the robot's own VLA skill (../capabilities/skills.ts: LIBERO's `pi0`, RoboCasa's `rldx`, RoboTwin's
+ * the robot's own VLA skill (../capabilities/optional-servers.ts: LIBERO's `pi0`, RoboCasa's `rldx`, RoboTwin's
  * `lingbot`) runs the episode in a closed loop on the task instruction instead of the planner, the way
  * `--code-oracle` runs a reference program (../modes/code). The first prompt starts it and nothing is
  * sent to the model; the robot executes the policy's chunks until the task succeeds, the episode ends or
@@ -15,7 +15,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { SkillState } from "../capabilities/skills.ts";
+import type { SkillState } from "../capabilities/optional-servers.ts";
 import { message } from "../robot.ts";
 import type { Planner } from "./kind.ts";
 

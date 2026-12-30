@@ -54,7 +54,10 @@ export type Composition = {
 	prompts: Record<string, unknown> | null;
 	/** The memory library's digest at the start (`context_version.memory_digest`); null without one or when exploring. */
 	memory: string | null;
-	/** The program library a Flash replay read, by digest (`context_version.flash_plans_digest`); null without one. */
+	/**
+	 * The program library a Flash replay read (`context_version.flash_plans_digest`), or the skill library a planner read
+	 * (`skills_digest`, --skill-library), by digest; null without one.
+	 */
 	skills: string | null;
 	/**
 	 * The robot profile file the env server ran, by digest (the result's `profile_sha256`); null without one. It names
@@ -100,6 +103,11 @@ export type Composition = {
 	 * (`context_version.detector_digest`, ../primitives/detector.ts).
 	 */
 	detector?: string;
+	/**
+	 * Only for runs whose --roles file holds a team or a role with tools of its own: that file, by digest
+	 * (`context_version.roles_digest`, ../planner/roles.ts). Its path is in `params`, as for any --roles file.
+	 */
+	roles?: string;
 	/** The code versions the episodes ran (`<commit>` or `<commit>+dirty`), sorted; listed, not compared. */
 	code: string[];
 };
@@ -127,6 +135,7 @@ export const COMPARED = [
 	"verify_checks",
 	"retrieval",
 	"detector",
+	"roles",
 ] as const;
 
 /**
@@ -241,10 +250,10 @@ export function readResults(out: string): { id: string; result: Record<string, u
 }
 
 /**
- * The experiment flags of a result without the cell's own, pi's and the deployment's, and without --harness,
+ * The experiment flags of a result without the cell's own, pi's and the deployment's, and without --harness, --skill-library,
  * --operator-answers and --verify-checks: their values are paths, and the digest of what is there is compared in its
  * place. --ask-operator, --text-actions, --calls-per-turn, --replan-every, --replan-on, --detector, the other --verify-*
- * flags and the retrieval flags are named only where they are not at their defaults. So a result written before these
+ * flags, --skill-inbox and the retrieval flags are named only where they are not at their defaults. So a result written before these
  * flags existed has the same `params` as a later one without them.
  */
 function experimentParams(r: Record<string, unknown>): Record<string, unknown> | null {
@@ -254,6 +263,7 @@ function experimentParams(r: Record<string, unknown>): Record<string, unknown> |
 		Object.entries(p as Record<string, unknown>).filter(
 			([k, v]) =>
 				k !== "harness" &&
+				k !== "skill-library" &&
 				k !== "operator-answers" &&
 				k !== "verify-checks" &&
 				!(Object.hasOwn(VERIFY_OFF, k) && String(v ?? "") === VERIFY_OFF[k]) &&
@@ -263,6 +273,7 @@ function experimentParams(r: Record<string, unknown>): Record<string, unknown> |
 				!(k === "calls-per-turn" && v === "many") &&
 				!(k === "detector" && ["", "sam3"].includes(String(v ?? "").trim())) &&
 				!(k === "replan-every" && ["", "result"].includes(String(v ?? "").trim())) &&
+				!(k === "skill-inbox" && String(v ?? "").trim() === "") &&
 				!(k === "replan-on" && String(v ?? "").trim() === "") &&
 				!CELL_FLAGS.has(k) &&
 				!PI_FLAGS.has(k) &&
@@ -295,6 +306,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 	const checks = str(cv.verify_checks_digest);
 	const retrieval = str(cv.retrieval_digest);
 	const detector = str(cv.detector_digest);
+	const roles = str(cv.roles_digest);
 	const limits = str((r.limits as { sha256?: unknown } | null | undefined)?.sha256);
 	return {
 		robot: str(r.robot) ?? "",
@@ -307,7 +319,8 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		code_api: str(cv.code_api_digest) ?? str(r.code_api_digest),
 		prompts: cv.templates && typeof cv.templates === "object" ? (cv.templates as Record<string, unknown>) : null,
 		memory: (r.params as { explore?: unknown } | undefined)?.explore === true ? null : str(cv.memory_digest),
-		skills: str(cv.flash_plans_digest),
+		// A Flash replay reads a program library, a planner a skill library: a run has one of the two (the start refuses both).
+		skills: str(cv.skills_digest) ?? str(cv.flash_plans_digest),
 		profile,
 		// Limits read from the profile file belong to the file `profile` names. Counted in `limits` too, an edit of the
 		// profile would differ in both fields, and an environment revision, which may change the profile, would be
@@ -322,6 +335,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		...(checks ? { verify_checks: checks } : {}),
 		...(retrieval ? { retrieval } : {}),
 		...(detector ? { detector } : {}),
+		...(roles ? { roles } : {}),
 		code: [commit ? `${commit}${cv.git_dirty === true ? "+dirty" : ""}` : "unknown"],
 	};
 }
