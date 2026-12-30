@@ -70,6 +70,9 @@ export const NON_MOTION: ReadonlySet<string> = new Set([
 	"detect",
 	"select_detection",
 	"reject_detection",
+	// --detector's (../primitives/detector.ts).
+	"detect_objects",
+	"segment_at",
 	"enhance_depth",
 	"plan",
 	"plan_grasp",

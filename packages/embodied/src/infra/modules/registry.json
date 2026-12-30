@@ -155,7 +155,7 @@
 		{
 			"id": "obs/segmenter",
 			"state": "exists",
-			"title": "masks from text, points or boxes",
+			"title": "masks from text, labelled points, a box, or text corrected by points (SAM 3; no automatic masks)",
 			"tier": "O2"
 		},
 		{
@@ -173,7 +173,7 @@
 		{
 			"id": "obs/detector",
 			"state": "partial",
-			"title": "open-vocabulary boxes",
+			"title": "open-vocabulary boxes (SAM 3, Grounding DINO, OWLv2, a vision-language model; several phrases a call; no closed-vocabulary detector)",
 			"tier": "O2"
 		},
 		{
