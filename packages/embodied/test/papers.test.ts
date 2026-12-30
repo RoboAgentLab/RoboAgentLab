@@ -1072,10 +1072,19 @@ test("evo/skill is partial with its provider: a harness's tool that takes the ro
 	assert.equal(module?.state, "partial");
 	assert.match(module?.title ?? "", /a harness folder's tool whose first parameter is `robot`/);
 	assert.match(module?.title ?? "", /propose-skill\.mjs has a model write one from the programs of the episodes that succeeded/);
-	for (const gap of [/test cases beside a skill/, /skills that call each other/, /real robots/, /skill documents/])
+	for (const gap of [/the gate asking for a use of the changed library skill/, /revising whole task programs/, /real robots/])
 		assert.match(module?.title ?? "", gap);
 	assert.match(module?.title ?? "", / not yet\)$/);
 }); // biome-ignore format: long lines
+
+test("mem/skills is partial with its provider: a library of SKILL.md folders", () => {
+	const module = registry.find((m) => m.id === "mem/skills");
+	assert.equal(module?.state, "partial");
+	assert.match(module?.title ?? "", /a library folder read with --skill-library: a SKILL\.md per skill/);
+	for (const gap of [/trained policies/, /parameter sets/, /skills mined from sessions/, /real robots/])
+		assert.match(module?.title ?? "", gap);
+	assert.match(module?.title ?? "", / not yet\)$/);
+});
 
 test("evo/tool is partial with its provider; Mibot-RUA says what of its kept tools is here", () => {
 	const module = registry.find((m) => m.id === "evo/tool");
@@ -1083,7 +1092,7 @@ test("evo/tool is partial with its provider; Mibot-RUA says what of its kept too
 	assert.match(module?.title ?? "", /a harness folder's tools\/<name>\.py: one Python function each, which a program of code mode calls/);
 	assert.match(module?.title ?? "", /kept by the gate on reports whose runs read the folder and called a tool the candidate adds or changes/);
 	assert.match(module?.title ?? "", /propose-skill\.mjs --kind tool has a model write one from the programs of the episodes that succeeded/);
-	for (const gap of [/test cases of a tool/, /tools that call each other \(one that calls primitives is a skill, evo\/skill's\)/, /real robots/, /runs without code mode/])
+	for (const gap of [/a call inside an episode that keeps one \(one that calls primitives or other tools is a skill, evo\/skill's\)/, /real robots/, /runs without code mode/])
 		assert.match(module?.title ?? "", gap);
 	assert.match(module?.title ?? "", / not yet\)$/);
 	const p = papers.find((x) => x.id === "mibot-rua") as PaperDeclaration;

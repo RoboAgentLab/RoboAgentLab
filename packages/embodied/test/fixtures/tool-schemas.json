@@ -9998,6 +9998,112 @@
 				}
 			}
 		],
+		"skill_library": [
+			{
+				"name": "load_skill",
+				"description": "Read one of the run's skills in full: what an earlier run wrote down about a kind of step, and for a callable one its signature and what its arguments mean. It returns text and moves nothing.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"name"
+					],
+					"properties": {
+						"name": {
+							"type": "string",
+							"description": "The skill's name"
+						}
+					}
+				}
+			},
+			{
+				"name": "find_skills",
+				"description": "Search the run's skills by what you need, in a sentence, and get the names and descriptions of the closest; read one with load_skill. It looks at the library, not at the scene, and moves nothing.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"query"
+					],
+					"properties": {
+						"query": {
+							"type": "string",
+							"description": "What you are looking for, e.g. 'open a drawer whose handle is low'"
+						},
+						"k": {
+							"type": "integer",
+							"minimum": 1,
+							"maximum": 10,
+							"description": "How many (default 5)"
+						}
+					}
+				}
+			},
+			{
+				"name": "save_skill",
+				"description": "Propose a skill for later runs, from what you have seen work in this one. It is kept as a candidate: no run reads it before its cases have passed and runs with it have been compared with runs without it. Save what another scene will need again, not what is true of this one only. It moves nothing.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"name",
+						"description",
+						"when",
+						"body"
+					],
+					"properties": {
+						"name": {
+							"type": "string",
+							"description": "Lower-case words with hyphens, e.g. open-low-drawer"
+						},
+						"description": {
+							"type": "string",
+							"description": "What it does, one line"
+						},
+						"when": {
+							"type": "string",
+							"description": "The situation it is for, one line"
+						},
+						"body": {
+							"type": "string",
+							"description": "How to do it, how to tell it worked, and when it fails (Markdown)"
+						},
+						"code": {
+							"type": "string",
+							"description": "A Python file with one public function, named as the skill with _ for -, and a docstring. A first parameter `robot` gives it the primitives it names (robot.<primitive>(...)); it may import math and numpy only"
+						},
+						"cases": {
+							"type": "array",
+							"items": {
+								"type": "object",
+								"properties": {},
+								"additionalProperties": true
+							},
+							"description": "Tests of the code: {\"name\", \"args\": {..}, \"robot\": {\"<primitive>\": [<answer>, ..]}, and one or more of \"calls\": [<primitive>, ..], \"expect\": <value>, \"raises\": \"<text>\"}"
+						}
+					}
+				}
+			},
+			{
+				"name": "use_skill",
+				"description": "Run one of the run's callable skills: a short program that an earlier run left, which moves the robot through its primitives. `args` are the function's arguments by name, as its signature lists them (load_skill shows what they mean). Returns what the function returned, the log of its primitive calls and the new camera images and state.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"name"
+					],
+					"properties": {
+						"name": {
+							"type": "string",
+							"description": "The skill's name"
+						},
+						"args": {
+							"type": "object",
+							"properties": {},
+							"additionalProperties": true,
+							"description": "The function's arguments by name"
+						}
+					}
+				}
+			}
+		],
 		"detector_masks": [
 			{
 				"name": "detect_objects",
