@@ -454,7 +454,7 @@
 		{
 			"id": "loop/roles",
 			"state": "partial",
-			"title": "a fixed sequence of role prompts per decision, the last acting (concurrent agents not yet)"
+			"title": "a fixed sequence of role prompts per decision, the last acting and earlier ones looking with tools of their own; or a team, one planner agent per arm with a context of its own, with a leader or by rounds of messages, one acting at a time (two arms moving at once, several mobile robots, and a team that changes during the episode, not yet)"
 		},
 		{
 			"id": "loop/search",

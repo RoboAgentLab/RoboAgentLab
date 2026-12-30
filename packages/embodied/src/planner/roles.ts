@@ -1,12 +1,12 @@
 /**
  * Roles (`loop/roles`): a planner whose every turn is a fixed sequence of roles, each a model call with a prompt of its
  * own, the last of which acts. This is the shape most multi-agent works in the cards take (decompose → generate, an
- * analyst before an actor, a planner LLM above a coder LLM): a pipeline of prompts inside one decision, not concurrent
- * agents with their own context.
+ * analyst before an actor, a planner LLM above a coder LLM): a pipeline of prompts inside one decision. Agents with
+ * contexts of their own, one per arm, are the other form of the file, `{"team": ..., "agents": [...]}` (./team.ts).
  *
  *   pi -p -e src/<robot> --model roles/<base> --roles <roles.json> ... "Solve the task."
  *
- * <roles.json> is `{"roles": [{"name", "prompt", "model"?, "when"?, "every"?}, ...]}`, one to eight roles in order:
+ * <roles.json> is `{"roles": [{"name", "prompt", "model"?, "when"?, "every"?, "tools"?}, ...]}`, one to eight roles in order:
  *
  * - `name`: lower-case letters, digits, `-` and `_`, unique; `prompt`: the role's instruction (at most 8000 characters);
  * - `model`: the role's `provider/id` (default the base of `roles/<base>`);
@@ -30,6 +30,14 @@
  * after them; a tool call one of them makes anyway does not run (`dropped_calls` counts them). Which tools the last
  * role may call is the session's tool set (--only-tools restricts it).
  *
+ * `tools` gives a role a set of its own out of the session's tools. The last role is then held to it (and to `finish`).
+ * An earlier role may name only tools that look at the robot's world without moving it (`RolesRun.looks`), and calls
+ * them before it speaks: such a reply is a turn of the session, whose calls pi runs under the run's every rule, and the
+ * next turn goes on with the same role, which sees the results; after MAX_LOOKS such replies it is offered none. A role
+ * without `tools` is asked as before. A turn's entry then marks the reply that looked with `looked`, and `result()`
+ * counts them (`looks`) and the calls held back (`refused_calls`). A start whose file names a tool the run does not
+ * have, or an earlier role's that is no look, fails.
+ *
  * A role that fails, or runs past `--roles-timeout` seconds (default 180; 0 = none; the last role is not timed, as no
  * planner turn is), fails the turn with its error, so pi's own retry judges it as usual; a first-turn role that failed
  * is asked again on the next turn. An abort ends the turn as aborted. Each turn writes a `planner_roles` entry {turn,
@@ -46,6 +54,7 @@
  * contextWindow and maxTokens.
  */
 
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
 	type Api,
@@ -63,6 +72,8 @@ import {
 import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { playsTurns } from "./ensemble.ts";
 import { fallbackArgs } from "./fallback.ts";
+import { answerAside, ownTurn, selfAmong } from "./fan-out.ts";
+import { parseTeam, type Team, type TeamRun, teamError, teamPlay, withTools } from "./team.ts";
 
 /** The custom entry written for each roles turn. */
 export const ROLES_ENTRY = "planner_roles";
@@ -70,12 +81,24 @@ export const MAX_ROLES = 8;
 export const MAX_PROMPT = 8000;
 /** Runs of the sequence one turn may take while the last role reports a subgoal's end without a tool call. */
 export const MAX_PASSES = 3;
+/** The replies with tool calls a role before the last may give before it has to speak. */
+export const MAX_LOOKS = 4;
 /** The earlier subgoals an upper role is reminded of. */
 export const MAX_PAST = 12;
 const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 
 const WHEN = ["every_turn", "first_turn", "at_boundary"] as const;
-export type Role = { name: string; prompt: string; model?: string; when: (typeof WHEN)[number]; every?: number };
+export type Role = {
+	name: string;
+	prompt: string;
+	model?: string;
+	when: (typeof WHEN)[number];
+	every?: number;
+	tools?: string[];
+};
+
+/** What the run's robot tells the roles (../robot.ts): a team's needs, and which tools look and move nothing. */
+export type RolesRun = TeamRun & { looks: (tool: string) => boolean };
 
 /** `--model roles/<base>` from `argv` (the last --model, which pi uses). */
 export function rolesArgs(argv: readonly string[]): { base?: string } {
@@ -99,9 +122,9 @@ export function parseRoles(text: string, where = "--roles"): Role[] {
 	const roles = list.map((r, i): Role => {
 		const at = `${where} role ${i + 1}`;
 		if (!r || typeof r !== "object" || Array.isArray(r)) throw new Error(`roles: ${at} is not an object`);
-		const extra = Object.keys(r).filter((k) => !["name", "prompt", "model", "when", "every"].includes(k));
+		const extra = Object.keys(r).filter((k) => !["name", "prompt", "model", "when", "every", "tools"].includes(k));
 		if (extra.length) throw new Error(`roles: ${at} has unknown keys: ${extra.join(", ")}`);
-		const { name, prompt, model, when, every } = r as Record<string, unknown>;
+		const { name, prompt, model, when, every, tools } = r as Record<string, unknown>;
 		if (typeof name !== "string" || !NAME.test(name))
 			throw new Error(`roles: ${at} needs a name of lower-case letters, digits, - and _ (at most 32)`);
 		if (seen.has(name)) throw new Error(`roles: ${at}: the name ${name} is used twice`);
@@ -116,17 +139,46 @@ export function parseRoles(text: string, where = "--roles"): Role[] {
 			throw new Error(`roles: ${at} (${name}): every goes with when at_boundary`);
 		if (every !== undefined && !(Number.isInteger(every) && (every as number) >= 1))
 			throw new Error(`roles: ${at} (${name}): every must be a whole number of turns, at least 1`);
+		if (
+			tools !== undefined &&
+			!(Array.isArray(tools) && tools.length && tools.every((x) => typeof x === "string" && x.trim()))
+		)
+			throw new Error(`roles: ${at} (${name}): tools must be a list of tool names`);
 		return {
 			name,
 			prompt: prompt.trim(),
 			...(model ? { model } : {}),
 			when: (when ?? "every_turn") as Role["when"],
 			...(every === undefined ? {} : { every: every as number }),
+			...(tools === undefined ? {} : { tools: tools as string[] }),
 		};
 	});
 	const last = roles[roles.length - 1];
 	if (last.when !== "every_turn") throw new Error(`roles: the last role (${last.name}) acts, so it speaks every turn`);
 	return roles;
+}
+
+/** What a --roles file declares: a sequence of roles, or a team (./team.ts). */
+export function parseSetup(text: string, where = "--roles"): Role[] | Team {
+	let data: unknown;
+	try {
+		data = JSON.parse(text);
+	} catch {}
+	return data && typeof data === "object" && !Array.isArray(data) && "team" in data
+		? parseTeam(data as Record<string, unknown>, where)
+		: parseRoles(text, where);
+}
+
+/** Why the run must not start with these roles' tools, else undefined. */
+export function rolesError(roles: Role[], active: readonly string[], run: RolesRun): string | undefined {
+	for (const [i, r] of roles.entries()) {
+		const strange = r.tools?.filter((t) => !active.includes(t)) ?? [];
+		if (strange.length) return `roles: ${r.name}: not among the tools of this run: ${strange.join(", ")}`;
+		const acts = i === roles.length - 1 ? [] : (r.tools?.filter((t) => !run.looks(t)) ?? []);
+		if (acts.length)
+			return `roles: ${r.name} speaks before the last role, so its tools may only look: not ${acts.join(", ")}`;
+	}
+	return undefined;
 }
 
 export type Said = { name: string; turn: number; text: string };
@@ -177,6 +229,7 @@ export function roleNote(
 	turn: number,
 	boundary?: Boundary,
 	past: Subgoal[] = [],
+	looks = MAX_LOOKS,
 ): string {
 	const role = roles[i];
 	const sequence = roles.map((r) => r.name).join(" → ");
@@ -197,7 +250,9 @@ export function roleNote(
 			: []),
 		last
 			? "Reply as the assistant's next turn and make the tool calls yourself."
-			: `Reply in text only, for the roles after you. Do not call tools: none of your calls would run, the ${roles[roles.length - 1].name} acts.`,
+			: role.tools && looks > 0
+				? `Look first if you need to: you may call ${role.tools.join(", ")}, in at most ${looks} more ${looks === 1 ? "reply" : "replies"}. Then reply in text only, for the roles after you: the ${roles[roles.length - 1].name} acts.`
+				: `Reply in text only, for the roles after you. Do not call tools: none of your calls would run, the ${roles[roles.length - 1].name} acts.`,
 	].join("\n\n");
 }
 
@@ -222,7 +277,7 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 	pi.registerFlag("roles", {
 		type: "string",
 		description:
-			'File of the roles for --model roles/<base>: {"roles": [{"name", "prompt", "model"?, "when"?, "every"?}]}',
+			'File of the roles for --model roles/<base>: {"roles": [{"name", "prompt", "model"?, "when"?, "every"?, "tools"?}]}, or of a team: {"team", "agents": [{"name", "prompt", "model"?, "arms"?, "tools"?}]}',
 	});
 	pi.registerFlag("roles-timeout", {
 		type: "string",
@@ -239,7 +294,7 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 	const past = new Map<string, Subgoal[]>();
 	const subgoals = { first: 0, done: 0, failed: 0, every: 0 };
 	const counts = { turns: 0, calls: 0, failures: 0, dropped_calls: 0, cost_usd: 0 };
-	const config = (): Role[] => {
+	const readText = (): { file: string; text: string } => {
 		const file = String(pi.getFlag("roles") ?? "").trim();
 		if (!file) throw new Error("roles: --model roles/<base> needs --roles <file>");
 		let text: string;
@@ -248,9 +303,29 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 		} catch (err) {
 			throw new Error(`roles: cannot read --roles ${file}: ${err instanceof Error ? err.message : err}`);
 		}
-		return parseRoles(text, file);
+		return { file, text };
 	};
-	const modelOf = (r: Role) => r.model ?? base;
+	/** A team, or roles with tools of their own, as the start read and checked it: a later edit of the file changes nothing. */
+	let fixed: Role[] | Team | undefined;
+	const special = (setup: Role[] | Team) => !Array.isArray(setup) || setup.some((r) => r.tools);
+	const config = (): Role[] | Team => {
+		if (fixed) return fixed;
+		const { file, text } = readText();
+		return parseSetup(text, file);
+	};
+	const modelOf = (r: { model?: string }) => r.model ?? base;
+	let session: string | undefined;
+	let robot: RolesRun | undefined;
+	/** The file's digest when it holds a team or a role's tools; read at the start. */
+	let digest: string | undefined;
+	const seconds = () => Number(pi.getFlag("roles-timeout")) || 0;
+	const team = teamPlay(pi, { registry: () => registry, ref: modelOf, timeout: seconds, run: () => robot });
+	/** Where the sequence stands while a role before the last looks. */
+	type Paused = { i: number; turn: number; pass: number; answered: boolean; said: Said[]; looks: number };
+	let paused: Paused | undefined;
+	/** The calls of the last reply that are not the role's, by id. */
+	let denied = new Map<string, string>();
+	const looked = { looks: 0, refused_calls: 0 };
 	const find = (ref: string) => {
 		const i = ref.indexOf("/");
 		return i > 0 ? registry?.find(ref.slice(0, i), ref.slice(i + 1)) : undefined;
@@ -325,19 +400,31 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 		};
 		const { apiKey: _apiKey, headers: _headers, env: _env, ...rest } = options ?? {};
 		let list: Role[];
+		let crew: Team | undefined;
 		let models: Model<Api>[];
 		try {
-			list = config();
+			const setup = config();
+			crew = Array.isArray(setup) ? undefined : setup;
+			list = Array.isArray(setup) ? setup : [];
+			if (special(setup) && !fixed)
+				throw new Error(
+					robot
+						? "roles: the file was given a team or a role's tools after the session's start: start a new one"
+						: "roles: a team, and a role's tools, need a robot of this package",
+				);
+			// The base too: it answers the requests that are no turn.
+			const itself = selfAmong([base!, ...(crew?.agents ?? list).map(modelOf)], argv, "roles");
+			if (itself) throw new Error(`roles: ${itself.ref} would ask ${itself.asks}, this planner itself`);
 			// pi gives a flag only to the extension that registered it: the backup is read as ./fallback.ts reads it.
 			const backup = fallbackArgs(argv).fallback ?? "";
-			for (const r of list) {
+			for (const r of crew?.agents ?? list) {
 				const played = playsTurns(modelOf(r), backup);
 				if (played)
 					throw new Error(
 						`roles: a ${played} model plays the session's own episode and takes each request of the session for a turn of it, so it cannot be a role (${r.name})`,
 					);
 			}
-			models = list.map((r) => {
+			models = (crew?.agents ?? list).map((r) => {
 				const m = find(modelOf(r));
 				if (!m) throw new Error(`roles: unknown model ${modelOf(r)} (${r.name})`);
 				return m;
@@ -345,10 +432,24 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 		} catch (err) {
 			return end(errored(MODEL, err));
 		}
-		const turn = ++counts.turns;
-		const entry = { turn, roles: [] as Record<string, unknown>[], cost_usd: 0 };
+		// pi's own summaries and other requests to the session's model are no turn, and must not move a team or a look on.
+		if (fixed && !ownTurn(session, options))
+			return answerAside(registry, MODEL, base!, context.messages, rest, out, "roles");
+		if (crew) {
+			const { message, events } = await team.turn(crew, models, MODEL, context.messages, rest);
+			if (!events) return end(message);
+			for (const ev of events) out.push(ev);
+			return out.end();
+		}
+		denied = new Map();
+		const from = paused;
+		paused = undefined;
+		const now = ++counts.turns;
+		/** The turn the sequence began on. */
+		const turn = from?.turn ?? now;
+		const entry = { turn: now, roles: [] as Record<string, unknown>[], cost_usd: 0 };
 		const asked: AssistantMessage[] = [];
-		let said: Said[] = [];
+		let said: Said[] = from?.said ?? [];
 		const finish = (message: AssistantMessage, events?: AssistantMessageEvent[]) => {
 			// One message carries the whole turn's cost; its tokens stay the last role's own.
 			const cost = { ...USAGE.cost };
@@ -372,10 +473,10 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 			if (!o) return { why: "first" };
 			return o.report ?? (role.every !== undefined && o.turns >= role.every ? { why: "every" } : undefined);
 		};
-		let pass = 1;
+		let pass = from?.pass ?? 1;
 		/** Whether an upper role spoke this turn on how its subgoal goes. */
-		let answered = false;
-		for (let i = 0; i < list.length; i++) {
+		let answered = from?.answered ?? false;
+		for (let i = from?.i ?? 0; i < list.length; i++) {
 			const role = list[i];
 			const last = i === list.length - 1;
 			const boundary = role.when === "at_boundary" ? due(role) : undefined;
@@ -406,21 +507,26 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 							{ text: before.text, end: boundary.line ?? boundary.held ?? "no report" },
 						]
 					: [];
+			const looks = from?.i === i && from.pass === pass ? from.looks : 0;
+			/** The sequence as it stands before this role is asked, which a look or a failed call after one goes back to. */
+			const here = (n: number): Paused => ({ i, turn, pass, answered, said, looks: n });
 			if (rest.signal?.aborted) return finish(errored(MODEL, new Error("aborted"), true));
+			const may = !last && role.tools && looks < MAX_LOOKS ? role.tools : undefined;
+			const messages = role.tools
+				? withTools(context.messages, (t) =>
+						last ? t === "finish" || role.tools!.includes(t) : may?.includes(t) === true,
+					)
+				: context.messages;
 			const note: Message = {
 				role: "user",
-				content: [{ type: "text", text: roleNote(list, i, said, turn, boundary, ended) }],
+				content: [{ type: "text", text: roleNote(list, i, said, turn, boundary, ended, MAX_LOOKS - looks) }],
 				timestamp: Date.now(),
 			};
-			const r = await call(
-				models[i],
-				[...context.messages, note],
-				rest,
-				last ? 0 : Number(pi.getFlag("roles-timeout")) || 0,
-			);
+			const r = await call(models[i], [...messages, note], rest, last ? 0 : seconds());
 			asked.push(r.message);
 			counts.calls++;
-			const dropped = last ? 0 : r.message.content.filter((c) => c.type === "toolCall").length;
+			const looking = may !== undefined && ok(r.message) && r.message.content.some((c) => c.type === "toolCall");
+			const dropped = last || looking ? 0 : r.message.content.filter((c) => c.type === "toolCall").length;
 			counts.dropped_calls += dropped;
 			entry.roles.push({
 				name: role.name,
@@ -435,8 +541,25 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 				ms: r.ms,
 				...(boundary ? { asked: boundary.why } : {}),
 				...(pass > 1 ? { pass } : {}),
+				...(looking ? { looked: true } : {}),
 			});
+			if (role.tools && ok(r.message) && (last || looking))
+				for (const c of r.message.content)
+					if (c.type === "toolCall" && !role.tools.includes(c.name) && !(last && c.name === "finish")) {
+						denied.set(
+							c.id,
+							`Not run: ${c.name} is not one of the ${role.name}'s tools (${role.tools.join(", ")}).`,
+						);
+						looked.refused_calls++;
+					}
+			if (looking) {
+				looked.looks++;
+				paused = here(looks + 1);
+				return finish(r.message, r.events);
+			}
 			if (!ok(r.message)) {
+				// A retry of the turn goes on where the look left the sequence.
+				if (from) paused = here(looks);
 				if (r.message.stopReason === "error") counts.failures++;
 				if (!last) {
 					const failed = errored(
@@ -514,6 +637,12 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 
 	pi.on("session_start", (_event, ctx) => {
 		registry = ctx.modelRegistry;
+		session = ctx.sessionManager.getSessionId();
+		fixed = digest = robot = undefined;
+		team.start(ctx.sessionManager.getBranch());
+		paused = undefined;
+		denied = new Map();
+		looked.looks = looked.refused_calls = 0;
 		kept = [];
 		open.clear();
 		past.clear();
@@ -521,25 +650,63 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 		counts.turns = counts.calls = counts.failures = counts.dropped_calls = counts.cost_usd = 0;
 		if (ctx.model?.provider !== "roles") return;
 		try {
-			const all = config().map((r) => find(modelOf(r)));
+			const setup = config();
+			const all = (Array.isArray(setup) ? setup : setup.agents).map((r) => find(modelOf(r)));
 			if (all.some((m) => !m)) return;
 			ctx.model.contextWindow = Math.min(...all.map((m) => m!.contextWindow));
 			ctx.model.maxTokens = Math.min(...all.map((m) => m!.maxTokens));
 		} catch {}
 	});
 
+	// A person's new message starts the sequence over: what a role was looking at belongs to the request before it.
+	pi.on("before_agent_start", () => {
+		paused = undefined;
+	});
+
 	return {
-		/** Whether a roles turn ran this session. */
-		planned: () => counts.turns > 0,
+		/**
+		 * Why the run must not start with the file's team or role tools, else undefined; `active` are the run's tools. Any
+		 * other mistake in the file is the first turn's error.
+		 */
+		startError(active: readonly string[], run: RolesRun): string | undefined {
+			robot = run;
+			digest = fixed = undefined;
+			let setup: Role[] | Team;
+			let text: string;
+			try {
+				text = readText().text;
+				setup = parseSetup(text);
+			} catch {
+				return undefined;
+			}
+			if (!special(setup)) return undefined;
+			fixed = setup;
+			digest = createHash("sha256").update(text).digest("hex");
+			return Array.isArray(setup) ? rolesError(setup, active, run) : teamError(setup, active, run);
+		},
+		/** Why a call of the last reply may not run: it is not of the role's tools, or not of the agent's arm. */
+		refuse: (id: string): string | undefined => denied.get(id) ?? team.refuse(id),
+		/** `context_version.roles_digest`; undefined for a file without a team and without a role's tools. */
+		digest: () => digest,
+		/** The tokens a team's agents spent beside the session's messages, since they were last asked for. */
+		takeAside: () => team.takeAside(),
+		/** What played this session, once a turn ran. */
+		planned: () => (team.played() ? "team" : counts.turns > 0 ? "roles" : undefined),
 		/** Whether an upper role set this session's subgoals (`loop/hierarchy`). */
 		hierarchy: () => subgoals.first > 0,
-		result: () => {
+		result: (): Record<string, any> => {
 			let setup: { names: string[]; models: string[] } | { error: string };
 			let upper = false;
+			let own = false;
+			let tools: (string[] | null)[] = [];
 			try {
-				const list = config();
+				const file = config();
+				if (!Array.isArray(file)) return team.result(file);
+				const list = file;
 				setup = { names: list.map((r) => r.name), models: list.map(modelOf) };
 				upper = list.some((r) => r.when === "at_boundary");
+				own = list.some((r) => r.tools);
+				tools = list.map((r) => r.tools ?? null);
 			} catch (err) {
 				setup = { error: String(err) };
 			}
@@ -549,6 +716,7 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 					...counts,
 					cost_usd: Number(counts.cost_usd.toFixed(6)),
 					...(upper ? { subgoals: { ...subgoals } } : {}),
+					...(own ? { tools, ...looked } : {}),
 				},
 			};
 		},

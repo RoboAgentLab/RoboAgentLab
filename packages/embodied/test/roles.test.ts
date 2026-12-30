@@ -226,7 +226,9 @@ test("a roles file is checked, and each mistake is named", () => {
 		{ roles: [{ name: "a", prompt: "p", when: "sometimes" }] },
 		/when must be every_turn, first_turn or at_boundary/,
 	);
-	bad({ roles: [{ name: "a", prompt: "p", tools: ["move"] }] }, /role 1 has unknown keys: tools/);
+	bad({ roles: [{ name: "a", prompt: "p", arms: ["left"] }] }, /role 1 has unknown keys: arms/);
+	bad({ roles: [{ name: "a", prompt: "p", tools: [] }] }, /role 1 \(a\): tools must be a list of tool names/);
+	bad({ roles: [{ name: "a", prompt: "p", tools: "move" }] }, /tools must be a list/);
 	bad(
 		{
 			roles: [

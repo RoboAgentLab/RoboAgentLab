@@ -97,6 +97,11 @@ export type Composition = {
 	 * (`context_version.detector_digest`, ../primitives/detector.ts).
 	 */
 	detector?: string;
+	/**
+	 * Only for runs whose --roles file holds a team or a role with tools of its own: that file, by digest
+	 * (`context_version.roles_digest`, ../planner/roles.ts). Its path is in `params`, as for any --roles file.
+	 */
+	roles?: string;
 	/** The code versions the episodes ran (`<commit>` or `<commit>+dirty`), sorted; listed, not compared. */
 	code: string[];
 };
@@ -123,6 +128,7 @@ export const COMPARED = [
 	"operator_answers",
 	"retrieval",
 	"detector",
+	"roles",
 ] as const;
 
 /**
@@ -281,6 +287,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 	const answers = str(cv.operator_answers_digest);
 	const retrieval = str(cv.retrieval_digest);
 	const detector = str(cv.detector_digest);
+	const roles = str(cv.roles_digest);
 	const limits = str((r.limits as { sha256?: unknown } | null | undefined)?.sha256);
 	return {
 		robot: str(r.robot) ?? "",
@@ -307,6 +314,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		...(answers ? { operator_answers: answers } : {}),
 		...(retrieval ? { retrieval } : {}),
 		...(detector ? { detector } : {}),
+		...(roles ? { roles } : {}),
 		code: [commit ? `${commit}${cv.git_dirty === true ? "+dirty" : ""}` : "unknown"],
 	};
 }
