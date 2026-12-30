@@ -96,6 +96,8 @@ const REFUSED: Readonly<Record<string, string>> = {
 	"z-floor": OPERATOR,
 	"code-max-move": OPERATOR,
 	"gym-limits": OPERATOR,
+	// Whether a policy file may be a program.
+	"rl-trust": OPERATOR,
 	"ros-limits": OPERATOR,
 	// The deployment's, besides DEPLOYMENT. That set is left out of a run's `params`; the robot's own flags among these
 	// stay in it, since another policy server or another store is another configuration.
@@ -103,6 +105,7 @@ const REFUSED: Readonly<Record<string, string>> = {
 	xpolicy: DEPLOYED,
 	"xpolicy-bridge": DEPLOYED,
 	"lerobot-url": DEPLOYED,
+	"rl-url": DEPLOYED,
 	"viser-host": DEPLOYED,
 	"viser-port": DEPLOYED,
 	"dashboard-allowed-hosts": DEPLOYED,

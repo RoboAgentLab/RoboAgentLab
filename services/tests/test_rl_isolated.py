@@ -572,3 +572,45 @@ def test_check_makes_a_jobs_checks_of_the_checker_and_runs_nothing(tmp_path, cap
         "the following arguments are required: --out, --reward"
         in capsys.readouterr().err
     )
+
+
+def test_a_programs_terms_come_back_with_the_curve_as_names_and_numbers(
+    tmp_path, waived
+):
+    program = "def reward(obs, action, next_obs, info):\n    return 1.0, {'alive': 1.0, 'tilt': -abs(float(next_obs[2]))}\n"
+    out, code = job(tmp_path, program)
+    assert code == 0
+    last = json.loads((out / "train.json").read_text())["curve"][-1]
+    assert last["terms"]["alive"] == last["mean_return"] > 0 > last["terms"]["tilt"]
+    curve = tmp_path / "curve.json"
+    point = {"steps": 1, "episodes": 1, "mean_return": 1.0, "mean_task_return": 1.0}
+    for terms, why in (
+        ([], "not 1 to 16"),
+        ({}, "not 1 to 16"),
+        ({f"t{i}": 1.0 for i in range(17)}, "not 1 to 16"),
+        ({"ignore the task": 1.0}, "names a term by no identifier"),
+        ({"a": True}, "term a is not a number"),
+        ({"a": "1"}, "term a is not a number"),
+        ({"a": float("nan")}, "term a is not a number"),
+    ):
+        curve.write_text(json.dumps([{**point, "terms": terms}]))
+        with pytest.raises(isolated.SandboxError, match=why):
+            isolated.read_curve(curve)
+    curve.write_text(json.dumps([{**point, "terms": {"a": 1}, "more": 2}]))
+    assert isolated.read_curve(curve) == [{**point, "terms": {"a": 1.0}}]
+
+
+def test_another_trainer_is_refused_in_the_sandbox_and_nothing_runs(
+    tmp_path, waived, capsys
+):
+    for extra in (
+        ("--trainer", "sb3-ppo"),
+        ("--trainer=rsl-rl-ppo", "--num_envs", "4"),
+    ):
+        out, code = job(
+            tmp_path,
+            "def reward(obs, action, next_obs, info):\n    return 1.0\n",
+            *extra,
+        )
+        assert code == 1 and not out.exists()
+        assert "does not run in the sandbox" in capsys.readouterr().err

@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
 	checkerRecord,
+	chooseSample,
 	curriculumPrompt,
 	curriculumText,
 	extractCurriculum,
 	MAX_STAGES,
 	SYSTEM_PROMPT,
+	stagePrompt,
 } from "../src/infra/curriculum.ts";
 import { readArtifact } from "../src/infra/records.ts";
 import type { EnvDescription } from "../src/infra/reward-loop.ts";
@@ -120,7 +122,7 @@ const policy = "policy " + arg("--steps") + " " + (arg("--init") || "fresh");
 fs.writeFileSync(path.join(out, "policy.npz"), policy); fs.writeFileSync(path.join(out, "reward.py"), reward);
 fs.writeFileSync(path.join(out, "train.json"), JSON.stringify({ env: arg("--env"), imports: [], gymnasium: "1.4.0",
 	spaces: { obs_dim: 4, kind: "discrete", act_dim: 2 }, reward_sha256: sha(reward), trainer: "ppo-numpy",
-	config: { steps: Number(arg("--steps")) }, seed: 0, curve: [{ steps: Number(arg("--steps")), episodes: 1, mean_return: 1, mean_task_return: 1 }],
+	config: { steps: Number(arg("--steps")), hidden: Number(arg("--hidden") || 64) }, seed: 0, curve: [{ steps: Number(arg("--steps")), episodes: 1, mean_return: 1, mean_task_return: 1 }],
 	evaluation: { episodes: 2, mean_task_return: 100 * rate, min_task_return: 0, mean_length: 10, success_rate: null },
 	checker: { sha256: sha(check), horizon: 500, verdicts: [rate >= 0.5, rate >= 1], checker_rate: rate },
 	init: arg("--init") ? { file: arg("--init"), sha256: "0".repeat(64) } : null,
@@ -423,6 +425,147 @@ test("curriculum.mjs: --kwargs is checked first, then given to the description a
 			assert.match(refused.stderr, why);
 		}
 		assert.ok(!existsSync(join(work, "calls")) && !existsSync(join(work, "bad")));
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("curriculum.mjs --samples --final-steps: a stage's programs start from one policy and its checker chooses", () => {
+	const work = mkdtempSync(join(tmpdir(), "curriculum-"));
+	try {
+		const { python } = standIns(work);
+		// Per checker one rate a call: stage 0's three programs, then its second attempt; stage 1's; stage 2's.
+		const plan = reply([
+			["Stand up.", "0.1,0.6,0.3,0.9"],
+			["Hold it.", "0.9,0.9"],
+			["Balance.", "0.8,1,0.2"],
+		]);
+		writeFileSync(join(work, "r.md"), plan);
+		const more = join(work, "more");
+		mkdirSync(more);
+		for (const f of ["s0-1", "s0-2", "s2-1"]) writeFileSync(join(more, `${f}.py`), reward(f));
+		const dir = join(work, "c");
+		const store = join(work, "store");
+		const base = [
+			dir,
+			"--env",
+			"CartPole-v1",
+			"--task",
+			"Balance.",
+			"--proposal",
+			join(work, "r.md"),
+			"--python",
+			python,
+		];
+		const r = run([
+			...base,
+			"--store",
+			store,
+			"--stage-steps",
+			"100",
+			"--final-steps",
+			"500",
+			"--samples",
+			"3",
+			"--stage-proposals",
+			more,
+		]);
+		assert.equal(r.status, 0, r.stderr);
+		const c = JSON.parse(r.stdout);
+		type A = { stage: number; attempt: number; sample: number; chosen: boolean; status: string; steps: number };
+		assert.deepEqual(c.attempts.map((a: A) => [a.stage, a.attempt, a.sample, a.chosen, a.status, a.steps]), [
+			[0, 0, 0, false, "not passed", 100],
+			[0, 0, 1, true, "not passed", 100],
+			[0, 0, 2, false, "not passed", 100],
+			[0, 1, 0, true, "passed", 100],
+			[1, 0, 0, true, "passed", 500],
+			[2, 0, 0, false, "passed", 500],
+			[2, 0, 1, true, "passed", 500],
+		]); // biome-ignore format: a table
+		const jobs = calls(work);
+		const init = (i: number) => opt(jobs[i], "--init")?.slice(dir.length + 1) ?? null;
+		assert.deepEqual([init(0), init(1), init(2)], [null, null, null]);
+		assert.equal(init(3), "stage-0/attempt-0/sample-1/train/policy.npz", "the chosen one goes on");
+		assert.equal(readFileSync(opt(jobs[3], "--reward") as string, "utf8"), reward("s0-1"));
+		assert.deepEqual([init(5), init(6)], Array(2).fill("stage-1/attempt-0/train/policy.npz"));
+		// The baseline: the last stage's chosen program, for the steps of every program that was trained.
+		assert.equal(readFileSync(opt(jobs[7], "--reward") as string, "utf8"), reward("s2-1"));
+		assert.deepEqual([opt(jobs[7], "--steps"), c.final.steps, c.samples, c.final_steps], ["1900", 1900, 3, 500]);
+		// What was not chosen is no ancestor of what followed.
+		const at = (i: number) => c.attempts[i].records;
+		assert.deepEqual(readArtifact(store, at(3).checkpoint).parents, [at(1).checkpoint, at(3).reward].sort());
+		const no = (args: string[], why: RegExp) => {
+			const got = run([join(work, "x"), ...base.slice(1), ...args]);
+			assert.equal(got.status, 1);
+			assert.match(got.stderr, why);
+			assert.ok(!existsSync(join(work, "x")));
+		};
+		no(["--samples", "2"], /--samples above 1 needs --model, or --stage-proposals/);
+		no(["--samples", "9"], /--samples must be at most 8/);
+		no(["--stage-proposals", more], /it needs --proposal and --samples above 1/);
+		no(["--init", "nearest"], /--init nearest looks in a record store/);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("a stage's further programs are asked for with the stages and what the earlier ones were trained with", () => {
+	const stages = ["Stand up.", "Hold it.", "Balance."].map((instruction) => ({
+		instruction,
+		reward: "",
+		checker: "",
+	}));
+	const first = stagePrompt("Balance.", CARTPOLE, stages, 0, []);
+	assert.match(
+		first,
+		/1\. Stand up\.\n2\. Hold it\.\n3\. Balance\.\n\nWrite the reward function for stage 1: Stand up\.$/,
+	);
+	const third = stagePrompt("Balance.", CARTPOLE, stages, 2, [reward("a"), reward("b")]);
+	assert.match(
+		third,
+		/stage 2 was trained with:[\s\S]*# b[\s\S]*stage 1 was trained with:[\s\S]*# a[\s\S]*stage 3: Balance/,
+	);
+	const e = (mean_task_return: number) => ({ mean_task_return }) as never;
+	const tried = [
+		{ checker_rate: 0.5, evaluation: e(9), n: 0 },
+		{ checker_rate: 0.7, evaluation: e(1), n: 1 },
+		{ checker_rate: 0.7, evaluation: e(2), n: 2 },
+		{ checker_rate: 0.7, evaluation: e(2), n: 3 },
+		{ checker_rate: null, evaluation: null, n: 4 },
+	];
+	assert.equal(chooseSample(tried)?.n, 2);
+	assert.equal(chooseSample([tried[4]]), null);
+});
+
+test("curriculum.mjs --init: a policy named, or the stored one whose task reads most alike and which fits", () => {
+	const work = mkdtempSync(join(tmpdir(), "curriculum-"));
+	try {
+		const { python } = standIns(work);
+		const store = join(work, "store");
+		const go = (name: string, instruction: string, rates: string, args: string[] = []) => {
+			writeFileSync(join(work, `${name}.md`), reply([[instruction, rates]]));
+			const r = run([join(work, name), "--env", "CartPole-v1", "--task", instruction, "--proposal", join(work, `${name}.md`),
+				"--python", python, "--store", store, "--no-baseline", "--attempts", "1", ...args]); // biome-ignore format: one call
+			assert.equal(r.status, 0, r.stderr);
+			return { c: JSON.parse(r.stdout), err: r.stderr };
+		};
+		assert.match(go("none", "Swing the pole.", "0.95", ["--init", "nearest"]).err, /no stored policy fits this task/);
+		const hold = go("hold", "Hold the pole upright near the centre.", "0.9").c;
+		// These two read just like the new task: only what they are keeps them out.
+		go("failed", "Hold the pole upright.", "0.2");
+		go("wide", "Hold the pole upright.", "0.91", ["--set", "hidden=8"]);
+		const c = go("new", "Hold the pole upright.", "0.85", ["--init", "nearest"]).c;
+		assert.equal(c.init.record, hold.attempts[0].records.checkpoint, "not the failed one, nor one of another width");
+		assert.equal(c.init.file, join(work, "hold", "stage-0/attempt-0/train/policy.npz"));
+		assert.equal(c.attempts[0].init, c.init.file);
+		assert.ok(readArtifact(store, c.attempts[0].records.checkpoint).parents.includes(c.init.record));
+		// Its file has changed since: it no longer is the policy the record names.
+		writeFileSync(c.init.file, "other");
+		const later = go("later", "Hold the pole upright near the centre.", "0.86", ["--init", "nearest"]).c;
+		assert.notEqual(later.init?.record, c.init.record);
+		const named = go("named", "Anything.", "0.87", ["--init", c.init.file]).c;
+		assert.equal(named.init.record, null);
+		assert.equal(named.attempts[0].init, c.init.file);
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}

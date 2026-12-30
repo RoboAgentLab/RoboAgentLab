@@ -379,6 +379,7 @@ export const GRASP_PLACE_TOOLS: ReadonlySet<string> = new Set([
 	"vla_left_place",
 	"xpolicy_act",
 	"lerobot_act",
+	"rl_policy_act",
 	"lingbot_act",
 	"rldx_skill",
 	"rldx_arm",

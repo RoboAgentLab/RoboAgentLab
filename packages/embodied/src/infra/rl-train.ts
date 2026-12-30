@@ -53,6 +53,8 @@ export type CurvePoint = {
 	episodes: number;
 	mean_return: number | null;
 	mean_task_return: number | null;
+	/** Per term, the mean of its sum over those episodes: only under a reward program that returned its terms. */
+	terms?: Record<string, number>;
 };
 export type Training = {
 	env: string;
@@ -65,6 +67,8 @@ export type Training = {
 	spaces: { obs_dim: number; kind: string; act_dim: number };
 	reward_sha256: string | null;
 	trainer: string;
+	/** The versions of what trained, for a trainer that is not the services' own. */
+	trainer_versions?: Record<string, string>;
 	config: Record<string, number>;
 	seed: number;
 	curve: CurvePoint[];
@@ -134,6 +138,8 @@ export function trainingError(t: unknown): string | undefined {
 		return "evaluation.success_rate is neither null nor a rate";
 	if (!Array.isArray(t.curve) || !t.curve.every((p) => isObject(p) && Number.isInteger(p.steps)))
 		return "curve is not a list of points";
+	if (!t.curve.every((p) => p.terms === undefined || (isObject(p.terms) && Object.values(p.terms).every(isNumber))))
+		return "a curve point's terms are not a table of numbers";
 	return accountKwargsError(t);
 }
 

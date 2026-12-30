@@ -216,10 +216,10 @@ test("a harness may not declare what an episode is judged by, the simulator's an
 	why(["gumi-operator", "gumi-operator-confidence", "gumi-operator-max-steps"], /^it is the operator's to set/);
 	// How far and where a real arm may go: in one call, in one program, and by a limits file.
 	why(["max-move", "max-rotate", "max-yaw", "workspace-xy", "z-floor"], /^it is the operator's to set/);
-	why(["code-max-move", "gym-limits", "ros-limits"], /^it is the operator's to set/);
+	why(["code-max-move", "gym-limits", "ros-limits", "rl-trust"], /^it is the operator's to set/);
 	// Where things run: an address or a port, what a machine starts beside a run and on which GPU, and its checkouts.
 	const elsewhere = [
-		...["xpolicy", "xpolicy-bridge", "lerobot-url", "viser-host", "viser-port", "dashboard-allowed-hosts"],
+		...["xpolicy", "xpolicy-bridge", "lerobot-url", "rl-url", "viser-host", "viser-port", "dashboard-allowed-hosts"],
 		...["serve-models", "serve-cuda-device", "serve-min-free", "serve-timeout", "lerobot-device"],
 		...["viser", "viser-interval", "xpolicylab"],
 	];
@@ -233,7 +233,7 @@ test("a harness may not declare what an episode is judged by, the simulator's an
 	// A file or folder that a run reads as its input is a harness's to declare.
 	const inputs = [
 		...["demos-file", "demos-dir", "flash-plan", "asset-references-dir", "units-video-ref", "roles", "replay"],
-		...["ft-prompt-file", "ft-task-config", "ft-affordance-config", "lerobot-policy"],
+		...["ft-prompt-file", "ft-task-config", "ft-affordance-config", "lerobot-policy", "rl-policy"],
 	];
 	for (const name of inputs) assert.equal(undeclarable(name), undefined, name);
 	// The platform's own budgets are a harness's to declare (the gate's reason names each one that changed).
@@ -265,7 +265,7 @@ const DECLARABLE = [
 	"max-cost", "max-tokens", "max-tool-calls", "max-turns", "memory-profile", "mm", "mm-budget", "mm-monitor", "mm-role-models",
 	"mm-step-timeout", "molmo-set", "nav-back-project", "nav-map", "nav-scan", "object-memory", "object-models", "only-tools", "place", "point",
 	"preferences", "preferences-write", "prime", "probe-axes", "progress", "recall", "replan-every", "replan-on", "replay",
-	"replay-thinking", "require-skills", "retrieval", "retrieval-min-score",
+	"replay-thinking", "require-skills", "retrieval", "retrieval-min-score", "rl-policy", "rl-revision",
 	"robotwin-mm-arm", "roles", "roles-timeout", "ros-limits-mode", "ruar1", "ruar1-openai", "score-by", "score-context", "score-models",
 	"score-n", "score-temperature", "score-timeout", "score-when", "scripted", "segment", "setpoints", "skill-library", "spatial", "stateless", "step-history",
 	"text-actions", "time-limit", "touch", "unit-tol", "units", "units-ablation", "units-coarse-step", "units-plugins",

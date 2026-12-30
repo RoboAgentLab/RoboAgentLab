@@ -204,6 +204,12 @@ uv pip install -e "services[openvla]"       # or [openvla-oft] (Python 3.10/3.11
 # directory: set HF_ENDPOINT=https://hf-mirror.com where huggingface.co is
 # unreachable, or snapshot_download them yourself and pass the directory.
 
+# Reinforcement learning (exec/rl_train; packages/embodied/src/scripts/rl-train.mjs --trainer): the default trainer,
+# ppo-numpy, needs numpy and gymnasium only. Stable-Baselines3 2.9.2 (sb3-ppo, sb3-sac, sb3-td3) and rsl_rl 6.1.0
+# (rsl-rl-ppo, for vectorised simulators) are extras; every trainer writes its policy as arrays (policy.npz), which
+# --rl-policy <job dir> mounts on the gym bridge (components/rl_policy_server.py; .onnx files with [rl-onnx]).
+services/setup.sh rl-train && source services/.venv-rl-train/pi-embodied.env
+
 # LeRobot policies (pi's --lerobot-policy, exec/policy; packages/embodied/src/primitives/lerobot.ts): a checkpoint
 # (a Hub id, pinned with --lerobot-revision, or a pretrained_model dir) loaded with LeRobot 0.7's own code in its
 # own venv (Python 3.12; components/lerobot_policy_server.py). The venv also has gym-pusht and gym-aloha, so the

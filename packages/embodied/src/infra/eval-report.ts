@@ -40,7 +40,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { cellInstance, type Instance } from "./instances.ts";
 import { type Suite, score } from "./modules/suites.ts";
-import { CELL_FLAGS, DEPLOYMENT, PI_FLAGS, SPATIAL_OFF, SPATIAL_PATHS } from "./params.ts";
+import { CELL_FLAGS, DEPLOYMENT, PI_FLAGS, RL_POLICY_OFF, SPATIAL_OFF, SPATIAL_PATHS } from "./params.ts";
 import { type Artifact, canonical, makeArtifact } from "./records.ts";
 
 export type Composition = {
@@ -285,6 +285,7 @@ function experimentParams(r: Record<string, unknown>): Record<string, unknown> |
 				!(k === "calls-per-turn" && v === "many") &&
 				!SPATIAL_PATHS.includes(k) &&
 				!(Object.hasOwn(SPATIAL_OFF, k) && String(v ?? "").trim() === SPATIAL_OFF[k]) &&
+				!(Object.hasOwn(RL_POLICY_OFF, k) && String(v ?? "").trim() === RL_POLICY_OFF[k]) &&
 				!(k === "detector" && ["", "sam3"].includes(String(v ?? "").trim())) &&
 				!(k === "replan-every" && ["", "result"].includes(String(v ?? "").trim())) &&
 				!(k === "skill-inbox" && String(v ?? "").trim() === "") &&

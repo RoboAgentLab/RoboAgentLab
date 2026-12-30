@@ -250,6 +250,22 @@ lerobot-policy = [
     # driver than the host's: setup.sh lerobot-policy checks that torch sees the GPU.
     "lerobot[diffusion,pusht,aloha]==0.7.0",
 ]
+rl-sb3 = [
+    # The training job's sb3-ppo, sb3-sac and sb3-td3 (rl/sb3.py): Stable-Baselines3 on the CPU. The job calls its
+    # classes and reads the trained networks out, so another version is another training.
+    "stable-baselines3==2.9.2",
+    "gymnasium[classic-control]>=1.0",
+]
+rl-rsl = [
+    # The training job's rsl-rl-ppo (rl/rsl.py, rl/vec.py): rsl_rl, the trainer of Isaac Lab and mjlab. Isaac Lab pins
+    # an rsl_rl of its own: train its tasks in its venv, with this version put in.
+    "rsl-rl-lib==6.1.0",
+    "gymnasium[classic-control]>=1.0",
+]
+rl-onnx = [
+    # .onnx policies behind --rl-policy (rl/policy.py, components/rl_policy_server.py); .npz ones need numpy only.
+    "onnxruntime>=1.20",
+]
 nav-sim = [
     # Navigation episodes in AI2-THOR (robots/nav_sim): the Unity build is downloaded at the first start.
     "ai2thor==5.0.0",

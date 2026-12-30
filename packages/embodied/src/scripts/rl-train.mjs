@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /**
- * rl-train.mjs <dir> [--env <id> [--reward <file>] [--steps <n>] [--seed <n>] [--eval-episodes <n>]
+ * rl-train.mjs <dir> [--env <id> [--trainer <name>] [--reward <file>] [--init <policy.npz>] [--steps <n>] [--seed <n>] [--eval-episodes <n>]
  *                     [--import <module>]... [--kwargs <json object>] [--set <name>=<value>]... [--python <exe>]]
  *                    [--store <dir>] [--text]
  *
- * With --env, runs the training job (`python -m pi_embodied_services.rl.train`, the services' numpy PPO) into <dir>:
+ * With --env, runs the training job (`python -m pi_embodied_services.rl.train`) into <dir>:
  * a policy for a gymnasium environment under a reward program (--reward, Python text defining
  * `reward(obs, action, next_obs, info)`), or under the environment's own reward. --set passes a hyperparameter
- * (rollout, epochs, minibatch, lr, gamma, lam, clip, entropy, hidden). --kwargs is a JSON object of the keyword
+ * (rollout, epochs, minibatch, lr, gamma, lam, clip, entropy, hidden). --trainer is ppo-numpy (the services' own PPO, the
+ * default), sb3-ppo, sb3-sac or sb3-td3 (Stable-Baselines3), or rsl-rl-ppo (rsl_rl, also for `vec:<module>:<callable>`,
+ * a vectorised simulator), each with hyperparameters of its own; the last four need their library in the interpreter
+ * (services/README.md). --init starts ppo-numpy from a policy it made. --kwargs is a JSON object of the keyword
  * arguments the environment is made with (src/infra/env-kwargs.ts), checked here before the interpreter starts; a
  * string among them with a `/` in it that names an existing file is recorded by the file's SHA-256 (`assets` in
  * train.json), and the path is read against the directory this script runs in. The interpreter is --python, else
@@ -26,12 +29,14 @@ import { writeArtifact } from "../infra/records.ts";
 import { checkpointRecord, jobEnv, jobPython, readTraining, rewardRecord, trainingText } from "../infra/rl-train.ts";
 
 const USAGE = "usage: rl-train.mjs <dir> [--env <id> [--reward <file>] [--steps <n>] ...] [--store <dir>] [--text]";
-const JOB_ONLY = ["reward", "steps", "seed", "eval-episodes", "import", "kwargs", "set", "python"];
+const JOB_ONLY = ["trainer", "init", "reward", "steps", "seed", "eval-episodes", "import", "kwargs", "set", "python"];
 try {
 	const { values, positionals } = parseArgs({
 		allowPositionals: true,
 		options: {
 			env: { type: "string" },
+			trainer: { type: "string" },
+			init: { type: "string" },
 			reward: { type: "string" },
 			steps: { type: "string" },
 			seed: { type: "string" },
@@ -52,7 +57,7 @@ try {
 	} else {
 		parseKwargs(values.kwargs);
 		const args = ["-m", "pi_embodied_services.rl.train", "--env", values.env, "--out", dir];
-		for (const k of ["reward", "steps", "seed", "eval-episodes"])
+		for (const k of ["trainer", "init", "reward", "steps", "seed", "eval-episodes"])
 			if (values[k] !== undefined) args.push(`--${k}`, values[k]);
 		for (const m of values.import ?? []) args.push("--import", m);
 		// As it was written: the job reads the same text, and decides there which kwargs are files.

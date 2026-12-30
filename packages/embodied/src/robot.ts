@@ -85,7 +85,7 @@ import { strayArguments, strayRefusal, toolArguments } from "./primitives/argume
 import { detectionReport } from "./primitives/detections.ts";
 import { DETECTOR, detector } from "./primitives/detector.ts";
 import { ikBackend } from "./primitives/ik.ts";
-import { type LeRobotSpec, lerobot } from "./primitives/lerobot.ts";
+import { type LeRobotSpec, lerobot, RL_POLICY } from "./primitives/lerobot.ts";
 import {
 	available,
 	loadManifest,
@@ -870,8 +870,9 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	) {
 		// A robot with a manifest: the manifest's schema and description win (a module-owned entry keeps the module's).
 		const declaredEntry = manifestTool(toolName);
-		// use_skill is the platform's, on whichever robot runs programs: no manifest declares it.
-		if (manifest && !declaredEntry && toolName !== USE_SKILL_TOOL)
+		// use_skill is the platform's, on whichever robot runs programs, and rl_policy_act is the policy loop's: no
+		// manifest declares them (an entry would change the manifest digest of runs that never mount them).
+		if (manifest && !declaredEntry && toolName !== USE_SKILL_TOOL && toolName !== RL_POLICY.tool)
 			throw new Error(`${name}: tool ${toolName} is not declared in manifests/${spec.manifest}.json`);
 		if (declaredEntry && !declaredEntry.module) {
 			const vars = spec.vars?.() ?? {};
@@ -1052,6 +1053,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	const watchRun = (tool: string, input: RunInput) => rp.watch(tool, input);
 	const xp = spec.xpolicy ? xpolicy(pi, spec.xpolicy, tool, name, () => task, watchRun) : undefined;
 	const lr = spec.lerobot ? lerobot(pi, spec.lerobot, tool, watchRun) : undefined;
+	// --rl-policy: the same loop over a trained RL policy file, for the robots that feed a LeRobot one.
+	const rlp = spec.lerobot ? lerobot(pi, spec.lerobot, tool, watchRun, RL_POLICY) : undefined;
 	// --verify: a success finish is judged from the latest camera views first (./planner/verify.ts). Units mode has
 	// its own check.
 	const vf = verify(pi, {
@@ -1107,7 +1110,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			...(spec.xpolicy ? { xpolicy_act: { chunks: true, stall: true, monitor: true } } : {}),
 			// One observation and one action per step: it has no chunk to count, and its observation is the environment's
 			// own, in which the platform finds neither a pose nor a camera.
-			...(spec.lerobot ? { lerobot_act: {} } : {}),
+			...(spec.lerobot ? { lerobot_act: {}, rl_policy_act: {} } : {}),
 		}),
 		program: () => (co ? { tool: co.programTool(), counted: co.countsSteps() } : undefined),
 		motormind: () => mm?.on() === true,
@@ -1242,7 +1245,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			// as far as the manifest's `requires` for it are met.
 			const xpTools = servable((await xp?.start()) ?? []);
 			// --lerobot-policy starts (or attaches) the policy server, checks the robot feeds it and adds lerobot_act.
-			const lrTools = servable((await lr?.start()) ?? []);
+			const lrTools = servable([...((await lr?.start()) ?? []), ...((await rlp?.start()) ?? [])]);
 			// MotorMind mode: one observation under the robot lock proves the env server's mm RPCs and base frame.
 			const mmOn = mm?.on() === true;
 			if (mm && mmOn) await exclusive(undefined, () => mm.started());
@@ -1735,6 +1738,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...vd?.result(),
 						...xp?.result(),
 						...lr?.result(),
+						...rlp?.result(),
 						// The planner modules' blocks (--fallback-model: the turns each planner model planned, ../fallback.ts),
 						// less any field the robot's result has, which planner_result_clash keeps instead.
 						...planners.fields,
@@ -1838,7 +1842,11 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				preferences: pf.on(),
 				planner: String(done.planner),
 				requires: exposed.flatMap((e) => (available(e, has) ? (e.requires ?? []) : [])),
-				provides: [...exposed.flatMap((e) => (available(e, has) ? (e.provides ?? []) : [])), ...pointed],
+				provides: [
+					...exposed.flatMap((e) => (available(e, has) ? (e.provides ?? []) : [])),
+					...pointed,
+					...(activated.includes(RL_POLICY.tool) ? ["exec/policy:rl"] : []),
+				],
 				ikPlanner: spec.ikPlansMoves ? ikService : undefined,
 				env: spec.envModules?.() ?? [],
 				observes: [...(spec.observes?.() ?? []), ...dt.modules(), ...sp.modules()],
@@ -2047,6 +2055,14 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			run: (steps?: number) => {
 				if (!lr) throw new Error("this robot mounts no LeRobot policy");
 				return lr.run(steps, signal);
+			},
+		},
+		/** The RL policy this episode loaded (--rl-policy), for a run without the planner, as `lerobot` above. */
+		rlPolicy: {
+			connected: () => rlp?.connected() === true,
+			run: (steps?: number) => {
+				if (!rlp) throw new Error("this robot mounts no RL policy");
+				return rlp.run(steps, signal);
 			},
 		},
 		xpolicy: {

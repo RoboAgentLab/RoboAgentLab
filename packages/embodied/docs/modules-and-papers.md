@@ -422,8 +422,51 @@ behaviour shows in the record. The reader refuses a directory whose policy or pr
 names. A training that is not finite fails: when a point of the curve, an array of the final policy or a number of
 its evaluation is a NaN or an infinity, the job writes nothing, says which it was as its last line and exits 1, so a
 `train.json` is always strict JSON; a training whose numbers are all finite is as it was. (The isolated job of the
-reward loop and of task generation has its own checks and is not changed by this.) Trainers for simulators with many
-parallel environments come over the same records.
+reward loop and of task generation has its own checks and is not changed by this.)
+
+`--trainer` picks what trains. The numpy PPO (`ppo-numpy`) is the default and the reference. The others are libraries
+in the interpreter's venv (`services/setup.sh rl-train`), called through their own classes and pinned:
+
+| `--trainer` | trains | for | hyperparameters of its own (`--set`) |
+| --- | --- | --- | --- |
+| `ppo-numpy` | `rl/ppo.py` | one gymnasium environment | `rollout`, `epochs`, `minibatch`, `clip`, `lam`, ... |
+| `sb3-ppo` | Stable-Baselines3 2.9.2 PPO | one gymnasium environment | the same names |
+| `sb3-sac`, `sb3-td3` | Stable-Baselines3 2.9.2 SAC, TD3 | bounded continuous actions | `buffer`, `starts`, `tau`, `train_every`, `updates`, `her` |
+| `rsl-rl-ppo` | rsl_rl 6.1.0, the trainer of Isaac Lab and mjlab | many copies at once | `num_envs`, `rollout`, `minibatches`, `desired_kl`, `normalize`, ... |
+
+```bash
+node packages/embodied/src/scripts/rl-train.mjs <dir> --env Pendulum-v1 --trainer sb3-sac --steps 20000
+node packages/embodied/src/scripts/rl-train.mjs <dir> --env <goal environment> --trainer sb3-sac --set her=4
+node packages/embodied/src/scripts/rl-train.mjs <dir> --env vec:my_sim:make --trainer rsl-rl-ppo --set num_envs=4096
+```
+
+`her` is how many of its goals hindsight replay relabels a transition with; it takes an environment with goals that has
+`compute_reward`, and no `--reward`, since a program's reward cannot be asked for another goal. `vec:<module>:<callable>`
+is a vectorised simulator: the callable is given `num_envs` and the kwargs and returns an object with the few members
+`rl/vec.py` names, or a `VecEnv` of rsl_rl's own (what the wrappers of Isaac Lab and mjlab make). It trains under its own
+reward. A gymnasium id with `rsl-rl-ppo` is stepped copy by copy, which is for trying a set-up, not for speed.
+Whatever trained, `policy.npz` is arrays, read out of the trained network and compared with it on observations it
+saw before they are written; those arrays are what is evaluated. `train.json` then names the library's version.
+Both PPOs of the libraries end on a whole rollout, so they may run a few more steps than asked. The isolated job, which
+runs a model's reward, trains with `ppo-numpy` only: torch needs threads and late imports, which the sandbox refuses.
+`--init <policy.npz>` starts `ppo-numpy` from a policy it made for the same spaces and width.
+
+`exec/policy` mounts such a policy on the gym bridge as the tool `rl_policy_act` (`--rl-policy`), or runs it alone:
+
+```bash
+pi -e packages/embodied/src/robots/gym_bridge --task CartPole-v1 --rl-policy <job dir> --rl-revision <sha256>
+pi -e packages/embodied/src/robots/gym_bridge --task CartPole-v1 --rl-policy <job dir> --vla-alone rl-policy
+```
+
+A job directory's policy must be the file its `train.json` names, and `--rl-revision` holds it to a digest. `.npz` and `.onnx` files
+are read as data. TorchScript (`.pt`, `.jit`, `.ts`) is a program and is loaded only with `--rl-trust`, by a torch that still
+does (2.16 does not). Stable-Baselines3 `.zip` files and `.pkl`, `.pth` and `.ckpt` checkpoints run code as they are
+unpickled and are never loaded: train through the job, or export to `.onnx`. The policy reads the environment's own
+observation at every step and gives its raw action; an environment whose observation does not fit is refused at the start.
+
+Not covered: distilling a teacher into a student, model-based RL, residual policies on top of another, fine-tuning a
+VLA by RL, randomising a simulator's dynamics, and training on a real robot. No vectorised simulator has been trained
+here: the contract ran on toy environments, on a CPU.
 
 `--kwargs` gives the environment's constructor its keyword arguments, on this job and on the ones below (the reward
 loop, task generation, the curriculum and `exec/mpc`), which pass it to every environment they make:
@@ -513,6 +556,37 @@ each elite has the candidate's round and index, its program's SHA-256, its `scor
 `evaluation` as the account has them, and its `reward` record. The record's parent is the archive of the round
 before, none in round 0. With
 `--keep 1` none of this is written: the prompts, `loop.json` and the store are what they were before the flag.
+
+`--archive <scheme>` keeps a population instead (`src/infra/population.ts`) and gives every sample a prompt of its own,
+from the one or two programs drawn as its parents, which are also its record's parents:
+
+| `--archive` | keeps | draws a parent | numbers (`--archive-set <name>=<n>`) |
+| --- | --- | --- | --- |
+| `islands` | separate populations; a child joins its parents' island when it scores at least that island's mean, and a full one drops its lowest | an island by the softmax of its mean, one parent, or two for a crossover, by the softmax of their scores | `islands` 4, `size` 8, `crossover` 0.5, `migration` 0.3, `temperature` 1 (REvolve_2024) |
+| `cells:<a>[,<b>...]` | MAP-Elites: the best program of each niche, the niches being an even split (CVT) of the first scored round's range | evenly from the `top` best, two for a crossover | `niches` 25, `crossover` 0.15, `top` 3, `margin` 0.05 (TacEvo) |
+| `softmax` | the k best | `mix`/k + (1 - `mix`) x softmax(`alpha` x score x `scale`) | `keep` 4, `alpha` 0.2, `mix` 0.3, `scale` 100 (AgentCanvas) |
+
+A niche is found from one to four numbers of a training: a number of its evaluation (`mean_length`, `min_task_return`,
+...), `checker_rate`, or `terms.<name>`. TacEvo's own descriptors are of a sensor's design. The softmax reads scores as
+they are: it was made for scores of about one, so with returns in the hundreds give a higher `temperature` or a lower `scale`. The draws
+are seeded by `--seed`, the round and the sample, so the account alone (`population`, and per candidate its `origin`)
+says what every archive must be, and `archive.mjs --loop` works it out again and refuses another. From the store
+alone it is held to less: the scheme's sizes, that a niche goes only to a higher score, and that the best candidate
+stays. Not covered: Pareto fronts, and archives of whole agents.
+
+Further options of the loop, each off by default, and then in no prompt and no account:
+
+- `--terms`: the model may return `(total, {name: value})`. The feedback then has each term's sum over an episode along
+  the curve, with its largest, mean and least value, and what to read from it (Eureka's reflection). Terms are taken from
+  any program that returns them, an operator's too, at most 16; a program that returns a number is as it was.
+- `--source`: the prompt shows the environment class's own code. Its reward is cut out: the value `step` returns, every
+  statement that makes it, everything that names a reward, and all comments. A class whose `step` does not return
+  the five values itself is refused, since its reward could not be found.
+- `--rank checker`: programs are ranked, and the baseline judged, by the share of episodes `--checker` passes.
+- `--corrections <n>` (0 to 3): a program that was refused or failed goes back to the model with the reason, up to n
+  times within the same sample.
+
+Not covered: a judge that watches videos, a learned reward or progress model, and a person's comments between rounds.
 
 `archive.mjs` prints the chain of one archive record, or every chain of the store. A chain follows one rule: a
 round's elites are the top k of the elites of the round before and the round's own candidates. From the store alone
@@ -620,7 +694,7 @@ without breaking a rule, over five seeds. GenSim, GenSim2, OMNI-EPIC and robocom
 with its success test, and RoboGen a configuration of the scene with the task's steps. The methods are reused, none of
 their code.
 
-Not covered: a curriculum over generated environments, and proposals chosen by what a policy has learned or how new a
+Not covered: a curriculum over generated environments (`ladder.mjs`, below, climbs levels an operator lists), and proposals chosen by what a policy has learned or how new a
 task is (OMNI-EPIC's judge of interestingness): a proposer is told the tasks there are, and an exact repetition is
 refused, no more. Also not: a library of earlier tasks' code to retrieve from, a graded score or a
 rubric, a success judged by a model from pictures, terrains and rooms, PDDL domains, a simulator other than MuJoCo,
@@ -1203,6 +1277,40 @@ used, and judged the same way, so `curriculum.json` shows whether the stages hel
 last stage's checker, which the proposer wrote; `--target-checker <check.py>` gives the operator's checker for the
 target task instead, and it judges both the curriculum's last policy and the baseline. Every trained stage is a `reward`,
 a `checker` and a `checkpoint` record; the checkpoint's parents are its reward and the checkpoint it started from.
+
+`--samples <k>` trains k reward programs per stage from the same policy and goes on with the one the stage's checker passes
+most (then the higher task return): the proposal's own, and k - 1 more the model is asked for with the programs of the
+earlier stages. CurricuLLM trains three, and has the model choose from statistics of the trajectories. `--final-steps`
+gives the last two stages a budget of their own, as its scripts do. The baseline gets the steps of every program that was
+trained. `--init nearest` starts the first stage from the stored `checkpoint` whose task reads most like this one (TF-IDF over
+the checker's instruction and the reward program), among those of the same environment, spaces and width whose file is
+unchanged and whose own checker passed it at `--advance` (`src/infra/nearest.ts`; OMNI-EPIC resumes from the most similar
+archived task by an embedding of its code).
+
+Which task comes next is `task-sampler.mjs` (`src/infra/task-sampler.ts`): p(task) from a ledger of successes, or from eval
+dirs, and a list drawn by it for an evaluation, for collecting episodes or for training:
+
+```bash
+node packages/embodied/src/scripts/task-sampler.mjs <ledger.jsonl | eval dir>... --rule find --n 4 --distinct --list
+```
+
+| `--rule` | weight of a task |
+| --- | --- |
+| `uniform` | 1 |
+| `find` | FIND's: max(0.05, 1 - success rate of the last 20 episodes), none for an `--infeasible` one; the paper gives the floor no number |
+| `tether` | Tether's: exp(-successes / 10), drawn without replacement |
+| `rua-r1` | RUA-R1's: by a moving average (0.3) of its groups' success rates, 1 from 0.10 to 0.85, 0.15 above, 0.45 below, 0.10 after three groups without a success |
+
+How hard an environment is made is `ladder.mjs` (`src/infra/ladder.ts`), with Eurekaverse's rule: `--levels` lists sets of
+keyword arguments, easiest first; one policy is trained on over the rounds, a success above 80% goes one level up,
+below 20% one down, and otherwise another variant of the same level comes:
+
+```bash
+node packages/embodied/src/scripts/ladder.mjs <dir> --env <id> --levels '[{"gap": 0.2}, [{"gap": 0.4}, {"gap": 0.4, "seed": 1}], {"gap": 0.6}]'
+```
+
+The levels are the operator's: no model writes an environment here, as Eurekaverse's does. Not covered either: trees of tasks
+(Neso), and quotas per task within one batch of rollouts (RUA-R1).
 
 `exec/mpc` (`src/infra/mpc.ts`, the services' `pi_embodied_services/mpc/`) plans with a sampling planner on copies of
 the environment itself, the setting GIF-MCTS calls planning on the true environment: no language model, nothing
@@ -1883,7 +1991,7 @@ space's own check and before anything steps, on `step` and on every action of `c
 before it). The first action of an episode has no change check, as no action ran before it. By default an action
 outside the limits is refused and nothing steps, as an action outside the space is; with `--gym-limits-mode clamp` it
 steps clamped to them, and the call's result gives the planner one line per clamped action, what ran and why
-(`clamped`; the server's reply names them under `limits_applied`). Under `--vla-alone lerobot` a refused policy
+(`clamped`; the server's reply names them under `limits_applied`). Under `--vla-alone lerobot` or `rl-policy` a refused policy
 action ends the episode as a scored one, judged by the environment's own success: the result's `vla_alone` stops for
 `limits`, with the server's reason in `limits.stopped`. Another key, lists of another length than the action, and
 bounds that miss the space stop the start. `env.describe` serves the bounds under `limits`, the planner reads them in
@@ -3611,7 +3719,7 @@ Where a call ends depends on the loop that runs it:
 | `pi0_pick`, `pi0_doubled` (LIBERO) | that step | yes | a chunk's end | the next step (one action a call) |
 | `openvla_act` and the other adapters | that step | yes | a chunk's end | the chunk in flight is stopped on the env server |
 | `lingbot_act` (RoboTwin), `vla_grasp` (Franka) | that step | yes | a chunk's end | the chunk in flight is stopped on the env server |
-| `lerobot_act` | that step | no | no | no |
+| `lerobot_act`, `rl_policy_act` | that step | no | no | no |
 | `run_code` | the next primitive call | no | no | no |
 
 On LIBERO the adapters run as `pi0_pick` does. A program is stopped by the env server (`code.run`'s `max_steps`), which
@@ -3927,7 +4035,8 @@ alone, so the same file elsewhere is the same environment and an edited file at 
 
 A loop's account (`loop.json`) lists no modules, so `mem/archive` is recorded where the archive is: the account's
 `keep` and `archive`, and the `archive` records, whose `produced_by` names `mem/archive` with the search and k. Both
-are there only when the loop kept more than one program (`--keep` above 1); a loop that kept one records what it did
+are there only when the loop kept more than one program (`--keep` above 1, or `--archive`, whose scheme the account has as
+`population` in place of `keep`); a loop that kept one records what it did
 before the flag. A candidate's `eval_report` (`rl-report.mjs`) lists `act/reward` and `exec/rl_train` with any k: its
 composition is the training's, which never reads the archive, so reports of loops run with different k still compare.
 

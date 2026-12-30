@@ -3,6 +3,8 @@
 
 import hashlib
 import json
+import math
+import re
 import subprocess
 import sys
 import traceback
@@ -20,6 +22,7 @@ from pi_embodied_services.rl.reward import (
     check_reward,
     load_reward,
     reward_sha256,
+    split_reward,
 )
 
 GOOD = "import math\nimport numpy as np\n\ndef reward(obs, action, next_obs, info):\n    return math.cos(float(np.sum(next_obs)))\n"
@@ -1103,3 +1106,180 @@ def test_the_documentation_is_the_environments_own_without_its_reward():
     assert describe.documentation(Grandchild) is None
     long = type("Long", (), {"__doc__": "\n\n".join(["a" * 999] * 10)})
     assert describe.documentation(long) == "\n\n".join(["a" * 999] * 5)
+
+
+def test_a_reward_may_name_its_terms_and_a_plain_number_stays_one():
+    assert split_reward(2) == (2.0, None)
+    assert split_reward((1.5, {"near": np.float32(1.0), "slow": 0.5})) == (
+        1.5,
+        {"near": 1.0, "slow": 0.5},
+    )
+    assert split_reward((1.0, {})) == (1.0, {})
+    for bad, why in (
+        ((1.0,), "a tuple that is not"),
+        ((1.0, 2.0), "a tuple that is not"),
+        ((1.0, {}, {}), "a tuple that is not"),
+        (("x", {}), "returned str"),
+        ((math.nan, {}), "returned nan"),
+        ((1.0, {"near": math.inf}), "term near: `reward` returned inf"),
+        ((1.0, {"near": None}), "term near"),
+        ((1.0, {"two words": 1.0}), "not an identifier"),
+        ((1.0, {"a" * 49: 1.0}), "not an identifier"),
+        ((1.0, {1: 1.0}), "not an identifier"),
+        ((1.0, {f"t{i}": 0.0 for i in range(17)}), "17 terms: at most 16 are taken"),
+        ([1.0, {}], "returned list"),
+    ):
+        with pytest.raises(RewardError, match=why):
+            split_reward(bad)
+
+
+def test_the_curve_has_each_terms_mean_sum_over_an_episode_and_none_without_terms():
+    import gymnasium
+
+    def env(length, fn):
+        made = Count(length=length)
+        made.action_space = gymnasium.spaces.Discrete(2)
+        return RewardEnv(made, fn)
+
+    def paid(obs, action, next_obs, info):
+        left = {"early": 1.0} if next_obs[0] < 2 else {}
+        return 3.0, {"base": 2.0, **left}
+
+    config = ppo.Config(steps=30, rollout=15, epochs=1)
+    _, curve = ppo.train(env(5, paid), config, 0)
+    assert curve[-1]["mean_return"] == 15.0
+    first = curve[-1]["terms"]
+    assert first["base"] == 10.0 and 0 < first["early"] < 5.0, (
+        "a step without the term adds 0"
+    )
+    _, plain = ppo.train(env(5, lambda *a: 3.0), config, 0)
+    assert all("terms" not in p for p in plain)
+    assert [p["mean_return"] for p in plain] == [p["mean_return"] for p in curve]
+    # Nothing finished yet: no mean to give.
+    _, early = ppo.train(env(50, paid), config, 0)
+    assert early[0]["mean_return"] is None and "terms" not in early[0]
+    where = ppo.not_finite({}, [{"steps": 5, "terms": {"base": math.inf}}], {})
+    assert where == "the curve's term base after 5 steps"
+
+
+def test_the_source_shown_holds_nothing_of_the_reward():
+    import gymnasium
+
+    from pi_embodied_services.rl.describe import describe, source
+
+    d = describe("Pendulum-v1", [], with_source=True)
+    assert "newthdot" in d["source"] and "costs" not in d["source"]
+    assert "source" not in describe("Pendulum-v1", [])
+    for name in ("CartPole-v1", "MountainCarContinuous-v0", "Acrobot-v1"):
+        env = gymnasium.make(name)
+        text = source(type(env.unwrapped))
+        assert "reward" not in text.lower() and "def step" in text, name
+
+    class Paid:
+        """Pays for r."""
+
+        def __init__(self, reward_weight=3.0, length=5):
+            self.w = reward_weight
+            self.length = length
+
+        def _bonus(self):
+            return 7.0
+
+        def _reward_scale(self):
+            return 41.0
+
+        def step(self, action):
+            # pays 7 for nothing
+            far = abs(self.x - action)
+            r = -far * 31.0
+            if far < 0.25:
+                r += self._bonus()
+            for weight in self.reward_terms:
+                far += 1
+            return self.obs, r, far < 0.5, False, {"r": r, "far": far}
+
+    text = source(Paid)
+    assert "far = abs(self.x - action)" in text and "self.length = length" in text
+    for leaked in (
+        "31.0",
+        "41.0",
+        "reward",
+        "pays",
+        "Pays",
+        "3.0",
+        '"r"',
+        "'r'",
+    ):
+        assert leaked not in text, leaked
+    assert not re.search(r"\br\b", text), "the reward's own name"
+
+    assert "return (self.obs, ..., far < 0.5, False" in text, "the step is shown whole"
+
+    class Direct:
+        def step(self, action):
+            self.x = self.x + action
+            self._last = -53.0 * self.x
+            return (
+                self._obs(),
+                2.0 * self._last - 59.0 * abs(self.x),
+                False,
+                False,
+                {"last": self._last},
+            )
+
+        def _obs(self):
+            return [self.x]
+
+    text = source(Direct)
+    # The state the reward reads stays, what only the reward reads goes.
+    assert "self.x = self.x + action" in text and "return [self.x]" in text
+    assert (
+        "53.0" not in text
+        and "59.0" not in text
+        and "_last" not in text.split("return")[0]
+    )
+
+    class Calls(Paid):
+        def step(self, action):
+            return super().step(action)
+
+    with pytest.raises(ValueError, match="does not return the five values"):
+        source(Calls)
+
+
+def test_a_training_starts_from_a_policy_of_its_own_kind_and_says_so(tmp_path, capsys):
+    pytest.importorskip("gymnasium")
+    from pi_embodied_services.rl import train
+
+    def job(name, *args):
+        small = (
+            "--hidden",
+            "8",
+            "--rollout",
+            "64",
+            "--epochs",
+            "1",
+            "--eval-episodes",
+            "1",
+        )
+        code = train.main(
+            ["--env", "CartPole-v1", "--out", str(tmp_path / name), *small, *args]
+        )
+        return code, capsys.readouterr().err
+
+    assert job("a", "--steps", "64")[0] == 0
+    first = json.loads((tmp_path / "a" / "train.json").read_text())
+    assert "init" not in first
+    start = str(tmp_path / "a" / "policy.npz")
+    assert job("b", "--steps", "64", "--init", start)[0] == 0
+    said = json.loads((tmp_path / "b" / "train.json").read_text())
+    assert said["init"] == {
+        "file": str(Path(start).resolve()),
+        "sha256": first["policy"]["sha256"],
+    }
+    code, err = job("c", "--steps", "64", "--init", start, "--hidden", "16")
+    assert code == 1 and "--init" in err and "not float" in err
+    code, err = job(
+        "d", "--steps", "64", "--init", start, "--trainer", "sb3-ppo", "--rollout", "64"
+    )
+    assert code == 1 and "starts from scratch" in err

@@ -20,12 +20,20 @@
  * and observation history), so the planner's own steps in between never meet a stale chunk. Each start
  * and each call is a `lerobot` session entry, also a call an error or an interrupt ends (its steps moved
  * the environment); the robot result carries the lerobot_* fields. Off (the default), only the flags exist.
+ *
+ * The same loop runs a reinforcement-learning policy file as a tool of its own, `rl_policy_act` (`RL_POLICY`):
+ *
+ *   pi -e packages/embodied/src/robots/gym_bridge --task Pendulum-v1 --rl-policy <policy file or training job's dir>
+ *
+ * The services' `rl_policy_server` (`rl/policy.py`) loads arrays (.npz: `rl.train`'s) and ONNX graphs; TorchScript, which
+ * is a program, only with --rl-trust; and nothing that is unpickled (a Stable-Baselines3 zip). The robot result carries
+ * the rl_policy* fields, the file's SHA-256 as its revision; --rl-revision holds a run to one.
  */
 
 import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -87,8 +95,40 @@ export type LeRobotRun = {
 	seed: number | null;
 };
 
+/** What the loop below is told apart by: whose policy it runs. */
+export type PolicyKind = {
+	/** Its flags' prefix (`--<prefix>-policy`), and its fields' in the robot result. */
+	prefix: "lerobot" | "rl";
+	field: "lerobot" | "rl_policy";
+	tool: "lerobot_act" | "rl_policy_act";
+	entry: string;
+	name: string;
+	server: string;
+	description: string;
+};
+
 const DESCRIPTION =
 	"Run this run's learned LeRobot policy (--lerobot-policy) in closed loop: each step it reads the observation and applies the policy's action, for at most `steps` env steps (default: the steps the episode has left). It stops when the task succeeds or the episode ends, and shows the new observation. The policy starts fresh at each call.";
+
+export const LEROBOT: PolicyKind = {
+	prefix: "lerobot",
+	field: "lerobot",
+	tool: "lerobot_act",
+	entry: LEROBOT_ENTRY,
+	name: "LeRobot",
+	server: "pi_embodied_services.components.lerobot_policy_server",
+	description: DESCRIPTION,
+};
+export const RL_POLICY: PolicyKind = {
+	prefix: "rl",
+	field: "rl_policy",
+	tool: "rl_policy_act",
+	entry: "rl_policy",
+	name: "RL",
+	server: "pi_embodied_services.components.rl_policy_server",
+	description:
+		"Run this run's trained reinforcement-learning policy (--rl-policy) in closed loop: each step it reads the observation and applies the policy's action, for at most `steps` env steps (default: the steps the episode has left). It does the one task it was trained on and reads no instruction. It stops when the task succeeds or the episode ends, and shows the new observation.",
+};
 
 /** The venv `services/setup.sh lerobot-policy` makes in the services dir. */
 export const LEROBOT_VENV = ".venv-lerobot-policy";
@@ -134,13 +174,7 @@ export function actionValues(raw: unknown, size: number): number[] {
 const sameRename = (a: Record<string, string>, b: Record<string, string>) =>
 	JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
 
-export function lerobot(
-	pi: ExtensionAPI,
-	spec: LeRobotSpec | (() => LeRobotSpec | undefined),
-	tool: RobotTool,
-	/** --replan-every (../planner/replan.ts): watch one `lerobot_act`. */
-	watchRun?: (tool: string, input: RunInput) => Promise<RunWatch | undefined>,
-) {
+function lerobotFlags(pi: ExtensionAPI) {
 	pi.registerFlag("lerobot-policy", {
 		type: "string",
 		default: "",
@@ -167,16 +201,55 @@ export function lerobot(
 		default: "",
 		description: "Attach to a running lerobot_policy_server (http endpoint) instead of starting one",
 	});
+}
+
+function rlFlags(pi: ExtensionAPI) {
+	pi.registerFlag("rl-policy", {
+		type: "string",
+		default: "",
+		description:
+			"Trained RL policy (an .npz or .onnx file, or a training job's directory): adds rl_policy_act (empty = off)",
+	});
+	pi.registerFlag("rl-revision", {
+		type: "string",
+		default: "",
+		description: "SHA-256 the file of --rl-policy must have (the result records it either way)",
+	});
+	pi.registerFlag("rl-trust", {
+		type: "boolean",
+		default: false,
+		description: "Also load a TorchScript --rl-policy, which is a program: only for a file you trust as one",
+	});
+	pi.registerFlag("rl-url", {
+		type: "string",
+		default: "",
+		description: "Attach to a running rl_policy_server (http endpoint) instead of starting one",
+	});
+}
+
+export function lerobot(
+	pi: ExtensionAPI,
+	spec: LeRobotSpec | (() => LeRobotSpec | undefined),
+	tool: RobotTool,
+	/** --replan-every (../planner/replan.ts): watch one `lerobot_act`. */
+	watchRun?: (tool: string, input: RunInput) => Promise<RunWatch | undefined>,
+	kind: PolicyKind = LEROBOT,
+) {
+	const rl = kind.prefix === "rl";
+	if (rl) rlFlags(pi);
+	else lerobotFlags(pi);
 	const current = () => (typeof spec === "function" ? spec() : spec);
-	const flag = (key: string) => String(pi.getFlag(key) ?? "").trim();
-	const on = () => flag("lerobot-policy") !== "" || flag("lerobot-url") !== "";
+	const flag = (key: string) => String(pi.getFlag(`${kind.prefix}-${key}`) ?? "").trim();
+	const on = () => flag("policy") !== "" || flag("url") !== "";
+	/** The policy as the server is given it: an RL policy is a path here, and the server runs in the services dir. */
+	const named = () => (rl && flag("policy") ? resolve(flag("policy")) : flag("policy"));
 	let server: { rpc: RpcClient; key: string; proc?: ChildProcess; log?: string } | undefined;
 	let stopping = false;
 	let session: { info: LeRobotInfo; calls: number; steps: number } | undefined;
 
 	/** The policy server for these flags: attached, the one already started for them, or a new one. */
 	async function ensureServer(rename: Record<string, string>): Promise<RpcClient> {
-		const url = flag("lerobot-url");
+		const url = flag("url");
 		if (url) {
 			if (server?.key !== `url ${url}`) {
 				server = { rpc: new RpcClient(url), key: `url ${url}` };
@@ -186,14 +259,15 @@ export function lerobot(
 		}
 		const args = [
 			"-m",
-			"pi_embodied_services.components.lerobot_policy_server",
+			kind.server,
 			"--policy",
-			flag("lerobot-policy"),
-			...(flag("lerobot-revision") ? ["--revision", flag("lerobot-revision")] : []),
+			named(),
+			...(flag("revision") ? [rl ? "--sha256" : "--revision", flag("revision")] : []),
+			...(rl && pi.getFlag("rl-trust") === true ? ["--trust"] : []),
 			...(Object.keys(rename).length ? ["--rename", JSON.stringify(rename)] : []),
-			...(flag("lerobot-device") ? ["--device", flag("lerobot-device")] : []),
+			...(flag("device") ? ["--device", flag("device")] : []),
 			// The deployment's GPU (PI_EMBODIED_CUDA_DEVICE, else its cuda_device), as the env servers get it.
-			...(cudaDevice(pi) ? ["--cuda-device", cudaDevice(pi)] : []),
+			...(!rl && cudaDevice(pi) ? ["--cuda-device", cudaDevice(pi)] : []),
 		];
 		const key = JSON.stringify(args);
 		const live = server?.proc && server.proc.exitCode === null && server.proc.signalCode === null;
@@ -201,11 +275,11 @@ export function lerobot(
 		if (server?.proc) await shutdown(server.proc, server.rpc);
 		const root = servicesDir(pi);
 		const owned = startService({
-			python: lerobotPython(pi),
+			python: rl ? python(pi, "rl_policy", ["PI_EMBODIED_RL_PYTHON"]) : lerobotPython(pi),
 			args,
 			cwd: root,
 			env: servicesEnv({ root, python: "" }),
-			log: (port) => join(tmpdir(), `pi-embodied-lerobot-${port}.log`),
+			log: (port) => join(tmpdir(), `pi-embodied-${kind.field.replace("_", "-")}-${port}.log`),
 			// A first run downloads the checkpoint and builds the policy on the GPU.
 			readyMs: 900_000,
 		});
@@ -231,7 +305,7 @@ export function lerobot(
 	async function run(steps?: number, signal?: AbortSignal, watched = false): Promise<LeRobotRun> {
 		const s = current();
 		const rpc = server?.rpc;
-		if (!session || !s || !rpc) throw new Error("lerobot_act needs --lerobot-policy (see the session start)");
+		if (!session || !s || !rpc) throw new Error(`${kind.tool} needs --${kind.prefix}-policy (see the session start)`);
 		const live = session;
 		if (steps !== undefined && !(Number.isInteger(steps) && steps >= 1))
 			throw new Error(`steps must be a whole number of at least 1, not ${steps}`);
@@ -246,7 +320,7 @@ export function lerobot(
 		let stop: LeRobotRun["stop_reason"] = "budget";
 		let policyMs = 0;
 		let error: string | undefined;
-		const w = watched ? await watchRun?.("lerobot_act", { instruction: task }) : undefined;
+		const w = watched ? await watchRun?.(kind.tool, { instruction: task }) : undefined;
 		try {
 			while (executed < budget) {
 				const why = s.over();
@@ -254,7 +328,7 @@ export function lerobot(
 					stop = why;
 					break;
 				}
-				if (signal?.aborted) throw new Error("lerobot_act interrupted");
+				if (signal?.aborted) throw new Error(`${kind.tool} interrupted`);
 				const obs = await s.observe(signal);
 				const t0 = performance.now();
 				const raw = await rpc.call<unknown>("policy.select_action", {}, 120_000, [obs, task], signal);
@@ -274,7 +348,7 @@ export function lerobot(
 			// The steps taken moved the environment, also when an error or an interrupt ended the call.
 			live.calls++;
 			live.steps += executed;
-			pi.appendEntry(LEROBOT_ENTRY, {
+			pi.appendEntry(kind.entry, {
 				kind: "act",
 				requested_steps: budget,
 				executed_steps: executed,
@@ -298,8 +372,8 @@ export function lerobot(
 	let registered = false;
 	const register = () =>
 		tool(
-			"lerobot_act",
-			DESCRIPTION,
+			kind.tool,
+			kind.description,
 			Type.Object({
 				steps: Type.Optional(
 					Type.Integer({
@@ -318,7 +392,7 @@ export function lerobot(
 				if (s && why) return s.present({ error: why });
 				const done = await run(steps, signal, true);
 				// `run` throws without a spec: one is there.
-				return (current() as LeRobotSpec).present({ lerobot: done });
+				return (current() as LeRobotSpec).present({ [kind.field]: done });
 			},
 		);
 
@@ -326,15 +400,18 @@ export function lerobot(
 		/** Start or attach the policy server (with a policy) and name the tool to activate. Throws when it cannot run. */
 		async start(): Promise<string[]> {
 			session = undefined;
-			const rename = parseRename(flag("lerobot-rename"));
+			const rename = parseRename(flag("rename"));
 			if (!on()) {
-				const stray = ["lerobot-revision", "lerobot-rename", "lerobot-device"].filter((f) => flag(f));
+				const stray = ["revision", "rename", "device"].filter((f) => flag(f));
+				if (rl && pi.getFlag("rl-trust") === true) stray.push("trust");
 				if (stray.length)
-					throw new Error(`${stray.map((f) => `--${f}`).join(", ")} configure --lerobot-policy: it needs one`);
+					throw new Error(
+						`${stray.map((f) => `--${kind.prefix}-${f}`).join(", ")} configure --${kind.prefix}-policy: it needs one`,
+					);
 				return [];
 			}
 			const s = current();
-			if (!s) throw new Error("--lerobot-policy: this robot has no LeRobot observation");
+			if (!s) throw new Error(`--${kind.prefix}-policy: this robot has no ${kind.name} observation`);
 			if (!registered) {
 				registered = true;
 				register();
@@ -342,20 +419,20 @@ export function lerobot(
 			const rpc = await ensureServer(rename);
 			const info = await rpc.call<LeRobotInfo>("policy.info", {}, 30_000);
 			// An attached server must be the checkpoint the flags name.
-			const named = flag("lerobot-policy");
+			const asked = named();
 			const differs = [
-				named && info.model !== named ? `policy ${info.model} (flags: ${named})` : "",
-				flag("lerobot-revision") && info.revision !== flag("lerobot-revision")
-					? `revision ${info.revision} (flags: ${flag("lerobot-revision")})`
+				asked && info.model !== asked ? `policy ${info.model} (flags: ${asked})` : "",
+				flag("revision") && info.revision !== flag("revision")
+					? `revision ${info.revision} (flags: ${flag("revision")})`
 					: "",
 				!sameRename(info.rename ?? {}, rename) ? `rename ${JSON.stringify(info.rename)}` : "",
 				// A server this module starts gets the flag; an attached one runs where it was started.
-				flag("lerobot-url") && flag("lerobot-device") && info.device !== flag("lerobot-device")
-					? `device ${info.device} (flags: ${flag("lerobot-device")})`
+				flag("url") && flag("device") && info.device !== flag("device")
+					? `device ${info.device} (flags: ${flag("device")})`
 					: "",
 			].filter(Boolean);
 			if (differs.length)
-				throw new Error(`the LeRobot policy server runs ${differs.join(", ")}, not what the flags ask for`);
+				throw new Error(`the ${kind.name} policy server runs ${differs.join(", ")}, not what the flags ask for`);
 			const want = info.action.shape.reduce((a, b) => a * b, 1);
 			if (want !== s.actionSize())
 				throw new Error(
@@ -371,12 +448,12 @@ export function lerobot(
 					.map(([k, v]) => `${k} [${v.join(", ")}]`)
 					.join(", ");
 				throw new Error(
-					`the observation does not fit ${info.model}: ${check.problems.join("; ")}. The environment gives ${provided || "nothing"}; --lerobot-rename maps names.`,
+					`the observation does not fit ${info.model}: ${check.problems.join("; ")}. The environment gives ${provided || "nothing"}${rl ? "" : "; --lerobot-rename maps names"}.`,
 				);
 			}
 			session = { info, calls: 0, steps: 0 };
-			pi.appendEntry(LEROBOT_ENTRY, { kind: "start", ...info, ...(server?.log ? { server_log: server.log } : {}) });
-			return ["lerobot_act"];
+			pi.appendEntry(kind.entry, { kind: "start", ...info, ...(server?.log ? { server_log: server.log } : {}) });
+			return [kind.tool];
 		},
 		run,
 		/** Whether this episode has a policy (--lerobot-policy, after `start`). */
@@ -385,12 +462,12 @@ export function lerobot(
 		result: (): Json =>
 			session
 				? {
-						lerobot: session.info.model,
-						lerobot_revision: session.info.revision,
-						lerobot_type: session.info.type,
-						lerobot_version: session.info.lerobot,
-						lerobot_calls: session.calls,
-						lerobot_steps: session.steps,
+						[kind.field]: session.info.model,
+						[`${kind.field}_revision`]: session.info.revision,
+						[`${kind.field}_type`]: session.info.type,
+						...(rl ? {} : { lerobot_version: session.info.lerobot }),
+						[`${kind.field}_calls`]: session.calls,
+						[`${kind.field}_steps`]: session.steps,
 					}
 				: {},
 	};

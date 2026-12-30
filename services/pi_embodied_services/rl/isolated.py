@@ -38,6 +38,9 @@ it judges) ends the job with exit 4, so a caller can tell it from a refusal of t
 makes the checks of the checker a job makes before anything runs, and nothing else: a caller that
 hands every job the same checker asks once, before its first job.
 
+The trainer is ``ppo-numpy`` (``rl/ppo.py``): another ``--trainer`` is refused, since torch starts threads
+and imports modules as it goes, and the sandbox allows neither.
+
 ``--kwargs`` are the environment's keyword arguments (``rl/env_kwargs.py``). A file among them is
 digested here once, and every environment of the job is held to that digest: this process's, and
 the child's, which is made, and its file checked, before the child enters the sandbox, since the
@@ -71,6 +74,8 @@ import numpy as np
 from pi_embodied_services.rl import gen_task, ppo, sandbox
 from pi_embodied_services.rl.env_kwargs import EnvKwargs, child_setup, make_as_parent
 from pi_embodied_services.rl.reward import (
+    MAX_TERMS,
+    TERM_NAME,
     RewardError,
     check_function,
     check_reward,
@@ -192,8 +197,24 @@ def read_policy(path: Path, sp: dict, hidden: int) -> dict:
     return got
 
 
+def _terms(given) -> dict[str, float]:
+    if not isinstance(given, dict) or not 1 <= len(given) <= MAX_TERMS:
+        raise SandboxError(f"a curve point's terms are not 1 to {MAX_TERMS} numbers")
+    for name, v in given.items():
+        if not TERM_NAME.fullmatch(name):
+            raise SandboxError("a curve point names a term by no identifier")
+        if (
+            isinstance(v, bool)
+            or not isinstance(v, (int, float))
+            or not math.isfinite(v)
+        ):
+            raise SandboxError(f"a curve point's term {name} is not a number")
+    return {name: float(v) for name, v in given.items()}
+
+
 def read_curve(path: Path) -> list[dict]:
-    """The child's curve: a list of ``{steps, episodes, mean_return, mean_task_return}``; SandboxError otherwise."""
+    """The child's curve: a list of ``{steps, episodes, mean_return, mean_task_return}``, with ``terms``
+    (names and numbers, ``rl/reward.py``) where the program returned them; SandboxError otherwise."""
     data = sandbox.read_file(path, CURVE_BYTES, "curve")
     try:
         curve = json.loads(data.decode("utf-8"))
@@ -220,6 +241,8 @@ def read_curve(path: Path) -> list[dict]:
             ):
                 raise SandboxError(f"a curve point's {key} is not a number")
             point[key] = None if v is None else float(v)
+        if "terms" in p:
+            point["terms"] = _terms(p["terms"])
         out.append(point)
     return out
 
@@ -379,8 +402,18 @@ def main(argv=None) -> int:
         type=int,
         help="steps per judged episode (default: the env's limit)",
     )
+    ap.add_argument("--trainer", default="ppo-numpy", help="ppo-numpy only")
     for f in fields(ppo.Config):
         ap.add_argument(f"--{f.name}", type=type(f.default), default=f.default)
+    # Asked first: another trainer's hyperparameters are not this job's.
+    trainer = ap.parse_known_args(argv)[0].trainer
+    if trainer != "ppo-numpy":
+        print(
+            f"rl.isolated: --trainer {trainer} does not run in the sandbox (it needs torch, whose threads and "
+            "late imports the sandbox refuses): a program a model wrote is trained with ppo-numpy only",
+            file=sys.stderr,
+        )
+        return 1
     args = ap.parse_args(argv)
     if args.check:
         if args.checker is None:

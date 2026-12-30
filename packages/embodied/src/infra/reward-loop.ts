@@ -15,10 +15,24 @@
  * the next round's prompt carries them best first, each with its feedback, the account names them per round, and with
  * a record store every round ends in an `archive` record. The archive is the loop's own selection: the lineage above,
  * and what a `reward` revision proposes to the gate, are the same with any k.
+ *
+ * Options, each off by default and then in no prompt and no account:
+ * - `--terms`: a program may return `(total, {name: value})`. A program that does has each term's sum over an episode
+ *   in its feedback, along the curve with its largest, mean and least value, and what to read from it: the reflection of
+ *   Eureka (eureka/utils/prompts at 9eee428), as HARBOR and Agentic_Skill_Discovery also show per-term statistics.
+ *   Terms in a program are taken without the flag too; the flag is what tells the proposer of them.
+ * - `--source`: the prompt shows the environment's code with its reward cut out (rl/describe.py), as Eureka, DrEureka,
+ *   AnyBipe and SDS show the proposer code of the environment.
+ * - `--rank checker`: programs are ranked by the share of episodes the task's checker passes, not by the environment.
+ * - `--corrections <n>`: a program that was refused or failed goes back with the reason for the same sample, as in
+ *   Agentic_Skill_Discovery and Prompt2Policy, before the round goes on.
+ * - `--archive <scheme>`: islands, MAP-Elites niches or a softmax draw over the k best (./population.ts). Each sample
+ *   then has a prompt of its own, from the one or two parents drawn for it.
  */
 
 import { createHash } from "node:crypto";
 import type { Kwargs } from "./env-kwargs.ts";
+import type { Origin, Scheme } from "./population.ts";
 import type { Evaluation, Training } from "./rl-train.ts";
 
 /** The environment as `rl.describe` prints it. */
@@ -38,6 +52,8 @@ export type EnvDescription = {
 	info_keys?: string[];
 	/** The environment's own documentation, without what it says of its reward; null when it has none. */
 	documentation?: string | null;
+	/** The environment class's code without its reward: only when it was asked for (`rl.describe --source`). */
+	source?: string;
 };
 
 export type Candidate = {
@@ -55,6 +71,12 @@ export type Candidate = {
 	train: string | null;
 	/** Ids in the record store, when there was one. */
 	records: { reward: string; checkpoint: string } | null;
+	/** With --corrections: why each program of this sample before the last did not stand. */
+	corrected?: string[];
+	/** With --archive: what the program was proposed from. */
+	origin?: Origin;
+	/** With --archive cells: the numbers it is placed by, null when its training lacks one of them. */
+	descriptor?: number[] | null;
 };
 
 /** The environment's own reward trained as every candidate is: what a program has to beat. */
@@ -76,7 +98,15 @@ export type Loop = {
 	 */
 	checker?: { file: string; sha256: string; horizon: number | null };
 	/** The score a candidate is ranked by. */
-	fitness: "success_rate" | "mean_task_return";
+	fitness: "success_rate" | "mean_task_return" | "checker_rate";
+	/** --terms: the proposer was told that a program may return its terms. */
+	terms?: true;
+	/** --source: the SHA-256 of the environment's code as the prompts showed it. */
+	source_sha256?: string;
+	/** --corrections, when above 0. */
+	corrections?: number;
+	/** --archive: the scheme that keeps the programs, and with which numbers. */
+	population?: Scheme;
 	/** How many of the best programs the loop keeps (--keep), when more than one; an account without it kept one. */
 	keep?: number;
 	/** Left out of an account without one (--no-baseline). */
@@ -104,6 +134,20 @@ export const SYSTEM_PROMPT = [
 	"The program may import math and numpy only, and nothing else; keep the reward's scale moderate (roughly within [-10, 10] per step).",
 	"Before the block, at most a few sentences on the idea.",
 ].join("\n");
+
+/** What the system prompt adds with --terms. */
+export const TERMS_TEXT = [
+	"Better, return a pair: that float, and a dict of the terms it is the sum of, by name (at most 16; names are identifiers, values finite floats).",
+	"You are then shown how each term went during training. Where a term is squashed, for example by an exponential, give it a scale of its own as a named constant.",
+].join("\n");
+
+/** What the system prompt adds with --rank checker, where the first lines name the environment's own measure. */
+export const CHECKER_TEXT =
+	"For this task the judge is a checker written for it, which passes or fails each episode of the trained policy: the share it passes is what counts, not the environment's own return.";
+
+/** The proposer's system prompt: SYSTEM_PROMPT as it is unless an option adds to it. */
+export const systemPrompt = (o: { terms?: boolean; checker?: boolean } = {}) =>
+	[SYSTEM_PROMPT, ...(o.terms ? [TERMS_TEXT] : []), ...(o.checker ? [CHECKER_TEXT] : [])].join("\n");
 
 /** The environment's own reward as a program: a loop's baseline. */
 export const OWN_REWARD = 'def reward(obs, action, next_obs, info):\n    return float(info["task_reward"])\n';
@@ -133,11 +177,39 @@ export function describeTask(task: string, d: EnvDescription): string {
 	if (d.reward_threshold !== null) lines.push(`The environment counts a return of ${d.reward_threshold} as solved.`);
 	lines.push(`A first observation (reset from seed 0): [${d.first_observation.join(", ")}]`);
 	if (d.documentation) lines.push("", "The environment's own documentation:", d.documentation);
+	if (d.source)
+		lines.push(
+			"",
+			"The environment's code, without its reward (`...` stands where it was):",
+			"```python",
+			d.source.trimEnd(),
+			"```",
+			"reward() is given the observations, not this object: use the code to see what each number of them means.",
+		);
 	return lines.join("\n");
 }
 
-/** A trained candidate's training feedback: the fitness, then its curve (at most `points` points). */
-export function feedback(t: Training, points = 10): string {
+/** The terms' part of a feedback: per term its values along the shown points, their range, and what to read from them. */
+function termsText(shown: Training["curve"]): string[] {
+	const with_ = shown.filter((p) => p.terms);
+	const names = [...new Set(with_.flatMap((p) => Object.keys(p.terms as Record<string, number>)))];
+	if (!names.length) return [];
+	return [
+		"Each term's sum over an episode, at the same steps:",
+		...names.map((n) => {
+			const v = with_.map((p) => p.terms?.[n] ?? 0);
+			const mean = v.reduce((a, b) => a + b, 0) / v.length;
+			return `  ${n}: [${v.map(fmt).join(", ")}], max ${fmt(Math.max(...v))}, mean ${fmt(mean)}, min ${fmt(Math.min(...v))}`;
+		}),
+		"How to read the terms: a term whose values stay nearly the same is one the training could not optimise as it is, so change its scale or its constant, write it anew, or drop it; a term far larger than the others hides them, so scale it down; if the task itself never succeeds, write the whole reward anew.",
+	];
+}
+
+/**
+ * A trained candidate's training feedback: the fitness, then its curve (at most `points` points), then its terms when
+ * its program returned any. `checked`: the programs are ranked by the checker's rate, which is then given too.
+ */
+export function feedback(t: Training, points = 10, checked = false): string {
 	const e = t.evaluation;
 	const step = Math.max(1, Math.ceil(t.curve.length / points));
 	const shown = t.curve.filter((_, i) => i % step === 0 || i === t.curve.length - 1);
@@ -145,6 +217,12 @@ export function feedback(t: Training, points = 10): string {
 		`Evaluation of the final policy over ${e.episodes} episodes: mean task return ${fmt(e.mean_task_return)} (min ${fmt(e.min_task_return)}), mean episode length ${fmt(e.mean_length)}${e.success_rate === null ? "" : `, success rate ${fmt(e.success_rate)}`}.`,
 		"During training (steps: mean reward under your program / mean task return, over the last finished episodes):",
 		...shown.map((p) => `  ${p.steps}: ${fmt(p.mean_return)} / ${fmt(p.mean_task_return)}`),
+		...termsText(shown),
+		...(checked && t.checker
+			? [
+					`The task's checker passes ${fmt(t.checker.checker_rate)} of those evaluation episodes: programs are ranked by this.`,
+				]
+			: []),
 	].join("\n");
 }
 
@@ -206,10 +284,64 @@ export function roundPrompt(
 			"",
 			"Write a reward function that improves on all of them. Compare their training curves: keep the terms that the better ones share, and change the ones that fall short of the task; a term the policy ignores can be rescaled or dropped.",
 		);
-	const reasons = [...new Set(failed.map((f) => f.error))].slice(0, 4);
-	if (reasons.length)
-		parts.push("", "Programs of earlier rounds that could not be trained, and why:", ...reasons.map((r) => `- ${r}`));
+	parts.push(...reasonsText(failed));
 	return parts.join("\n");
+}
+
+function reasonsText(failed: { error: string }[]): string[] {
+	const reasons = [...new Set(failed.map((f) => f.error))].slice(0, 4);
+	return reasons.length
+		? ["", "Programs of earlier rounds that could not be trained, and why:", ...reasons.map((r) => `- ${r}`)]
+		: [];
+}
+
+/**
+ * The prompt for one candidate of an archive (--archive): from nothing, a change of one parent, or a combination of
+ * two. The parents were drawn, so it does not call them the best.
+ */
+export function originPrompt(head: string, parents: Shown[], failed: { error: string }[]): string {
+	const parts = [head, ""];
+	const show = (e: Shown) => ["```python", e.source.trimEnd(), "```", "", e.feedback];
+	if (!parents.length) parts.push("Write a reward function for this task.");
+	else if (parents.length === 1)
+		parts.push(
+			"A reward function tried before:",
+			...show(parents[0]),
+			"",
+			"Write a new reward function by changing this one: change, add or drop one term, guided by its training curve.",
+		);
+	else
+		parts.push(
+			...parents.flatMap((e, i) => [`${i ? "Another" : "A"} reward function tried before:`, ...show(e), ""]),
+			"Write a new reward function that combines the two: take from each the terms its training curve speaks for.",
+		);
+	parts.push(...reasonsText(failed));
+	return parts.join("\n");
+}
+
+/** The longest prompt a correction builds: it is one argument of a command, which Linux caps at 128 KiB. */
+const ARGUMENT = 120 << 10;
+
+/** The prompt that asks for the same sample again: the first prompt, the reply, and why its program did not stand. */
+export function rewardCorrection(prompt: string, reply: string, reason: string): string {
+	const fits = Buffer.byteLength(prompt) + Buffer.byteLength(reply) + 1024 <= ARGUMENT;
+	return [
+		prompt,
+		"",
+		"Your last reply:",
+		fits ? reply.trim() : "(It is too long to be shown here.)",
+		"",
+		// After the reply: a model that reads the reply last copies it.
+		`Its program could not be trained. Reason: ${reason}`,
+		"Write the whole program again without that fault.",
+	].join("\n");
+}
+
+/** `--corrections`: how many times a sample may be asked again, 0 to 3. */
+export function correctionCount(given: string | undefined): number {
+	if (given === undefined) return 0;
+	if (!/^[0-3]$/.test(given)) throw new Error(`--corrections must be a whole number from 0 to 3, not ${given}`);
+	return Number(given);
 }
 
 /**
@@ -226,8 +358,15 @@ export function extractProgram(reply: string): { source: string } | { error: str
 	return { source };
 }
 
-/** The fitness of a trained candidate: its success rate when the environment reports one, else its mean task return. */
-export function score(e: Evaluation, fitness: Loop["fitness"]): number {
+/**
+ * The fitness of a trained candidate: its success rate when the environment reports one, else its mean task return; under
+ * `checker_rate` the rate of the loop's checker, which every training of such a loop has.
+ */
+export function score(e: Evaluation, fitness: Loop["fitness"], checkerRate?: number): number {
+	if (fitness === "checker_rate") {
+		if (checkerRate === undefined) throw new Error("a loop ranked by its checker has a training without its rate");
+		return checkerRate;
+	}
 	return fitness === "success_rate" && e.success_rate !== null ? e.success_rate : e.mean_task_return;
 }
 
@@ -236,7 +375,7 @@ export function score(e: Evaluation, fitness: Loop["fitness"]): number {
  * whose environment reported no success is scored by its mean task return, and the name says so.
  */
 export const scoreRule = (fitness: Loop["fitness"]) =>
-	fitness === "success_rate" ? "success_rate_else_mean_task_return" : "mean_task_return";
+	fitness === "success_rate" ? "success_rate_else_mean_task_return" : fitness;
 
 /** The best trained candidate: the highest score, the earlier one on a tie. */
 export function bestOf(candidates: Candidate[]): Loop["best"] {
@@ -278,7 +417,7 @@ export function loopText(l: Loop): string {
 	// Ranked by the success rate only where the environment reported one for every trained candidate (`score`).
 	const rate =
 		l.fitness === "success_rate" && l.candidates.some((c) => c.evaluation && c.evaluation.success_rate !== null);
-	const measure = rate ? "success rate" : "mean task return";
+	const measure = l.fitness === "checker_rate" ? "checker rate" : rate ? "success rate" : "mean task return";
 	const lines = [
 		`${l.env}: ${l.candidates.length} candidates over ${l.rounds} rounds (${n("trained")} trained, ${n("refused")} refused, ${n("failed")} failed), ranked by ${measure}`,
 	];
@@ -288,6 +427,8 @@ export function loopText(l: Loop): string {
 	}
 	const last = l.archive?.at(-1);
 	if (l.keep && last) lines.push(`archive: the best ${l.keep} kept, ${last.elites.length} after round ${last.round}`);
+	if (l.population && last)
+		lines.push(`archive: ${l.population.kind}, ${last.elites.length} kept after round ${last.round}`);
 	const own = l.baseline;
 	if (own)
 		lines.push(

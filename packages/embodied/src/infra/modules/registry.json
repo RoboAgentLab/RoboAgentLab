@@ -354,7 +354,7 @@
 		{
 			"id": "exec/policy",
 			"state": "exists",
-			"title": "a learned policy checkpoint (imitation or RL)"
+			"title": "a learned policy checkpoint: LeRobot's, or an RL policy as arrays or ONNX (gym bridge)"
 		},
 		{
 			"id": "exec/osc",
@@ -374,7 +374,7 @@
 		{
 			"id": "exec/rl_train",
 			"state": "partial",
-			"title": "reinforcement-learning training"
+			"title": "reinforcement-learning training (the services' PPO, Stable-Baselines3 PPO, SAC, TD3 and HER, rsl_rl on vectorised environments; no distillation, no model-based RL, no real robot)"
 		},
 		{
 			"id": "exec/pddl",
@@ -514,7 +514,7 @@
 		{
 			"id": "mem/archive",
 			"state": "partial",
-			"title": "candidates of a search (the top-k elites of the reward loop and of the morphology search, an archive record per round; islands, MAP-Elites cells and Pareto fronts not yet)"
+			"title": "candidates of a search (the top-k elites of the reward loop and of the morphology search; for the reward loop also islands, MAP-Elites cells and a softmax draw of the parents; an archive record per round; no Pareto fronts)"
 		},
 		{
 			"id": "infra/eval",
@@ -589,12 +589,12 @@
 		{
 			"id": "infra/reward_loop",
 			"state": "partial",
-			"title": "reward design loop"
+			"title": "reward design loop (per-term feedback, the environment's code, corrections and ranking by a checker as options; no judge of videos, no learned reward)"
 		},
 		{
 			"id": "infra/curriculum",
 			"state": "partial",
-			"title": "curriculum generation"
+			"title": "curricula: stages a model writes, a task sampler over a success ledger, a ladder of environment levels"
 		},
 		{
 			"id": "evo/gate",
