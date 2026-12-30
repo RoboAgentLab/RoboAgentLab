@@ -2732,7 +2732,7 @@ harness may declare them. Both are refused where no reply is a model's own: Moto
 with `ensemble/`, `score/`, `roles/` and `human/` models, which work on native calls.
 
 The formats are those several works share. Tagged blocks: Guava, TinyAstral, PyRUA-Coder and the agentic policies
-tutorial. One JSON object: LADDER's PSP agent, VoLo, REAL's Qwen agent, HomeBody, RoboWits. One call a reply: RoboWild
+tutorial. One JSON object: LADDER's PSP agent, VoLo, REAL's Qwen agent, HomeBody. One call a reply: RoboWild
 (the others are refused), REAL and SpaceMind (only the first runs). The method, not the code, is theirs, and none of
 their numbers is reproduced by this.
 
