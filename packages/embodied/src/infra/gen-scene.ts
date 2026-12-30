@@ -540,7 +540,13 @@ export function settleArgs(given: { settle?: string; penetration?: string }): st
 /** What a job of the services' `scenes` that exited non-zero said last of itself (`scenes.gen: ...`), capped. */
 export function jobReason(
 	stderr: string,
-	job: "scenes.gen" | "scenes.gen_asset" | "scenes.variants" | "scenes.capture" | "scenes.reconstruct" = "scenes.gen",
+	job:
+		| "scenes.gen"
+		| "scenes.gen_asset"
+		| "scenes.variants"
+		| "scenes.capture"
+		| "scenes.reconstruct"
+		| "scenes.task_gen" = "scenes.gen",
 ): string {
 	const lines = stderr.trim().split("\n").filter(Boolean);
 	const own = lines.filter((l) => l.startsWith(`${job}: `)).at(-1);

@@ -417,7 +417,68 @@ alone do not show one. A correction is judged on the next `--episodes` seeds, so
 and `expert` records. It names the environment's `--kwargs` as a composition does, `kwargs` and `assets` (the files
 by digest) each only when there are some, so a task admitted with none is the record, with the id, that the same
 task was before the job took any. A task is generated for an environment that exists: its scene is another module's
-(`infra/gen_scene`, next), and so are its articulated objects (`infra/gen_asset`, after it).
+(`infra/gen_scene`, below), and so are its articulated objects (`infra/gen_asset`, after it). An environment generated with
+its task is the next section's.
+
+#### Tasks on a generated scene
+
+`gen-env.mjs` (`src/infra/gen-env.ts`) generates the environment with the task. A proposer writes one JSON object: a
+scene of version 2 or a template of many (`infra/gen_scene`, next), who acts, where things start, a goal, and what must
+never be. The goal is data over the scene's things and not a program:
+
+```bash
+node packages/embodied/src/scripts/gen-env.mjs <dir> --idea "put something into something" --model <provider/id> \
+  --python <python with mujoco> --store <dir>
+node packages/embodied/src/scripts/gen-env.mjs <dir> --scene <spec.json or scene record> --proposals <dir> --python ...
+```
+
+```json
+{"version": 1, "name": "cup_in_tray", "instruction": "Put the cup into the tray.", "scene": {"version": 2, "...": "..."},
+ "goal": {"all": [{"in": ["cup", "tray"]}, {"not": {"held": "cup"}}, {"still": "cup", "under": 0.05}]},
+ "never": [{"moved": "glass", "by": 0.05}], "horizon": 200}
+```
+
+The predicates are `on`, `in`, `touch`, `held`, `near`, `joint`, `moved`, `upright` and `still`; `all`, `any`, `not`,
+`order` (one after the other) and `for` (without a break for so many seconds) put them together
+(`services/pi_embodied_services/scenes/goals.py` states each). `on` and `held` are read off contact forces, which one
+knock can make, so either changes, to yes or to no, only after it has been so for 0.2 s; `"lasting"` beside it is
+another time, and 0 is none. The rule holds in `never` too. What an episode begins with counts at once.
+
+The admission job (`python -m pi_embodied_services.scenes.task_gen`) tries a task gate by gate, on `--episodes` (5)
+seeds: every scene stands and nothing is in anything else; two resets with one seed begin the same episode; the goal
+does not hold at the start; nobody acting neither reaches it nor breaks a rule; a random policy reaches it in at most
+`--max-random` (0) of its episodes; and the expert, an `act(obs, step)` as above, reaches it in at least `--min-expert`
+(0.8). A task that came without an expert is admitted and marked not `proven`. A reply that fails goes back at most
+`--corrections` (2) times with the reasons, some steps of an episode that shows them with what each part of the goal
+said, and how overlapping things could be parted; a correction is judged on the next seeds. A task that asks the same
+of the same scene as one in the store, or as an earlier one of the run, is refused, whatever it is called.
+
+What data cannot say may come as Python: `reward(state, action)`, `success(state)`, `observe(state)` and
+`reset(state, draws)`. The program is never imported by the platform. It runs in a process of its own, under a uid that
+no other program has, the expert's included, and is asked over a socket; its answers are checked as data. Only a server
+that is root on Linux can give it that uid. Anywhere else a task with a program is refused, and there is no waiver. A
+`success` is asked beside the goal and both must hold; a `reward` must pay the expert more than the random policy.
+
+An admission's directory is the environment: `PiTask-v0` (`scenes/task_env.py`) takes `{"task": "<dir>/task.json"}` and
+finds the scene in the `files` beside it. Whoever acts is the scene's robot, each joint driven to a place, or a gripper
+that floats: a hand with two fingers, moved in x, y, z and about the vertical. Without a `reward` the step that does the
+task pays 1. The command that trains on it is printed. An admitted task is a `task` record whose parents are its
+`checker` (the goal, the rules, and the program if it has a `success`), its `expert` if it has one, and the `scene`
+record it was made for. `rl-report.mjs --parent <task>` ties a training to it by the task file's digest. `--judge
+<admission dir> --expert <act.py>` tries another expert on an admitted task, whose goal is then the frozen judge, and
+keeps one that passes as an `expert` record under the task.
+
+PhysHow admits a task when its scene is stable, its goal is unmet by an idle robot and a reference solution reaches it
+without breaking a rule, over five seeds. GenSim, GenSim2, OMNI-EPIC and robocommons have a model write the environment
+with its success test, and RoboGen a configuration of the scene with the task's steps. The methods are reused, none of
+their code.
+
+Not covered: a curriculum over generated environments, and proposals chosen by what a policy has learned or how new a
+task is (OMNI-EPIC's judge of interestingness): a proposer is told the tasks there are, and an exact repetition is
+refused, no more. Also not: a library of earlier tasks' code to retrieve from, a graded score or a
+rubric, a success judged by a model from pictures, terrains and rooms, PDDL domains, a simulator other than MuJoCo,
+pictures as observations, and an expert that is planned from the goal and not written. A task written by a model has not
+been run here: `--model` is tested with a stand-in for pi, and the admission job with proposals written by hand.
 
 #### Experts on a robot's simulator
 
@@ -482,8 +543,8 @@ expert plans and succeeds, AW-0 replays validated programs without a model, and 
 over randomized layouts. The methods are reused, none of their code.
 
 Not covered: experts written for the environment (GenSim2's solver configurations, PhysHow's reference solutions beside a
-generated environment), a frozen checker as the judge (the checkers of `infra/gen_checker` read gymnasium
-trajectories), collision-free motion planners and Arcadia's navigation follower, experts that keep a policy's state between
+generated environment; for a task on a generated scene an `act(obs, step)` comes with it, see above), a frozen checker as the judge
+of a program for a robot (the checkers of `infra/gen_checker` read gymnasium trajectories or a generated scene), collision-free motion planners and Arcadia's navigation follower, experts that keep a policy's state between
 calls, mixing an expert's actions with a policy's, and collecting on Metaworld, ManiSkill and Genesis, whose experts can be
 verified but whose env servers do not hand a program's steps back. A program written by a model has not been run here:
 `--model` is tested with a stand-in for pi.
@@ -2169,6 +2230,8 @@ environment its job did not run on. For a task: the job's `env` is the task's; i
 `checker.horizon` are the task's `checker_sha256` and `horizon`; and its `kwargs` and `assets` (by kwarg name and
 digest, never by path) are the task's. For a scene: the job's `env` is `PiScene-v0`, its `imports` are exactly
 `pi_embodied_services.scenes.env`, its `assets.scene.sha256` is the scene's `xml_sha256`, and it had no checker.
+For a task on a generated scene (`gen-env.mjs`): `PiTask-v0`, exactly `pi_embodied_services.scenes.task_env`, the task
+file's digest as `assets.task.sha256`, no other kwargs, and no checker, since the goal is the environment's own.
 The id is a name any imported module can register an environment under, so a job with another import, or one more,
 is refused: its success flag need not be the platform's. The goal a scene was trained for (`task`, `target`, `body`,
 `radius`, `start`) is the environment's and not the scene's: it is not compared, and it stays in the report's
@@ -2184,7 +2247,8 @@ revision is accepted when the report's success rate reaches `--threshold` over a
 episodes, and rejected below it; a report of fewer episodes, or one whose parents do not name the candidate, decides
 nothing. The gate also reads the judge the report names (`composition.params.judge`). For a task or scene candidate
 under a threshold gate (`train_success`, `held_out`), the report must name the candidate's own judge: the task's
-checker by SHA-256 (`checker:<sha256>`), `env` for a scene. A report that names another judge decides nothing, and
+checker by SHA-256 (`checker:<sha256>`), `env` for a scene and for a task on a generated scene, whose goal the
+environment holds. A report that names another judge decides nothing, and
 neither does one that names none: that is a report `eval-report.mjs --parent` wrote, which takes the record on
 trust, so nothing checked that its episodes ran in the candidate. The reports that qualify are the ones
 `rl-report.mjs --parent <task or scene>` writes after checking the tie above. One flow is unchanged:
@@ -3353,7 +3417,7 @@ does need the environment's own success, which is `{"environment": "success"}` h
 theirs, except for units mode's check, which is ported from Show-Harness; none of their numbers is reproduced by this.
 
 Not covered: object positions measured by perception, as TinyAstral and AtomHarness have them; predicates on contact,
-on a joint's fraction or on how long something held; the success functions that `infra/gen_checker` writes for a gym
+on a joint's fraction or on how long something held (the goals of a generated scene have these, `gen-env.mjs`, and a session does not); the success functions that `infra/gen_checker` writes for a gym
 environment, which run in training and not in a session; `value` on a tool whose text is not JSON, `run_code` among
 them; a check while the robot moves (that is `--replan-on monitor`); more than one judge. The checks are tested against
 stand-in robots and models; no real robot, simulator or vision model has run with the new flags yet.

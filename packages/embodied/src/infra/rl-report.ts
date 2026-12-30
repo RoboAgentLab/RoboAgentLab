@@ -28,6 +28,7 @@
 import { isBodyAsset } from "./asset.ts";
 import { assetDigests, kwargsParam } from "./env-kwargs.ts";
 import type { Composition, Episode, EvalReport } from "./eval-report.ts";
+import { isSceneTask, TASK_ENV_ID, TASK_ENV_MODULE } from "./gen-env.ts";
 import { ENV_ID, ENV_MODULE, type SceneBody } from "./gen-scene.ts";
 import type { TaskBody } from "./gen-task.ts";
 import { ENV_ID as BODY_ENV_ID, ENV_MODULE as BODY_ENV_MODULE, BODY_KWARG } from "./morphology.ts";
@@ -66,6 +67,10 @@ export function verdictsOf(t: Training): Judged {
  * the task's length); and its environment was made as the task's was: `kwargs` equal (none and `{}` alike) and
  * `assets` equal by kwarg name and digest, never by path.
  *
+ * A `task` on a scene (./gen-env.ts) has its goal in the environment, not in a checker: the job's `env` is PiTask-v0,
+ * its `imports` exactly the one module that registers it, its only file the task's (`assets.task`, by digest), it had
+ * no other kwargs and no checker.
+ *
  * A `scene`: the job's `env` is PiScene-v0, and its `imports` are exactly the one module that registers that id
  * (`pi_embodied_services.scenes.env`); its `assets.scene.sha256` (the file the `scene` kwarg named) is the scene's
  * `xml_sha256`; and it had no checker, so the judge is the environment's own success flag. The id alone is a string
@@ -80,6 +85,17 @@ export function verdictsOf(t: Training): Judged {
  * report's composition. An asset that is no body is no environment a job trains on.
  */
 export function environmentTie(t: Training, rec: { id: string; kind: string; body: unknown }): string | undefined {
+	if (rec.kind === "task" && isSceneTask(rec.body)) {
+		if (t.env !== TASK_ENV_ID) return `the job ran on ${t.env}: a task on a scene is trained on in ${TASK_ENV_ID}`;
+		if (!Array.isArray(t.imports) || t.imports.length !== 1 || t.imports[0] !== TASK_ENV_MODULE)
+			return `the job imported ${Array.isArray(t.imports) && t.imports.length ? t.imports.join(", ") : "nothing"}: ${TASK_ENV_ID} is the platform's only when ${TASK_ENV_MODULE} is its one import (--import)`;
+		if (canonical(assetDigests(t)) !== canonical(rec.body.assets))
+			return "the job's task file is not the task's (assets.task.sha256 differs)";
+		if (Object.keys(kwargsParam(t)).length) return "the job's environment was made with other kwargs than the task's";
+		if (t.checker)
+			return `the job was judged by a checker: the judge of a task on a scene is ${TASK_ENV_ID}'s own goal`;
+		return undefined;
+	}
 	if (rec.kind === "task") {
 		const task = rec.body as TaskBody;
 		if (t.env !== task.env) return `the job ran on ${t.env}, the task is of ${task.env}`;

@@ -112,6 +112,26 @@ def check_options(settle_s: float, penetration: float) -> None:
         raise ValueError(f"the penetration tolerance must be in [0, 1] metres, not {penetration}")  # fmt: skip
 
 
+def in_each_other(model, data, apart) -> list[tuple[float, str, str]]:
+    """The pairs of solid shapes that are in each other where ``data`` has them, with how deep, the deepest first.
+    ``apart`` are the pairs of links that never touch."""
+    import mujoco
+    import numpy as np
+
+    name = lambda g: mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g)  # noqa: E731
+    # What is welded to the same thing never collides: the fixed bodies and the ground are welded to the world.
+    welded = model.body_weldid[model.geom_bodyid]
+    solid = np.flatnonzero(model.geom_contype | model.geom_conaffinity)
+    free = np.zeros((model.nbody, model.nbody), dtype=bool)
+    for pair in apart:
+        i, j = (model.body(n).id for n in pair)
+        free[i, j] = free[j, i] = True
+    body = model.geom_bodyid[solid]
+    shapes = overlap.of_model(model, data, solid)
+    found = zip(*overlap.overlapping(shapes, welded[solid], lambda a, b: free[body[a], body[b]]))  # fmt: skip
+    return sorted(((float(d), name(solid[a]), name(solid[b])) for a, b, d in found), key=lambda p: -p[0])  # fmt: skip
+
+
 def audit(
     xml: str, settle_s: float = SETTLE_S, penetration: float = PENETRATION
 ) -> dict:
@@ -153,19 +173,9 @@ def audit(
 
     go(mujoco.mj_forward)
     report["loads"] = True
-    name = lambda g: mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g)  # noqa: E731
-    # What is welded to the same thing never collides: the fixed bodies and the ground are welded to the world.
-    welded = model.body_weldid[model.geom_bodyid]
     # A visual touches nothing, and is not asked about either.
     solid = np.flatnonzero(model.geom_contype | model.geom_conaffinity)
-    free = np.zeros((model.nbody, model.nbody), dtype=bool)
-    for pair in facts.get("apart", []):
-        i, j = (model.body(n).id for n in pair)
-        free[i, j] = free[j, i] = True
-    body = model.geom_bodyid[solid]
-    shapes = overlap.of_model(model, data, solid)
-    found = zip(*overlap.overlapping(shapes, welded[solid], lambda a, b: free[body[a], body[b]]))  # fmt: skip
-    pairs = sorted(((float(d), name(solid[a]), name(solid[b])) for a, b, d in found), key=lambda p: -p[0])  # fmt: skip
+    pairs = in_each_other(model, data, facts.get("apart", []))
     deep = [p for p in pairs if p[0] > penetration]
     report["start"] = {
         "deepest": pairs[0][0] if pairs else 0.0,

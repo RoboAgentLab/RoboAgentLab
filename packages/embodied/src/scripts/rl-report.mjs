@@ -14,7 +14,8 @@
  *
  * `evo/environment`: the parent may instead be the generated environment the job trained on, a `task` record
  * (gen-task.mjs; the job was judged by the task's checker: reward-loop.mjs --checker --horizon) or a `scene` record
- * (gen-scene.mjs; the job ran on PiScene-v0 with that scene's model). The job's account must be of that environment
+ * (gen-scene.mjs; the job ran on PiScene-v0 with that scene's model). A task on a generated scene (gen-env.mjs) ran on
+ * PiTask-v0 with that task's file, whose goal is the judge. The job's account must be of that environment
  * (src/infra/rl-report.ts environmentTie states the fields compared). The report is then the evidence of an
  * `environment` revision, which has no parent to beat: its gate is the policy's rate on the environment itself.
  *

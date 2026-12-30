@@ -351,6 +351,40 @@ test("a job is a job on a scene when it ran PiScene-v0 on the scene's model, jud
 	);
 });
 
+test("a job is a job on a task on a scene when it ran PiTask-v0 on the task's file, judged by the task's goal", () => {
+	const body = { env: "PiTask-v0", assets: { task: XML }, instruction: "Lift it.", horizon: 50, scene_sha256: "f".repeat(64) }; // biome-ignore format: one line
+	const task = makeArtifact("task", body, { pipeline: "infra/gen_task" });
+	const on = (sha256 = XML, name = "task") => ({
+		env: "PiTask-v0",
+		imports: ["pi_embodied_services.scenes.task_env"],
+		kwargs: {},
+		assets: { [name]: { file: "/runs/0/admission/task.json", sha256 } },
+	});
+	const tie = (over: Record<string, unknown>) =>
+		environmentTie(training(PROGRAM_A, [true, true, true, false], over), task);
+	assert.equal(tie(on()), undefined);
+	assert.equal(tie({ ...on(), checker: null }), undefined);
+	assert.equal(tie({ ...on(), env: "Reach-v0" }), "the job ran on Reach-v0: a task on a scene is trained on in PiTask-v0"); // biome-ignore format: one line
+	const only =
+		"PiTask-v0 is the platform's only when pi_embodied_services.scenes.task_env is its one import (--import)";
+	for (const [imports, said] of [
+		[undefined, "nothing"],
+		[[], "nothing"],
+		[["my_envs.task"], "my_envs.task"],
+		[["pi_embodied_services.scenes.task_env", "my_envs.task"], "pi_embodied_services.scenes.task_env, my_envs.task"],
+	] as const)
+		assert.equal(tie({ ...on(), imports }), `the job imported ${said}: ${only}`);
+	for (const other of [on("0".repeat(64)), on(XML, "scene"), { ...on(), assets: {} }, { ...on(), assets: { ...on().assets, store: on().assets.task } }]) // biome-ignore format: one line
+		assert.match(tie(other) ?? "", /task file is not the task's \(assets\.task\.sha256 differs\)/);
+	assert.match(tie({ ...on(), kwargs: { store: "/x" } }) ?? "", /made with other kwargs than the task's/);
+	assert.match(tie({ ...on(), ...judged() }) ?? "", /judged by a checker: the judge .* is PiTask-v0's own goal/);
+	// A task for that id with no scene is one with a checker, as any other environment's.
+	assert.match(
+		environmentTie(training(PROGRAM_A, [true], on()), taskOf({ env: "PiTask-v0" })) ?? "",
+		/had no checker/,
+	);
+});
+
 const BODY_PARAMS = { version: 1, family: "swimmer", links: [{}, {}, {}], joints: [{}, {}] };
 /** An articulated object's record as gen-asset.mjs stores one (`infra/gen_asset`): an asset that is no body. */
 const articulated = (name: string) => {

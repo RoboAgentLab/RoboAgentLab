@@ -14,7 +14,7 @@
 			"three coding-agent roles turn a text, a painting, a drawing or a video into an executable simulated world: one writes requirements that can be tested, one builds and repairs the world, one probes the frozen candidate with physical interventions and tests again",
 			"the release is the runner for the three roles, their skill files, helpers for MuJoCo and SAPIEN, the tooling that updates the experience library between runs, and two interventions that can be replayed; the libraries of the paper's ten rounds are not in it",
 			"the experience update is a step between runs with no acceptance test of its own (gate none)",
-			"not here: nothing of it runs here; gen-scene and gen-task here are a different, single-model route"
+			"not here: nothing of it runs here; gen-scene, gen-task and gen-env here are a different, single-model route"
 		]
 	},
 	"mode": "catalog",
