@@ -525,6 +525,17 @@ test("outside code mode use_skill runs one function as a program, under a progra
 		assert.ok(NON_MOTION.has(name) && OUTSIDE.has(name));
 });
 
+test("what the called functions reach is in the run's modules, and only that", async (t) => {
+	const dir = libraryOf(join(tmp(t), "lib"), [CODE]);
+	const modules = async (uses: string[]) => {
+		const f = await robot({ "skill-library": dir }, { uses });
+		assert.equal(f.refused, undefined);
+		return (await f.result()).modules as string[];
+	};
+	assert.ok((await modules(["get_state"])).includes("obs/proprio"));
+	assert.ok(!(await modules(["move_to"])).includes("obs/proprio"));
+});
+
 test("the arguments of use_skill reach the function as data, whatever text they hold", (t) => {
 	const args = { a: `"); import os #`, b: "line\nnext\u2028\u0000 \\ ' 雪 😀", c: [1, { d: null, e: true }] };
 	const program = skillProgram("f", args);

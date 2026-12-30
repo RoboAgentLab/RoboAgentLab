@@ -1557,7 +1557,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	const crewRun: RolesRun = {
 		moves,
 		looks: (t) =>
-			t === "recall" || (robotTools.includes(t) && NON_MOTION.has(t) && !["halt_arm", "rehearse_code"].includes(t)),
+			["recall", "load_skill", "find_skills"].includes(t) ||
+			(robotTools.includes(t) && NON_MOTION.has(t) && !["halt_arm", "rehearse_code"].includes(t)),
 		takesArm: (t) => armOf(t) !== undefined,
 		// A robot that does not list its arms (piper's two, say) names them in its motion tools' own `arm`.
 		arms: () => {
@@ -1794,6 +1795,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				...new Set([
 					...activated.flatMap((t) => (unitTools.includes(t) ? [] : (manifestTool(t) ?? []))),
 					...(co?.entries() ?? []),
+					// What the functions of a skill library call where use_skill runs them.
+					...(co?.skillEntries() ?? []),
 				]),
 			];
 			const pointed = unitTools.includes("point") ? (spec.units?.point?.provides ?? []) : [];

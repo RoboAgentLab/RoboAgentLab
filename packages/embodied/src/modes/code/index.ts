@@ -926,8 +926,12 @@ export function code(
 		programTool: (): string => (calling() ? USE_SKILL_TOOL : "run_code"),
 		/** How often the session's programs called each tool, and how many were killed before they said. */
 		toolCalls: () => ({ calls: { ...toolCalls }, uncounted }),
-		/** Outside code mode, the primitives a library's skills may call, and what a call of one runs under. */
-		skillEntries: (): ManifestEntry[] => (calling() ? entries : []),
+		/** Outside code mode, the primitives a library's skills call, and what a call of one runs under. */
+		skillEntries: (): ManifestEntry[] => {
+			if (!calling()) return [];
+			const used = new Set(toolDocs.flatMap((t) => t.uses ?? []));
+			return entries.filter((e) => used.has(e.name));
+		},
 		skillRun: (): Json | undefined =>
 			calling()
 				? {

@@ -2214,7 +2214,7 @@ when: The handle is lower than 0.2 m and nothing stands in front of it.
 
 It merges what the catalogued works keep apart: a document whose name and description are in the prompt and whose text
 is loaded by the planner (THEA, PhyAgentOS), a document with a program beside it (AW-0, RoboRSI, Skill-RSI), a status
-with usage counts and skills that call each other (RATs, LYRA), tests beside a skill (The Harness), a tool with which an
+with usage counts (RATs), skills that call each other (RATs, LYRA), tests beside a skill (The Harness), a tool with which an
 agent saves one (Agentic Policies Tutorial), and a review before others get it (SkillClaw). The name is the
 folder's; the function's is the same with `_` for `-`; `description` and `when` are one line each. `license`,
 `compatibility` and `metadata` may be there too, and any other key is refused, as are links, other files (`scripts/`,
