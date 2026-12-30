@@ -286,6 +286,9 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	// Nor does a run with --ask-operator: before the flags the planner could ask nobody.
 	"ask-operator": { introduced: "false", default: "false" },
 	"operator-answers": { introduced: "", default: "" },
+	// Nor one with --text-actions or --calls-per-turn one: before them every call was native, and every one of a reply ran.
+	"text-actions": { introduced: "", default: "" },
+	"calls-per-turn": { introduced: "many", default: "many" },
 	// Nor a MotorMind run with --mm-monitor: before the flag, nothing watched an attempt. Only that mode's provider
 	// registers it (../modes/motormind/provider.ts).
 	"mm-monitor": { introduced: "false", default: "false" },
