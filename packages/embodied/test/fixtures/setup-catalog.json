@@ -117,7 +117,8 @@
 				"vla_adapters": [
 					"openvla",
 					"openvla-oft",
-					"gr00t"
+					"gr00t",
+					"openpi"
 				]
 			},
 			"vla_alone": {
@@ -241,7 +242,8 @@
 				"vla_adapters": [
 					"openvla",
 					"openvla-oft",
-					"gr00t"
+					"gr00t",
+					"openpi"
 				]
 			},
 			"vla_alone": {
@@ -365,7 +367,8 @@
 				"vla_adapters": [
 					"openvla",
 					"openvla-oft",
-					"gr00t"
+					"gr00t",
+					"openpi"
 				]
 			},
 			"vla_alone": {
@@ -980,6 +983,7 @@
 				"units": false,
 				"code": true,
 				"code_tiers": [
+					"high",
 					"low"
 				],
 				"vdm": false,

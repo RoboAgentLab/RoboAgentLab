@@ -1723,8 +1723,18 @@ heuristic, or breadth-first with `--search bfs` for a shortest plan, bounded in 
 on the world with every precondition checked against the true state. When the PDDL cannot be read, no plan exists, or a
 step fails on the world, the writer is told why and writes again, up to `--attempts` (3) times. The first plan that
 runs through ends the run, and the operator's goal judges the state it left; that verdict is recorded in
-`symbolic.json` but never shown to the writer. Behaviour trees, Fast Downward and the symbolic world as a robot for the
-planner loop are not part of this yet.
+`symbolic.json` but never shown to the writer. Behaviour trees and the symbolic world as a robot for the planner loop
+are not part of this yet.
+
+`--fast-downward <path to fast-downward.py>` plans with a Fast Downward the operator installed instead. It is a program
+of its own (GPL), run as a separate process on the two PDDL files; nothing of it is in this repository or installed by
+it. `--search` then names one of `lama-first` (the default: the first plan LAMA finds), `lama` (LAMA until the time is
+up), `seq-opt-lmcut`, `astar-lmcut` and `astar-blind` (shortest plans), and `--timeout` limits it. The built-in reader
+still reads the PDDL first, so the language is the same subset, and the plan that comes back is run through the same
+checks before it counts: a program that breaks down, or whose plan does not hold, fails the job instead of being
+reported to the writer. `symbolic.json` records which planner it was and the version it gives. The bilevel planner
+below keeps the built-in one. Checked with a stand-in that prints and exits as the program documents; Fast Downward
+itself has not been run here.
 
 `exec/tamp:bilevel` (`src/infra/tamp.ts`) plans on a symbolic world that also has a continuous state: the built-in
 planner gives a skeleton, and the world's refiners turn each step into numbers or say that its geometry does not hold.
@@ -1783,7 +1793,7 @@ seed, budgets and digests are null.
 
 Not part of this yet: refiners written by a model, geometric backtracking on a simulated robot (LIBERO would need
 snapshots of the environment to go back to), KinDER's environments, and PDDLStream or Fast Downward as the task
-level. KinDER and Coding Agents for TAMP are declared as `catalog`: both name `exec/tamp` for the bilevel planner
+level (the symbolic job above takes the latter). KinDER and Coding Agents for TAMP are declared as `catalog`: both name `exec/tamp` for the bilevel planner
 they use as a baseline, neither has been run here, and their declarations carry no `reproduce` entry because no suite
 of theirs exists on the platform.
 
@@ -1853,6 +1863,51 @@ mixes profile files: it keeps only results of the file the command names now, an
 (an env server attached with `--env-url` reads its own), as an eval report does (`profile` in its composition). ROS
 MCP Server's declaration names the suite, with its setting as `--preset ros-mcp-server`: the same tools in a tool
 loop, the pose as text.
+
+A profile may also name the action of a navigation stack (`navigate`: Nav2's `NavigateToPose`; the services'
+PROTOCOL.md has the entry). The robot then has `navigate_to(x, y[, heading_deg])` too, and a run that offers it lists
+`exec/nav`. The stack plans and drives the way itself, around the obstacles it knows, so the filter does not see its
+velocities: the server refuses a point outside the box before the goal is sent, watches the pose while the stack
+drives, and cancels the goal when the robot leaves the box, its pose goes stale or shows a speed over the limits, at a
+stop and after five minutes. The result says what the stack answered. Checked on a model of the graph, not yet against
+Nav2; turtlesim has no such stack, and the bundled profile is as it was.
+
+`exec/planner:mujoco` plans an arm's way around obstacles by sampling, on a CPU: the ik service's third backend
+(`--backend mujoco`; the services' `components/ik_mujoco.py`), so every robot with `--ik` can use it, in
+`preview_reach`, in the plan before a move, and under the poses that programs and scripted primitives ask for. An arm is
+an MJCF, or an arm imported into the asset store, plus a short entry in the operator's file: its joints, the body the
+tool hangs off, a rest pose, optionally speed and acceleration limits. The straight line is tried first; where it is
+blocked, OMPL's RRT-Connect looks for a way in joint space and shortens it. PhysHow (MIT) puts the same two libraries
+together; the code here is our own, and OMPL (BSD-3) does the sampling.
+
+```bash
+uv pip install -e "services[ik-mujoco]"
+python -m pi_embodied_services.components.ik_server --port 18400 --backend mujoco --arms arms.json --plan-time 5
+pi -e packages/embodied/src/robots/libero --ik                   # services.ik in the deployment config names it
+```
+
+Checked on imported xArm7, UR5e and Panda models among random boxes (2026-12-30): 90 of 90 problems solved, 58 by the
+straight line and 32 by sampling, with a median of about 0.1 s for a sampled path. A second program with MuJoCo alone
+found no contact in 180,000 configurations along the paths. An env server follows a plan with its own controller in at
+most ten straight pieces of the tool's way and refuses a detour of more than 0.35 m, which 8 of the 32 sampled paths
+were. Not here: another arm as an obstacle, the object in the hand as part of the arm, a world built from perception,
+and execution of the timed joint path.
+
+`exec/vla` also takes a policy that runs elsewhere, behind the websocket protocol of openpi
+(`--vla-adapter openpi`, on LIBERO): `components/openpi_server.py` asks it for every chunk and answers as the other
+adapters do. An embodiment file says which keys the policy reads, which key its actions are under, their dimension and
+space, and how many of a chunk to run before asking again (`openpi_embodiments/libero.json`: openpi's LIBERO layout, 5
+steps a chunk). The robot refuses an action space other than its own, and the adapter refuses a chunk with another
+dimension, too few steps, or values no action of that space has. The checkpoint's statistics stay with the policy
+server. The protocol carries neither a checkpoint's name nor a seed: `--model` says what is served, for the record,
+and the result's `vla_seeds` is null. Messages are parsed without pickle and up to 16 MB.
+
+```bash
+python -m pi_embodied_services.components.openpi_server --policy ws://127.0.0.1:8000 --model pi05_libero --port 18850
+pi -e packages/embodied/src/robots/libero --vla-adapter openpi      # services.openpi in the deployment config
+```
+
+Checked against a server written for the test; no episode with a real openpi policy has been run through it yet.
 
 `obs/audio:asr` (`src/observation/listen.ts`, the services' `components/asr_server.py`) turns the operator's speech
 into text. A recorder drops each utterance into a spool folder as one WAV file, and the robot takes every new clip
@@ -3623,7 +3678,7 @@ nav_sim's `view_scene_graph` `obs/gt_scene_graph` and `mem/map` and its `view_sc
 names what each finger pad touches, also `obs/sim_state`); `papers-check.mjs` refuses one the registry lacks or marks
 planned);
 `exec/planner:<backend>` when the env server planned the robot's moves through the ik service (`--ik` on LIBERO or
-Franka; the backend is the one the service names, `pyroki` or `curobo`, also recorded as the result's `ik_backend` on
+Franka; the backend is the one the service names, `pyroki`, `curobo` or `mujoco`, also recorded as the result's `ik_backend` on
 every robot run with `--ik`); `act/subgoal` and
 `exec/vla` when a VLA skill is among the tools; the planner kind when it is a loop feature (`loop/finetuned`, a
 fine-tuned student or a SPAR model,

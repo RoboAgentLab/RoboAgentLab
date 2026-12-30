@@ -28,6 +28,8 @@ packages/embodied/src/primitives/manifests/ros2_bridge.json:
 
 - ``env.move_ahead(distance, speed)``: forward by ``distance`` metres, closed loop on the pose topic;
 - ``env.turn(degrees, speed)``: in place, counter-clockwise for a positive angle (ROS's yaw);
+- ``env.navigate_to(x, y, heading_deg)``, for a profile with a ``navigate`` role: a goal for the navigation stack behind
+  it (Nav2), which plans and drives the way itself, watched from here to the end;
 - ``env.stop_here()``: the episode ends where the robot is and success is judged there, on a fresh pose: reached
   when it is at most ``--tolerance`` metres from the goal (``env.verdict`` records the distance);
 - ``env.state()``: the pose, its age and the goal.
@@ -70,6 +72,7 @@ from pi_embodied_services.robots.ros2_bridge.profile import (
 from pi_embodied_services.robots.ros2_bridge.rosbridge import (
     LinkDown,
     RosbridgeClient,
+    RosbridgeError,
     WebSocketTransport,
 )
 from pi_embodied_services.utils.code_exec import CodeRunMixin
@@ -94,6 +97,12 @@ TIMEOUT_FACTOR, TIMEOUT_SLACK_S = 3.0, 2.0
 #: The longest nominal duration one move or turn may ask, s: a call then ends within 3 x 120 + 2 = 362 s, before the
 #: 600 s pi waits for a motion call (packages/embodied/src/robots/ros2_bridge/index.ts), so no move outlives its caller.
 MAX_CALL_S = 120.0
+#: The longest a navigation goal may run, s, and how long its cancellation may take to be confirmed: together under the
+#: 600 s pi waits.
+NAVIGATE_S, CANCEL_S = 300.0, 10.0
+#: The navigation stack drives, not this server's stream, so the limits hold what the pose shows: the speed over this
+#: long, s, with this much allowed for the noise of a pose.
+WATCH_S, WATCH_SLACK = 0.5, 1.2
 #: How long a service call may take, and how long the server waits for a pose (the first, the start's), s.
 SERVICE_TIMEOUT_S, POSE_TIMEOUT_S = 5.0, 5.0
 #: How often the waits for a pose look, s.
@@ -210,6 +219,8 @@ class Ros2BridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ):
+        # Which methods are registered depends on the profile's roles.
+        self._profile = profile
         super().__init__()
         if isinstance(tolerance, bool) or not (
             isinstance(tolerance, (int, float))
@@ -234,7 +245,6 @@ class Ros2BridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
                 f"--goal {goal[0]:g},{goal[1]:g} is outside the {profile.name} workspace ({profile.workspace.text()})"
             )
         self._client = client
-        self._profile = profile
         self._url = rosbridge
         self._clock, self._sleep = clock, sleep
         # The limits' clock is the server's, which stamps every pose: a command's age is the age of its pose.
@@ -271,6 +281,8 @@ class Ros2BridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         self._rpc["env.state"] = self.state
         self._rpc["env.move_ahead"] = self.move_ahead
         self._rpc["env.turn"] = self.turn
+        if self._profile.navigate is not None:
+            self._rpc["env.navigate_to"] = self.navigate_to
         self._rpc["env.stop_here"] = self.stop_here
         self._rpc["env.verdict"] = self.verdict
         self._readonly_methods.add("env.verdict")
@@ -318,6 +330,7 @@ class Ros2BridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
             "speeds": {"linear_mps": p.linear_mps, "angular_radps": p.angular_radps},
             "topics": {"cmd_vel": p.cmd_vel.name, "pose": p.pose.name},
             "services": {"reset": p.reset.name, "teleport": p.teleport.name},
+            "navigate": None if p.navigate is None else p.navigate.name,
             "real": False,
             # Which limits every velocity is held to: pi compares the file's digest with its flags.
             "limits": {"mode": self.command_limits.mode, **self.command_limits.source},
@@ -461,6 +474,118 @@ class Ros2BridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         return self._ran(
             out, {"turned_deg": round(math.degrees(total), 3)}, applied, sent
         )
+
+    def navigate_to(self, x: float, y: float, heading_deg: float | None = None) -> dict:
+        """Send the navigation stack to a point of the workspace, facing ``heading_deg`` there (default: the way from
+        here), and watch it drive. Refused before anything moves: a point outside the workspace, a stale pose. The goal
+        is cancelled when the robot leaves the workspace, its pose goes stale or shows a speed over the limits, at a
+        stop, and after ``NAVIGATE_S``; the reply says so, and whether the stack confirmed it."""
+        self._check_live()
+        x, y = (_coordinate(v, n) for v, n in ((x, "x"), (y, "y")))
+        box = self._profile.workspace
+        if not box.contains(x, y):
+            raise ValueError(
+                f"({x:.2f}, {y:.2f}) is outside the workspace ({box.text()}): nothing moved"
+            )
+        start = self._fresh_pose()
+        if not box.contains(start.x, start.y):
+            raise ValueError(
+                f"the robot is at ({start.x:.2f}, {start.y:.2f}), outside the workspace ({box.text()}): nothing moved"
+            )
+        if heading_deg is None:
+            heading = math.atan2(y - start.y, x - start.x)
+        else:
+            heading = wrap(math.radians(_coordinate(heading_deg, "heading_deg")))
+        role = self._profile.navigate
+        goal = self._client.send_action_goal(
+            role.name, role.type, self._profile.navigate_args(x, y, heading)
+        )
+        try:
+            out = self._watch(goal)
+        except BaseException:
+            # Nobody watches any more (a pose that cannot be read): the stack must not drive on.
+            if self._client.connected:
+                self._client.cancel_action_goal(goal)
+            raise
+        remaining = self._profile.remaining(self._client.action_feedback(goal))
+        try:
+            if out and self._client.connected:
+                self._client.cancel_action_goal(goal)
+            done = self._client.action_result(goal, timeout_s=CANCEL_S)
+            status = done["status"] or "unknown"
+            left = self._profile.remaining(done["feedback"])
+            remaining = remaining if left is None else left
+            # Confirmed when the stack says how it ended; a goal that arrived while it was cancelled has arrived.
+            if status == "succeeded":
+                out = {k: v for k, v in out.items() if k == "cancelled"}
+            elif not out:
+                out = {"stopped": f"navigation {status}"}
+        except RosbridgeError as e:
+            # The bridge refused the goal, or lost it: no stack drives.
+            status = "refused"
+            out = out or {"stopped": f"navigation refused: {e}"}
+        except (TimeoutError, LinkDown):
+            status = "unknown"
+            why = out.get("stopped") or f"link down ({self._client.down_reason})"
+            out = {
+                **out,
+                "stopped": f"{why}; the navigation stack did not confirm that it stopped",
+            }
+            # It may still drive: nothing else may command the robot in this episode.
+            self._truncated, self._ended = True, "navigation not confirmed stopped"
+        self._halt()
+        end = self._settled()
+        moved = {
+            "distance_m": round(math.hypot(end.x - start.x, end.y - start.y), 4),
+            "navigation": status,
+        }
+        if remaining is not None:
+            moved["remaining_m"] = round(remaining, 4)
+        return self._ran(out, moved, [], 0)
+
+    def _watch(self, goal: str) -> dict:
+        """Wait for the goal's result; why it must be cancelled when something is wrong first, else nothing."""
+        deadline = self._clock() + NAVIGATE_S
+        expiry = self._cap("command_expiry_s", math.inf)
+        seen: list[Pose] = []
+        while not self._client.action_done(goal):
+            if self.stop_requested():
+                return {"stopped": "stop", "cancelled": True}
+            pose = self._pose()
+            if pose is None or self._clock() - pose.stamp > expiry:
+                return {"stopped": "no fresh pose"}
+            if not self._profile.workspace.contains(pose.x, pose.y):
+                return {"stopped": "workspace"}
+            if self._clock() > deadline:
+                return {"stopped": "timeout"}
+            if not seen or pose.stamp > seen[-1].stamp:
+                seen.append(pose)
+            while len(seen) > 2 and pose.stamp - seen[1].stamp >= WATCH_S:
+                seen.pop(0)
+            fast = self._too_fast(seen)
+            if fast:
+                self._limit_counts["refused"] += 1
+                return {"stopped": f"limits: {fast}"}
+            self._sleep(1.0 / self._profile.rate_hz)
+        return {}
+
+    def _too_fast(self, seen: list[Pose]) -> str | None:
+        """Which limit the poses of the last ``WATCH_S`` show the robot over."""
+        took = seen[-1].stamp - seen[0].stamp
+        if took < WATCH_S:
+            return None
+        gone = turned = 0.0
+        for a, b in zip(seen, seen[1:]):
+            gone += math.hypot(b.x - a.x, b.y - a.y)
+            turned += abs(wrap(b.heading - a.heading))
+        for value, key, unit in (
+            (gone / took, "max_linear_mps", "m/s"),
+            (turned / took, "max_angular_radps", "rad/s"),
+        ):
+            cap = self._cap(key, math.inf)
+            if value > cap * WATCH_SLACK:
+                return f"the navigation stack drives at {value:.2f} {unit}, above {key} ({cap:g} {unit})"
+        return None
 
     def stop_here(self) -> dict:
         """End the episode where the robot is: a zero velocity, then success judged on a fresh pose. A stale pose
@@ -745,11 +870,15 @@ class Ros2BridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
     # ---- code mode (utils/code_exec.py) ----
 
     def _has(self, capability: str) -> bool:
-        """Whether this run has a capability a manifest entry requires; the bridge itself has none."""
-        return False
+        """Whether this run has a capability a manifest entry requires: ``navigate``, of a profile with that role."""
+        return capability == "navigate" and self._profile.navigate is not None
 
     def _code_move_m(self, method: str, kwargs: dict) -> float:
-        """A program's translation for --code-max-move: a move's distance."""
+        """A program's translation for --code-max-move: a move's distance, and a navigation goal's as the crow flies
+        (the way there is the stack's to choose)."""
+        if method == "env.navigate_to":
+            pose = self._fresh_pose()
+            return math.hypot(float(kwargs["x"]) - pose.x, float(kwargs["y"]) - pose.y)
         if method != "env.move_ahead":
             return 0.0
         return abs(float(kwargs["distance"]))
@@ -779,6 +908,16 @@ def _short_enough(seconds: float, what: str) -> None:
             f"{what} takes {seconds:.0f} s, longer than one call may take ({MAX_CALL_S:g} s): ask a shorter "
             "move or a higher speed; nothing moved"
         )
+
+
+def _coordinate(value: Any, name: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        raise ValueError(f"{name} must be a number, not {value!r}")
+    return float(value)
 
 
 def _amount(value: Any, name: str, unit: str, most: float) -> float:

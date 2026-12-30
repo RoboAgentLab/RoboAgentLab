@@ -132,6 +132,12 @@ async function fakeRos(o: { meta?: Record<string, unknown>; endAt?: number; hold
 				pose.heading_deg = (pose.heading_deg + Number(c.kwargs.degrees)) % 360;
 				return moved({ moved: { turned_deg: Number(c.kwargs.degrees) } });
 			}
+			if (c.method === "env.navigate_to") {
+				if (Number(c.kwargs.x) > 9)
+					return moved({ moved: { distance_m: 0, navigation: "aborted" }, stopped: "navigation aborted" });
+				Object.assign(pose, { x: c.kwargs.x, y: c.kwargs.y, heading_deg: c.kwargs.heading_deg ?? 0 });
+				return moved({ moved: { distance_m: 5, navigation: "succeeded", remaining_m: 0.01 } });
+			}
 			if (c.method === "env.stop_here") {
 				distance = Number(toGoal().toFixed(4));
 				ended = "terminated";
@@ -272,6 +278,47 @@ test("the tools run the env server's methods; stop_here ends the episode; the re
 		["turtlesim", "", "0.3", "40", "", "refuse"],
 	);
 	assert.ok(!("ros-url" in res.params) && !("env-url" in res.params), Object.keys(res.params).join(","));
+});
+
+test("navigate_to is there only when the profile names a navigation action", async (t) => {
+	const plain = await fakeRos({ meta: { navigate: null } });
+	t.after(plain.close);
+	const without = await started(plain);
+	assert.deepEqual(without.active(), [...TOOLS]);
+	const said = async (s: typeof without) =>
+		(await s.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt as string;
+	assert.doesNotMatch(await said(without), /navigate_to|navigation stack/);
+
+	const env = await fakeRos({ meta: { navigate: "/navigate_to_pose" } });
+	t.after(env.close);
+	const s = await started(env);
+	assert.deepEqual(s.active(), [...TOOLS, "navigate_to"]);
+	const prompt = await said(s);
+	assert.match(prompt, /`navigate_to` sends the robot's own navigation stack to a point/);
+	assert.doesNotMatch(prompt, /\[\/?tool:/);
+	assert.ok(!NON_MOTION.has("navigate_to"));
+	await s.emit("agent_start");
+	const bad = await s.run("navigate_to", { x: 9.5, y: 3 });
+	assert.deepEqual(bad.details.result, {
+		moved: { distance_m: 0, navigation: "aborted" },
+		stopped: "navigation aborted",
+	});
+	const r = await s.run("navigate_to", { x: 7.9, y: 3, heading_deg: 90 });
+	assert.deepEqual(env.calls.findLast((c) => c.method === "env.navigate_to")!.kwargs, {
+		x: 7.9,
+		y: 3,
+		heading_deg: 90,
+	});
+	assert.deepEqual(r.details.result, { moved: { distance_m: 5, navigation: "succeeded", remaining_m: 0.01 } });
+	assert.deepEqual(r.details.observation.state.pose, { x: 7.9, y: 3, heading_deg: 90 });
+	await s.run("stop_here", {});
+	const over = await s.run("navigate_to", { x: 3, y: 3 });
+	assert.match(over.details.result.error, /the episode is over/);
+	await s.run("finish", { status: "success", summary: "there" });
+	await s.emit("agent_end", { messages: [] });
+	const res = result(s);
+	assert.equal(res.success, true);
+	assert.ok(res.modules.includes("exec/nav") && res.modules.includes("act/nav"), res.modules.join(" "));
 });
 
 test("an episode that never stopped is a failure, with the distance of its last pose on record", async (t) => {

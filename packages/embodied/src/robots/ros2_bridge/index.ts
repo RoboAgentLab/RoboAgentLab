@@ -17,7 +17,9 @@
  * streams goes through the shared limit filter (services/.../components/limits.py) with the profile's limits, or
  * `--ros-limits FILE`'s: a speed above a cap is refused and nothing moves, or with `--ros-limits-mode clamp` it runs
  * at the cap and the tool's result says what ran (`clamped`). The run lists exec/safety, and the result's `limits`
- * counts what the filter did in the episode and names the file it held by its SHA-256. A profile with `real: true` is
+ * counts what the filter did in the episode and names the file it held by its SHA-256. A profile that names a navigation
+ * action (Nav2's NavigateToPose) also gives `navigate_to`: the stack drives there itself, so the server watches the pose
+ * instead and cancels the goal when it leaves the workspace or shows a speed over the limits. A profile with `real: true` is
  * refused by the server: a stop only stops sending velocities, and the hardware lock and the motion gate of the real
  * arms are not there yet.
  *
@@ -42,8 +44,10 @@ const SYSTEM = template(new URL("./SYSTEM.md", import.meta.url));
 
 /** The tools a run starts with (code mode adds run_code). */
 export const TOOLS = ["view_env_state", "move_ahead", "turn", "stop_here", "finish"] as const;
+/** The tool a run also has when the profile names a navigation action (its `navigate` role: Nav2). */
+const NAVIGATE = "navigate_to";
 /** The tools that move the robot (or stop it for good): each is one closed-loop call on the env server. */
-const MOTION_TOOLS = ["move_ahead", "turn", "stop_here"] as const;
+const MOTION_TOOLS = ["move_ahead", "turn", NAVIGATE, "stop_here"] as const;
 /** rosbridge_server's websocket where setup_robostack.sh starts it (env_server ROSBRIDGE_URL). */
 export const ROSBRIDGE_URL = "ws://127.0.0.1:9090";
 /** What the env server does with a velocity outside the limits (`--ros-limits-mode`; components/limits.py MODES). */
@@ -69,6 +73,8 @@ type Meta = {
 	rate_hz: number;
 	workspace: { min: [number, number]; max: [number, number] };
 	speeds: { linear_mps: number; angular_radps: number };
+	/** The navigation action behind navigate_to; null (an older server: absent) when the profile has none. */
+	navigate?: string | null;
 	/** The limits every velocity is held to: the profile's own (its file), or --ros-limits. */
 	limits: { mode: string; file: string; sha256: string };
 };
@@ -175,7 +181,7 @@ export default function ros2Bridge(pi: ExtensionAPI) {
 		name: "ros2_bridge",
 		// Tools and code primitives: ../../primitives/manifests/ros2_bridge.json (the env server reads it too).
 		manifest: "ros2_bridge",
-		capabilities: () => false,
+		capabilities: (c) => c === "navigate" && Boolean(meta?.navigate),
 		// The server holds every velocity to its limits (exec/safety), the profile's or --ros-limits, as its meta says.
 		safety: () => meta?.limits != null,
 		task: ["ros-profile", "seed"],
@@ -389,6 +395,6 @@ export default function ros2Bridge(pi: ExtensionAPI) {
 		const [p] = await env.call<[Packet, unknown]>("env.reset", {}, 120_000);
 		packet = p;
 		await record();
-		return [...TOOLS];
+		return m.navigate ? [...TOOLS, NAVIGATE] : [...TOOLS];
 	}
 }

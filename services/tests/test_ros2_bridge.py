@@ -22,6 +22,7 @@ import copy
 import json
 import math
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -45,6 +46,17 @@ from pi_embodied_services.robots.ros2_bridge.rosbridge import (
 TURTLESIM = pr.load_profile("turtlesim")
 BASE = json.loads(Path(TURTLESIM.file).read_text())
 EMPTY = "std_srvs/srv/Empty"
+#: Nav2's NavigateToPose as a profile names it.
+NAVIGATE = {
+    "action": "/navigate_to_pose",
+    "type": "nav2_msgs/action/NavigateToPose",
+    "x": "pose.pose.position.x",
+    "y": "pose.pose.position.y",
+    "orientation": "pose.pose.orientation",
+    "frame": "pose.header.frame_id",
+    "remaining": "distance_remaining",
+    "frame_id": "map",
+}
 
 
 def graph(clock: Clock | None = None):
@@ -767,6 +779,37 @@ def test_the_command_line_names_the_episode(monkeypatch, tmp_path):
         (lambda p: p["workspace"].update(min=[11, 0.5]), r"min must be below max"),
         (lambda p: p["workspace"].update(max=[10.5]), r"must be \[x, y\] in metres"),
         (lambda p: p.update(name="turtle sim"), r"name must be letters"),
+        (lambda p: p["roles"].update(navigate="/navigate_to_pose"), r"navigate"),
+        (
+            lambda p: p["roles"].update(navigate={**NAVIGATE, "frame_id": ""}),
+            r"frame_id must name the pose topic's frame",
+        ),
+        (
+            lambda p: p["roles"].update(
+                navigate={k: v for k, v in NAVIGATE.items() if k != "frame_id"}
+            ),
+            r"frame_id must name .* not None",
+        ),
+        (
+            lambda p: p["roles"].update(navigate={**NAVIGATE, "frame_id": "a b"}),
+            r"frame_id",
+        ),
+        (
+            lambda p: p["roles"].update(
+                navigate={**NAVIGATE, "type": "nav2_msgs/srv/NavigateToPose"}
+            ),
+            r"navigate",
+        ),
+        (
+            lambda p: p["roles"].update(
+                navigate={k: v for k, v in NAVIGATE.items() if k != "orientation"}
+            ),
+            r"navigate: missing orientation",
+        ),
+        (
+            lambda p: p["roles"].update(navigate={**NAVIGATE, "heading": "z"}),
+            r"navigate: unknown key\(s\) heading",
+        ),
         (lambda p: p.update(real="yes"), r"real must be true or false"),
     ],
 )
@@ -1151,3 +1194,264 @@ def test_setup_robostack_installs_the_ros2_verbs_and_starts_the_graph_in_its_wor
                 f" | ROS_HOME={home} ROS_AUTOMATIC_DISCOVERY_RANGE={discovery}"
             ), r
         assert Path(home).is_dir()
+
+
+# ---- a navigation stack (the profile's navigate role) ----
+
+
+def nav_profile(**changes):
+    tree = copy.deepcopy(BASE)
+    tree["roles"]["navigate"] = {**NAVIGATE, **changes}
+    return pr.parse_profile(tree)
+
+
+def navigator(x=3.0, y=3.0, heading=0.0, **kw):
+    f, fake, clock = facade(profile=kw.pop("profile", None) or nav_profile(), **kw)
+    place(f, fake, clock, x, y, heading)
+    return f, fake, clock
+
+
+def cancels(fake):
+    return [m for m in fake.received if m["op"] == "cancel_action_goal"]
+
+
+def test_only_a_profile_with_a_navigation_action_serves_navigate_to():
+    f, _, _ = facade()
+    f._manifest_ready()
+    assert "env.navigate_to" not in f._rpc and f.get_env_meta()["navigate"] is None
+    assert "navigate_to" not in f._rpc["code.api"]("high")["available"]
+    f, _, _ = navigator()
+    f._manifest_ready()
+    assert f.get_env_meta()["navigate"] == "/navigate_to_pose"
+    assert "navigate_to" in f._rpc["code.api"]("high")["available"]
+    assert f._has("navigate") and not f._has("lidar")
+
+
+def test_the_stack_drives_to_the_point_and_this_server_only_watches():
+    f, fake, _ = navigator()
+    since = len(fake.twists)
+    r = f.navigate_to(6.0, 7.0, 90)
+    assert fake.nav_goals == [
+        {
+            "pose": {
+                "header": {"frame_id": "map"},
+                "pose": {
+                    "position": {"x": 6.0, "y": 7.0},
+                    "orientation": {
+                        "x": 0.0,
+                        "y": 0.0,
+                        "z": pytest.approx(math.sqrt(0.5)),
+                        "w": pytest.approx(math.sqrt(0.5)),
+                    },
+                },
+            }
+        }
+    ]
+    assert r["moved"]["navigation"] == "succeeded" and "stopped" not in r
+    assert r["moved"]["distance_m"] == pytest.approx(5.0, abs=0.05)
+    assert r["moved"]["remaining_m"] < 0.05
+    pose = r["state"]["pose"]
+    assert (pose["x"], pose["y"]) == (
+        pytest.approx(6, abs=0.05),
+        pytest.approx(7, abs=0.05),
+    )
+    assert pose["heading_deg"] == pytest.approx(90, abs=2)
+    assert r["env_steps"] == 1 and "limits_applied" not in r
+    # No velocity of this server's while the stack drives; a zero one after it.
+    assert moving(fake, since) == [] and len(fake.twists) == since + 1
+    assert cancels(fake) == []
+
+
+def test_without_a_heading_the_robot_ends_facing_the_way_it_came():
+    f, _, _ = navigator()
+    r = f.navigate_to(3.0, 6.0)
+    assert r["state"]["pose"]["heading_deg"] == pytest.approx(90, abs=2)
+
+
+def test_a_feedback_without_the_distance_leaves_it_out():
+    for profile in (nav_profile(remaining="no.such.field"), nav_profile()):
+        if profile.navigate.fields["remaining"] == "distance_remaining":
+            profile.navigate.fields.pop("remaining")
+        f, _, _ = navigator(profile=profile)
+        r = f.navigate_to(4.0, 3.0)
+        assert r["moved"]["navigation"] == "succeeded"
+        assert "remaining_m" not in r["moved"]
+
+
+@pytest.mark.parametrize(
+    "args, why",
+    [
+        ((11.0, 3.0), r"\(11.00, 3.00\) is outside the workspace .*nothing moved"),
+        ((math.nan, 3.0), r"x must be a number"),
+        ((3.0, "4"), r"y must be a number"),
+        ((True, 3.0), r"x must be a number"),
+        ((4.0, 3.0, math.inf), r"heading_deg must be a number"),
+    ],
+)
+def test_a_bad_navigation_goal_is_refused_before_it_is_sent(args, why):
+    f, fake, _ = navigator()
+    with pytest.raises(ValueError, match=why):
+        f.navigate_to(*args)
+    assert fake.nav_goals == [] and f.state()["env_steps"] == 0
+
+
+def test_navigation_needs_a_live_episode_a_fresh_pose_and_a_robot_inside():
+    f, fake, clock = navigator()
+    fake.freeze_pose = True
+    clock.sleep(1.0)
+    with pytest.raises(ValueError, match="stale pose"):
+        f.navigate_to(4.0, 3.0)
+    f, fake, _ = navigator(x=0.2)
+    with pytest.raises(ValueError, match=r"the robot is at \(0.20, 3.00\), outside"):
+        f.navigate_to(4.0, 3.0)
+    assert fake.nav_goals == []
+    f, fake, _ = navigator()
+    f.stop_here()
+    with pytest.raises(ValueError, match="the episode is over"):
+        f.navigate_to(4.0, 3.0)
+    assert fake.nav_goals == []
+
+
+def test_a_stop_cancels_the_goal():
+    f, fake, clock = navigator()
+    clock.after(2.0, lambda: setattr(f, "stop_requested", lambda: True))
+    r = f.navigate_to(8.0, 3.0)
+    assert (r["stopped"], r["cancelled"]) == ("stop", True)
+    assert r["moved"]["navigation"] == "canceled" and len(cancels(fake)) == 1
+    assert 0.8 < r["moved"]["distance_m"] < 1.2
+
+
+def test_a_goal_reached_while_it_is_cancelled_was_reached():
+    f, fake, clock = navigator()
+    fake.deaf = True
+    clock.after(1.5, lambda: setattr(f, "stop_requested", lambda: True))
+    r = f.navigate_to(4.0, 3.0)
+    assert r["moved"]["navigation"] == "succeeded" and r["cancelled"] is True
+    assert "stopped" not in r and len(cancels(fake)) == 1
+
+
+def test_the_goal_is_cancelled_when_the_pose_goes_stale():
+    f, fake, clock = navigator()
+    clock.after(1.0, lambda: setattr(fake, "freeze_pose", True))
+    r = f.navigate_to(8.0, 3.0)
+    assert r["stopped"] == "no fresh pose" and len(cancels(fake)) == 1
+    assert r["moved"]["navigation"] == "canceled"
+
+
+def test_the_goal_is_cancelled_when_the_robot_leaves_the_workspace():
+    f, fake, clock = navigator(x=1.0)
+    # The stack takes a way of its own, out of the box.
+    clock.after(0.2, lambda: fake.sim.nav.update(x=0.0, y=3.0))
+    r = f.navigate_to(8.0, 3.0)
+    assert r["stopped"] == "workspace" and len(cancels(fake)) == 1
+    assert fake.sim.x > 0.4
+
+
+@pytest.mark.parametrize(
+    "knob, value, why",
+    [
+        (
+            "nav_speed",
+            1.5,
+            r"limits: .*drives at 1\.\d\d m/s, above max_linear_mps \(1 m/s\)",
+        ),
+        (
+            "nav_turn",
+            2.5,
+            r"limits: .*drives at 2\.\d\d rad/s, above max_angular_radps \(1.5 rad/s\)",
+        ),
+    ],
+)
+def test_a_stack_over_the_limits_is_cancelled_and_counted(knob, value, why):
+    f, fake, _ = navigator(heading=math.pi / 2 if knob == "nav_turn" else 0.0)
+    setattr(fake.sim, knob, value)
+    r = f.navigate_to(8.0, 3.0, 180) if knob == "nav_speed" else f.navigate_to(3.0, 1.0)
+    assert re.search(why, r["stopped"]), r["stopped"]
+    assert r["limits"]["refused"] == 1 and len(cancels(fake)) == 1
+
+
+def test_a_stack_that_speeds_up_on_the_way_is_judged_by_its_latest_poses():
+    f, fake, clock = navigator()
+    clock.after(6.0, lambda: setattr(fake.sim, "nav_speed", 1.5))
+    r = f.navigate_to(9.9, 3.0)
+    assert r["stopped"].startswith("limits: ") and len(cancels(fake)) == 1
+    # Half a second of it, not the whole way's average.
+    assert r["moved"]["distance_m"] < 4.5
+
+
+def test_a_stack_at_the_limits_is_left_alone():
+    f, fake, _ = navigator()
+    fake.sim.nav_speed, fake.sim.nav_turn = 1.0, 1.5
+    r = f.navigate_to(8.0, 8.0, -90)
+    assert r["moved"]["navigation"] == "succeeded" and r["limits"]["refused"] == 0
+
+
+def test_a_goal_that_takes_too_long_is_cancelled(monkeypatch):
+    monkeypatch.setattr(es, "NAVIGATE_S", 3.0)
+    f, fake, clock = navigator()
+    t0 = clock()
+    r = f.navigate_to(9.0, 3.0)
+    assert r["stopped"] == "timeout" and len(cancels(fake)) == 1
+    assert 3.0 <= clock() - t0 < 3.5
+
+
+def test_what_the_stack_says_is_passed_on():
+    f, fake, _ = navigator()
+    fake.nav_status = 6
+    r = f.navigate_to(8.0, 3.0)
+    assert (r["stopped"], r["moved"]["navigation"]) == ("navigation aborted", "aborted")
+    f, fake, _ = navigator()
+    fake.failing["/navigate_to_pose"] = "no action server"
+    r = f.navigate_to(8.0, 3.0)
+    assert r["moved"]["navigation"] == "refused"
+    assert (
+        r["stopped"].startswith("navigation refused: ")
+        and "no action server" in r["stopped"]
+    )
+
+
+def test_a_stack_that_does_not_confirm_its_stop_is_said_so():
+    f, fake, clock = navigator()
+    fake.deaf = True
+    clock.after(1.0, lambda: setattr(f, "stop_requested", lambda: True))
+    t0 = clock()
+    r = f.navigate_to(9.9, 3.0)
+    assert r["stopped"] == "stop; the navigation stack did not confirm that it stopped"
+    assert (r["cancelled"], r["moved"]["navigation"]) == (True, "unknown")
+    assert clock() - t0 < es.CANCEL_S + 2
+    # It may still drive, so the episode is over: no second driver.
+    assert r["truncated"] and r["ended"] == "navigation not confirmed stopped"
+    with pytest.raises(ValueError, match="the episode is over"):
+        f.move_ahead(1.0)
+
+
+def test_a_lost_link_ends_the_wait():
+    f, fake, clock = navigator()
+    clock.after(1.0, lambda: fake.drop("gone"))
+    r = f.navigate_to(8.0, 3.0)
+    assert (
+        r["stopped"]
+        == "link down (gone); the navigation stack did not confirm that it stopped"
+    )
+    assert r["moved"]["navigation"] == "unknown"
+
+
+def test_a_pose_that_cannot_be_read_cancels_the_goal(monkeypatch):
+    f, fake, clock = navigator()
+
+    def broken():
+        raise ValueError("no field x")
+
+    clock.after(1.0, lambda: monkeypatch.setattr(f, "_pose", broken))
+    with pytest.raises(ValueError, match="no field x"):
+        f.navigate_to(8.0, 3.0)
+    assert len(cancels(fake)) == 1
+
+
+def test_a_program_navigates_within_its_travel_budget():
+    f, fake, _ = navigator()
+    assert f._code_move_m("env.navigate_to", {"x": 6.0, "y": 7.0}) == pytest.approx(
+        5, abs=0.01
+    )
+    assert f._code_move_m("env.move_ahead", {"distance": 2.0}) == 2.0
+    assert f._code_move_m("env.turn", {"degrees": 90}) == 0.0

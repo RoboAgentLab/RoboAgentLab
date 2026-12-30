@@ -69,7 +69,7 @@ Every service except the LingBot-VLA launcher speaks the same JSON-over-HTTP RPC
 
 Service names: `libero-env`, `robocasa-env`, `maniskill-env`, `metaworld-env`, `genesis-env`, `rldx-vla`,
 `robotwin-env`, `robolab-env`, `robodojo-env`, `behavior-env`, `humanclaw-env`, `franka-env`, `dual-franka-env`, `franka-polymetis-env`, `ur5e-env`, `pi05-vla`, `sam3`, `molmo`,
-`unidepth`, `openvla`, `openvla-oft`, `gr00t`, `ik`, `asr`, `embed`, `detector`, `xpolicy-bridge` (`xpolicy.*`, see
+`unidepth`, `openvla`, `openvla-oft`, `gr00t`, `openpi`, `ik`, `asr`, `embed`, `detector`, `xpolicy-bridge` (`xpolicy.*`, see
 `components/xpolicy_bridge.py`).
 
 ### `stop` semantics
@@ -101,9 +101,9 @@ client's queued calls.
 | franka-polymetis-env | queued calls; `env.move_delta` / `env.rotate_delta` before each servo tick (setpoint advance <= `servo_step_m` / `servo_step_rad`) and during settle; `env.set_gripper` between width polls; `env.reset` between lift ticks and joint-stream ticks (`reset.method: joint_stream`) | the ZeroRPC call in flight (one setpoint); a gripper command already sent; `env.reset` with `reset.method: move_to_joint_positions` (blocking on the NUC) |
 | ur5e-env | queued calls; `env.move_delta` / `env.move_pose` / `env.rotate_delta` between polls of the running moveL (`limits.poll_s`, default 20 ms), which is then brought to rest with ur_rtde `stopL`; `env.open_gripper` / `env.close_gripper` between Robotiq register polls; `env.reset` and `env.move_to_joints` between polls of the moveJ (`stopJ`) | the deceleration itself (stopL at 10 m/s^2, stopJ at 2 rad/s^2); a Robotiq command already sent (the fingers finish it). After a stop the setpoint is cleared: the next command starts from the measured pose |
 | dual-franka-env | as franka-env; `env.recover_joint_posture` skips its return-to-start moves and reports `cancelled: true, ok: false` | as franka-env; in `recover_joint_posture` the two-arm joint reset and the gripper re-commands that restore the pre-recovery gripper state |
-| ros2-bridge-env | queued calls; `env.move_ahead` / `env.turn` at their next velocity tick (1 / the profile's `rate_hz`), which publishes a zero velocity instead (`cancelled: true`) | the velocity already published (it runs until the zero); `env.reset` (the reset and teleport service calls and the wait for the start pose); `env.stop_here`. On a real graph a stop only stops sending velocities: it is not an emergency stop |
-| pi05-vla, openvla, openvla-oft, gr00t, rldx-vla, sam3, molmo, unidepth | queued calls | a running inference |
-| ik | queued calls | a running solve or plan (milliseconds with PyRoKi; up to the plan `timeout` with cuRobo) |
+| ros2-bridge-env | queued calls; `env.move_ahead` / `env.turn` at their next velocity tick (1 / the profile's `rate_hz`), which publishes a zero velocity instead (`cancelled: true`); `env.navigate_to` at its next look at the pose, which cancels the goal | the velocity already published (it runs until the zero); `env.reset` (the reset and teleport service calls and the wait for the start pose); `env.stop_here`; a navigation stack that does not take the cancellation (the reply says it did not confirm it). On a real graph a stop only stops sending velocities: it is not an emergency stop |
+| pi05-vla, openvla, openvla-oft, gr00t, openpi, rldx-vla, sam3, molmo, unidepth | queued calls | a running inference |
+| ik | queued calls | a running solve or plan (milliseconds with PyRoKi; up to the plan `timeout` with cuRobo, up to `--plan-time` and a second with MuJoCo) |
 | LingBot-VLA (RoboTwin) | nothing (WebSocket server, no `/call`) | - |
 
 Real robots: RLinf (pinned `bde6c918`) exposes no stop/hold call for the Franka arm (its arm
@@ -171,7 +171,7 @@ a declared, available primitive without its method, or a business method neither
 internal, stops it. A program's calls go through the server's `CodeApi.resolve`, the whitelist
 built from the manifest: only the tier's declared names, parameters, enum values and ranges;
 `env.reset`, `stop` and `code.*` are never primitives. The VLA and skill tools (`side: ts`: LIBERO's
-`pi0_pick` / `openvla_act` / `openvla_oft_act` / `gr00t_act`, RoboCasa's `rldx_skill` / `rldx_arm`,
+`pi0_pick` / `openvla_act` / `openvla_oft_act` / `gr00t_act` / `openpi_act`, RoboCasa's `rldx_skill` / `rldx_arm`,
 RoboTwin's `lingbot_act`, the Franka `vla_*` grasps) are tool-mode only, by design: their closed
 loops run in pi (the policy server, frame history, seeds, the Flywheel), not on the env server, and
 no source spec (CaP-X's API, RPent's skills) puts them in a program's namespace; they are never in
@@ -727,7 +727,19 @@ four roles by their ROS 2 names and types: `cmd_vel` (a velocity topic and the f
 rate), `pose` (a pose topic: x, y and a yaw or a quaternion), `reset` and `teleport` (services); and its control rate,
 workspace box, default speeds and limits. Names are ROS 2's only (`pkg/msg/Type`); an unknown key, a missing role, a
 default speed above its cap and `real: true` stop the start (real profiles need the hardware lock and the motion gate,
-not yet supported).
+not yet supported). A fifth role is optional: `navigate`, the action of a navigation stack that drives the robot to a
+pose, such as Nav2's:
+
+```json
+"navigate": {
+	"action": "/navigate_to_pose", "type": "nav2_msgs/action/NavigateToPose",
+	"x": "pose.pose.position.x", "y": "pose.pose.position.y", "orientation": "pose.pose.orientation",
+	"frame": "pose.header.frame_id", "remaining": "distance_remaining", "frame_id": "map"
+}
+```
+
+`frame_id` is the frame the profile's pose topic is in (for Nav2 a pose in `map`: odometry in another frame would put
+the goal and the workspace in different places). The bundled profile has no such role, and nothing changes without it.
 
 `env.reset` calls the reset service, teleports the robot to a start drawn from the seed and waits for a pose there;
 the goal is drawn from the same seed unless `--goal X,Y` names it (both at least 1 m inside the workspace, at least
@@ -751,17 +763,26 @@ more than 120 s (so that no call outlives the 600 s its caller waits) are refuse
 makes `healthz` fail and every call that moves an error; nothing reconnects. There is no camera and no raw action
 space: no `env.step`, `env.chunk_step`, `env.render_camera` or `env.get_camera_meta`.
 
+The stack behind `env.navigate_to` plans and drives by itself, so its velocities do not pass this server's filter. The
+server watches the pose instead, at the profile's rate, and cancels the goal when the robot leaves the workspace, when
+the pose is older than `command_expiry_s`, when the pose shows a speed more than a fifth over `max_linear_mps` or
+`max_angular_radps` over half a second (counted under `refused`), at a stop, and after 300 s. That comes after the
+fact: the stack's own limits belong in its configuration. A goal whose cancellation the stack does not confirm within
+10 s is reported so (`stopped: "...; the navigation stack did not confirm that it stopped"`) and
+ends the episode: nothing else may command a robot the stack may still be driving.
+
 The packet: `{"state": {"pose": {"x", "y", "heading_deg"} or null, "pose_age_s", "goal": {"x", "y"}}, "env_steps",
 "success", "success_known", "terminated", "truncated", "ended", "limits"}`; metres in the pose topic's frame, the
 heading counter-clockwise from +x.
 
 | method | args | result |
 |---|---|---|
-| `env.get_env_meta` | - | `{"task": "reach_goal", "profile", "profile_file", "profile_sha256", "rosbridge", "seed", "start" {x, y, heading_deg}, "goal" {x, y}, "goal_given", "tolerance", "max_steps", "instruction", "success_doc", "rate_hz", "workspace" {min, max}, "speeds" {linear_mps, angular_radps}, "topics" {cmd_vel, pose}, "services" {reset, teleport}, "real": false, "limits" {"mode", "file", "sha256"} (the profile's file, or `--limits`)}`: the launch seed's episode (`--seed`, the one `env.reset` without a seed starts), whatever seed an earlier reset ran |
+| `env.get_env_meta` | - | `{"task": "reach_goal", "profile", "profile_file", "profile_sha256", "rosbridge", "seed", "start" {x, y, heading_deg}, "goal" {x, y}, "goal_given", "tolerance", "max_steps", "instruction", "success_doc", "rate_hz", "workspace" {min, max}, "speeds" {linear_mps, angular_radps}, "topics" {cmd_vel, pose}, "services" {reset, teleport}, "navigate" (the action's name or null), "real": false, "limits" {"mode", "file", "sha256"} (the profile's file, or `--limits`)}`: the launch seed's episode (`--seed`, the one `env.reset` without a seed starts), whatever seed an earlier reset ran |
 | `env.reset` | kw `seed=null` (default: the launch seed) | `[packet, {"seed", "instruction"}]` |
 | `env.state` | - | the packet |
 | `env.move_ahead` | `distance` (m, above 0, at most 15), kw `speed=null` (m/s; null: the profile's) | forward along the heading it starts with, slowing over its end and holding that heading: the packet with `"moved": {"distance_m"}`, and when it ended early `"stopped"` (`stop` with `"cancelled": true`, `timeout`, `workspace`, `no pose`, `link down (...)` or `limits: ...`) |
 | `env.turn` | `degrees` (not 0, at most 180 either way; positive counter-clockwise), kw `speed=null` (deg/s) | in place: as `env.move_ahead`, with `"moved": {"turned_deg"}` |
+| `env.navigate_to` (a profile with `navigate`) | `x`, `y` (m, inside the workspace), kw `heading_deg=null` (null: the direction from here to the point) | a goal for the navigation stack: the packet with `"moved": {"distance_m" (from the start, as the crow flies), "navigation" (the action's status: `succeeded`, `aborted`, `canceled`, ...; `refused`; `unknown`)[, "remaining_m"]}`, and `"stopped"` when it did not arrive |
 | `env.stop_here` | - | a zero velocity, then the packet with `"distance_m"`: the episode ends (`ended: "terminated"`) and `success` is the verdict |
 | `env.verdict` | - | `{"success", "known", "source": "pose", "rule", "distance_m" (where it stopped, else the latest pose's), "tolerance_m"}` |
 | `env.get_task_language` | - | str: the goal and the tolerance in words |
@@ -1132,6 +1153,7 @@ Same method names; poses are reported in the `right_base` frame. `arm` is `"left
 | openvla, openvla-oft, gr00t | `vla.predict` | `obs` (the Pi0.5 LIBERO wire dict: `main_images` uint8[1,H,W,3], `wrist_images` uint8[1,H,W,3] or null, `states` float32[1,8], `task_descriptions` [str]), `options={"mode": "eval"[, "seed": int]}` | float32[1, horizon, 7] in LIBERO's OSC action space (gripper -1 open / +1 close), ready for `env.chunk_step`: OpenVLA 1 step, OpenVLA-OFT 8, GR00T its action horizon (16). The adapter does the model's own preprocessing (LIBERO's upside-down frame flipped, OpenVLA's 224 resize / OFT's 0.9 center crop, prompt template) and denormalisation |
 | openvla, openvla-oft, gr00t | `vla.reset` | - | `{"ok": true}` (per-episode state; a no-op for these stateless policies) |
 | openvla, openvla-oft, gr00t | `vla.info` | - | `{"service", "model" (repo id or path), "revision" (pinned commit hash or null), "suite" (the dataset its actions are un-normalised with: a LIBERO suite, `bridge_orig`, or null), "action_space" (`libero_osc`, or `bridge_ee_delta_euler`: OpenVLA's raw Bridge V2 action, [dx, dy, dz] m, [droll, dpitch, dyaw] rad, open in [0, 1], which the robot's env server translates), "horizon", "action_dim": 7, "wrist": bool}`; the robot records `service model@revision` per tool as `vla` in `robot_result` and refuses a suite or action space it cannot run |
+| openpi | `vla.predict`, `vla.reset`, `vla.info` | as the three above | the same wire; the chunk comes from a policy served over openpi's websocket protocol (`--policy`), mapped by an embodiment file (`--embodiment`). `vla.info` adds `"seeded": false`: the protocol takes no seed, and `options.seed` is refused; `model` is `--model` or the address, and `revision` null |
 | lerobot-policy | `policy.info` | - | `{"service", "model" (the Hub id or directory), "revision" (the snapshot's commit; a directory's is the flag's or null), "rename", "type" (the policy: diffusion, act, pi0, ...), "lerobot" (its version), "device", "inputs" {name: {"type", "shape"}}, "action" {"shape"}, "n_action_steps"}` |
 | lerobot-policy | `policy.check` | `obs` (an environment observation, as `policy.select_action` takes it) | `{"ok", "problems": [str], "provided" {name: shape}}`: the inputs the observation lacks or gives with another shape, by LeRobot's own rule (a state of the input's shape, an image of its channels); nothing runs |
 | lerobot-policy | `policy.reset` | kw `seed=null` (0 to 2**32 - 1) | `{"ok": true, "seed"}`: a new episode (the policy's action queue and observation history, its processors' per-episode state); a seed seeds LeRobot's generators first (`set_seed`: Python, numpy, torch, CUDA), as `lerobot-eval --seed` does before its first episode |
@@ -1149,11 +1171,11 @@ Same method names; poses are reported in the `right_base` frame. `arm` is `"left
 | embed | `embed.encode` | `texts` (1 to 256 non-empty strings), `kind` `query` \| `passage` | `{"vectors" float32[texts, dim] (each of length 1), "model", "cut"}`: `cut` counts the texts longer than the 512 tokens the model reads |
 | detector | `detect.info` | - | `{"provider" (`grounding-dino` \| `owlv2`), "model" (its name and the first 16 hex of a SHA-256 over its weights), "box_threshold", "text_threshold" (null for owlv2), "nms_iou"}`: what a call without its own thresholds uses |
 | detector | `detect.boxes` | `image_base64` (PNG/JPEG bytes), `phrases` (1 to 32 different strings), kw `box_threshold=null`, `text_threshold=null` (grounding-dino), `all=true` | `{"detections": [{"box" [x0, y0, x1, y1] (pixels of the image sent, clipped to it), "score", "phrase", "phrase_index", "text"? (grounding-dino: the phrase's words at or above the text threshold)}], "provider", "model", "image_size" [W, H], "reason"?}`, best first; `all=false` keeps the best box of each phrase |
-| ik | `ik.robots` | - | `{"backend": "pyroki" \| "curobo", "robots": {name: {"description", "ee_link", "tool_offset_xyz", "arm_joints", "fixed_joints", "home_q", "note", "loaded"[, "lower", "upper"][, "curobo_config", "supported"]}}}` |
-| ik | `ik.solve` | `robot` str, `target_pose` (`{"pos": [x, y, z], "quat_xyzw": [...]}` or flat `[x, y, z, qx, qy, qz, qw]`, TCP in the robot base frame, m), kw `seed_q=null` (arm joints, rad) | `{"robot", "q": [arm joints] \| null, "ok", "error" str \| null, "position_err" m, "orientation_err" rad, "solve_ms"}` plus `seeds_tried` (pyroki) or `self_collision_checked` (curobo); `ok` needs both errors within `--pos-tol` (5 mm) / `--ori-tol` (0.05 rad) and the joints within limits; `q` on failure is the best attempt |
+| ik | `ik.robots` | - | `{"backend": "pyroki" \| "curobo" \| "mujoco", "robots": {name: {"description", "ee_link", "tool_offset_xyz", "arm_joints", "fixed_joints", "home_q", "note", "loaded"[, "lower", "upper"][, "curobo_config", "supported"]}}}` |
+| ik | `ik.solve` | `robot` str, `target_pose` (`{"pos": [x, y, z], "quat_xyzw": [...]}` or flat `[x, y, z, qx, qy, qz, qw]`, TCP in the robot base frame, m), kw `seed_q=null` (arm joints, rad) | `{"robot", "q": [arm joints] \| null, "ok", "error" str \| null, "position_err" m, "orientation_err" rad, "solve_ms"}` plus `seeds_tried` (pyroki) or `self_collision_checked` (curobo, mujoco); `ok` needs both errors within `--pos-tol` (5 mm) / `--ori-tol` (0.05 rad) and the joints within limits; `q` on failure is the best attempt |
 | ik | `ik.check` | `robot`, exactly one of kw `q` / `path`, kw `obstacles=null` (as `ik.plan`), `margin=0.0` (m) | `{"robot", "backend", "checked", "obstacles", "collision_free", "min_clearance_m" \| null, "clearances", "worst_index", "nearest", "check_ms"}`: PyRoKi's collision capsules or cuRobo's collision spheres against the obstacles |
 | ik | `ik.fk` | `robot`, `q` | `{"robot", "pos", "quat_xyzw"}` (TCP, base frame) |
-| ik | `ik.plan` | `robot`, `start_q`, exactly one of kw `goal_pose` / `goal_q`, kw `obstacles=null` (list of `{"type": "box", "position", "extent"[, "quat_xyzw"]}`, `{"type": "sphere", "center", "radius"}`, `{"type": "capsule", "position", "radius", "height"[, "quat_xyzw"]}`, `{"type": "halfspace", "point", "normal"}`, each with optional `name` and `fixed`, `{"type": "robot", "robot", "q", "base_pose"}` (another arm, expanded into its cuRobo collision spheres; curobo only), m, base frame), kw `waypoints=20` | `{"robot", "backend", "tcp_path" (TCP poses xyz + xyzw per waypoint, when ok), "path": [[arm joints], ...] \| null, "ok", "error", "plan_ms", "collision_free": bool \| null (null = no obstacles given)}` plus `max_joint_step_rad`, `min_clearance_m` (pyroki) or `status`, `dt`, `obstacles` (curobo) |
+| ik | `ik.plan` | `robot`, `start_q`, exactly one of kw `goal_pose` / `goal_q`, kw `obstacles=null` (list of `{"type": "box", "position", "extent"[, "quat_xyzw"]}`, `{"type": "sphere", "center", "radius"}`, `{"type": "capsule", "position", "radius", "height"[, "quat_xyzw"]}`, `{"type": "halfspace", "point", "normal"}`, each with optional `name` and `fixed`, `{"type": "robot", "robot", "q", "base_pose"}` (another arm, expanded into its cuRobo collision spheres; curobo only), m, base frame), kw `waypoints=20` | `{"robot", "backend", "tcp_path" (TCP poses xyz + xyzw per waypoint, when ok), "path": [[arm joints], ...] \| null, "ok", "error", "plan_ms", "collision_free": bool \| null (null = no obstacles given)}` plus `max_joint_step_rad`, `min_clearance_m` (pyroki) or `status`, `dt`, `obstacles` (curobo); mujoco: `method` (`straight`, `rrt_connect`), `margin_m` (the clearance the path was checked at), `status` when refused, and `times` (s, per waypoint) with `duration_s` when the arm declares its limits |
 
 `lerobot-policy` (`components/lerobot_policy_server.py`, `exec/policy`) loads a LeRobot checkpoint (a Hub id at
 `--revision`, or a `pretrained_model` directory) with LeRobot's own code, as `lerobot-eval` does: the policy class
@@ -1226,7 +1248,15 @@ waypoint from the previous one; with obstacles it adds PyRoKi's collision costs 
 path against them, so it only avoids obstacles locally (no graph search; `ok` is false when the
 path penetrates one). `--backend curobo` (GPU, `ik-curobo` extra, Panda and UR5e) uses cuRobo's
 IKSolver (self-collision aware) and MotionGen (collision-free trajectory optimisation with graph
-seeds; `path` is the interpolated trajectory `dt` apart, or `waypoints` samples of it). The first
+seeds; `path` is the interpolated trajectory `dt` apart, or `waypoints` samples of it).
+`--backend mujoco` (CPU, `ik-mujoco` extra: MuJoCo, Apache-2.0, and OMPL, BSD-3) serves the arms of `--arms FILE`, each
+an MJCF or a record of the asset store; `components/ik_mujoco.py` describes the file. It tries the straight line, and
+when that is blocked or out of reach it samples with OMPL's RRT-Connect in joint space, shortens the path and checks
+the result again at a spacing that lets nothing thinner than the check pass, against the obstacles, the model's fixed
+geometry and the arm itself. A plan that is not found within `--plan-time` (5 s) is refused, with `status`
+`INVALID_START_STATE_JOINT_LIMITS`, `INVALID_START_STATE_WORLD_COLLISION`, `INVALID_START_STATE_SELF_COLLISION`,
+`IK_FAIL` or `SAMPLING_FAIL`. It steps no simulation, refuses `robot` obstacles (another arm), and knows nothing of an
+object in the hand; the timing is a proposal, which no env server executes yet. The first
 solve per robot compiles (PyRoKi about 1-2 s; cuRobo's planner warm-up about a minute); `--robots`
 (default `panda,panda_libero`) does that before serving.
 

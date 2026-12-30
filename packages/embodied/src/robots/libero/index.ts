@@ -638,6 +638,8 @@ export default function libero(pi: ExtensionAPI) {
 	/** The mounted third-party VLA clients by tool name, and which VLA each grasp tool used this episode (healthz name, model@revision). */
 	const adapters = new Map<string, RpcClient>();
 	const vlaUsed: Record<string, string> = {};
+	/** The tools whose policy takes no seed (`vla.info`'s seeded: false): none is sent, and vla_seeds holds null. */
+	const seedless = new Set<string>();
 	let sam3: RpcClient;
 	let obs: Obs;
 	let terminated = false;
@@ -1065,6 +1067,7 @@ export default function libero(pi: ExtensionAPI) {
 			const why = info && suiteMismatch(info, robot.task.suite);
 			if (why) throw new Error(why);
 			vlaUsed[toolName] = info ? vlaIdentity(info) : "unknown";
+			if (info?.seeded === false) seedless.add(toolName);
 		}
 		const wire = {
 			main_images: obs.main_images.batched(),
@@ -1074,7 +1077,7 @@ export default function libero(pi: ExtensionAPI) {
 			task_descriptions: [prompt],
 		};
 		op.check();
-		const seed = seeds.next();
+		const seed = seedless.has(toolName) ? undefined : seeds.next();
 		const options = seed === undefined ? { mode: "eval" } : { mode: "eval", seed };
 		const actions = await call<NdArray>(client, "vla.predict", {}, 120_000, [wire, options]);
 		const proposed = new NdArray(actions.dtype, actions.shape.slice(1), actions.data);
@@ -2395,6 +2398,7 @@ export default function libero(pi: ExtensionAPI) {
 		adapters.clear();
 		for (const [toolName, m] of mountAdapters(pi, vlaAdapterNames(), "libero")) adapters.set(toolName, m.client);
 		for (const k of Object.keys(vlaUsed)) delete vlaUsed[k];
+		seedless.clear();
 		const why = va.configError(skills) ?? touchConfigError(pi);
 		if (why) throw new Error(why);
 		sam3 = new RpcClient(service(pi, "sam3"));

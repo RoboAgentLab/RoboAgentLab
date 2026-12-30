@@ -72,6 +72,7 @@ export const SERVICE_KEYS = [
 	"openvla",
 	"openvla_oft",
 	"gr00t",
+	"openpi",
 	"ik",
 	"contact_graspnet",
 	"graspgenx",
