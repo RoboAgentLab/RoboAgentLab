@@ -3,8 +3,7 @@
  * efee5a6). Its rule, after each training: success above 80% asks for a harder environment, below 20% for an easier
  * one, and anything between for another one as hard; the next training starts from the last policy. There a model
  * writes the terrains and names the change; here the levels are the operator's: each is the keyword arguments the
- * environment is made with, or several sets of them that are equally hard. DexScale and The_Trinity also move an
- * environment's difficulty with the policy's success.
+ * environment is made with, or several sets of them that are equally hard.
  *
  * Success is the share of evaluation episodes the environment itself reports as solved, or those whose own return
  * reaches --pass-return where it reports none. The account is `ladder.json`.

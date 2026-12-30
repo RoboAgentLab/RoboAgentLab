@@ -22,7 +22,7 @@
  *   Eureka (eureka/utils/prompts at 9eee428), as HARBOR and Agentic_Skill_Discovery also show per-term statistics.
  *   Terms in a program are taken without the flag too; the flag is what tells the proposer of them.
  * - `--source`: the prompt shows the environment's code with its reward cut out (rl/describe.py), as Eureka, DrEureka,
- *   AnyBipe, SDS, AutoStageRL, REvolve_2024 and CoRe show the proposer code of the environment.
+ *   AnyBipe and SDS show the proposer code of the environment.
  * - `--rank checker`: programs are ranked by the share of episodes the task's checker passes, not by the environment.
  * - `--corrections <n>`: a program that was refused or failed goes back with the reason for the same sample, as in
  *   Agentic_Skill_Discovery and Prompt2Policy, before the round goes on.
