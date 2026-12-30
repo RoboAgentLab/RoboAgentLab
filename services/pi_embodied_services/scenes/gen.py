@@ -9,7 +9,9 @@ account of such a scene also has ``files``, the SHA-256 of every one it was made
 ``<dir>`` (which must not hold a ``scene.json`` yet) gets ``spec.json`` (the spec's bytes as they
 were given), the compiled model, and ``scene.json``, the account: the format, the scene's name,
 the spec's and the model's file names with the SHA-256 of their bytes, MuJoCo's version, the
-audit's report (``scenes/audit.py``), the number of articulated ``assets`` when the scene holds any,
+audit's report (``scenes/audit.py``; when things are in each other at the start, ``start.fixes`` says how each
+two could be parted, by ``layout.fixes``: a suggestion, and nothing is changed), the number of
+articulated ``assets`` when the scene holds any,
 and ``passed``, the audit's verdict. The model is
 ``scene.xml`` when the audit passed and ``rejected.xml`` when it did not, so nothing named
 ``scene.xml`` is a scene that failed. The last line printed is the path of ``scene.json``.
@@ -34,6 +36,7 @@ import sys
 from pathlib import Path
 
 from pi_embodied_services.scenes import audit as auditing
+from pi_embodied_services.scenes import layout
 from pi_embodied_services.scenes.asset_store import AssetStore
 from pi_embodied_services.scenes.compile import to_mjcf
 from pi_embodied_services.scenes.spec import SPEC_BYTES, WIDE, SpecError, load
@@ -76,6 +79,8 @@ def run(args) -> dict:
     scene = load(raw, AssetStore(args.store) if args.store else None)
     xml = to_mjcf(scene).encode("utf-8")
     report = auditing.audit(xml.decode("utf-8"), args.settle, args.penetration)
+    if (report.get("start") or {}).get("count"):
+        report["start"]["fixes"] = layout.fixes(scene, args.penetration)
     out.mkdir(parents=True, exist_ok=True)
     model = "scene.xml" if report["passed"] else "rejected.xml"
     (out / "spec.json").write_bytes(raw)

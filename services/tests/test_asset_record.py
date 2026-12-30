@@ -19,7 +19,6 @@ import numpy as np
 import pytest
 
 from pi_embodied_services.scenes import (
-    asset_check,
     asset_record,
     asset_spec,
     mesh,
@@ -432,11 +431,6 @@ def test_the_triangles_of_all_visuals_are_counted_together(store, monkeypatch):
     record["links"][1]["visuals"] = record["links"][0]["visuals"]
     with pytest.raises(SpecError, match="over 39 triangles together"):
         asset_spec.validate(record, store=store)
-
-
-def test_the_checks_of_a_mechanism_take_no_record_with_meshes(store):
-    with pytest.raises(SpecError, match="put it in a scene"):
-        asset_check.check(asset_spec.validate(one_box(store), store=store))
 
 
 # ---------------------------------------------------------------------------

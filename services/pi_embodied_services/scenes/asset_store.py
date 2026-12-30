@@ -25,6 +25,17 @@ class AssetStore:
 
     def __init__(self, root: str | Path):
         self.root = Path(root)
+        #: The shapes made of this store's files while one scene is read, by what they are (``asset_record.py``);
+        #: None when nobody shares them.
+        self.shapes: dict | None = None
+        self.triangles = 0
+        self.hulls = 0
+
+    def for_one_scene(self) -> AssetStore:
+        """The same files, for the things of one scene to share the shapes they make of them."""
+        out = AssetStore(self.root)
+        out.shapes = {}
+        return out
 
     def _path(self, digest: str) -> Path:
         if not isinstance(digest, str) or not DIGEST.match(digest):

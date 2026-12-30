@@ -1,6 +1,11 @@
 """The asset job (``infra/gen_asset``): an asset spec validated, compiled to MJCF and checked in MuJoCo.
 
-    python -m pi_embodied_services.scenes.gen_asset --spec asset.json --out <dir> [--timeout <s>]
+    python -m pi_embodied_services.scenes.gen_asset (--spec asset.json | --asset <SHA-256>) --out <dir>
+        [--store <dir>] [--timeout <s>]
+
+``--store`` is the asset store a spec of the second format (``asset_record.py``) names its mesh files of; ``--asset``
+checks a record that is in it, as ``asset_import.py`` made one. The account of such an asset also has ``files``, the
+SHA-256 of every one it was made of.
 
 ``<dir>`` (which must not hold an ``asset.json`` yet) gets ``spec.json`` (the spec's bytes as they
 were given), the compiled model, and ``asset.json``, the account: the format, the asset's name, its
@@ -26,7 +31,9 @@ import sys
 from pathlib import Path
 
 from pi_embodied_services.scenes import asset_check
-from pi_embodied_services.scenes.asset_spec import ASSET_BYTES, FORMAT, load
+from pi_embodied_services.scenes.asset_record import RECORD_BYTES
+from pi_embodied_services.scenes.asset_spec import FORMAT, load
+from pi_embodied_services.scenes.asset_store import AssetStore
 from pi_embodied_services.scenes.compile import (
     ASSET_COMPILER,
     asset_mjcf,
@@ -42,26 +49,33 @@ def run(args) -> dict:
         raise ValueError(
             f"{out / 'asset.json'} already exists: an asset job never overwrites another's"
         )
-    source = Path(args.spec)
-    if source.stat().st_size > ASSET_BYTES:
-        raise SpecError(
-            f"the spec is {source.stat().st_size} bytes; at most {ASSET_BYTES} are taken"
-        )
-    raw = source.read_bytes()
-    asset = load(raw)
+    if args.asset and not args.store:
+        raise ValueError("--asset is a record of an asset store: it needs --store")
+    store = AssetStore(args.store) if args.store else None
+    if args.asset:
+        raw = store.get(args.asset, RECORD_BYTES, "--asset")
+    else:
+        # One of the first format has a lower limit, which ``load`` holds it to.
+        with open(args.spec, "rb") as f:
+            raw = f.read(RECORD_BYTES + 1)
+    asset = load(raw, store)
+    wide = asset.spec["version"] != FORMAT
     xml = asset_mjcf(asset).encode("utf-8")
     report = asset_check.check(asset)
     out.mkdir(parents=True, exist_ok=True)
     model = "asset.xml" if report["verdict"] == "verified" else "rejected.xml"
     (out / "spec.json").write_bytes(raw)
     (out / model).write_bytes(xml)
-    check_asset_file((out / model).read_bytes(), load((out / "spec.json").read_bytes()))
+    check_asset_file(
+        (out / model).read_bytes(), load((out / "spec.json").read_bytes(), store)
+    )
     account = {
-        "format": FORMAT,
+        "format": asset.spec["version"],
         "name": asset.name,
         "mount": asset.spec["mount"],
         "links": len(asset.spec["links"]),
         "joints": len(asset.spec["joints"]),
+        **({"files": list(asset.files)} if wide else {}),
         "spec": {"file": "spec.json", "sha256": hashlib.sha256(raw).hexdigest()},
         "xml": {"file": model, "sha256": hashlib.sha256(xml).hexdigest()},
         "compiler": ASSET_COMPILER,
@@ -77,7 +91,10 @@ def run(args) -> dict:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--spec", required=True)
+    given = ap.add_mutually_exclusive_group(required=True)
+    given.add_argument("--spec")
+    given.add_argument("--asset")
+    ap.add_argument("--store")
     ap.add_argument("--out", required=True)
     ap.add_argument("--timeout", type=float)
     args = ap.parse_args(argv)

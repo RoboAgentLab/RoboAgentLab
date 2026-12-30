@@ -38,6 +38,11 @@ two poses it relies on a bound of how much deeper a pair can get on the way, and
 until no overlap of more than :data:`SWEEP_OVERLAP` and :data:`SWEEP_SLACK` together can be left
 between two of them. That is less than the thinnest geoms there are overlap by when one goes through the
 other. When it takes more than :data:`SWEEP_WORK`, the sweep is not called clear: it is ``too_close_to_tell``.
+
+An asset of the second format (``asset_record.py``) is asked the same. Its visuals are nothing, links it names in
+``contact_free`` are never held against each other, links a fixed joint holds are one thing with what they are held to,
+a hinge without an end is swept through a whole turn and not pushed, and a test of joints does not apply to an
+object without any. No motor holds a joint here: a robot's arm falls, and ``opens_by_itself``.
 """
 
 from __future__ import annotations
@@ -174,7 +179,25 @@ THRESHOLDS = {
 }
 
 
+def _movers(asset: Asset, bounded: bool = False) -> list[dict]:
+    """The joints that move, or those of them that have two ends."""
+    return [j for j in asset.spec["joints"] if j["type"] != "fixed" and (j["range"] or not bounded)]  # fmt: skip
+
+
+def _pushed(asset: Asset) -> list[dict]:
+    """The joints a hand can push to an end: those with two ends that move a shape to push on."""
+    return [
+        j
+        for j in _movers(asset, bounded=True)
+        if any(link["geoms"] for link, *_ in asset_spec.walk(asset.spec, j["child"]))
+    ]
+
+
 def _volume(geom: dict) -> float:
+    if geom["type"] == "mesh":
+        from scipy.spatial import ConvexHull
+
+        return float(ConvexHull(geom["points"]).volume)
     if geom["type"] == "box":
         return math.prod(geom["size"])
     r = geom["radius"]
@@ -217,15 +240,17 @@ def _apart(asset: Asset) -> dict[str, float]:
     for link, _, lo, hi in asset_spec.rest_boxes(asset.spec):
         boxes.setdefault(link, []).append((lo, hi))
     out = {}
-    for joint in asset.spec["joints"]:
+    for joint in _movers(asset):
         moved = {link["name"] for link, *_ in asset_spec.walk(asset.spec, joint["child"])}  # fmt: skip
-        out[joint["name"]] = min(
+        ways = [
             math.hypot(*(max(a[0][k] - b[1][k], b[0][k] - a[1][k], 0.0) for k in range(3)))
-            for name in moved
+            for name in moved & boxes.keys()
             for a in boxes[name]
             for other in boxes.keys() - moved
             for b in boxes[other]
-        )  # fmt: skip
+        ]  # fmt: skip
+        # A side without a shape, only a weight, is nowhere to be apart from.
+        out[joint["name"]] = min(ways, default=0.0)
     return out
 
 
@@ -270,8 +295,29 @@ class _Held:
         self.data = mujoco.MjData(self.model)
         self.count = sum(len(link["geoms"]) for link in asset.spec["links"])
         self.root = self.model.body(asset_spec.root_of(asset.spec)).id
-        self.q = {j["name"]: int(self.model.joint(j["name"]).qposadr[0]) for j in asset.spec["joints"]}  # fmt: skip
-        self.v = {j["name"]: int(self.model.joint(j["name"]).dofadr[0]) for j in asset.spec["joints"]}  # fmt: skip
+        joints = _movers(asset)
+        self.q = {j["name"]: int(self.model.joint(j["name"]).qposadr[0]) for j in joints}  # fmt: skip
+        self.v = {j["name"]: int(self.model.joint(j["name"]).dofadr[0]) for j in joints}  # fmt: skip
+        self._parts(asset)
+
+    def _parts(self, asset: Asset) -> None:
+        """The geoms that collide, what of the model moves as one, and which bodies never touch."""
+        import numpy as np
+
+        m = self.model
+        self.solid = np.flatnonzero(m.geom_contype | m.geom_conaffinity)
+        self.whole = np.arange(m.nbody)
+        for b in range(self.root + 1, m.nbody):
+            if not m.body_jntnum[b]:
+                self.whole[b] = self.whole[m.body_parentid[b]]
+        self.free = np.zeros((m.nbody, m.nbody), dtype=bool)
+        for pair in asset.spec.get("contact_free", []):
+            i, j = (m.body(n).id for n in pair)
+            self.free[i, j] = self.free[j, i] = True
+
+    def _never(self, a, b):
+        """Which pairs of geoms never touch."""
+        return self.free[self.model.geom_bodyid[a], self.model.geom_bodyid[b]]
 
     def rest(self) -> None:
         self.mj.mj_resetData(self.model, self.data)
@@ -282,7 +328,8 @@ class _Held:
         from pi_embodied_services.rl.bodies import unstable
 
         self._go(self.mj.mj_step)
-        return not unstable(self.data)
+        # What has no joint and is held has no state at all.
+        return not self.model.nv or not unstable(self.data)
 
     def _go(self, function) -> None:
         """Let MuJoCo compute. SpecError when it had no memory for all the contacts (``rl.bodies.whole``)."""
@@ -300,9 +347,11 @@ class _Held:
     def overlaps(self) -> tuple[dict[tuple[str, str], float], float]:
         """The pairs of geoms of different links, and of a geom and the ground, that are in each other at
         the current pose, with how far; and the depth of the deepest pair, 0 when none is."""
-        shapes = overlap.of_model(self.model, self.data)
-        found = zip(*overlap.overlapping(shapes, self.model.geom_bodyid))
-        out = {(self.name(a), self.name(b)): float(d) for a, b, d in found}
+        g = self.solid
+        shapes = overlap.of_model(self.model, self.data, g)
+        group = self.whole[self.model.geom_bodyid[g]]
+        found = zip(*overlap.overlapping(shapes, group, lambda a, b: self._never(g[a], g[b])))  # fmt: skip
+        out = {(self.name(g[a]), self.name(g[b])): float(d) for a, b, d in found}
         return out, max(out.values(), default=0.0)
 
     def sweep(self, joint: dict) -> overlap.Swept:
@@ -313,7 +362,7 @@ class _Held:
         shapes = overlap.of_model(self.model, self.data)
         j = self.model.joint(joint["name"]).id
         _, moved = self.moved(joint["child"])
-        still = np.setdiff1d(np.arange(len(shapes)), moved)
+        still, moved = np.setdiff1d(self.solid, moved), np.array(moved, dtype=int)
         motion = overlap.Motion(
             joint["type"] == "hinge",
             self.data.xaxis[j].copy(),
@@ -322,26 +371,27 @@ class _Held:
         levers = np.array([self.lever(joint, [g]) for g in moved])
         got = overlap.sweep(
             shapes.take(still),
-            shapes.take(np.array(moved)),
+            shapes.take(moved),
             levers,
             motion,
-            (*joint["range"], joint["rest"]),
+            (*(joint["range"] or (joint["rest"] - math.pi, joint["rest"] + math.pi)), joint["rest"]),
             SWEEP_OVERLAP,
             SWEEP_SLACK,
             SWEEP_POSES,
             SWEEP_WORK,
-        )
+            lambda a, b: self._never(still[a], moved[b]),
+        )  # fmt: skip
         named = lambda p: p and (self.name(still[p[0]]), self.name(moved[p[1]]))  # noqa: E731
         return dataclasses.replace(got, pair=named(got.pair), unsure=named(got.unsure))
 
     def moved(self, child: str) -> tuple[float, list[int]]:
-        """The mass a joint moves, and its geoms: the child link's and those of every link below it."""
+        """The mass a joint moves, and its geoms that collide: the child link's and those of every link below it."""
         top = self.model.body(child).id
         below = {top}
         for b in range(top + 1, self.model.nbody):
             if int(self.model.body_parentid[b]) in below:
                 below.add(b)
-        geoms = [g for g in range(self.model.ngeom) if int(self.model.geom_bodyid[g]) in below]  # fmt: skip
+        geoms = [int(g) for g in self.solid if int(self.model.geom_bodyid[g]) in below]
         return float(self.model.body_subtreemass[top]), geoms
 
     def _rows(self, dof: int):
@@ -415,6 +465,9 @@ class _Held:
             ball = 0.0
             if kind == self.mj.mjtGeom.mjGEOM_BOX:
                 points = itertools.product((-a, a), (-b, b), (-c, c))
+            elif kind == self.mj.mjtGeom.mjGEOM_MESH:
+                mesh = self.model.geom_dataid[g]
+                points = self.model.mesh_vert[self.model.mesh_vertadr[mesh] :][: self.model.mesh_vertnum[mesh]]  # fmt: skip
             elif kind == self.mj.mjtGeom.mjGEOM_CYLINDER:
                 points = ((a * x, a * y, z) for x, y in rim for z in (-b, b))
             else:
@@ -425,23 +478,58 @@ class _Held:
         return far
 
 
+def _as_one(asset: dict) -> dict[str, list[dict]]:
+    """The links that move as one, by the name of the first: each by itself, but for those a fixed joint holds. A
+    group with neither a shape nor a mass, such as a mounted robot's empty base, is left out."""
+    out: dict[str, list[dict]] = {}
+    top: dict[str, str] = {}
+    for link, joint, _ in asset_spec.walk(asset):
+        held = joint is not None and joint["type"] == "fixed"
+        top[link["name"]] = top[joint["parent"]] if held else link["name"]
+        out.setdefault(top[link["name"]], []).append(link)
+    first = {link["name"]: i for i, link in enumerate(asset["links"])}
+    return {
+        name: links
+        for name, links in sorted(out.items(), key=lambda t: first[t[0]])
+        if any(link["geoms"] or link.get("inertial") for link in links)
+    }
+
+
+def _weight(held: _Held, names: list[str]) -> tuple[float, list[float]]:
+    """The mass of links that move as one, and their principal inertias together, the least first."""
+    import numpy as np
+
+    bodies = [held.model.body(n) for n in names]
+    if len(bodies) == 1:
+        return float(bodies[0].mass[0]), sorted(float(v) for v in bodies[0].inertia)
+    held.rest()
+    mass = np.array([float(b.mass[0]) for b in bodies])
+    at = np.array([held.data.xipos[b.id] for b in bodies])
+    off = at - (mass[:, None] * at).sum(axis=0) / max(mass.sum(), 1e-300)
+    whole = np.zeros((3, 3))
+    for b, m, o in zip(bodies, mass, off):
+        turn = held.data.ximat[b.id].reshape(3, 3)
+        whole += turn @ np.diag(b.inertia) @ turn.T + m * (o @ o * np.eye(3) - np.outer(o, o))  # fmt: skip
+    return float(mass.sum()), [float(v) for v in np.linalg.eigvalsh(whole)]
+
+
 def _unit(joint: dict) -> str:
     return "rad" if joint["type"] == "hinge" else "m"
 
 
 def _static(asset: Asset, held: _Held, tests: _Tests) -> None:
-    s, model = asset.spec, held.model
+    s = asset.spec
     masses, densities, inertias = {}, {}, {}
     wrong_mass, wrong_inertia = [], []
-    for link in s["links"]:
-        name, body = link["name"], model.body(link["name"])
-        mass = float(body.mass[0])
-        density = mass / math.fsum(_volume(g) for g in link["geoms"])
-        a, b, c = sorted(float(v) for v in body.inertia)
+    for name, links in _as_one(s).items():
+        mass, (a, b, c) = _weight(held, [link["name"] for link in links])
+        volume = math.fsum(_volume(g) for link in links for g in link["geoms"])
+        # What has no shape that collides has no volume to hold its mass to.
+        density = mass / volume if volume else None
         masses[name], densities[name], inertias[name] = mass, density, a
         if not mass >= LINK_MASS:
             wrong_mass.append(f"the link {name} weighs {mass:.3g} kg, under {LINK_MASS:g} kg")  # fmt: skip
-        elif not LINK_DENSITY[0] <= density <= LINK_DENSITY[1]:
+        elif volume and not LINK_DENSITY[0] <= density <= LINK_DENSITY[1]:
             wrong_mass.append(
                 f"the link {name} weighs {mass:.3g} kg, {density:.3g} kg/m^3 for its volume, outside "
                 f"[{LINK_DENSITY[0]:g}, {LINK_DENSITY[1]:g}]"
@@ -495,26 +583,38 @@ def _static(asset: Asset, held: _Held, tests: _Tests) -> None:
             if d > OVERLAP
         ],
         {"deepest_m": deepest},
-        NO_HOLES,
+        NO_HOLES
+        if s["version"] == asset_spec.FORMAT
+        else NO_HOLES[:-1]
+        + "; or, when the two links never touch in the real thing, name them in contact_free)",
     )
+    movers = _movers(asset)
+    if not movers:
+        for name in ("parts_are_together", "joint_ranges"):
+            tests.skip(name)
+        return
     apart = _apart(asset)
     tests.judge(
         "parts_are_together",
         [
             f"{j['child']}, which the joint {j['name']} moves, is {apart[j['name']]:.3g} m from every other part at rest"
             + where(f"{j['child']}_0")
-            for j in s["joints"]
+            for j in movers
             if apart[j["name"]] > APART
         ],
         {"apart_m": apart},
         " (a part's shapes are placed from its joint's origin, not from the root: an offset given in both counts twice)",
     )
-    spans = {j["name"]: j["range"][1] - j["range"][0] for j in s["joints"]}
+    movers = _movers(asset, bounded=True)
+    if not movers:
+        tests.skip("joint_ranges")
+        return
+    spans = {j["name"]: j["range"][1] - j["range"][0] for j in movers}
     tests.judge(
         "joint_ranges",
         [
             f"the joint {j['name']} moves {spans[j['name']]:.3g} {_unit(j)} in all, under {RANGE[j['type']]:g}"
-            for j in s["joints"]
+            for j in movers
             if spans[j["name"]] < RANGE[j["type"]]
         ],
         {"range": spans},
@@ -527,7 +627,7 @@ def _settle(asset: Asset, tests: _Tests) -> str | None:
 
     alone = _Held(asset, hold=False)
     alone.rest()
-    joints = asset.spec["joints"]
+    joints = _movers(asset)
     dt = float(alone.model.opt.timestep)
     steps, tail = round(SETTLE_S / dt), round(TAIL_S / dt)
     start = alone.data.xpos[alone.root].copy()
@@ -544,7 +644,7 @@ def _settle(asset: Asset, tests: _Tests) -> str | None:
             if abs(q - j["rest"]) > abs(drift[j["name"]]):
                 drift[j["name"]] = q - j["rest"]
         if k >= steps - tail:
-            speed = max(speed, float(np.abs(d.qvel).max()))
+            speed = max(speed, float(np.abs(d.qvel).max(initial=0.0)))
     _judge_alone(asset, tests, speed, lean, wander, drift)
     return None
 
@@ -578,11 +678,14 @@ def _judge_alone(
     else:
         tests.skip("stays_upright")
         tests.skip("stays_put")
+    if not drift:
+        tests.skip("joints_stay_at_rest")
+        return
     tests.judge(
         "joints_stay_at_rest",
         [
             f"the joint {j['name']} leaves its rest {j['rest']:.3g} by {drift[j['name']]:.3g} {_unit(j)} with nothing pushing it"
-            for j in asset.spec["joints"]
+            for j in _movers(asset)
             if abs(drift[j["name"]]) > DRIFT[j["type"]]
         ],
         {"drift": drift},
@@ -702,7 +805,7 @@ def _judge_pushes(
     nothing of its joint, so a test that found no failure was not run."""
     short, past = [], []
     reached, over, forces, seconds = {}, {}, {}, {}
-    for joint in asset.spec["joints"]:
+    for joint in _pushed(asset):
         name, unit = joint["name"], _unit(joint)
         low, high = joint["range"]
         for sign, end, limit in ((1, "high", high), (-1, "low", low)):
@@ -738,7 +841,7 @@ def _judge_pushes(
 def _judge_sweeps(asset: Asset, tests: _Tests, swept: dict[str, overlap.Swept]) -> None:
     """The tests of the sweeps, by joint."""
     hits, unsure = [], []
-    for joint in asset.spec["joints"]:
+    for joint in _movers(asset):
         name, got = joint["name"], swept[joint["name"]]
         if got.depth > SWEEP_OVERLAP:
             hits.append(
@@ -759,9 +862,19 @@ def _judge_sweeps(asset: Asset, tests: _Tests, swept: dict[str, overlap.Swept]) 
 
 def _motion(asset: Asset, held: _Held, tests: _Tests) -> list[str]:
     """The sweep and the push of every joint; the pushes that did not stay finite."""
-    joints = asset.spec["joints"]
+    joints = _movers(asset)
+    if not joints:
+        for name in ("joints_move", "joints_stop_at_limits", "sweep_is_clear", "sweep_is_resolved"):  # fmt: skip
+            tests.skip(name)
+        return []
     _judge_sweeps(asset, tests, {j["name"]: held.sweep(j) for j in joints})
     pushed, broken = {}, []
+    joints = _pushed(asset)
+    if not joints:
+        # A wheel has no end to be pushed to, and a bare weight nothing to push on.
+        tests.skip("joints_move")
+        tests.skip("joints_stop_at_limits")
+        return []
     for joint in joints:
         for sign, end in ((1, "high"), (-1, "low")):
             got = _push(held, joint, sign)
@@ -775,13 +888,7 @@ def _motion(asset: Asset, held: _Held, tests: _Tests) -> list[str]:
 
 def check(asset: Asset) -> dict:
     """The report of one validated asset: the versions, the thresholds, every test and the verdict. SpecError when
-    it has more contacts than the checks have memory for, or mesh files (``asset_record.py``): a scene's audit is what
-    there is for one of those."""
-    if asset.spec["version"] != asset_spec.FORMAT:
-        raise SpecError(
-            f"{asset.name} is of format {asset.spec['version']}, and the checks take format {asset_spec.FORMAT}: "
-            "put it in a scene (scenes.gen), whose audit looks at it at rest"
-        )
+    it has more contacts than the checks have memory for."""
     import mujoco
 
     tests = _Tests()

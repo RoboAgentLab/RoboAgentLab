@@ -355,14 +355,15 @@ def _alike(a: Shapes, b: Shapes, over: float) -> tuple[np.ndarray, int]:
     return value, work
 
 
-def depths(a: Shapes, b: Shapes, over: float = 0.0) -> tuple[np.ndarray, int]:
+def depths(a: Shapes, b: Shapes, over: float = 0.0, within: float = APART) -> tuple[np.ndarray, int]:  # fmt: skip
     """How deep shape i of ``a`` is in shape i of ``b`` (m; the module doc says how exactly), and how many
     directions were measured for it all, which is what the time goes by. A depth no greater than ``over``
-    only says that the true one is no greater than it: a cylinder is not measured finely for less."""
+    only says that the true one is no greater than it: a cylinder is not measured finely for less. Of two shapes
+    whose bounding spheres are ``within`` or farther apart, that distance is all that is told."""
     apart = np.linalg.norm(b.pos - a.pos, axis=1)
     plane = (a.kind == PLANE) | (b.kind == PLANE)
     value = a.bound() + b.bound() - apart
-    near = np.flatnonzero(plane | (value > -APART))
+    near = np.flatnonzero(plane | (value > -within))
     work = _LOOK * len(a)
     first = np.where(a.kind[near] <= b.kind[near], a.kind[near], b.kind[near])
     pairs = first * 8 + np.maximum(a.kind[near], b.kind[near])
@@ -450,6 +451,7 @@ def sweep(
     slack: float,
     grid: int,
     most: int,
+    skip=None,
 ) -> Swept:
     """Every shape of ``moved`` against every one of ``still`` while the joint goes from ``span[0]`` to
     ``span[1]``; the shapes are given where they are with the joint at ``span[2]``.
@@ -460,9 +462,13 @@ def sweep(
     interval in which some pair could be deeper than ``allowed + slack`` is halved until none is left.
     A pair over ``allowed`` ends the search. So does having measured ``most`` directions, but for the
     :data:`_PART` it was at and another to tell which pair is the closest: a pair that is all but ``allowed``
-    deep the whole of a long way would take very many poses, and large round shapes take many directions each."""
+    deep the whole of a long way would take very many poses, and large round shapes take many directions each.
+    ``skip(a, b)`` says which pairs of ``still`` and ``moved`` are not looked at."""
     low, high, rest = span
     a, b = (g.ravel() for g in np.meshgrid(np.arange(len(still)), np.arange(len(moved)), indexing="ij"))  # fmt: skip
+    if skip is not None:
+        kept = ~skip(a, b)
+        a, b = a[kept], b[kept]
     seen, work, step = 0, 0, _at_once(still, moved)
     best, unsure = (0.0, None, None), None
     # How deep each pair was found at most, and where.

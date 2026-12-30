@@ -547,9 +547,55 @@ A spec of `version` 2 may say more; one of the first version is read and compile
   embodiments holds no robot models, so the robot is a record like any other.
 - `cameras` stand in the world (`look_at` or `quat`) or on a link of an asset or the robot (`"on": "arm/hand"`, with
   `quat`). They are in the model for a renderer to use; nothing here renders one.
+- `lights`, up to 8, stand in the world too: `pos`, `look_at`, `rgb`, `parallel` (rays as the sun's) and `shadow`. A
+  scene without any is lit as MuJoCo lights a model by itself.
 
 Seating an object on its support by half-size arithmetic is what Text2MuJoCo's scenes do too; none of its code is used.
-The places are computed, not searched for.
+
+A `variants` block makes a spec of version 2 a template of many scenes (`scenes/variants.py` states it and is the
+authority on it):
+
+```json
+"variants": {
+	"tries": 20,
+	"set": [
+		{ "at": "bodies/cup/geoms/0/mass", "uniform": [0.1, 0.3] },
+		{ "at": ["bodies/cup/scale", "assets/tray/scale"], "uniform": [0.9, 1.1] },
+		{ "at": "assets/tray/asset", "choice": ["<SHA-256>", "<SHA-256>"] },
+		{ "at": "cameras/front/size/0", "integer": [320, 640] }
+	],
+	"scatter": [
+		{ "name": "tray", "on": "table", "yaw": [-0.3, 0.3], "clearance": 0.01 },
+		{ "name": "cup", "in": "tray", "region": [[-0.1, -0.05], [0.1, 0.05]] },
+		{ "name": "ball", "box": [[-0.5, -0.5, 1.0], [0.5, 0.5, 1.4]], "turn": "any" }
+	]
+}
+```
+
+```bash
+node packages/embodied/src/scripts/gen-scene.mjs <dir> --variants template.json --count 100 --seed 7 --store <dir>
+```
+
+`set` draws a value (`uniform` between two numbers or two lists of them, `integer`, or a `choice` of anything) and
+writes it at a way into the spec: poses, sizes, masses, frictions, colours, cameras, lights, the world, or which asset a
+thing is. `scale` makes a body or an asset that many times as large at the same density. `scatter` draws where a thing
+is: `on` a support, `in` a thing, or in a `box` of the world, there also turned any way. A pose is drawn again, at most
+100 times, when the thing would leave the world, stand partly beside its support or come nearer than `clearance`
+(5 mm) to anything else; what is placed on it goes with it. A scene that is refused, or in which two things overlap by
+more than an audit allows, is drawn anew as a whole, at most `tries` times. After that the refusal names the thing that
+did not fit and counts what was in its way, and no scene is written.
+
+Each variant is a normal spec with a SHA-256 of its own, so a run names its scene and needs neither the template nor the
+seed to have it again. Every number of variant k is a function of the seed, k and what it is drawn for: more variants, or
+another dimension, leave the others as they were. The launcher draws the scenes once (`python -m
+pi_embodied_services.scenes.variants`, also of use by itself: it writes `specs/` and an `index.json`), then audits and
+stores each like any proposal. The record's params name the template's digest, the seed, the number and what was drawn,
+and its parents are the asset records the template named. Two variants may be the same scene, which the index says
+(`same_as`) and nothing prevents.
+
+The kinds of dimension and drawing anew on a rejection are those of Genie Sim's generalization spec, a scene named by
+its hash and drawn from a seed is RoboShadow's idea, and the fixes below are LiteReality-Agent's. All are written here
+from their descriptions; none of their code is used.
 
 The compiler (`scenes/compile.py`) takes a validated spec only and writes every element and attribute of the model
 itself, from the spec's numbers and names. No text of the spec is passed through, and the model has no include,
@@ -571,7 +617,13 @@ scene, and the launcher and the job refuse a shorter one by the same bound befor
 never says passed. The audit also reports every body's resting pose and how far it moved, the energy at the end and
 whether the scene is at rest; a scene that is still moving is reported and not failed. How far two geoms are in each
 other is measured from their shapes, as the checks of an asset do below (`scenes/overlap.py`), because MuJoCo's list of
-contacts leaves out some pairs altogether. Two fixed bodies, or a fixed one and the ground, never collide in MuJoCo, so
+contacts leaves out some pairs altogether. For a scene that fails for its overlaps the account also says how each two
+things could be parted (`audit.start.fixes`, `scenes/layout.py`): the shortest way found, sideways or up and at most
+0.5 m, that leaves the moved thing clear of everything, in the world and as well supported as before, with where it is
+then and what goes with it. It is given as data and as a sentence, which `gen.json` and the launcher's output repeat;
+nobody carries it out but whoever writes the next spec. Each is worked out for its two things alone: two fixes carried
+out together can get in each other's way. Two links of one asset are told apart from this, since only the asset can be
+changed: the sentence names the `--free` that would say they never touch. Two fixed bodies, or a fixed one and the ground, never collide in MuJoCo, so
 they may be in each other and are not reported. The scene job (`python -m pi_embodied_services.scenes.gen --spec <file>
 --out <dir>`) runs the three steps and writes `scene.json`: the SHA-256 of the spec's bytes and of the model's,
 MuJoCo's version and the audit's report. The model is `scene.xml` when the audit passed and `rejected.xml` when it did
@@ -603,8 +655,8 @@ kwarg is a file, so a job records it under `assets` by its SHA-256 (`rl/env_kwar
 (`reward-loop.mjs`, `gen-task.mjs`) makes the environment, MuJoCo imported with it, before its child drops to the
 sandbox uid.
 
-The launcher takes proposals from a folder (`--proposals`: every `*.json` in it, in name order) or from a planner
-model (`--model`, asked `--samples` times through pi in print mode without tools for a scene for `--task`, and told
+The launcher takes proposals from a folder (`--proposals`: every `*.json` in it, in name order), from a template
+(`--variants`, above) or from a planner model (`--model`, asked `--samples` times through pi in print mode without tools for a scene for `--task`, and told
 the scenes already kept). Each proposal is checked here for what needs no interpreter, then handed to the scene job.
 The scene job runs with its proposal's directory as its working directory, so the MUJOCO_LOG.TXT MuJoCo writes when
 an audit goes unstable is beside that proposal and not where the launcher was started.
@@ -616,9 +668,9 @@ becomes a `scene` record: the spec, the two digests, MuJoCo's version and the au
 trained on the scene names it by digest: its `assets.scene.sha256` is the record's `xml_sha256`; the record does not
 hold the model, which the compiler writes again from the record's spec.
 
-The module is `partial`. Textures are not covered, nor are free poses sampled with a seed, a suggested fix for a
-collision, variants of a scene, rooms, and a scene for another simulator (USD, SDF); a scene
-reconstructed from views is `infra/real2sim`'s, below. The launcher's `--model` path is tested with a stand-in for pi: no layout written by a model was
+The module is `partial`. Textures are not covered, nor are variants that differ in how many things they hold, a check
+of what a camera sees of a variant, rooms, and a scene for another simulator (USD, SDF); a scene reconstructed from
+views is `infra/real2sim`'s, below. A model is asked once per scene: the fixes of a failed one are not sent back to it. The launcher's `--model` path is tested with a stand-in for pi: no layout written by a model was
 generated or audited here.
 
 `infra/gen_asset` (`src/infra/gen-asset.ts`, the services' `scenes/asset_spec.py`, `scenes/asset_check.py`) makes
@@ -777,14 +829,28 @@ mesh's farthest corner is outside of its colliders. A mesh that collides becomes
 cuts it into with `--colliders coacd`, where that package is installed. The XML may have no document type and includes
 nothing, and a mesh is looked for only below `--root`. What the format cannot hold (ball, planar and floating joints,
 two joints between the same bodies, height fields, ellipsoids) is a refusal. Links next to each other are written as
-`contact_free`, as the two formats mean it, and so are pairs named with `--free <link>:<link>`. Such a record is placed in a scene, whose audit looks at it at rest; the
-checks above take the first version only, so its joints are not tried. The interpreter needs numpy and scipy.
+`contact_free`, as the two formats mean it, and so are pairs named with `--free <link>:<link>`. Other links that are in
+each other by more than 1 mm at rest are listed as `overlaps`, the deepest first, each with the `--free` that would name
+it: none is freed unless it is asked for, because the import cannot tell a coarse collider from a wrong pose. The
+interpreter needs numpy and scipy.
+
+```bash
+python -m pi_embodied_services.scenes.gen_asset --asset <SHA-256> --store <dir> --out <dir>
+```
+
+runs the checks above on such a record, with the same thresholds, and writes the same account with the `files` the
+record is made of. What a fixed joint holds counts as one with what it is held to, links of `contact_free` are not held
+against each other, a hinge without an end is swept a whole turn and not pushed, and a test that has nothing to look at (no joint,
+a joint that moves only a weight) does not apply. No motor holds a joint in these checks, so a robot's arm falls:
+`opens_by_itself` and often `does_not_settle` are expected of one, and the sweeps and the pushes are what is to be read.
+A scene does not ask for a record's checks: whether to place one that failed is up to whoever places it.
 
 The module is `partial`. Of SimSure's method it has no refinement: SimSure repairs a failed asset (colliders, mass,
 rest pose, range, friction), while here the reasons go to the proposer and nothing changes a spec. Of Artisan's
 checks it has no sweep of two or more joints at once and no test of stability with a joint open, and it does not notice
 a geom that floats apart from the rest of its link. Textures, a URDF, USD or SDF writer, visual realism,
-priors from a vision-language model, and objects from text-to-3D or image-to-3D models are not covered. The launcher's
+priors from a vision-language model, and objects from text-to-3D or image-to-3D models are not covered. `gen-asset.mjs` proposes and stores specs of the first version only; the checks of a record with mesh files are run by
+the command above, and their report is no part of the record. The launcher's
 `--model` path is tested with a stand-in for pi: no asset written by a model was generated or checked here, and no
 policy was trained on opening one.
 
