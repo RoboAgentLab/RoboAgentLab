@@ -31,8 +31,9 @@ export const FORMAT = 1;
 export const WIDE = 2;
 export const SPEC_BYTES = 256 << 10;
 export const MAX_BODIES = 64;
-/** The most articulated assets in one scene, and the longest file one is read from: the services' numbers. */
+/** The most assets in one scene, and in one of version 2, and the longest file one is read from: the services' numbers. */
 export const MAX_ASSETS = 8;
+export const MAX_WIDE_ASSETS = 64;
 export const ASSET_BYTES = 64 << 10;
 /** The most scenes drawn from one template, and the largest seed: the services' numbers. */
 export const MAX_VARIANTS = 10_000;
@@ -122,8 +123,9 @@ export function specError(text: string | Buffer, template = false): string | und
 	const bad = v.bodies.findIndex((b) => !isObject(b));
 	if (bad >= 0) return `bodies[${bad}] must be an object`;
 	const assets = v.assets ?? [];
-	if (v.assets === null || !Array.isArray(assets) || assets.length > MAX_ASSETS)
-		return `assets must be a list of at most ${MAX_ASSETS} assets`;
+	const most = wide ? MAX_WIDE_ASSETS : MAX_ASSETS;
+	if (v.assets === null || !Array.isArray(assets) || assets.length > most)
+		return `assets must be a list of at most ${most} assets`;
 	const odd = assets.findIndex((a) => !isObject(a));
 	if (odd >= 0) return `assets[${odd}] must be an object`;
 	return undefined;
@@ -327,7 +329,8 @@ export function accountError(t: unknown): string | undefined {
 	if (typeof a.name !== "string" || !NAME.test(a.name)) return "name is not a scene's name";
 	if (!Number.isInteger(a.bodies) || a.bodies < (wide ? 0 : 1) || a.bodies > MAX_BODIES)
 		return "bodies is not a count";
-	if (a.assets !== undefined && (!Number.isInteger(a.assets) || a.assets < 1 || a.assets > MAX_ASSETS))
+	const most = wide ? MAX_WIDE_ASSETS : MAX_ASSETS;
+	if (a.assets !== undefined && (!Number.isInteger(a.assets) || a.assets < 1 || a.assets > most))
 		return "assets is not a count";
 	const all = (v: unknown, like: RegExp) => Array.isArray(v) && v.every((s) => typeof s === "string" && like.test(s));
 	if (wide) {

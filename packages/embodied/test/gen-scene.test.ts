@@ -25,6 +25,7 @@ import {
 	jobReason,
 	MAX_ASSETS,
 	MAX_SETTLE_S,
+	MAX_WIDE_ASSETS,
 	MIN_SETTLE_S,
 	readScene,
 	readVariants,
@@ -122,6 +123,9 @@ test("the checks before the interpreter refuse what needs no simulator to refuse
 	// The wider format may have no body of its own; what else it says is the services' to check.
 	assert.equal(specError(text("a", { version: 2, bodies: [], robot: {}, cameras: [] })), undefined);
 	assert.equal(specError(text("a", { version: 2, bodies: null })), "bodies must be a list of 0 to 64 bodies");
+	const crowd = (n: number) => text("a", { version: 2, bodies: [], assets: Array.from({ length: n }, () => ({})) });
+	assert.equal(specError(crowd(64)), undefined);
+	assert.equal(specError(crowd(65)), "assets must be a list of at most 64 assets");
 	// Exactly at the limit is taken.
 	assert.equal(specError(`${text("a")}${" ".repeat(SPEC_BYTES - text("a").length)}`), undefined);
 });
@@ -777,7 +781,8 @@ test("gen-scene.mjs: usage errors name what is wrong; a job that cannot run stop
 		assert.deepEqual([MIN_SETTLE_S, MAX_SETTLE_S], [0.002, 60]);
 		const services = fileURLToPath(new URL("../../../services/pi_embodied_services/scenes/", import.meta.url));
 		assert.match(readFileSync(join(services, "compile.py"), "utf8"), /^TIMESTEP = 0\.002$/m);
-		assert.match(readFileSync(join(services, "spec.py"), "utf8"), new RegExp(`^MAX_ASSETS = ${MAX_ASSETS}$`, "m"));
+		for (const [name, n] of Object.entries({ MAX_ASSETS, MAX_WIDE_ASSETS }))
+			assert.match(readFileSync(join(services, "spec.py"), "utf8"), new RegExp(`^${name} = ${n}$`, "m"));
 		assert.match(readFileSync(join(services, "audit.py"), "utf8"), /^MIN_SETTLE_S = TIMESTEP$/m);
 		assert.match(readFileSync(join(services, "audit.py"), "utf8"), /^MAX_SETTLE_S = 60\.0$/m);
 		for (const short of ["0", "0.0019", "0.001", "5e-4", ".0005"])

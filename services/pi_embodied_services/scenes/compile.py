@@ -64,6 +64,7 @@ from pi_embodied_services.scenes.spec import (
     MAX_CAMERAS,
     MAX_GEOMS,
     MAX_LIGHTS,
+    MAX_WIDE_ASSETS,
     WIDE,
     Scene,
     SpecError,
@@ -976,8 +977,9 @@ def read_scene(text: str | bytes) -> tuple[ET.Element, dict]:
     # The spec's bodies come first, then the assets, whose names alone hold a separator.
     first = next((i for i, b in enumerate(rest) if SEPARATOR in b.attrib.get("name", "")), len(rest))  # fmt: skip
     rest, placed = rest[:first], rest[first:]
-    if len(placed) > MAX_ASSETS + (robot is not None):
-        raise SceneError(f"the scene has {len(placed)} assets, not at most {MAX_ASSETS}")  # fmt: skip
+    most = MAX_WIDE_ASSETS if wide else MAX_ASSETS
+    if len(placed) > most + (robot is not None):
+        raise SceneError(f"the scene has {len(placed)} assets, not at most {most}")
     # The contact flag goes with assets: a scene with none has no such element.
     for flag in _children(option, 1 if placed else 0):
         more = {"multiccd": "enable"} if False in (meshes or {}).values() else {}

@@ -105,6 +105,8 @@ MAX_BODIES = 64
 MAX_GEOMS = 8
 #: Articulated assets in one scene.
 MAX_ASSETS = 8
+#: The same in one of version 2, where everything a place holds may be an asset.
+MAX_WIDE_ASSETS = 64
 MAX_CAMERAS = 16
 MAX_LIGHTS = 8
 #: The shapes that collide in a scene of version 2, all together.
@@ -702,8 +704,9 @@ def validate(value, store=None) -> Scene:
         raise SpecError(f"version must be {FORMAT}, or {WIDE} for the wider format")
     description = _text(value.get("description", ""), "description")
     assets = value.get("assets", [])
-    if not isinstance(assets, list) or len(assets) > MAX_ASSETS:
-        raise SpecError(f"assets must be a list of at most {MAX_ASSETS} assets")
+    most = MAX_WIDE_ASSETS if wide else MAX_ASSETS
+    if not isinstance(assets, list) or len(assets) > most:
+        raise SpecError(f"assets must be a list of at most {most} assets")
     world = _object(value["world"], "world", ("size",), ("gravity",))
     size = _vector(world["size"], "world.size", 3, *WORLD_SIZE)
     gravity = _vector(

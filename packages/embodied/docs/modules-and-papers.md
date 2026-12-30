@@ -1142,7 +1142,7 @@ A scene places assets in its `assets` list, each under a name of its own with a 
 `record` is an asset of the store `gen-scene.mjs` is given, and `file` a path below the `--proposals` folder (in a
 subfolder, since every `*.json` at its top is a scene); an entry may also hold the asset's `spec` itself, which is
 what the launcher turns the other two into before the scene job sees them. The scene's record therefore holds every
-asset whole, and names the ones from the store as its parents. A scene holds up to 8 assets. In the scene's model
+asset whole, and names the ones from the store as its parents. A scene holds up to 8 assets, one of version 2 up to 64. In the scene's model
 every name of an asset is behind the name it was placed under (`cupboard/door`), so one asset can be placed twice; at
 rest every geom of it must lie inside the world, and the audit counts its geoms as it does a body's. The audit reports
 where each asset came to rest and where each joint was at the start and at the end. A joint that moved there does not
