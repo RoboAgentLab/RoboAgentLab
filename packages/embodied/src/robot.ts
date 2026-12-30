@@ -60,6 +60,7 @@ import {
 	cacheBreakpointsError,
 	markBreakpoints,
 } from "./planner/cache-breakpoints.ts";
+import { callsPerTurn, ONE_CALL_RULE } from "./planner/calls-per-turn.ts";
 import { CLOSED_LOOP, closedLoop, NON_MOTION, OBSERVE, RESETS } from "./planner/closed-loop.ts";
 import { CONTEXT_VERSION_ENTRY, gitCommit, gitDirty, sha256, usedTemplates } from "./planner/context-version.ts";
 import { critic } from "./planner/critic.ts";
@@ -76,6 +77,7 @@ import {
 } from "./planner/replay-thinking.ts";
 import { roles } from "./planner/roles.ts";
 import { score } from "./planner/score.ts";
+import { textActions } from "./planner/text-actions.ts";
 import { verify } from "./planner/verify.ts";
 import { strayArguments, strayRefusal, toolArguments } from "./primitives/arguments.ts";
 import { ikBackend } from "./primitives/ik.ts";
@@ -404,7 +406,7 @@ export type RobotSpec = {
  *   or a service stops answering: `RpcUnavailable` from a tool) ends the episode with
  *   `env_error: true` too. `planner_error` is set when the model's last reply was an error; evaluations treat both
  *   as invalid episodes, whatever the outcome. A language model's reply whose text holds a tool call left unparsed is
- *   sent back, at most twice an episode; an episode still ending on one is scored as any other, and its result says
+ *   sent back, at most twice an episode (with --text-actions, twice in a row); an episode still ending on one is scored as any other, and its result says
  *   so (`planner_unparsed_call`).
  * - The env server started with `serve`, pruning of older camera frames, the system prompt, the
  *   /robot-task and /robot-check (../check.ts) commands, the status published on `pi.events`, and
@@ -458,6 +460,17 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	pi.on("tool_call", (event) => {
 		const reason = withholding?.(event.toolCallId);
 		return reason === undefined ? undefined : { block: true, reason };
+	});
+	// --text-actions, --calls-per-turn (./planner): registered before the modules, so that every later handler reads a
+	// reply's calls as tool calls, and none hears of a call that does not run.
+	const ta = textActions(pi);
+	const cpt = callsPerTurn(pi);
+	pi.on("tool_call", (event) => {
+		const reason = cpt.refuse(event.toolCallId);
+		if (reason === undefined) return undefined;
+		// After a `finish` that ran or a spent budget the episode is over for this call too, as at the gate below.
+		const over = refusal(event.toolName);
+		return over === undefined ? { block: true, reason } : { block: true, reason: over, terminate: true };
 	});
 	const manifest: Manifest | undefined = spec.manifest ? loadManifest(spec.manifest) : undefined;
 	// --tier / --preset (./infra/tiers.ts) read as the flags they expand to from here on.
@@ -1100,6 +1113,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				ask.configError() ??
 				qu.configError() ??
 				cr.configError() ??
+				ta.configError(ctx.model?.provider) ??
+				cpt.configError(ctx.model?.provider) ??
 				only.configError() ??
 				dm.configError() ??
 				rc.configError() ??
@@ -1337,7 +1352,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		forcing = systemPrompt !== undefined;
 		if (!forcing) return undefined;
 		// OpenETA's closed-loop rules (./closed-loop.md) close every robot's prompt, in every mode.
-		return { systemPrompt: toolSections(`${systemPrompt}\n\n${CLOSED_LOOP}`, pi.getActiveTools()) };
+		const rules = cpt.on() ? `${CLOSED_LOOP}\n\n${ONE_CALL_RULE}` : CLOSED_LOOP;
+		return { systemPrompt: toolSections(`${systemPrompt}\n\n${rules}`, pi.getActiveTools()) };
 	});
 	// pi sends a forced prompt without recording it; the entry keeps what the planner saw (planner_export.py): the
 	// prompt, the tools its requests declare (pi's transcript also declares those `finish` hides), and the manifest
@@ -1362,13 +1378,16 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		tokens.input += (m.usage?.input ?? 0) + (m.usage?.cacheRead ?? 0) + (m.usage?.cacheWrite ?? 0);
 		tokens.output += m.usage?.output ?? 0;
 		finishing = m.content.some((c) => c.type === "toolCall" && c.name === "finish");
+		cpt.reply(m.content.flatMap((c) => (c.type === "toolCall" ? [c.id] : [])));
 		// The model failing (after pi's own retries) makes the episode's outcome meaningless, whatever it is;
 		// a reply the time-limit abort cut off (some providers report it as an error, "This operation was
 		// aborted") is the budget ending the episode, not the model failing.
 		plannerError = m.stopReason === "error" ? (timedOut ? undefined : (m.errorMessage ?? "model error")) : undefined;
 		// A reply whose text holds an unparsed tool call is the model's own: it is sent back (agent_before_settle).
 		replies++;
-		unparsed = m.stopReason === "error" ? undefined : leakedToolCall(m.content);
+		unparsed = m.stopReason === "error" ? undefined : (ta.problem() ?? leakedToolCall(m.content));
+		// With --text-actions the retries are counted in a row: every call is text there, and a slip is no broken server.
+		if (ta.on() && m.content.some((c) => c.type === "toolCall")) resent = 0;
 		unparsedBy = m.provider;
 	});
 	// A reply whose text holds a tool call the serving stack left unparsed ends the run on text, although the model
@@ -1383,8 +1402,9 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		if (refusal("") !== undefined) return undefined;
 		resent++;
 		resentAfter = replies;
-		const text =
-			"Your last reply held a tool call as text, so no tool ran. Make the call as a tool call, or call `finish`.";
+		const text = ta.on()
+			? ta.note(unparsed)
+			: "Your last reply held a tool call as text, so no tool ran. Make the call as a tool call, or call `finish`.";
 		return {
 			entries: [
 				...event.entries,
@@ -1613,6 +1633,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...ask.result(),
 						...qu.result(),
 						...rc.result(),
+						...ta.result(),
+						...cpt.result(),
 						...cr.result(),
 						...lis.result(),
 						...pf.result(),

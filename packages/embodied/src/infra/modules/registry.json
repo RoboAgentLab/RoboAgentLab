@@ -409,7 +409,7 @@
 		{
 			"id": "loop/react",
 			"state": "exists",
-			"title": "tool loop with thoughts"
+			"title": "tool loop with thoughts; --text-actions reads the calls from the model's text, --calls-per-turn one runs one a reply"
 		},
 		{
 			"id": "loop/verifier",

@@ -232,9 +232,9 @@ export function readResults(out: string): { id: string; result: Record<string, u
 
 /**
  * The experiment flags of a result without the cell's own, pi's and the deployment's, and without --harness and
- * --operator-answers: their values are paths, and the digest of what is there is compared in its place. --ask-operator
- * and the retrieval flags are named only where they are not at their defaults. So a result written before these flags existed has the same `params` as a later one
- * without them.
+ * --operator-answers: their values are paths, and the digest of what is there is compared in its place. --ask-operator,
+ * --text-actions, --calls-per-turn and the retrieval flags are named only where they are not at their defaults. So a
+ * result written before these flags existed has the same `params` as a later one without them.
  */
 function experimentParams(r: Record<string, unknown>): Record<string, unknown> | null {
 	const p = r.params;
@@ -246,6 +246,8 @@ function experimentParams(r: Record<string, unknown>): Record<string, unknown> |
 				k !== "operator-answers" &&
 				!(k === "ask-operator" && v !== true && v !== "true") &&
 				!(Object.hasOwn(RETRIEVAL_OFF, k) && String(v ?? "") === RETRIEVAL_OFF[k]) &&
+				!(k === "text-actions" && String(v ?? "").trim() === "") &&
+				!(k === "calls-per-turn" && v === "many") &&
 				!CELL_FLAGS.has(k) &&
 				!PI_FLAGS.has(k) &&
 				!DEPLOYMENT.has(k),
