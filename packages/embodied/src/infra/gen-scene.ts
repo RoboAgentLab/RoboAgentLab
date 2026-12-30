@@ -23,6 +23,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isArticulatedAsset } from "./asset.ts";
+import type { SceneRecording } from "./real2sim.ts";
 import { type Artifact, makeArtifact } from "./records.ts";
 
 /** The spec format (`version`), the longest spec taken and the most bodies in one: the services' numbers. */
@@ -442,17 +443,21 @@ export type SceneBody = {
 		kinetic_energy: number;
 		at_rest: boolean;
 	};
+	/** Only of a scene made from a recording (`infra/real2sim`): the recording, and what came of it. */
+	recording?: SceneRecording;
 };
 
 /**
  * A scene that passed its audit as a `scene` record. Refuses one that did not. `parents` are the records of the assets
- * it was given from the store; `max_moved` is over the bodies and the assets.
+ * it was given from the store, or of the scene it was recorded in; `max_moved` is over the bodies and the assets. A
+ * scene with a `recording` was made by `infra/real2sim`, any other by `infra/gen_scene`.
  */
 export function sceneRecord(
 	dir: string,
 	read: { account: SceneAccount; spec: unknown },
 	params: Record<string, unknown> = {},
 	parents: string[] = [],
+	recording?: SceneRecording,
 ): Artifact<SceneBody> {
 	const a = read.account;
 	if (!a.passed)
@@ -477,8 +482,9 @@ export function sceneRecord(
 				kinetic_energy: audit.energy.kinetic,
 				at_rest: audit.at_rest,
 			},
+			...(recording ? { recording } : {}),
 		},
-		{ pipeline: "infra/gen_scene", params, run: dir, parents },
+		{ pipeline: recording ? "infra/real2sim" : "infra/gen_scene", params, run: dir, parents },
 	);
 }
 
@@ -544,7 +550,8 @@ export function jobReason(
 		| "scenes.task_gen"
 		| "scenes.library"
 		| "scenes.generated"
-		| "scenes.export" = "scenes.gen",
+		| "scenes.export"
+		| "scenes.real2sim" = "scenes.gen",
 ): string {
 	const lines = stderr.trim().split("\n").filter(Boolean);
 	const own = lines.filter((l) => l.startsWith(`${job}: `)).at(-1);
