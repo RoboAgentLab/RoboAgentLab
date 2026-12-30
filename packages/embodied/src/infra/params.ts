@@ -286,6 +286,12 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	// Nor does a run with --ask-operator: before the flags the planner could ask nobody.
 	"ask-operator": { introduced: "false", default: "false" },
 	"operator-answers": { introduced: "", default: "" },
+	// Nor does a run with --recall or another --retrieval: before the flags examples were ranked by TF-IDF alone, and the
+	// planner had no tool to search with.
+	retrieval: { introduced: "lexical", default: "lexical" },
+	"retrieval-min-score": { introduced: "", default: "" },
+	"embedding-model": { introduced: "", default: "" },
+	recall: { introduced: "false", default: "false" },
 	// Nor one with --text-actions or --calls-per-turn one: before them every call was native, and every one of a reply ran.
 	"text-actions": { introduced: "", default: "" },
 	"calls-per-turn": { introduced: "many", default: "many" },

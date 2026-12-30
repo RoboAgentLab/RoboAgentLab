@@ -69,7 +69,7 @@ Every service except the LingBot-VLA launcher speaks the same JSON-over-HTTP RPC
 
 Service names: `libero-env`, `robocasa-env`, `maniskill-env`, `metaworld-env`, `genesis-env`, `rldx-vla`,
 `robotwin-env`, `robolab-env`, `robodojo-env`, `behavior-env`, `humanclaw-env`, `franka-env`, `dual-franka-env`, `franka-polymetis-env`, `ur5e-env`, `pi05-vla`, `sam3`, `molmo`,
-`unidepth`, `openvla`, `openvla-oft`, `gr00t`, `ik`, `asr`, `xpolicy-bridge` (`xpolicy.*`, see
+`unidepth`, `openvla`, `openvla-oft`, `gr00t`, `ik`, `asr`, `embed`, `xpolicy-bridge` (`xpolicy.*`, see
 `components/xpolicy_bridge.py`).
 
 ### `stop` semantics
@@ -1133,6 +1133,8 @@ Same method names; poses are reported in the `right_base` frame. `arm` is `"left
 | molmo (`--model molmopoint`) | `molmo.ground_set` | `images_base64` list of 1-4 base64 PNG/JPEG (Image 1, 2, ... in the prompt), `query` str (the pointing prompt as authored) | `{"points": [{"id", "image_index" (0-based), "pixel_x", "pixel_y"}], "point_count", "answer", "image_sizes" [[W, H], ...], "coordinate_convention"}` |
 | unidepth | `depth.estimate` | `rgb` uint8[H,W,3] (or base64 PNG/JPEG), kw `K` 3x3 pinhole intrinsics of that image or null | `{"depth" float32[H,W] metres (0 = none), "confidence"? float32[H,W], "model", "resolution_level", "used_intrinsics", "valid_ratio", "depth_range_m", "inference_s"}` |
 | asr | `asr.transcribe` | exactly one of kw `wav_base64` (the WAV file's bytes) or `path` (a WAV on the server's host), kw `language=null` (a code such as `en`; null: the model's own) | `{"text", "segments": [{"start_s", "end_s", "text"}], "language", "duration_s", "gated", "model"}`: 16-bit PCM, mono or stereo (mixed to mono), any rate (resampled to 16 kHz); another encoding, sample width or channel count is an error, so is a data chunk shorter than its header says; a clip whose loudest 20 ms is below `--silence-dbfs` (-50) is gated: the model does not run, and the reply has `gated` true, `model` null and empty `text` and `segments`; a clip the model ran on and found no words in has empty `text` with `gated` false and its `model` |
+| embed | `embed.info` | - | `{"model", "dim", "max_tokens"}`: `model` is the model's name and the first 16 hex of a SHA-256 over its weights |
+| embed | `embed.encode` | `texts` (1 to 256 non-empty strings), `kind` `query` \| `passage` | `{"vectors" float32[texts, dim] (each of length 1), "model", "cut"}`: `cut` counts the texts longer than the 512 tokens the model reads |
 | ik | `ik.robots` | - | `{"backend": "pyroki" \| "curobo", "robots": {name: {"description", "ee_link", "tool_offset_xyz", "arm_joints", "fixed_joints", "home_q", "note", "loaded"[, "lower", "upper"][, "curobo_config", "supported"]}}}` |
 | ik | `ik.solve` | `robot` str, `target_pose` (`{"pos": [x, y, z], "quat_xyzw": [...]}` or flat `[x, y, z, qx, qy, qz, qw]`, TCP in the robot base frame, m), kw `seed_q=null` (arm joints, rad) | `{"robot", "q": [arm joints] \| null, "ok", "error" str \| null, "position_err" m, "orientation_err" rad, "solve_ms"}` plus `seeds_tried` (pyroki) or `self_collision_checked` (curobo); `ok` needs both errors within `--pos-tol` (5 mm) / `--ori-tol` (0.05 rad) and the joints within limits; `q` on failure is the best attempt |
 | ik | `ik.check` | `robot`, exactly one of kw `q` / `path`, kw `obstacles=null` (as `ik.plan`), `margin=0.0` (m) | `{"robot", "backend", "checked", "obstacles", "collision_free", "min_clearance_m" \| null, "clearances", "worst_index", "nearest", "check_ms"}`: PyRoKi's collision capsules or cuRobo's collision spheres against the obstacles |
@@ -1168,6 +1170,15 @@ flat to about 6.5 kHz when going down to 16 kHz) and measures the loudest 20 ms 
 is silence and the gate fires (`gated` true): its text is empty, the model does not run, and the reply's `model` is
 null. pi records such a clip as skipped `silence`, and one the model ran on without finding words as skipped
 `no speech` with the model's name.
+
+`embed` (`components/embed_server.py`) gives pi's `--retrieval dense | hybrid` and `--recall` their vectors
+(packages/embodied/src/infra/retrieval.ts): an E5 encoder (`--model`, `intfloat/e5-base-v2` by default: a folder or a
+Hub id) in its own venv (`services/setup.sh embed`, the `embed` extra), on `--device auto` (a CUDA GPU when torch sees
+one, else the CPU). As the model card says, a text gets `query: ` or `passage: ` in front, the last hidden states are
+averaged over its tokens and the mean is scaled to length 1. Its port is 18910 (`services.embed`); the robots that start
+their own model servers start it with `--serve-models embed` (`EMBED_MODEL` and `EMBED_DEVICE` pass `--model` and
+`--device`; `--serve-models all` includes it only when the run ranks by embeddings), and every other robot attaches to
+one started by hand.
 
 `ik` (`components/ik_server.py`) is an internal dependency of the env servers (`env.preview_reach`,
 their motion primitives' reach check and collision-free moves, a Robosuite `move_to`), not an

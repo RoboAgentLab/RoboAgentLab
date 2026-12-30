@@ -141,13 +141,13 @@ eval_parse_options() {
 			exit 2
 			;;
 		# The extras (src/primitives/optional.ts EXTRAS: OpenETA's, capabilities/objects.ts, capabilities/web.ts, the progress
-		# list, the question tools and the tool that writes a user's preference) are booleans like --stateless; robot.ts records the ones that were on as `extras`,
+		# list, the question tools, the libraries' search and the tool that writes a user's preference) are booleans like --stateless; robot.ts records the ones that were on as `extras`,
 		# and a result with other extras is another configuration.
-		--waypoints | --align-wrist | --grasp-advisor | --object-memory | --web-tools | --progress | --ask-image | --ask-operator | --preferences-write) case ${args[i + 1]:-} in "" | -* | @* | true) eval_extras+=("${args[i]#--}") ;; *)
+		--waypoints | --align-wrist | --grasp-advisor | --object-memory | --web-tools | --progress | --ask-image | --ask-operator | --recall | --preferences-write) case ${args[i + 1]:-} in "" | -* | @* | true) eval_extras+=("${args[i]#--}") ;; *)
 			echo "${args[i]} takes no value: pi would turn it on and swallow '${args[i + 1]}'" >&2 && exit 2 ;;
 		esac ;;
-		--waypoints=true | --align-wrist=true | --grasp-advisor=true | --object-memory=true | --web-tools=true | --progress=true | --ask-image=true | --ask-operator=true | --preferences-write=true) a=${args[i]#--} && eval_extras+=("${a%=true}") ;;
-		--waypoints=* | --align-wrist=* | --grasp-advisor=* | --object-memory=* | --web-tools=* | --progress=* | --ask-image=* | --ask-operator=* | --preferences-write=*)
+		--waypoints=true | --align-wrist=true | --grasp-advisor=true | --object-memory=true | --web-tools=true | --progress=true | --ask-image=true | --ask-operator=true | --recall=true | --preferences-write=true) a=${args[i]#--} && eval_extras+=("${a%=true}") ;;
+		--waypoints=* | --align-wrist=* | --grasp-advisor=* | --object-memory=* | --web-tools=* | --progress=* | --ask-image=* | --ask-operator=* | --recall=* | --preferences-write=*)
 			echo "${args[i]}: pi ignores a boolean flag's value and would turn it on; omit it to leave it off" >&2
 			exit 2
 			;;

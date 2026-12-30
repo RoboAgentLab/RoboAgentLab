@@ -494,12 +494,12 @@
 		{
 			"id": "mem/episodes",
 			"state": "partial",
-			"title": "episodic store (finished episodes from session files; vector search not yet)"
+			"title": "episodic store (finished episodes from session files, searched by words or embeddings; no pictures, not stored as a run ends)"
 		},
 		{
 			"id": "mem/retrieval",
 			"state": "partial",
-			"title": "retrieval over stored episodes by task (TF-IDF; embeddings not yet)"
+			"title": "retrieval over episodes, memory notes and harness tools (TF-IDF, text embeddings or both; no image embeddings)"
 		},
 		{
 			"id": "mem/map",

@@ -16,7 +16,11 @@
  *   be used: missing, not a regular file, not JSON, not of that shape, or under ~/.pi (never read there), since an
  *   eval run without the examples it names is wasted whole. The start's check reads the file before the robot boots,
  *   and that read is what the session's section shows.
- * Retrieval, from either, never takes the same task instance (every task field equal, the seed included).
+ * Retrieval, from either, never takes the same task instance (every task field equal, the seed included). It ranks by the
+ * TF-IDF of the task fields; with `--retrieval dense | hybrid` (./recall.ts) by embeddings, or both, of the task fields
+ * and an episode's finish summary against this run's task fields and the task in the robot's words, and the record then
+ * has `retrieval` and each item's similarities. That ranking is made as the robot starts (`prepare`), so an embedding
+ * server that fails stops the run there.
  *
  * An example of a demos file may have pictures (`frames`, ../infra/demo-frames.ts). A system prompt holds text only, so
  * the pictures of the examples shown are the first message of every request of the session's own turns, put there as
@@ -42,13 +46,18 @@ import { type Frame, framesContent } from "../infra/demo-frames.ts";
 import {
 	checkEpisodes,
 	type DemoKind,
+	episodePool,
+	examplePool,
 	readDemoFile,
 	readEpisodes,
 	renderDemos,
 	renderExamples,
 	retrieve,
 	retrieveExamples,
+	taskText,
 } from "../infra/episodes.ts";
+import { type Ranked, type Ranking, rankTexts } from "../infra/retrieval.ts";
+import { episodeQueryText } from "./recall.ts";
 
 /** Where a run's examples came from and how they were chosen (../infra/modules/run.ts reads its modules from it). */
 export type DemosUse = { source: "store" | "file"; kind: DemoKind };
@@ -64,6 +73,11 @@ type Chosen = {
 type FileRead = ReturnType<typeof readDemoFile> | { error: string };
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+/** The two similarities of an item ranked by embeddings; a TF-IDF ranking has its score alone. */
+const similarities = (r: Partial<Ranked>) => ({
+	...(r.lexical === undefined ? {} : { lexical: r.lexical }),
+	...(r.cosine === undefined ? {} : { cosine: r.cosine }),
+});
 const NO_STORE = "--demos needs --demos-dir or dirs.episodes";
 
 export function demos(
@@ -73,6 +87,10 @@ export function demos(
 		task: () => Record<string, string>;
 		/** Why this run's planner is shown no picture (`--keep-images 0`, a mode of its own), else undefined. */
 		noFrames?: () => string | undefined;
+		/** The task in the robot's words, once it is up. */
+		language?: () => string | undefined;
+		/** How the k most like this task are found when not by TF-IDF alone (./recall.ts). */
+		ranking?: () => Ranking | undefined;
 	},
 ) {
 	pi.registerFlag("demos", {
@@ -147,6 +165,46 @@ export function demos(
 		return why ? `demos: ${file()} has pictures, and ${why}` : undefined;
 	};
 	let chosen: Chosen | undefined;
+	/** What `prepare` ranked at the start, by id, best first; undefined where the TF-IDF alone ranks. */
+	let ranked: Map<string, Omit<Ranked, "index">> | undefined;
+
+	/** The k items `ranked` holds, with the similarities it has of them. */
+	const picked = <T>(pool: T[], idOf: (x: T) => string) => {
+		if (!ranked) throw new Error("the examples were not ranked at the start");
+		const by = new Map(pool.map((x) => [idOf(x), x]));
+		return [...ranked].flatMap(([id, scores]) => (by.has(id) ? [{ item: by.get(id) as T, ...scores }] : []));
+	};
+
+	/**
+	 * Rank the examples where embeddings or a least similarity do it, for the session's first prompt to show; nothing to
+	 * do otherwise. Called once the robot is up. Throws when the store cannot be read or a text not be embedded.
+	 */
+	async function prepare(): Promise<void> {
+		ranked = undefined;
+		const how = opts.ranking?.();
+		if (!how || k() <= 0) return;
+		// With no limit but the TF-IDF's words, the texts are those it always compared.
+		const words = how.mode === "lexical";
+		const task = opts.task();
+		const query = words ? taskText(task) : [taskText(task), opts.language?.() ?? ""].join(" ").trim();
+		let items: { id: string; text: string }[];
+		if (file()) {
+			checked ??= tryReadFile();
+			if ("error" in checked) throw new Error(checked.error);
+			items = examplePool(checked.demos.examples, task).map((x) => ({ id: x.id, text: taskText(x.task) }));
+		} else
+			items = episodePool(readEpisodes(store(), opts.robot), task).map((e) => ({
+				id: e.id,
+				text: words ? taskText(e.task) : episodeQueryText(e),
+			}));
+		const found = await rankTexts(
+			items.map((x) => x.text),
+			query,
+			k(),
+			{ mode: how.mode, minScore: how.minScore, index: how.index(file() || undefined) },
+		);
+		ranked = new Map(found.map(({ index, ...scores }) => [items[index].id, scores]));
+	}
 
 	function fromStore(n: number): Chosen {
 		const where = store();
@@ -164,13 +222,18 @@ export function demos(
 		if (!where) return { section: "", digest: null, record: { ...record, error: NO_STORE } };
 		try {
 			const all = readEpisodes(where, opts.robot);
-			const found = retrieve(all, opts.task(), n);
+			const how = opts.ranking?.();
+			const found = how
+				? picked(all, (e) => e.id).map(({ item, ...scores }) => ({ episode: item, ...scores }))
+				: retrieve(all, opts.task(), n);
 			const { text, shown } = renderDemos(found);
 			record.store_episodes = all.length;
 			record.examples = all.length;
+			if (how) record.retrieval = how.mode;
 			record.retrieved = found.map((r) => ({
 				id: r.episode.id,
 				score: r.score,
+				...similarities(r),
 				task: r.episode.task,
 				success: r.episode.success,
 			}));
@@ -200,18 +263,32 @@ export function demos(
 		checked = undefined;
 		if ("error" in read) return { section: "", digest: null, record: { ...record, error: read.error } };
 		const { demos: f, sha256 } = read;
-		let picked = f.examples;
+		let use = f.examples;
 		if (kind === "retrieved") {
-			const found = retrieveExamples(f.examples, opts.task(), n);
-			record.retrieved = found.map((r) => ({ id: r.example.id, score: r.score, task: r.example.task }));
-			picked = found.map((r) => r.example);
+			const how = opts.ranking?.();
+			let found: ({ example: (typeof use)[number]; score: number } & Partial<Ranked>)[];
+			try {
+				found = how
+					? picked(f.examples, (x) => x.id).map(({ item, ...scores }) => ({ example: item, ...scores }))
+					: retrieveExamples(f.examples, opts.task(), n);
+			} catch (err) {
+				return { section: "", digest: sha256, record: { ...record, sha256, error: message(err) } };
+			}
+			if (how) record.retrieval = how.mode;
+			record.retrieved = found.map((r) => ({
+				id: r.example.id,
+				score: r.score,
+				...similarities(r),
+				task: r.example.task,
+			}));
+			use = found.map((r) => r.example);
 		}
-		const { text, shown } = renderExamples(picked, kind);
+		const { text, shown } = renderExamples(use, kind);
 		record.sha256 = sha256;
 		record.examples = f.examples.length;
 		record.shown = shown;
 		// The section numbers its examples in the order picked, and shows the first of them.
-		const seen = picked.slice(0, shown.length).map((x, i) => ({ n: i + 1, id: x.id, frames: x.frames }));
+		const seen = use.slice(0, shown.length).map((x, i) => ({ n: i + 1, id: x.id, frames: x.frames }));
 		const pictures = framesContent(seen);
 		if (pictures)
 			record.frames = seen.flatMap(({ id, frames }) =>
@@ -256,6 +333,7 @@ export function demos(
 		 * read), else undefined; reads the file.
 		 */
 		configError,
+		prepare,
 		/** The SHA-256 of the demos file the section was drawn from (`context_version.demos_digest`), else null. */
 		digest: () => (file() ? once().digest : null),
 		result: () => (on() ? { demos: once().record } : {}),

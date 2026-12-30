@@ -79,6 +79,21 @@ export const ASR: ModelService = {
 		...(process.env.ASR_DEVICE ? ["--device", process.env.ASR_DEVICE] : []),
 	],
 };
+/**
+ * Text embeddings for --retrieval dense | hybrid (./retrieval.ts): E5 in its own venv (`python.embed`, or the
+ * PI_EMBODIED_EMBED_PYTHON that `services/setup.sh embed` exports); EMBED_MODEL (a folder or a Hub id) and EMBED_DEVICE
+ * (auto, cpu, cuda) pick the model and where it runs.
+ */
+export const EMBED: ModelService = {
+	name: "embed",
+	service: "embed",
+	module: "pi_embodied_services.components.embed_server",
+	pythonEnv: "PI_EMBODIED_EMBED_PYTHON",
+	args: () => [
+		...(process.env.EMBED_MODEL ? ["--model", process.env.EMBED_MODEL] : []),
+		...(process.env.EMBED_DEVICE ? ["--device", process.env.EMBED_DEVICE] : []),
+	],
+};
 /** The Pi0.5 VLA server with one embodiment preset. */
 export const pi05 = (embodiment: string): ModelService => ({
 	name: "vla",

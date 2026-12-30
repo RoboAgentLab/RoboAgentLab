@@ -9964,6 +9964,40 @@
 				}
 			}
 		],
+		"recall": [
+			{
+				"name": "recall",
+				"description": "Search what earlier runs left and get the best matches in full: lessons (notes in the memory library), episodes (earlier successful episodes of this robot on other task instances, with the calls they made) or skills (this run's own tools, by their source). Describe what you need in a sentence. It looks at records, not at the scene, and moves nothing: what worked then may not fit now, so check it against what you observe.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"query",
+						"from"
+					],
+					"properties": {
+						"query": {
+							"type": "string",
+							"description": "What you are looking for, e.g. 'grasp a mug whose handle faces away'"
+						},
+						"from": {
+							"type": "string",
+							"enum": [
+								"lessons",
+								"episodes",
+								"skills"
+							],
+							"description": "Which library to search"
+						},
+						"k": {
+							"type": "integer",
+							"minimum": 1,
+							"maximum": 10,
+							"description": "How many matches (default 3)"
+						}
+					}
+				}
+			}
+		],
 		"remember_preference": [
 			{
 				"name": "remember_preference",

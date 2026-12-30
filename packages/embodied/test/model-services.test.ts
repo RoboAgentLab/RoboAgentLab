@@ -11,6 +11,7 @@ import { Type } from "typebox";
 import type { ServiceKey } from "../src/infra/config.ts";
 import {
 	ASR,
+	EMBED,
 	gpuFreeMiB,
 	lockFile,
 	type ModelService,
@@ -508,4 +509,23 @@ test("ASR: the speech recognizer's server, with ASR_MODEL and ASR_DEVICE as its 
 	process.env.ASR_MODEL = "small.en";
 	process.env.ASR_DEVICE = "cpu";
 	assert.deepEqual(ASR.args?.(), ["--model", "small.en", "--device", "cpu"]);
+});
+
+test("the embedding server's entry runs embed_server with EMBED_MODEL and EMBED_DEVICE", (t) => {
+	const saved = [process.env.EMBED_MODEL, process.env.EMBED_DEVICE];
+	t.after(() => {
+		for (const [i, k] of ["EMBED_MODEL", "EMBED_DEVICE"].entries())
+			if (saved[i] === undefined) delete process.env[k];
+			else process.env[k] = saved[i];
+	});
+	assert.deepEqual(
+		[EMBED.name, EMBED.service, EMBED.module, EMBED.pythonEnv],
+		["embed", "embed", "pi_embodied_services.components.embed_server", "PI_EMBODIED_EMBED_PYTHON"],
+	);
+	delete process.env.EMBED_MODEL;
+	delete process.env.EMBED_DEVICE;
+	assert.deepEqual(EMBED.args?.(), []);
+	process.env.EMBED_MODEL = "/w/e5-base-v2";
+	process.env.EMBED_DEVICE = "cpu";
+	assert.deepEqual(EMBED.args?.(), ["--model", "/w/e5-base-v2", "--device", "cpu"]);
 });

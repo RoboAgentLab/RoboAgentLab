@@ -139,6 +139,7 @@ const SKIP: ReadonlyMap<string, string> = new Map([
 	["write", FILES],
 	["edit", FILES],
 	["bash", FILES],
+	["recall", "it searched the recorded run's libraries for its planner, and a replay plans nothing"],
 	["ask_operator", "the recorded run's operator was asked, and a replay asks nobody"],
 ]);
 /**

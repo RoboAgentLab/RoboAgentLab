@@ -251,8 +251,9 @@ test("a harness may not declare what an episode is judged by, the simulator's an
  */
 const DECLARABLE = [
 	"action-clips", "align-wrist", "anchor-image", "ask-image", "asset-references-dir", "auto-merge-memory",
-	"aux-model", "back-project", "cache-breakpoints", "calls-per-turn", "code", "code-api", "code-helpers", "code-max-calls", "code-timeout", "code-value-map",
-	"collect-flywheel-data", "critic", "curobo-batch-size", "demos", "demos-dir", "demos-file", "depth", "detections",
+	"aux-model", "back-project", "cache-breakpoints", "calls-per-turn", "code", "code-api", "code-helpers",
+	"code-max-calls", "code-timeout", "code-value-map", "collect-flywheel-data", "critic", "curobo-batch-size", "demos",
+	"demos-dir", "demos-file", "depth", "detections", "embedding-model",
 	"ensemble-models", "ensemble-synth-model", "ensemble-temps", "ensemble-timeout", "eta0", "fallback-after", "fallback-model",
 	"fallback-on", "fallback-retry-primary", "fallback-timeout", "flash-plan", "flash-reanchor", "ft-affordance-config",
 	"ft-agentview", "ft-cameras", "ft-gripper-color", "ft-max-tokens", "ft-model", "ft-observe", "ft-oov",
@@ -263,7 +264,8 @@ const DECLARABLE = [
 	"keep-images", "lerobot-policy", "lerobot-rename", "lerobot-revision", "libero-prompt", "libero-side-camera",
 	"max-cost", "max-tokens", "max-tool-calls", "max-turns", "memory-profile", "mm", "mm-budget", "mm-monitor", "mm-role-models",
 	"mm-step-timeout", "molmo-set", "nav-back-project", "nav-map", "nav-scan", "object-memory", "only-tools", "place", "point",
-	"preferences", "preferences-write", "prime", "probe-axes", "progress", "replan-every", "replan-on", "replay", "replay-thinking", "require-skills",
+	"preferences", "preferences-write", "prime", "probe-axes", "progress", "recall", "replan-every", "replan-on", "replay",
+	"replay-thinking", "require-skills", "retrieval", "retrieval-min-score",
 	"robotwin-mm-arm", "roles", "roles-timeout", "ros-limits-mode", "ruar1", "ruar1-openai", "score-by", "score-context", "score-models",
 	"score-n", "score-temperature", "score-timeout", "score-when", "scripted", "segment", "setpoints", "stateless", "step-history",
 	"text-actions", "time-limit", "touch", "unit-tol", "units", "units-ablation", "units-coarse-step", "units-plugins",

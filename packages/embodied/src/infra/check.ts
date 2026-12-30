@@ -624,6 +624,18 @@ async function endpointRows(spec: RobotCheckSpec, flags: Flags): Promise<Row[]> 
 					},
 				]
 			: []),
+		// So does --retrieval dense | hybrid of services.embed (../capabilities/recall.ts); an API is not one of our servers.
+		...(["dense", "hybrid"].includes(str(flags.retrieval)?.trim() ?? "") && !str(flags["embedding-model"])?.trim()
+			? [
+					{
+						flag: "services.embed",
+						why: "text embeddings (--retrieval)",
+						url: service(configPi(flags), "embed") || undefined,
+						toolsOnly: false,
+						expect: "embed",
+					},
+				]
+			: []),
 		...(str(flags["env-url"])
 			? [
 					{
