@@ -43,6 +43,7 @@ const PLANNER_MODULES: Record<string, string> = {
 	ensemble: "loop/search:ensemble",
 	score: "loop/search:sample_and_score",
 	roles: "loop/roles",
+	team: "loop/roles:team",
 };
 
 export type RunFacts = {

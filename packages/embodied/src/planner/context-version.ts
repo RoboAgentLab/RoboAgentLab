@@ -37,6 +37,8 @@
  *                         (--recall, --retrieval dense | hybrid, ../capabilities/recall.ts). There only with them
  *   detector_digest       what finds the objects the planner names: the provider, its model's id and thresholds, and the
  *                         SAM 3 that cuts the masks (--detector, ../primitives/detector.ts). There only with the flag
+ *   roles_digest          the --roles file's (./roles.ts), as the session's start read it. There only when it holds a team
+ *                         or a role with tools of its own
  *   code_api_digest       the primitive registry's digest (../primitives/registry.ts), or null
  *   git_commit            `git rev-parse HEAD` of the package's checkout, "unknown" outside one
  *   git_dirty             whether that checkout has uncommitted changes to tracked files (null outside one)
