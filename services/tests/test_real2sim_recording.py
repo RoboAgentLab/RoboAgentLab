@@ -264,12 +264,22 @@ def test_pads_that_only_look_pressed_have_let_go_when_the_jaw_opens():
     # Shut on a cup of 40 mm that gives a little, open at 2.5 s, shut at 4 s on a stick of 15 mm; the pads look pressed throughout.
     width = np.interp(t, [0, 0.8, 1.0, 2.5, 2.8, 3.6, 4.0, 6.0], [0.08, 0.08, 0.040, 0.044, 0.08, 0.08, 0.015, 0.015])  # fmt: skip
     force = np.where(t > 1.0, 1.0, 0.0)
-    felt = holds.held(force, width, 0.02)
-    assert [(round(t[a], 1), b) for a, b in holds.runs(felt)] == [(1.0, len(t))]
     seen = holds.held(force, width, 0.02, seen=True)
     cup, stick = [(t[a], t[b - 1]) for a, b in holds.runs(seen)]
     assert cup == pytest.approx((1.02, 2.52), abs=0.04)
     assert stick == pytest.approx((4.0, 5.98), abs=0.06)
+    # So with a sensor whose zero has wandered, when the jaw stands as wide as that.
+    felt = holds.held(force, width, 0.02)
+    assert len(holds.runs(felt)) == 2 and np.abs(felt.astype(int) - seen).sum() < 4
+    # A thing that is turned between the pads pushes them 20 mm apart: the force goes on, and it is held.
+    turned = np.interp(t, [0, 0.8, 1.0, 2.5, 2.8, 6.0], [0.08, 0.08, 0.04, 0.04, 0.06, 0.06])  # fmt: skip
+    ((a, b),) = holds.runs(holds.held(force, turned, 0.02))
+    assert t[a] == pytest.approx(1.02) and b == len(t)
+    # The force falls as they open, though not to nothing: it was let go.
+    falls = np.where(t > 2.55, 0.4, force)
+    ((a, b),) = holds.runs(holds.held(falls, turned, 0.02))
+    assert t[b - 1] == pytest.approx(2.52, abs=0.06)
+    assert len(holds.runs(holds.held(force, turned, 0.02, seen=True))) == 1
     # A gap that would be one on a sensor is a flicker in a picture.
     blink = np.where((t > 1.4) & (t < 1.6), 0.0, force)
     assert len(holds.runs(holds.loaded(blink, 0.02, holds.FLICKER))) == 1

@@ -3,8 +3,9 @@
 Loaded pads are a hold. But a thing kept with a light touch lets the force sink to nothing while the jaw stays shut on it,
 so where a loaded stretch ends with something thick between the pads the hold goes on for as long as the opening stays
 what it was. A jaw that is shut has nothing thick in it, and one that stands wide open has no room left to let go by
-opening: there the pads alone decide. A force read from pictures of the pads can stay when the thing is gone: there a jaw that
-opens has let go. A recording that says its holds itself is taken at its word.
+opening: there the pads alone decide. A force can also stay when the thing is gone, one read from pictures of the pads and one from a
+sensor whose zero wanders: a jaw that opens has let go, unless the force it was held with goes on, for a thing that is turned
+between the pads pushes them apart. A recording that says its holds itself is taken at its word.
 """
 
 from __future__ import annotations
@@ -27,9 +28,12 @@ WIDE = 0.9
 WIDER, TIGHTER = 0.005, 0.010
 #: A jaw this much wider than it was under load has let go (m).
 LET_GO = 0.0075
-#: For a force from pictures: a jaw this much wider than it stood shut has let go, and holds the next thing once it has closed again by
-#: this much (m). Up to so much wider it still stands shut, and a thing that gives lets it come open slowly (m/s).
+#: A jaw this much wider than it stood shut has let go, and holds the next thing once it has closed again by this much (m). Up to so
+#: much wider it still stands shut, and a thing that gives lets it come open slowly (m/s).
 OPENED, AGAIN, STANDS, GIVES = 0.012, 0.007, 0.003, 0.005
+#: A force from a sensor that is still this share of what it was says that the thing is there all the same, but for a jaw that stands
+#: this much wider (m). It is taken over so long (s).
+GOES_ON, WIDE_OPEN, FELT = 0.5, 0.029, 0.3
 #: A jaw that closes no faster than this (m/s) has come to a stop on something.
 STOPPED = 0.025
 #: Two holds this close in time (s) with the jaw hardly moved between them are one.
@@ -75,8 +79,7 @@ def held(force: np.ndarray, width: np.ndarray, dt: float, seen: bool = False) ->
             on = (width[b:] <= kept + WIDER) & (width[b:] >= kept - TIGHTER) & ~load[b:]
             out[b : b + (len(on) if on.all() else int(np.argmin(on)))] = True
     _drop_what_was_let_go(out, load, width, dt)
-    if seen:
-        _drop_what_only_looks_held(out, width, dt)
+    _drop_what_only_looks_held(out, width, dt, None if seen else force)
     for a, b in runs(out):
         if (b - a) * dt < SHORTEST_UNLOADED and not load[a:b].any():
             out[a:b] = False
@@ -114,27 +117,36 @@ def _drop_what_was_let_go(out: np.ndarray, load: np.ndarray, width: np.ndarray, 
                     out[k] = False
 
 
-def _drop_what_only_looks_held(out: np.ndarray, width: np.ndarray, dt: float) -> None:  # fmt: skip
-    """A jaw that opens from where it stood shut has let go, however its pads look; what it holds next it holds from when it has
-    closed again and come to a stop."""
-    just = max(round(0.05 / dt), 1)
-    kept = widest = None
+def _drop_what_only_looks_held(out: np.ndarray, width: np.ndarray, dt: float, force: np.ndarray | None = None) -> None:  # fmt: skip
+    """A jaw that opens from where it stood shut has let go, however its pads look, and unless their ``force`` goes on; what it holds
+    next it holds from when it has closed again and come to a stop."""
+    just, follow = max(round(0.05 / dt), 1), min(dt / FELT, 1.0)
+    kept = widest = usual = None
     since, gone = 0, False
     for k in range(len(out)):
         if not out[k]:
-            kept, gone = None, False
+            kept = usual = None
+            gone = False
         elif gone:
             widest = max(widest, width[k])
             closing = (width[max(k - just, 0)] - width[k]) / (just * dt)
             if width[k] < widest - AGAIN and closing < STOPPED:
-                gone, kept, since = False, width[k], k
+                gone, kept, since, usual = False, width[k], k, None
             else:
                 out[k] = False
         else:
             kept = width[k] if kept is None else min(width[k], kept + GIVES * dt)
             if width[k] <= kept + STANDS:
                 since = k
-            if width[k] > kept + OPENED:
+            if force is None:
+                goes_on = False
+            else:
+                if usual is None:
+                    usual = force[k]
+                elif since == k:
+                    usual += follow * (force[k] - usual)
+                goes_on = force[k] >= GOES_ON * usual
+            if width[k] > kept + (WIDE_OPEN if goes_on else OPENED):
                 gone, widest = True, width[k]
                 out[since + 1 : k + 1] = False
 
