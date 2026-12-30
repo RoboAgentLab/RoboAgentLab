@@ -1,6 +1,6 @@
 /**
  * When the planner decides again while a long action runs: a policy skill that runs chunk after chunk (`pi0_pick`,
- * `openvla_act`, `rldx_*`, `lingbot_act`, `vla_grasp`, `xpolicy_act`, `lerobot_act`) or a program (`run_code`). Without
+ * `openvla_act`, `rldx_*`, `lingbot_act`, `vla_grasp`, `xpolicy_act`, `lerobot_act`, `rl_policy_act`) or a program (`run_code`). Without
  * these flags it decides once per result, when the action ends by itself. The other two moments, both off by default:
  *
  *   --replan-every steps:<N> | chunks:<N>   the running call has taken N env steps, or run N of the policy's chunks

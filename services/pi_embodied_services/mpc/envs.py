@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from pi_embodied_services.rl.reward import as_reward
+from pi_embodied_services.rl.reward import split_reward
 
 
 @dataclass(frozen=True)
@@ -134,7 +134,7 @@ class Model:
                 self.steps += 1
                 if self.reward is not None:
                     info = {**info, "task_reward": float(r)}
-                    r = as_reward(self.reward(before, action, after, info))
+                    r, _ = split_reward(self.reward(before, action, after, info))
                 out[i] += float(r)
                 if terminated or truncated:
                     break

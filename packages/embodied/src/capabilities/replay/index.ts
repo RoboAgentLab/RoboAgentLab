@@ -237,7 +237,7 @@ const matters = (tool: string) => !SKIP.has(tool) && (tool === "finish" || !move
 /**
  * What an abort raises inside a tool once the tool ran: the robots' own check between a motion's steps (the Franka
  * arms, the UR5e, the Piper: "tool operation interrupted"; RoboCasa and RoboTwin: "interrupted"; xpolicy_act between
- * a chunk's actions, lerobot_act between its steps), and the env servers' client (../../infra/rpc.ts) for a call it had not sent, or released while
+ * a chunk's actions, lerobot_act and rl_policy_act between their steps), and the env servers' client (../../infra/rpc.ts) for a call it had not sent, or released while
  * the server still ran it or the one before.
  */
 const CUT = [
@@ -245,6 +245,7 @@ const CUT = [
 	/^interrupted$/,
 	/^xpolicy_act interrupted$/,
 	/^lerobot_act interrupted$/,
+	/^rl_policy_act interrupted$/,
 	/^\S+: aborted$/,
 	/^\S+: aborted; the server is still running it$/,
 	/^\S+: aborted waiting for .+, which the server is still running$/,

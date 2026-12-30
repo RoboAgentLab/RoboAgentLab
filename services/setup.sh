@@ -52,6 +52,8 @@
 #   lerobot-policy  [lerobot-policy] py3.12, lerobot 0.7 for --lerobot-policy (exec/policy) with gym-pusht and
 #                   gym-aloha; checks that its torch sees the GPU (on a CUDA 12.8 driver install
 #                   torch==2.11.0 torchvision==0.26.0 from the cu128 index into the venv first)
+#   rl-train        [rl-sb3,rl-rsl,rl-onnx] py3.11, Stable-Baselines3 and rsl_rl for the training job's --trainer
+#                   (rl/train.py) and the policies of --rl-policy; exported as PI_EMBODIED_RL_PYTHON
 #   asr             [asr] py3.11, faster-whisper >= 1.2.1 (earlier releases fail at import in a fresh venv) for pi's
 #                   --listen (components/asr_server.py); its own venv, exported as PI_EMBODIED_ASR_PYTHON for
 #                   --serve-models asr (or name it as python.asr; only the robots that start their model servers
@@ -125,6 +127,7 @@ asr) extra=asr py=3.11 ;;
 embed) extra=embed py=3.11 ;;
 detector) extra=detector py=3.11 ;;
 lerobot-policy) extra=lerobot-policy py=3.12 ;;
+rl-train) extra=rl-sb3,rl-rsl,rl-onnx py=3.11 ;;
 franka | dual-franka) extra=franka,sam3 py=3.11 ;;
 franka-polymetis) extra=franka-polymetis py=3.10 ;;
 piper) extra=piper py=system ;;
@@ -157,7 +160,7 @@ export_env() { ENV_LINES+=("export $1=$(printf '%q' "$2")"); }
 # env_lines: the steps' lines, then the venv's own.
 env_lines() {
 	[ ${#ENV_LINES[@]} -eq 0 ] || printf '%s\n' "${ENV_LINES[@]}"
-	case $target in finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy | asr | embed | detector) ;; *) printf 'export PI_EMBODIED_PYTHON=%q\n' "$PY" ;; esac
+	case $target in finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy | rl-train | asr | embed | detector) ;; *) printf 'export PI_EMBODIED_PYTHON=%q\n' "$PY" ;; esac
 	printf 'export PI_EMBODIED_SERVICES=%q\n' "$SERVICES"
 }
 venv_ready=false
@@ -459,6 +462,10 @@ assert v == "v3.0", f"lerobot writes {v}, the Flywheel export needs v3.0 (lerobo
 		export_env PI_EMBODIED_LEROBOT_PYTHON "$PY"
 		note "run a checkpoint with: pi -e <robot> --lerobot-policy <hub id or pretrained_model dir>"
 		;;
+	rl-train)
+		export_env PI_EMBODIED_RL_PYTHON "$PY"
+		note "train with: node packages/embodied/src/scripts/rl-train.mjs <dir> --env CartPole-v1 --trainer sb3-ppo"
+		;;
 	metaworld)
 		# The VLA alone (--vla-alone pi0): RLinf's Pi0.5 MetaWorld SFT, served from this venv by
 		# packages/embodied/src/robots/metaworld/serve.sh (metaworld pins LIBERO's mujoco, so RLinf fits).
@@ -486,7 +493,7 @@ nav-sim) robot=nav_sim ;;
 ros2-bridge) robot=ros2_bridge ;;
 isaaclab) robot="gym_bridge --gym-backend isaaclab" ;;
 libero-pro | libero-plus) robot=libero ;;
-finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy | asr | embed | detector) robot="" ;;
+finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy | rl-train | asr | embed | detector) robot="" ;;
 *) robot=$target ;;
 esac
 if [ -n "$robot" ] && [ -n "$PKG" ]; then

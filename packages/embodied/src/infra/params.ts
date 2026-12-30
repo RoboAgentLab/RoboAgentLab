@@ -255,6 +255,14 @@ export const SPATIAL_OFF: Readonly<Record<string, string>> = {
 /** The flags that are paths: their contents are compared by digest, or (--map-save) are what a run writes. */
 export const SPATIAL_PATHS: readonly string[] = ["map-load", "map-save", "object-models"];
 
+/** The flags of ../primitives/lerobot.ts's RL policy, with their defaults: left out of a report's params in the same way. */
+export const RL_POLICY_OFF: Readonly<Record<string, string>> = {
+	"rl-policy": "",
+	"rl-revision": "",
+	"rl-trust": "false",
+	"rl-url": "",
+};
+
 /**
  * Defaults that depend on the planner's provider: flag values by provider, read in place of the
  * registered default when the flag is not given (the tracker's `getFlag`, with `Tracked.provider`),
@@ -320,6 +328,11 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	"map-load": { introduced: "", default: "" },
 	"map-save": { introduced: "", default: "" },
 	"object-models": { introduced: "", default: "" },
+	// Nor one with --rl-policy: before the flags the only policy file a run loaded was LeRobot's (../primitives/lerobot.ts).
+	"rl-policy": { introduced: "", default: "" },
+	"rl-revision": { introduced: "", default: "" },
+	"rl-trust": { introduced: "false", default: "false" },
+	"rl-url": { introduced: "", default: "" },
 	// Nor one with --text-actions or --calls-per-turn one: before them every call was native, and every one of a reply ran.
 	"text-actions": { introduced: "", default: "" },
 	"calls-per-turn": { introduced: "many", default: "many" },

@@ -14,6 +14,7 @@ import {
 	PROVIDER_DEFAULTS,
 	params,
 	providerDefault,
+	RL_POLICY_OFF,
 	SPATIAL_OFF,
 	trackedFlags,
 	trackFlags,
@@ -151,9 +152,18 @@ test("the result records the extras that were on, every experiment flag (params)
 	// INTRODUCED names the registered default now: a flipped default must be recorded there too. Only MotorMind's
 	// provider registers --mm-monitor, and none is mounted here: motormind-monitor.test.ts checks its default. The robots
 	// that have --back-project, --scripted, --detector and --spatial register them: the tests below, detector.test.ts and spatial.test.ts
-	// check theirs.
+	// check theirs, and rl-policy.test.ts the ones of --rl-policy.
 	for (const [name, { default: now }] of Object.entries(INTRODUCED))
-		if (!["mm-monitor", "back-project", "scripted", "detector", ...Object.keys(SPATIAL_OFF)].includes(name))
+		if (
+			![
+				"mm-monitor",
+				"back-project",
+				"scripted",
+				"detector",
+				...Object.keys(SPATIAL_OFF),
+				...Object.keys(RL_POLICY_OFF),
+			].includes(name)
+		)
 			assert.equal(String(r.params_default[name]), now, name);
 });
 

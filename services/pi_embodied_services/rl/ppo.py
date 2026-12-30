@@ -219,6 +219,57 @@ def act(policy: dict, obs):
     return np.clip(out[0], policy["low"], policy["high"]).astype(np.float32)
 
 
+class EpisodeLog:
+    """What a curve says of the episodes trained on, for ``n`` environments side by side."""
+
+    #: The finished episodes a curve point is over.
+    LAST = 20
+
+    def __init__(self, n: int = 1):
+        self.episodes = 0
+        self.returns: list[float] = []
+        self.task_returns: list[float] = []
+        self.term_returns: list[dict[str, float]] = []
+        self._open = [(0.0, 0.0, {}) for _ in range(n)]
+        self._terms: dict[str, None] = {}
+
+    def step(self, r, info, over: bool, i: int = 0) -> None:
+        """One step of environment ``i``: the reward trained on, its info, and whether it closed the episode."""
+        total, task, terms = self._open[i]
+        total += float(r)
+        task += float(info.get("task_reward", r))
+        for name, v in (info.get("reward_terms") or {}).items():
+            self._terms[name] = None
+            terms[name] = terms.get(name, 0.0) + v
+        if over:
+            self.episodes += 1
+            self.returns.append(total)
+            self.task_returns.append(task)
+            self.term_returns.append(terms)
+            total, task, terms = 0.0, 0.0, {}
+        self._open[i] = (total, task, terms)
+
+    def point(self, steps: int) -> dict:
+        last = slice(-self.LAST, None)
+        done = bool(self.returns)
+        point = {
+            "steps": steps,
+            "episodes": self.episodes,
+            "mean_return": float(np.mean(self.returns[last])) if done else None,
+            "mean_task_return": float(np.mean(self.task_returns[last]))
+            if done
+            else None,
+        }
+        if done and self._terms:
+            point["terms"] = {
+                name: float(
+                    np.mean([t.get(name, 0.0) for t in self.term_returns[last]])
+                )
+                for name in self._terms
+            }
+        return point
+
+
 def train(env, config: Config, seed: int, on_update=None, init: dict | None = None):
     """Train on ``env``. Returns ``(policy, curve)``: the policy's arrays and one curve point per update.
 
@@ -228,7 +279,8 @@ def train(env, config: Config, seed: int, on_update=None, init: dict | None = No
 
     A curve point is ``{steps, episodes, mean_return, mean_task_return}`` over the last 20 finished
     episodes (None until one finished): ``mean_return`` is the reward trained on, ``mean_task_return``
-    the environment's own when the reward was replaced (``info["task_reward"]``), else the same.
+    the environment's own when the reward was replaced (``info["task_reward"]``), else the same. A reward
+    program that returned its terms adds ``terms``: per term, the mean over those episodes of its sum.
     """
     config.check(0 if init is not None else 1)
     sp = spaces_of(env)
@@ -259,8 +311,7 @@ def train(env, config: Config, seed: int, on_update=None, init: dict | None = No
 
     obs, _ = env.reset(seed=seed)
     obs = flat(obs)
-    done_steps, episodes, curve = 0, 0, []
-    ep_return, ep_task, returns, task_returns = 0.0, 0.0, [], []
+    done_steps, curve, log = 0, [], EpisodeLog()
     while done_steps < config.steps:
         T = min(config.rollout, config.steps - done_steps)
         raw = np.zeros((T, n))
@@ -297,8 +348,7 @@ def train(env, config: Config, seed: int, on_update=None, init: dict | None = No
                 sent = np.clip(a, sp["low"], sp["high"]).astype(np.float32)
             nxt, r, terminated, truncated, info = env.step(sent)
             nxt = flat(nxt)
-            ep_return += float(r)
-            ep_task += float(info.get("task_reward", r))
+            log.step(r, info, bool(terminated or truncated))
             rewards[t] = cut_off_reward(
                 r,
                 terminated,
@@ -308,10 +358,6 @@ def train(env, config: Config, seed: int, on_update=None, init: dict | None = No
             )
             if terminated or truncated:
                 ends[t] = 1.0
-                episodes += 1
-                returns.append(ep_return)
-                task_returns.append(ep_task)
-                ep_return, ep_task = 0.0, 0.0
                 nxt, _ = env.reset()
                 nxt = flat(nxt)
             obs = nxt
@@ -333,14 +379,7 @@ def train(env, config: Config, seed: int, on_update=None, init: dict | None = No
                 opt_vf.step(vf, value_loss(vf, X[i], targets[i])[1])
         # The statistics the next rollout is scaled by: this rollout's observations folded in.
         mean, var, count = fold(mean, var, count, raw)
-        point = {
-            "steps": done_steps,
-            "episodes": episodes,
-            "mean_return": float(np.mean(returns[-20:])) if returns else None,
-            "mean_task_return": float(np.mean(task_returns[-20:]))
-            if task_returns
-            else None,
-        }
+        point = log.point(done_steps)
         curve.append(point)
         if on_update:
             on_update(point)
@@ -352,7 +391,7 @@ def train(env, config: Config, seed: int, on_update=None, init: dict | None = No
     return policy, curve
 
 
-def evaluate(env, policy: dict, episodes: int, seed: int) -> dict:
+def evaluate(env, policy: dict, episodes: int, seed: int, choose=None) -> dict:
     """``episodes`` episodes of the policy without sampling, scored by the environment's own reward.
 
     ``success_rate`` is the share of episodes whose last ``info`` says ``is_success`` or ``success``,
@@ -366,7 +405,10 @@ def evaluate(env, policy: dict, episodes: int, seed: int) -> dict:
     any other environment has neither key and is what it was. With them comes ``unstable_episodes``,
     how many episodes ended on an ``info`` marked ``unstable``: such an episode reports that it moved
     nowhere, which is not a measurement, so a reader must not rank a body by a mean that holds one.
+
+    ``choose(obs)`` gives the action of a policy of another trainer (``rl/policy.py``); None is ``act``.
     """
+    choose = choose or (lambda o: act(policy, o))
     if episodes < 1:
         raise ValueError(f"episodes must be >= 1, not {episodes!r}")
     totals, lengths, flags, wins, reports, unstable = [], [], [], 0, 0, 0
@@ -375,7 +417,7 @@ def evaluate(env, policy: dict, episodes: int, seed: int) -> dict:
         obs, info = env.reset(seed=seed + e)
         total, length, over = 0.0, 0, False
         while not over:
-            obs, r, terminated, truncated, info = env.step(act(policy, obs))
+            obs, r, terminated, truncated, info = env.step(choose(obs))
             total += float(info.get("task_reward", r))
             length += 1
             over = bool(terminated or truncated)
@@ -432,6 +474,9 @@ def not_finite(policy: dict, curve: list, evaluation: dict) -> str | None:
         for key, value in point.items():
             if isinstance(value, float) and not np.isfinite(value):
                 return f"the curve's {key} after {point.get('steps', i)} steps"
+        for name, value in point.get("terms", {}).items():
+            if not np.isfinite(value):
+                return f"the curve's term {name} after {point.get('steps', i)} steps"
     for key, value in evaluation.items():
         values = value if isinstance(value, list) else [value]
         if any(isinstance(v, float) and not np.isfinite(v) for v in values):

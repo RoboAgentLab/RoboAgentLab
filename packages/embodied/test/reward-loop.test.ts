@@ -33,11 +33,13 @@ import {
 	OWN_REWARD,
 	PROGRAM_BYTES,
 	refusedProgram,
+	rewardCorrection,
 	roundPrompt,
 	SYSTEM_PROMPT,
 	score,
 	scoreRule,
 	sha256,
+	systemPrompt,
 } from "../src/infra/reward-loop.ts";
 import type { Training } from "../src/infra/rl-train.ts";
 
@@ -216,7 +218,7 @@ fs.appendFileSync(${JSON.stringify(join(work, "calls"))}, JSON.stringify(a) + "\
 const arg = (n) => a[a.indexOf(n) + 1];
 if (a[1] === "pi_embodied_services.rl.describe") {
 	if (process.env.NO_ENV) { console.error("rl.describe: NameNotFound: no such environment"); process.exit(1); }
-	console.log(JSON.stringify(${JSON.stringify(CARTPOLE)}));
+	console.log(JSON.stringify({ ...${JSON.stringify(CARTPOLE)}, ...(a.includes("--source") ? { source: "class CartPole:\\n    pass" } : {}) }));
 	process.exit(0);
 }
 if (a.includes("--check")) {
@@ -242,10 +244,10 @@ fs.writeFileSync(path.join(out, "reward.py"), src);
 fs.writeFileSync(path.join(out, "train.json"), JSON.stringify({
 	env: arg("--env"), imports: [], gymnasium: "1.4.0", spaces: { obs_dim: 4, kind: "discrete", act_dim: 2 },
 	reward_sha256: sha(src), trainer: "ppo-numpy", config: { steps: 100 }, seed: 0,
-	curve: [{ steps: 100, episodes: 2, mean_return: 1, mean_task_return: s }],
+	curve: [{ steps: 100, episodes: 2, mean_return: 1, mean_task_return: s, ...(src.includes("# terms") ? { terms: { near: s / 2, slow: -1 } } : {}) }],
 	evaluation: { episodes: 2, mean_task_return: s, min_task_return: s, mean_length: s, success_rate: ok ? Number(ok[1]) / 100 : null },
 	...(a.includes("--checker") && !src.includes("# unjudged") ? { checker: { sha256: sha(fs.readFileSync(arg("--checker")) + (src.includes("# misjudged") ? "x" : "")),
-		horizon: Number(a.includes("--horizon") ? arg("--horizon") : 500), verdicts: [true, false], checker_rate: 0.5 } } : {}),
+		horizon: Number(a.includes("--horizon") ? arg("--horizon") : 500), verdicts: [true, src.includes("# solves")], checker_rate: src.includes("# solves") ? 1 : 0.5 } } : {}),
 	policy: { file: "policy.npz", sha256: sha("policy " + s) },
 }));
 console.log(path.join(out, "train.json"));
@@ -1117,6 +1119,184 @@ test("reward-loop.mjs --confirm: the best and the environment's own reward are t
 			const bad = runOwn([join(work, "c"), ...base, "--confirm", n]);
 			assert.equal(bad.status, 1);
 			assert.match(bad.stderr, /--confirm must be/);
+		}
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+// --- the options: terms, source, rank, corrections, archive
+
+const fenced = (body: string) => `\`\`\`python\n${prog(body)}\`\`\``;
+const ENV = ["--env", "CartPole-v1", "--task", "t"];
+
+test("without an option the prompts and the account have nothing of them", () => {
+	assert.equal(systemPrompt(), SYSTEM_PROMPT);
+	assert.equal(systemPrompt({}), SYSTEM_PROMPT);
+	const plain = feedback(training(3));
+	assert.doesNotMatch(plain, /term/);
+	assert.equal(feedback(training(3), 10, true), plain, "no checker judged it");
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python, pi } = standIns(work);
+		writeFileSync(join(work, "replies", "0.md"), fenced("# score=7 # terms"));
+		const r = run([join(work, "l"), ...ENV, "--model", "m", "--rounds", "1", "--samples", "1", "--python", python], {
+			PI_EMBODIED_PI: pi,
+		});
+		assert.equal(r.status, 0, r.stderr);
+		const loop = JSON.parse(r.stdout);
+		assert.deepEqual(Object.keys(loop), ["env", "kwargs", "task", "proposer", "rounds", "samples", "fitness", "candidates", "best"]); // biome-ignore format: one list
+		assert.deepEqual(Object.keys(loop.candidates[0]), ["round", "index", "status", "sha256", "error", "score", "evaluation", "train", "records"]); // biome-ignore format: one list
+		assert.ok(!readFileSync(join(work, "calls"), "utf8").includes("--source"));
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("a term's values, their range and how to read them are in the feedback of a program that returned any", () => {
+	const t = training(3);
+	const point = (steps: number, terms?: Record<string, number>) => ({
+		steps,
+		episodes: 1,
+		mean_return: 1,
+		mean_task_return: 2,
+		...(terms ? { terms } : {}),
+	});
+	const text = feedback({ ...t, curve: [point(1), point(2, { near: 1 }), point(3, { near: 4, slow: -0.5 })] });
+	assert.match(text, /^ {2}near: \[1, 4\], max 4, mean 2\.5, min 1$/m);
+	assert.match(text, /^ {2}slow: \[0, -0\.5\], max 0, mean -0\.25, min -0\.5$/m);
+	assert.match(text, /How to read the terms/);
+});
+
+test("reward-loop.mjs --terms --source --rank checker: what the proposer is told, and what decides", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python, pi } = standIns(work);
+		const checker = join(work, "check.py");
+		writeFileSync(checker, "def check(observations, actions, infos):\n    return True\n");
+		const replies = ["# score=90 # terms", "# score=10 # terms # solves", "# score=50"].map(fenced);
+		for (const [i, t] of replies.entries()) writeFileSync(join(work, "replies", `${i}.md`), t);
+		const dir = join(work, "l");
+		const flags = ["--terms", "--source", "--rank", "checker", "--checker", checker];
+		const r = runOwn([dir, ...ENV, ...flags, "--model", "m", "--rounds", "3", "--samples", "1", "--python", python], {
+			PI_EMBODIED_PI: pi,
+		});
+		assert.equal(r.status, 0, r.stderr);
+		const loop: Loop = JSON.parse(r.stdout);
+		assert.deepEqual(loop.candidates.map((c) => c.score), [0.5, 1, 0.5]); // biome-ignore format: one line
+		assert.equal(loop.best?.round, 1, "the checker's rate decides, not the return of 90");
+		assert.equal(loop.fitness, "checker_rate");
+		assert.equal(loop.baseline?.score, 0.5);
+		assert.equal(loop.terms, true);
+		assert.equal(loop.source_sha256, createHash("sha256").update("class CartPole:\n    pass").digest("hex"));
+		assert.equal(scoreRule("checker_rate"), "checker_rate");
+		assert.match(loopText(loop), /ranked by checker rate/);
+		const asked = (n: number) => JSON.parse(readFileSync(join(work, "replies", `asked${n}.json`), "utf8")).slice(-2);
+		assert.equal(asked(0)[0], systemPrompt({ terms: true, checker: true }));
+		assert.ok(asked(0)[0].startsWith(SYSTEM_PROMPT) && asked(0)[0].includes("at most 16"));
+		assert.match(asked(0)[1], /without its reward .*\n```python\nclass CartPole:\n {4}pass\n```/);
+		assert.match(asked(2)[1], /near: \[5\][\s\S]*The task's checker passes 1 of those evaluation episodes/);
+		assert.throws(
+			() => score(loop.candidates[0].evaluation as Training["evaluation"], "checker_rate"),
+			/without its rate/,
+		);
+		const no = (args: string[], why: RegExp) => {
+			const got = run([join(work, "x"), ...ENV, "--proposals", work, "--python", python, ...args]);
+			assert.equal(got.status, 1, args.join(" "));
+			assert.match(got.stderr, why);
+			assert.ok(!existsSync(join(work, "x")));
+		};
+		no(["--rank", "checker"], /--rank checker needs --checker/);
+		no(["--rank", "success"], /--rank is checker, not success/);
+		no(["--rank", "checker", "--checker", checker, "--fitness", "success_rate"], /give one of them/);
+		no(["--corrections", "4"], /--corrections must be a whole number from 0 to 3/);
+		no(["--archive", "islands", "--keep", "2"], /--archive takes the place of --keep/);
+		no(["--archive-set", "size=2"], /--archive-set needs --archive/);
+		no(["--archive", "front"], /--archive is islands, softmax or cells/);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("reward-loop.mjs --corrections: a sample's program goes back with its fault, and the last one stands", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python, pi } = standIns(work);
+		const replies = [
+			"No.",
+			fenced("# refuse"),
+			fenced("# score=9"),
+			fenced("# fail"),
+			fenced("# fail"),
+			fenced("# fail"),
+		];
+		for (const [i, t] of replies.entries()) writeFileSync(join(work, "replies", `${i}.md`), t);
+		const dir = join(work, "l");
+		const r = run(
+			[dir, ...ENV, "--corrections", "2", "--model", "m", "--rounds", "1", "--samples", "2", "--python", python],
+			{ PI_EMBODIED_PI: pi },
+		);
+		assert.equal(r.status, 0, r.stderr);
+		const loop: Loop = JSON.parse(r.stdout);
+		assert.equal(loop.corrections, 2);
+		const [a, b] = loop.candidates;
+		assert.deepEqual([a.status, a.score, a.error], ["trained", 9, null]);
+		assert.deepEqual(a.corrected, [
+			"the reply holds no fenced Python block that defines reward",
+			"the reward program imports 'os' (line 1): it may import math and numpy only",
+		]);
+		assert.equal(a.train, join("round-0", "0", "correction-2", "train"));
+		assert.deepEqual([b.status, b.corrected?.length], ["failed", 2]);
+		assert.equal(loop.candidates.length, 2, "a correction is no candidate of its own");
+		const prompt = readFileSync(join(dir, "round-0", "0", "correction-2", "prompt.md"), "utf8");
+		assert.match(prompt, /# refuse[\s\S]*Reason: the reward program imports 'os'/);
+		assert.doesNotMatch(prompt, /\nNo\.\n/, "one reply at a time");
+		// A reply that does not fit the command's argument is not quoted.
+		assert.match(rewardCorrection("p", "x".repeat(130 << 10), "why"), /too long to be shown/);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("reward-loop.mjs --archive: parents are drawn, recorded and worked out again from the account", () => {
+	const work = mkdtempSync(join(tmpdir(), "reward-loop-"));
+	try {
+		const { python } = standIns(work);
+		const props = join(work, "props");
+		mkdirSync(props);
+		for (let r = 0; r < 4; r++)
+			for (let k = 0; k < 4; k++) writeFileSync(join(props, `r${r}-${k}.py`), prog(`# score=${10 * r + 3 * k + 1}`));
+		for (const [i, scheme] of [
+			["islands", "--archive-set", "islands=2", "--archive-set", "size=3"],
+			["cells:mean_length,min_task_return"],
+			["softmax"],
+		].entries()) {
+			const store = join(work, `store${i}`);
+			const dir = join(work, `loop${i}`);
+			const r = run([dir, ...ENV, "--proposals", props, "--rounds", "4", "--samples", "4", "--seed", "3", "--python", python, "--store", store, "--archive", ...scheme]); // biome-ignore format: one call
+			assert.equal(r.status, 0, r.stderr);
+			const loop: Loop = JSON.parse(r.stdout);
+			assert.equal(loop.archive?.length, 4);
+			assert.equal(loop.keep, undefined);
+			for (const c of loop.candidates) {
+				if (c.round === 0) assert.equal(c.origin?.operator, "new");
+				const parents = readArtifact(store, c.records?.reward as string).parents;
+				assert.equal(parents.length, c.origin?.parents.length);
+				assert.deepEqual(parents.map((p) => (readArtifact(store, p).body as { sha256: string }).sha256).sort(), [...(c.origin?.parents ?? [])].sort()); // biome-ignore format: one check
+			}
+			assert.ok(loop.candidates.some((c) => c.round > 0 && c.origin?.parents.length));
+			const read = (args: string[] = []) =>
+				spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", ARCHIVE, "--store", store, "--loop", dir, "--text", ...args], { encoding: "utf8" }); // biome-ignore format: one call
+			const ok = read();
+			assert.equal(ok.status, 0, ok.stderr);
+			assert.match(ok.stdout, new RegExp(`4 rounds, ${scheme[0].split(":")[0]} of at most`));
+			// An account whose candidate names other parents than the draw is refused.
+			const bent = JSON.parse(readFileSync(join(dir, "loop.json"), "utf8"));
+			bent.candidates.at(-1).origin.parents = ["0".repeat(64)];
+			writeFileSync(join(dir, "loop.json"), JSON.stringify(bent));
+			const no = read();
+			assert.equal(no.status, 1);
+			assert.match(no.stderr, /round 3 candidate 3 was not proposed from the parents this archive draws/);
 		}
 	} finally {
 		rmSync(work, { recursive: true, force: true });

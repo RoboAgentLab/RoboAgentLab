@@ -243,7 +243,7 @@ function chained(store: string, scores = FIVE) {
 		const reward = writeArtifact(store, rewardRecord(source(round, index), "CartPole-v1")).record.id;
 		all.push({ ...c(round, index, score), records: { reward, checkpoint: "" } });
 	}
-	const account: Required<Account> = { keep: 2, candidates: all, archive: [] };
+	const account: Required<Omit<Account, "population">> = { keep: 2, candidates: all, archive: [] };
 	for (let round = 0; round <= Math.max(...scores.map((s) => s[0])); round++) {
 		const b = archiveOf({ ...OF, keep: 2, round }, all, (x) => x.records?.reward ?? null);
 		ids.push(writeArtifact(store, archiveRecord(b, ids.at(-1) ?? null, "/runs/loop")).record.id);

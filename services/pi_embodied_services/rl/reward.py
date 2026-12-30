@@ -7,6 +7,11 @@ is run for the operator who handed it over, never for a model.
 
 ``RewardEnv`` puts the program in place of an environment's reward. The environment's own reward
 stays in ``info["task_reward"]``, which is what a trained policy is scored by.
+
+``reward`` returns one finite number, or that number and its terms: ``(total, {"name": number, ...})``.
+The total is trained on; the terms are only recorded (``info["reward_terms"]``, and from there the
+curve's ``terms``), so a prompt can say what each of them came to (``infra/reward_loop``). A term that
+a step leaves out counts as 0 there. Nothing checks that the terms add up to the total.
 """
 
 from __future__ import annotations
@@ -14,6 +19,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import math
+import re
 
 import numpy as np
 
@@ -23,6 +29,9 @@ from pi_embodied_services.utils.tool_check import imported
 SIGNATURE = ("obs", "action", "next_obs", "info")
 #: The modules a reward program may import.
 IMPORTS = ("math", "numpy")
+#: How many terms a reward may name, and what a term's name is: a prompt shows both.
+MAX_TERMS = 16
+TERM_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,47}")
 
 
 class RewardError(ValueError):
@@ -92,8 +101,36 @@ def as_reward(value) -> float:
     return value
 
 
+def split_reward(value) -> tuple[float, dict[str, float] | None]:
+    """A reward function's return value as ``(total, terms)``: ``terms`` is None for a plain number.
+    RewardError when it is neither one finite number nor such a number with a dict of named ones."""
+    if not isinstance(value, tuple):
+        return as_reward(value), None
+    if len(value) != 2 or not isinstance(value[1], dict):
+        raise RewardError(
+            "`reward` returned a tuple that is not (number, {term name: number})"
+        )
+    total, given = as_reward(value[0]), value[1]
+    if len(given) > MAX_TERMS:
+        raise RewardError(
+            f"`reward` returned {len(given)} terms: at most {MAX_TERMS} are taken"
+        )
+    terms = {}
+    for name, v in given.items():
+        if not isinstance(name, str) or not TERM_NAME.fullmatch(name):
+            raise RewardError(
+                "`reward` returned a term whose name is not an identifier of at most 48 characters"
+            )
+        try:
+            terms[name] = as_reward(v)
+        except RewardError as e:
+            raise RewardError(f"term {name}: {e}") from None
+    return total, terms
+
+
 class RewardEnv:
-    """An environment whose reward is a reward program's; its own reward is ``info["task_reward"]``."""
+    """An environment whose reward is a reward program's; its own reward is ``info["task_reward"]``,
+    and the terms a program returned with its number are ``info["reward_terms"]``."""
 
     def __init__(self, env, fn):
         self.env = env
@@ -109,7 +146,9 @@ class RewardEnv:
     def step(self, action):
         obs, task_reward, terminated, truncated, info = self.env.step(action)
         info = {**info, "task_reward": float(task_reward)}
-        value = as_reward(self.fn(self._obs, action, obs, info))
+        value, terms = split_reward(self.fn(self._obs, action, obs, info))
+        if terms is not None:
+            info["reward_terms"] = terms
         self._obs = obs
         return obs, value, terminated, truncated, info
 

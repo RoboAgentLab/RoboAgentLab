@@ -11,6 +11,16 @@
  * Whether the stages helped is measured, not assumed: the baseline trains on the last stage's reward from scratch for
  * as many steps as the curriculum used in all, and is judged by the same checker and the environment's own reward.
  *
+ * With `--samples <k>` a stage has k reward programs instead of one, as CurricuLLM trains three per stage: the
+ * proposal's own, and k - 1 written for the stage with the programs chosen for the stages before it in the prompt. Each
+ * is trained from the policy the last stage ended with, and the best by the stage's checker, then by the environment's
+ * own return, goes on. (CurricuLLM has the model choose from statistics of the trajectories; here the checker does.)
+ * `--final-steps` gives the last two stages a budget of their own, as its scripts do. It publishes no licence: what is
+ * here follows its paper and its behaviour at 9d21f6c, not its text.
+ *
+ * The two other curricula of this module: ./task-sampler.ts (which task to practise or test next, from a ledger of
+ * successes) and ./ladder.ts (how hard an environment is made, from the policy's success on it).
+ *
  * This module holds the prompt, the reply's parsing, the account (`curriculum.json`) and the `checker` record a stage's
  * checker becomes; the trained stages are `reward` and `checkpoint` records (./rl-train.ts).
  */
@@ -19,7 +29,7 @@ import { createHash } from "node:crypto";
 import type { Kwargs } from "./env-kwargs.ts";
 import { CHECK } from "./gen-task.ts";
 import { type Artifact, makeArtifact } from "./records.ts";
-import { describeTask, type EnvDescription, PROGRAM_BYTES } from "./reward-loop.ts";
+import { describeTask, ELITES_BYTES, type EnvDescription, fitting, PROGRAM_BYTES } from "./reward-loop.ts";
 import type { Evaluation } from "./rl-train.ts";
 
 /** The most stages a reply may propose. */
@@ -46,6 +56,37 @@ export function curriculumPrompt(task: string, d: EnvDescription): string {
 		parts.push(`Numbers each step's info reports: ${d.info_keys.length ? d.info_keys.join(", ") : "none"}`);
 	parts.push("", "Write the stages, then each stage's reward and checker.");
 	return parts.join("\n");
+}
+
+/** The most reward programs a stage may have (--samples). */
+export const MAX_SAMPLES = 8;
+
+/**
+ * The prompt for one more reward program of stage `at`: the task, the stages, and the programs chosen for the stages
+ * before it, the latest first and as many as fit. Asked with the reward loop's system prompt.
+ */
+export function stagePrompt(task: string, d: EnvDescription, stages: Stage[], at: number, chosen: string[]): string {
+	const before = fitting(chosen.map((source, i) => ({ source, feedback: "", i })).reverse(), ELITES_BYTES);
+	return [
+		describeTask(task, d),
+		"",
+		"The task is taught in stages, each starting from the policy the one before it ended with:",
+		...stages.map((s, i) => `${i + 1}. ${s.instruction}`),
+		"",
+		...before.flatMap((b) => [
+			`The reward function stage ${b.i + 1} was trained with:`,
+			"```python",
+			b.source.trimEnd(),
+			"```",
+			"",
+		]),
+		`Write the reward function for stage ${at + 1}: ${stages[at].instruction}`,
+		...(before.length
+			? [
+					"Keep to the terms and scales of the earlier stages where they still serve, so that the policy is not made to unlearn them.",
+				]
+			: []),
+	].join("\n");
 }
 
 const defines = (block: string, name: string) => new RegExp(`^def\\s+${name}\\s*\\(`, "m").test(block);
@@ -105,6 +146,9 @@ export function extractCurriculum(reply: string): { stages: Stage[] } | { error:
 export type Attempt = {
 	stage: number;
 	attempt: number;
+	/** With --samples: which program of the stage it trained (0: the proposal's own), and whether it went on. */
+	sample?: number;
+	chosen?: boolean;
 	/** passed: its checker passed at least the advance rate; not passed: trained, below it; failed: the job failed. */
 	status: "passed" | "not passed" | "failed";
 	steps: number;
@@ -125,6 +169,12 @@ export type Curriculum = {
 	proposer: { kind: "model"; model: string } | { kind: "file"; file: string };
 	stages: { instruction: string; reward_sha256: string; checker_sha256: string }[];
 	stage_steps: number;
+	/** --final-steps: the steps of each of the last two stages, when they are others. */
+	final_steps?: number;
+	/** --samples, when a stage has more than one program. */
+	samples?: number;
+	/** --init: the policy the first stage started from, and the checkpoint record it was found by. */
+	init?: { file: string; sha256: string; record: string | null };
 	attempts_per_stage: number;
 	advance: number;
 	attempts: Attempt[];
@@ -154,6 +204,20 @@ export function checkerRecord(source: string, env: string, instruction: string, 
 	return makeArtifact("checker", body, { pipeline: "infra/curriculum", params }) as Artifact<typeof body>;
 }
 
+/** Of a stage's trainings the one that goes on: the highest checker rate, then the highest task return, then the first. */
+export function chooseSample<T extends { checker_rate: number | null; evaluation: Evaluation | null }>(
+	tried: T[],
+): T | null {
+	let best: T | null = null;
+	const key = (t: T) => [t.checker_rate as number, t.evaluation?.mean_task_return as number];
+	for (const t of tried) {
+		if (t.checker_rate === null || !t.evaluation) continue;
+		if (best === null || key(t)[0] > key(best)[0] || (key(t)[0] === key(best)[0] && key(t)[1] > key(best)[1]))
+			best = t;
+	}
+	return best;
+}
+
 const pct = (v: number) => `${Number((100 * v).toFixed(1))}%`;
 const ret = (e: Evaluation) => Number(e.mean_task_return.toFixed(2)).toString();
 
@@ -161,7 +225,7 @@ const ret = (e: Evaluation) => Number(e.mean_task_return.toFixed(2)).toString();
 export function curriculumText(c: Curriculum): string {
 	const lines = [`${c.env}: ${c.stages.length} stages for "${c.task}"`];
 	for (const a of c.attempts) {
-		const head = `stage ${a.stage} attempt ${a.attempt}: ${a.status}`;
+		const head = `stage ${a.stage} attempt ${a.attempt}${a.sample === undefined ? "" : ` program ${a.sample}${a.chosen ? " (chosen)" : ""}`}: ${a.status}`;
 		lines.push(
 			a.status === "failed"
 				? `${head} (${a.error})`

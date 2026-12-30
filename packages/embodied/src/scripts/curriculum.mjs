@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * curriculum.mjs <dir> --env <id> --task <text> (--model <provider/id> | --proposal <file.md>)
- *                [--stage-steps 20000] [--attempts 2] [--advance 0.8] [--target-checker <check.py>] [--no-baseline] [--seed <n>]
+ *                [--stage-steps 20000] [--final-steps <n>] [--samples 1] [--init <policy.npz>|nearest] [--attempts 2] [--advance 0.8] [--target-checker <check.py>] [--no-baseline] [--seed <n>]
  *                [--eval-episodes 10] [--horizon <n>] [--timeout <s>] [--import <module>]... [--kwargs <json object>]
  *                [--set <name>=<value>]...
  *                [--python <exe>] [--pi <exe>] [--thinking <level>] [--store <dir>] [--text]
@@ -15,6 +15,17 @@
  * at least --advance the next stage begins, else the stage is trained again from its own policy, up to --attempts
  * times, and then the curriculum stalls. Unless --no-baseline, the last stage's reward is then trained from scratch for
  * the steps the curriculum used in all, and judged the same way.
+ *
+ * --final-steps gives each of the last two stages that many steps instead of --stage-steps. --samples <k> (1 to 8) trains
+ * k reward programs per stage from the same policy and goes on with the best (the stage's checker, then the task return);
+ * the proposal's own is the first, and the model is asked for the others stage by stage with the programs chosen before
+ * (`stage-<i>/sample-<k>/`). It needs --model, or with --proposal a folder of them (--stage-proposals: `s<stage>-<k>.py`, a
+ * missing one is left out). A further attempt trains the chosen program alone, and the baseline gets the steps of all.
+ *
+ * --init starts the first stage from a policy instead of from scratch: a policy.npz of this trainer's, or `nearest`, the
+ * most similar `checkpoint` of the record store that fits (OMNI-EPIC resumes from the most similar archived task): the same
+ * environment, spaces and width, its file still there, and passed by its own checker at --advance when it had one
+ * (src/infra/nearest.ts). Without a fitting one it starts from scratch and says so. The baseline never uses it.
  *
  * The final judgement is on the target task. By default that is the last stage's checker, the proposer's own; a
  * --target-checker (the operator's `check(observations, actions, infos)` for the task in words) replaces it there, so
@@ -44,14 +55,18 @@ import { askPi } from "../infra/ask-pi.ts";
 import { parseKwargs } from "../infra/env-kwargs.ts";
 import {
 	checkerRecord,
+	chooseSample,
 	curriculumPrompt,
 	curriculumText,
 	extractCurriculum,
+	MAX_SAMPLES,
 	SYSTEM_PROMPT,
 	sha256,
+	stagePrompt,
 } from "../infra/curriculum.ts";
+import { nearestPolicy } from "../infra/nearest.ts";
 import { writeArtifact } from "../infra/records.ts";
-import { jobReason, PROGRAM_BYTES } from "../infra/reward-loop.ts";
+import { extractProgram, jobReason, PROGRAM_BYTES, SYSTEM_PROMPT as REWARD_PROMPT } from "../infra/reward-loop.ts";
 import { checkpointRecord, readTraining, rewardRecord } from "../infra/rl-train.ts";
 
 const USAGE =
@@ -72,6 +87,10 @@ try {
 			model: { type: "string" },
 			proposal: { type: "string" },
 			"stage-steps": { type: "string" },
+			"final-steps": { type: "string" },
+			samples: { type: "string" },
+			"stage-proposals": { type: "string" },
+			init: { type: "string" },
 			attempts: { type: "string" },
 			advance: { type: "string" },
 			"no-baseline": { type: "boolean" },
@@ -98,6 +117,12 @@ try {
 	if (existsSync(join(dir, "curriculum.json")))
 		throw new Error(`${join(dir, "curriculum.json")} already exists: a curriculum never overwrites another's`);
 	const stageSteps = count("stage-steps", values["stage-steps"], 1) ?? 20_000;
+	const finalSteps = count("final-steps", values["final-steps"], 1);
+	const samples = count("samples", values.samples, 1) ?? 1;
+	if (samples > MAX_SAMPLES) throw new Error(`--samples must be at most ${MAX_SAMPLES}, not ${samples}`);
+	const folder = values["stage-proposals"] === undefined ? null : resolve(values["stage-proposals"]);
+	if (folder && (samples === 1 || values.model !== undefined)) throw new Error("--stage-proposals stands in for the model: it needs --proposal and --samples above 1");
+	if (samples > 1 && values.model === undefined && !folder) throw new Error("--samples above 1 needs --model, or --stage-proposals with --proposal");
 	const attempts = count("attempts", values.attempts, 1) ?? 2;
 	const seed = count("seed", values.seed, 0) ?? 0;
 	const evalEpisodes = count("eval-episodes", values["eval-episodes"], 1) ?? 10;
@@ -122,6 +147,7 @@ try {
 	const kwargs = values.kwargs === undefined ? [] : ["--kwargs", values.kwargs];
 	const store = values.store?.trim() || process.env.PI_EMBODIED_DIRS_RECORDS?.trim();
 	const task = values.task.trim();
+	if (values.init === "nearest" && !store) throw new Error("--init nearest looks in a record store: --store or $PI_EMBODIED_DIRS_RECORDS");
 	let targetChecker = null;
 	if (values["target-checker"] !== undefined) {
 		const file = resolve(values["target-checker"]);
@@ -131,17 +157,25 @@ try {
 		if (!/^def\s+check\s*\(/m.test(targetChecker)) throw new Error(`--target-checker ${file} defines no check(...)`);
 	}
 
-	mkdirSync(dir, { recursive: true });
-	let reply;
-	if (values.proposal) reply = readFileSync(resolve(values.proposal), "utf8");
-	else {
+	/** The environment as rl.describe has it, asked once. */
+	let known = null;
+	const describe = () => {
+		if (known) return known;
 		const described = spawnSync(python, ["-m", "pi_embodied_services.rl.describe", "--env", values.env, ...imports, ...kwargs], {
 			env: pyEnv,
 			encoding: "utf8",
 		});
 		if (described.error) throw new Error(`${python}: ${described.error.message}`);
 		if (described.status !== 0) throw new Error(described.stderr.trim() || `rl.describe exited ${described.status}`);
-		const prompt = curriculumPrompt(task, JSON.parse(described.stdout));
+		known = JSON.parse(described.stdout);
+		return known;
+	};
+
+	mkdirSync(dir, { recursive: true });
+	let reply;
+	if (values.proposal) reply = readFileSync(resolve(values.proposal), "utf8");
+	else {
+		const prompt = curriculumPrompt(task, describe());
 		writeFileSync(join(dir, "prompt.md"), `${prompt}\n`);
 		reply = askPi({ pi, model: values.model, system: SYSTEM_PROMPT, prompt, thinking: values.thinking, who: "the proposer" });
 	}
@@ -149,6 +183,16 @@ try {
 	const got = extractCurriculum(reply);
 	if ("error" in got) throw new Error(`no curriculum: ${got.error}`);
 	const { stages } = got;
+	const stepsOf = (i) => (finalSteps !== undefined && i >= stages.length - 2 ? finalSteps : stageSteps);
+	let start = null; // the policy the first stage starts from
+	if (values.init === "nearest") {
+		const width = sets.find(([k]) => k === "--hidden")?.[1];
+		start = await nearestPolicy(store, { task, env: values.env, spaces: describe(), hidden: width === undefined ? 64 : Number(width), advance });
+		console.error(start ? `starting from ${start.record} (${start.file})` : "no stored policy fits this task: starting from scratch");
+	} else if (values.init !== undefined) {
+		const file = resolve(values.init);
+		start = { file, sha256: sha256(readFileSync(file)), record: null };
+	}
 
 	/** @type {import("../infra/curriculum.ts").Curriculum} */
 	const c = {
@@ -158,6 +202,10 @@ try {
 		proposer: values.model ? { kind: "model", model: values.model } : { kind: "file", file: resolve(values.proposal) },
 		stages: stages.map((s) => ({ instruction: s.instruction, reward_sha256: sha256(s.reward), checker_sha256: sha256(s.checker) })),
 		stage_steps: stageSteps,
+		// An account of a curriculum without these options is as it was before them.
+		...(finalSteps === undefined ? {} : { final_steps: finalSteps }),
+		...(samples > 1 ? { samples } : {}),
+		...(start ? { init: start } : {}),
 		attempts_per_stage: attempts,
 		advance,
 		attempts: [],
@@ -193,42 +241,84 @@ try {
 		return { out, training };
 	};
 
-	let policy = null; // the policy the next training starts from
-	let parentCheckpoint = null;
+	let policy = start?.file ?? null; // the policy the next training starts from
+	let parentCheckpoint = start?.record ?? null;
 	let used = 0;
+	const chosen = []; // the reward program each stage went on with
+	/** The k-th program of a stage beyond the proposal's: its text, or why there is none; null where the folder has none. */
+	const another = (here, i, k) => {
+		if (folder) {
+			const file = join(folder, `s${i}-${k}.py`);
+			return existsSync(file) ? { source: readFileSync(file, "utf8") } : null;
+		}
+		const prompt = stagePrompt(task, describe(), stages, i, chosen);
+		mkdirSync(here, { recursive: true });
+		writeFileSync(join(here, "prompt.md"), `${prompt}\n`);
+		const answer = askPi({ pi, model: values.model, system: REWARD_PROMPT, prompt, thinking: values.thinking, who: "the proposer" });
+		writeFileSync(join(here, "reply.md"), answer);
+		return extractProgram(answer);
+	};
 	stages: for (const [i, stage] of stages.entries()) {
+		const steps = stepsOf(i);
+		let current = stage;
 		for (let a = 0; a < attempts; a++) {
-			const here = join(dir, `stage-${i}`, `attempt-${a}`);
-			const r = train(here, stage, policy, stageSteps);
-			/** @type {import("../infra/curriculum.ts").Attempt} */
-			const at = { stage: i, attempt: a, status: "failed", steps: stageSteps, init: policy && rel(policy), train: null,
-				checker_rate: null, evaluation: null, error: null, records: null }; // biome-ignore format: one object
-			if ("error" in r) {
-				at.error = r.error;
+			const tried = [];
+			for (let k = 0; k < (a === 0 ? samples : 1); k++) {
+				const here = join(dir, `stage-${i}`, `attempt-${a}`, ...(k ? [`sample-${k}`] : []));
+				/** @type {import("../infra/curriculum.ts").Attempt} */
+				const at = { stage: i, attempt: a, ...(samples > 1 ? { sample: k, chosen: false } : {}), status: "failed", steps, init: policy && (policy.startsWith(`${dir}/`) ? rel(policy) : policy), train: null,
+					checker_rate: null, evaluation: null, error: null, records: null }; // biome-ignore format: one object
+				let trying = current;
+				let r;
+				if (k) {
+					const got = another(here, i, k);
+					if (got === null) continue;
+					if ("error" in got) r = { error: got.error };
+					else trying = { ...stage, reward: got.source };
+				}
+				r ??= train(here, trying, policy, steps);
 				c.attempts.push(at);
+				if ("error" in r) {
+					at.error = r.error;
+					save();
+					console.error(`stage ${i} attempt ${a}${samples > 1 ? ` program ${k}` : ""}: failed: ${r.error}`);
+					// One program alone is the stage's only one; of several, one that does not train is left out.
+					if (samples === 1) {
+						c.outcome = "failed";
+						save();
+						break stages;
+					}
+					continue;
+				}
+				used += steps;
+				at.train = rel(r.out);
+				at.evaluation = r.training.evaluation;
+				at.checker_rate = r.training.checker.checker_rate;
+				at.status = at.checker_rate >= advance ? "passed" : "not passed";
+				if (store) {
+					const rw = writeArtifact(store, rewardRecord(trying.reward, values.env));
+					const ck = writeArtifact(store, checkerRecord(stage.checker, values.env, stage.instruction, { stage: i }));
+					const parents = [rw.record.id, ...(parentCheckpoint ? [parentCheckpoint] : [])];
+					const cp = writeArtifact(store, checkpointRecord(r.out, r.training, parents));
+					at.records = { reward: rw.record.id, checker: ck.record.id, checkpoint: cp.record.id };
+				}
+				tried.push({ ...at, at, policy: join(r.out, r.training.policy.file), trying });
+				console.error(`stage ${i} attempt ${a}${samples > 1 ? ` program ${k}` : ""}: ${at.status}, checker ${(100 * at.checker_rate).toFixed(0)}%`);
+			}
+			const best = chooseSample(tried);
+			if (!best) {
 				c.outcome = "failed";
 				save();
-				console.error(`stage ${i} attempt ${a}: failed: ${r.error}`);
 				break stages;
 			}
-			used += stageSteps;
-			at.train = rel(r.out);
-			at.evaluation = r.training.evaluation;
-			at.checker_rate = r.training.checker.checker_rate;
-			at.status = at.checker_rate >= advance ? "passed" : "not passed";
-			if (store) {
-				const rw = writeArtifact(store, rewardRecord(stage.reward, values.env));
-				const ck = writeArtifact(store, checkerRecord(stage.checker, values.env, stage.instruction, { stage: i }));
-				const parents = [rw.record.id, ...(parentCheckpoint ? [parentCheckpoint] : [])];
-				const cp = writeArtifact(store, checkpointRecord(r.out, r.training, parents));
-				at.records = { reward: rw.record.id, checker: ck.record.id, checkpoint: cp.record.id };
-				parentCheckpoint = cp.record.id;
-			}
-			policy = join(r.out, r.training.policy.file);
-			c.attempts.push(at);
+			const { at } = best;
+			if (samples > 1) at.chosen = true;
+			current = best.trying;
+			chosen[i] = current.reward;
+			policy = best.policy;
+			parentCheckpoint = at.records?.checkpoint ?? null;
 			c.final = { train: at.train, steps: used, checker_rate: at.checker_rate, evaluation: at.evaluation };
 			save();
-			console.error(`stage ${i} attempt ${a}: ${at.status}, checker ${(100 * at.checker_rate).toFixed(0)}%`);
 			if (at.status === "passed") {
 				c.passed = i + 1;
 				continue stages;
@@ -241,7 +331,8 @@ try {
 	// The final judgement is on the last stage, the target task: a curriculum that stopped earlier has its last policy
 	// judged there as it is (no steps).
 	// With a target checker the last stage is trained under its own reward and judged by the operator's checker.
-	const target = targetChecker ? { ...stages.at(-1), checker: targetChecker } : stages.at(-1);
+	const last = { ...stages.at(-1), reward: chosen[stages.length - 1] ?? stages.at(-1).reward };
+	const target = targetChecker ? { ...last, checker: targetChecker } : last;
 	if (c.final && (targetChecker || c.attempts.filter((a) => a.train).at(-1).stage !== stages.length - 1)) {
 		const r = train(join(dir, "final"), target, policy, 0);
 		if ("error" in r) {

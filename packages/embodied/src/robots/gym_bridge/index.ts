@@ -90,6 +90,8 @@ export const TOOLS = ["view_env_state", "step", "chunk_step", "finish"] as const
 export const MAX_CHUNK = 200;
 /** `--vla-alone lerobot`: the name of the bridge's VLA alone, the LeRobot policy of --lerobot-policy. */
 export const LEROBOT_ALONE = "lerobot";
+/** `--vla-alone rl-policy`: the trained RL policy of --rl-policy, alone. */
+export const RL_ALONE = "rl-policy";
 /** What serves the environment (`--gym-backend`; env_server BACKENDS). */
 export const BACKENDS = ["gym", "isaaclab"] as const;
 /** What the env server does with an action outside --gym-limits (`--gym-limits-mode`; components/limits.py MODES). */
@@ -325,7 +327,7 @@ export default function gymBridge(pi: ExtensionAPI) {
 				return observe({ name: "run_code", status: r.status, env_steps: Number(r.steps) || 0 }, false);
 			},
 		},
-		// A LeRobot checkpoint (--lerobot-policy): the environment's own observation, one action per env step.
+		// A LeRobot checkpoint (--lerobot-policy) or a trained RL policy (--rl-policy): the environment's own observation, one action per env step.
 		lerobot: {
 			observe: (signal) => env.call<Json>("env.observation", {}, 60_000, [], signal),
 			act: async (action, signal) => {
@@ -403,14 +405,14 @@ export default function gymBridge(pi: ExtensionAPI) {
 	const va = vlaAlone(pi, {
 		ready: () => robot.ready,
 		mounted: () => [],
-		skills: [LEROBOT_ALONE],
-		run: async (_name, steps) => {
+		skills: [LEROBOT_ALONE, RL_ALONE],
+		run: async (name, steps) => {
 			const before = packet.env_steps;
 			// The whole budget in one run (--vla-alone-steps, else the episode's rest): the policy is never reset mid-episode.
 			const budget = steps || left();
 			let r: LeRobotRun | undefined;
 			try {
-				r = await robot.lerobot.run(budget);
+				r = await (name === RL_ALONE ? robot.rlPolicy : robot.lerobot).run(budget);
 			} catch (e) {
 				// A refusal by --gym-limits is the filter doing its job, not a broken environment: the episode ends
 				// there, scored by the environment's own success, with the refusal under the result's limits. Any
@@ -419,7 +421,7 @@ export default function gymBridge(pi: ExtensionAPI) {
 				limitsStop = e.message;
 			}
 			return {
-				tool: "lerobot_act",
+				tool: name === RL_ALONE ? "rl_policy_act" : "lerobot_act",
 				instruction: policyTask(),
 				steps_budget: r?.requested_steps ?? budget,
 				env_steps: packet.env_steps - before,
@@ -563,6 +565,10 @@ export default function gymBridge(pi: ExtensionAPI) {
 			[LEROBOT_ALONE]: {
 				on: flag("lerobot-policy", "").trim() !== "" || flag("lerobot-url", "").trim() !== "",
 				reason: "not named: pass --lerobot-policy <checkpoint>",
+			},
+			[RL_ALONE]: {
+				on: flag("rl-policy", "").trim() !== "" || flag("rl-url", "").trim() !== "",
+				reason: "not named: pass --rl-policy <file>",
 			},
 		});
 		if (alone) throw new Error(alone);

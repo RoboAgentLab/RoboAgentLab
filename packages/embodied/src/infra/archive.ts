@@ -30,11 +30,18 @@
  * (`accountError`, the reward loop's loop.json): every elite is a trained candidate there with that program and
  * score, and each round's elites are the account's top k.
  *
- * Islands, MAP-Elites cells and Pareto fronts are not here: there is one population and one score.
+ * With `population` in its body an archive is not the k best but what a scheme of ./population.ts keeps (islands,
+ * MAP-Elites niches, or the k best with a softmax draw of the parent; `reward-loop.mjs --archive`). Every elite then
+ * has its `place`, `keep` is the most the scheme holds, and the elites are still listed best first. The chain rule is
+ * the scheme's: a niche once filled is given up only to a higher score, islands never lose their best candidate. The
+ * rest of a round (which island, which parents, what migrated) follows from the seed and the candidates, and only the
+ * search's account has those: `accountError` works the archive out again from it. Pareto fronts are not here: there is
+ * one score.
  *
  *   node src/scripts/archive.mjs [<archive record>] --store <dir> [--loop <loop dir or loop.json>]
  */
 
+import { type Bounds, capacity, evolve, type Grown, type Population, type Scheme, schemeError } from "./population.ts";
 import {
 	type Artifact,
 	hasArtifact,
@@ -70,6 +77,10 @@ export type Elite = {
 	evaluation: unknown;
 	/** The candidate's own record (a `reward` record for the reward loop), null when the search stored none. */
 	record: string | null;
+	/** With a population: its island or niche. */
+	place?: number;
+	/** In a niche: the numbers it was placed by. */
+	descriptor?: number[];
 };
 
 /**
@@ -78,7 +89,15 @@ export type Elite = {
  */
 export type Ranking = { score: string; order: "highest_first"; ties: "earliest_first"; distinct: "sha256" };
 
-export type Archive = { search: string; round: number; keep: number; ranking: Ranking; elites: Elite[] };
+export type Archive = {
+	search: string;
+	round: number;
+	keep: number;
+	ranking: Ranking;
+	/** The scheme that kept the elites, and the range its niches were set by; without it they are the k best. */
+	population?: { scheme: Scheme; bounds: Bounds | null };
+	elites: Elite[];
+};
 
 /**
  * The kind of record an elite of a search names, for the searches this reader knows. The reward loop stores a `reward`
@@ -153,13 +172,33 @@ export function archiveOf<C extends Scored>(
 	};
 }
 
+/** The archive after `round` as a scheme keeps it (./population.ts). */
+export function populationArchive<C extends Scored>(
+	of: { search: string; round: number; score: string; scheme: Scheme },
+	population: Population,
+	candidates: C[],
+	recordOf: (c: C) => string | null = () => null,
+): Archive {
+	return {
+		search: of.search,
+		round: of.round,
+		keep: capacity(of.scheme),
+		ranking: { score: of.score, order: "highest_first", ties: "earliest_first", distinct: "sha256" },
+		population: { scheme: of.scheme, bounds: population.bounds },
+		elites: population.members.map((m) => {
+			const c = candidates.find((o) => o.round === m.round && o.index === m.index);
+			return { ...m, record: c ? recordOf(c) : null };
+		}),
+	};
+}
+
 /** An archive as a record of `mem/archive`; `parent` is the archive of the round before, `run` the search's directory. */
 export function archiveRecord(body: Archive, parent: string | null, run: string | null = null): Artifact<Archive> {
 	const wrong = archiveError(body);
 	if (wrong) throw new Error(`the archive of round ${body?.round}: ${wrong}`);
 	return makeArtifact("archive", body, {
 		pipeline: "mem/archive",
-		params: { provider: "top_k", search: body.search, keep: body.keep },
+		params: { provider: body.population?.scheme.kind ?? "top_k", search: body.search, keep: body.keep },
 		run,
 		parents: parent ? [parent] : [],
 	});
@@ -180,7 +219,19 @@ export function archiveError(body: unknown): string | undefined {
 	if (!isObject(body)) return "not an object";
 	if (typeof body.search !== "string" || !body.search) return "search is not a module's name";
 	if (!isCount(body.round)) return "round is not a count";
-	if (!isCount(body.keep) || body.keep < 1 || body.keep > KEEP_MAX)
+	const scheme = (body.population as Archive["population"])?.scheme;
+	if (body.population !== undefined) {
+		const wrong = schemeError(scheme);
+		if (wrong) return `population: ${wrong}`;
+		if (body.keep !== capacity(scheme as Scheme))
+			return `keep is ${body.keep}, not the ${capacity(scheme as Scheme)} its population holds`;
+		const bounds = (body.population as Archive["population"])?.bounds;
+		const fits =
+			Array.isArray(bounds) &&
+			bounds.length === (scheme as Scheme).descriptors?.length &&
+			bounds.every((b) => Array.isArray(b) && b.length === 2 && b.every((x) => Number.isFinite(x)) && b[0] <= b[1]);
+		if (bounds !== null && !fits) return "population: bounds are not a range per descriptor";
+	} else if (!isCount(body.keep) || body.keep < 1 || body.keep > KEEP_MAX)
 		return `keep is not a whole number from 1 to ${KEEP_MAX}`;
 	const r = body.ranking;
 	if (
@@ -193,7 +244,7 @@ export function archiveError(body: unknown): string | undefined {
 	)
 		return "ranking is not a rule this reader knows (the highest score first, the earliest on a tie, each program once)";
 	if (!Array.isArray(body.elites)) return "elites is not a list";
-	if (body.elites.length > body.keep)
+	if (body.elites.length > (body.keep as number))
 		return `it holds ${body.elites.length} elites, more than the ${body.keep} it keeps`;
 	const elites = body.elites as Elite[];
 	for (const [i, e] of elites.entries()) {
@@ -217,9 +268,30 @@ export function archiveError(body: unknown): string | undefined {
 			.slice(0, i)
 			.find((o) => o.sha256 === e.sha256 || (o.round === e.round && o.index === e.index));
 		if (twin) return `${at} (round ${e.round} candidate ${e.index}) is in the archive twice`;
+		const place = scheme && placeError(scheme, e, elites.slice(0, i));
+		if (place) return `${at} (round ${e.round} candidate ${e.index}) ${place}`;
 		if (i > 0 && !before(elites[i - 1], e))
 			return `${at} (score ${e.score}) ranks before elite ${i - 1} (score ${elites[i - 1].score}): the elites are not in order`;
 	}
+	return undefined;
+}
+
+/** What is wrong with where a population's elite stands, given the ones listed before it. */
+function placeError(s: Scheme, e: Elite, others: Elite[]): string | undefined {
+	const places = s.kind === "islands" ? s.set.islands : s.kind === "cells" ? s.set.niches : 1;
+	if (!isCount(e.place) || e.place >= places) return `has no place in its population of ${places}`;
+	const there = others.filter((o) => o.place === e.place).length;
+	if (s.kind === "cells" && there) return `is the second elite of niche ${e.place}`;
+	if (s.kind === "islands" && there >= s.set.size) return `is one more than the ${s.set.size} island ${e.place} holds`;
+	if (
+		s.kind === "cells" &&
+		!(
+			Array.isArray(e.descriptor) &&
+			e.descriptor.length === s.descriptors?.length &&
+			e.descriptor.every(Number.isFinite)
+		)
+	)
+		return "has no number for every descriptor";
 	return undefined;
 }
 
@@ -236,6 +308,21 @@ export function elitesError(body: Archive, candidates: Scored[]): string | undef
 		if (c.sha256 !== e.sha256 || c.score !== e.score)
 			return `${at} is not the program or the score the search recorded`;
 	}
+	if (body.population) {
+		let own: Population;
+		try {
+			own = evolve(body.population.scheme, candidates as Grown[], body.round);
+		} catch (e) {
+			return e instanceof Error ? e.message : String(e);
+		}
+		const said = (m: Elite) => [m.round, m.index, m.place, m.descriptor ?? null];
+		if (
+			JSON.stringify(own.members.map(said)) !== JSON.stringify(body.elites.map(said)) ||
+			JSON.stringify(own.bounds) !== JSON.stringify(body.population.bounds)
+		)
+			return `the elites are not the population the account's candidates make up to round ${body.round}`;
+		return undefined;
+	}
 	const own = topK(
 		candidates.filter((c) => c.round <= body.round),
 		body.keep,
@@ -251,6 +338,8 @@ export function elitesError(body: Archive, candidates: Scored[]): string | undef
 /** The search's own account of what it kept, as the reward loop's loop.json has it (./reward-loop.ts `Loop`). */
 export type Account = {
 	keep?: number;
+	/** The scheme of --archive, when the search had one. */
+	population?: Scheme;
 	candidates: Scored[];
 	archive?: { round: number; elites: string[]; record: string | null }[];
 };
@@ -266,7 +355,10 @@ export function accountError(chain: Artifact<Archive>[], account: Account): stri
 		if (!named) return `${a.id}: the account has no archive of round ${a.body.round}`;
 		if (named.record !== a.id)
 			return `${a.id}: the account's archive of round ${a.body.round} is ${named.record ?? "no record"}`;
-		if (a.body.keep !== account.keep) return `${a.id} keeps ${a.body.keep}, the account ${account.keep ?? 1}`;
+		if (JSON.stringify(a.body.population?.scheme) !== JSON.stringify(account.population))
+			return `${a.id} is not of the population the account names`;
+		if (!account.population && a.body.keep !== account.keep)
+			return `${a.id} keeps ${a.body.keep}, the account ${account.keep ?? 1}`;
 		const wrong = elitesError(a.body, account.candidates);
 		if (wrong) return `${a.id}: ${wrong}`;
 	}
@@ -282,12 +374,32 @@ export function accountError(chain: Artifact<Archive>[], account: Account): stri
 export function stepError(p: Archive, c: Archive, parent = "the archive before"): string | undefined {
 	const place = (e: Elite) => `round ${e.round} candidate ${e.index}`;
 	const same = (a: Elite, b: Elite) => a.round === b.round && a.index === b.index;
+	const kind = c.population?.scheme.kind;
 	for (const e of c.elites) {
 		if (e.round === c.round) continue;
 		const was = p.elites.find((o) => same(o, e));
 		if (!was) return `${place(e)} is an elite, though ${parent} had dropped it`;
 		if (was.sha256 !== e.sha256 || was.score !== e.score || was.record !== e.record)
 			return `${place(e)} is not the elite ${parent} holds (its program, score or record differs)`;
+		// Only a migration moves a candidate, and only islands have one.
+		if (
+			kind !== "islands" &&
+			(was.place !== e.place || JSON.stringify(was.descriptor) !== JSON.stringify(e.descriptor))
+		)
+			return `${place(e)} is not where ${parent} holds it`;
+	}
+	if (kind === "cells") {
+		for (const o of p.elites) {
+			const now = c.elites.find((e) => e.place === o.place);
+			if (!now || !(same(now, o) || now.score > o.score))
+				return `niche ${o.place} has lost ${place(o)}, an elite of ${parent}, to no higher score`;
+		}
+		return undefined;
+	}
+	if (kind === "islands") {
+		if (p.elites.length && !(c.elites[0]?.score >= p.elites[0].score))
+			return `${place(p.elites[0])}, the best of ${parent}, is gone, though no island gives up its best to a lower score`;
+		return undefined;
 	}
 	for (const o of p.elites) {
 		if (c.elites.some((e) => same(e, o))) continue;
@@ -339,9 +451,16 @@ export function readArchiveChain(store: string, id: string): Artifact<Archive>[]
 				throw new Error(
 					`${child.id} (round ${c.round}) has ${at} as its parent, the archive of round ${p.round}, not of the round before`,
 				);
-			if (p.search !== c.search || p.keep !== c.keep || JSON.stringify(p.ranking) !== JSON.stringify(c.ranking))
+			if (
+				p.search !== c.search ||
+				p.keep !== c.keep ||
+				JSON.stringify(p.ranking) !== JSON.stringify(c.ranking) ||
+				JSON.stringify(p.population?.scheme) !== JSON.stringify(c.population?.scheme) ||
+				// The niches are set once, by the first scored round.
+				(p.population?.bounds && JSON.stringify(p.population.bounds) !== JSON.stringify(c.population?.bounds))
+			)
 				throw new Error(
-					`${child.id} and its parent ${at} are not of one search (the search, k or ranking differs)`,
+					`${child.id} and its parent ${at} are not of one search (the search, k${c.population || p.population ? ", population" : ""} or ranking differs)`,
 				);
 			const step = stepError(p, c, `the archive before (${at})`);
 			if (step) throw new Error(`${child.id}: ${step}`);
@@ -374,13 +493,13 @@ export function chainText(chain: Artifact<Archive>[]): string {
 	if (!last) return "no archive";
 	const b = last.body;
 	const lines = [
-		`${b.search}: ${chain.length} rounds, the best ${b.keep} kept, ranked by ${b.ranking.score} (the highest first, the earliest on a tie)`,
+		`${b.search}: ${chain.length} rounds, ${b.population ? `${b.population.scheme.kind} of at most ${b.keep}` : `the best ${b.keep}`} kept, ranked by ${b.ranking.score} (the highest first, the earliest on a tie)`,
 	];
 	for (const a of chain) {
 		lines.push(`round ${a.body.round} (${a.id}): ${a.body.elites.length ? "" : "no elite"}`.trimEnd());
 		for (const [i, e] of a.body.elites.entries())
 			lines.push(
-				`  ${i + 1}. ${e.score}  round ${e.round} candidate ${e.index}  program ${e.sha256.slice(0, 12)}${e.record ? `  ${e.record}` : ""}`,
+				`  ${i + 1}. ${e.score}  round ${e.round} candidate ${e.index}  program ${e.sha256.slice(0, 12)}${b.population && b.population.scheme.kind !== "softmax" ? `  ${b.population.scheme.kind === "cells" ? "niche" : "island"} ${e.place}` : ""}${e.record ? `  ${e.record}` : ""}`,
 			);
 	}
 	return lines.join("\n");
