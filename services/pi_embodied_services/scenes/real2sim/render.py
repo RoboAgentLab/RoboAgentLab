@@ -74,6 +74,31 @@ def draw(points: np.ndarray, faces: np.ndarray, size: tuple[int, int], parallel:
     return depth.reshape(h, w), face.reshape(h, w)
 
 
+def _ahead(points: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The triangles of a camera's frame, with what is behind it or too near cut off."""
+    near = 1.01 * NEAREST
+    front = points[faces, 2] > near
+    count = front.sum(axis=1)
+    out, kept, n = [points], [faces[count == 3]], len(points)
+    for inside in (1, 2):
+        rows = faces[count == inside]
+        if not len(rows):
+            continue
+        # The corner that is alone on its side of the plane, and the two others in turn.
+        alone = (front[count == inside] == (inside == 1)).argmax(axis=1)
+        a, b, c = (rows[np.arange(len(rows)), (alone + k) % 3] for k in range(3))
+        for q in (b, c):
+            share = (near - points[a, 2]) / (points[q, 2] - points[a, 2])
+            cut = points[a] + share[:, None] * (points[q] - points[a])
+            cut[:, 2] = near
+            out.append(cut)
+        ab = n + np.arange(len(rows))
+        ac = ab + len(rows)
+        n += 2 * len(rows)
+        kept += [np.stack(t, axis=1) for t in ([(a, ab, ac)] if inside == 1 else [(ab, b, c), (ab, c, ac)])]  # fmt: skip
+    return np.concatenate(out), np.concatenate(kept)
+
+
 class Cpu:
     """Depth pictures, one after another."""
 
@@ -82,7 +107,8 @@ class Cpu:
         in each camera's frame."""
         out = np.zeros((len(points), size[1], size[0]), np.float32)
         for i, p in enumerate(points):
-            got, _ = draw(in_pixels(p, K[i]), faces, size)
+            p, f = _ahead(p, faces) if (p[:, 2] <= NEAREST).any() else (p, faces)
+            got, _ = draw(in_pixels(p, K[i]), f, size)
             out[i] = np.where(np.isfinite(got), got, 0.0)
         return out
 

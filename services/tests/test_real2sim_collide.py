@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from analytic_depth import box_mesh, cylinder_mesh, join, pose
-from scipy.spatial import Delaunay
+from scipy.spatial import ConvexHull, Delaunay
 
 from pi_embodied_services.scenes import mesh
 from pi_embodied_services.scenes.real2sim import collide, rigid
@@ -78,6 +78,32 @@ def test_what_is_nearly_convex_is_one_hull(monkeypatch):
     assert len(got.pieces[0].vertices) <= 64
     mesh.convex(got.pieces[0], "the hull")
     assert np.isclose(got.volume, np.pi * 0.03**2 * 0.12, rtol=0.03)
+
+
+def test_the_corners_of_a_wide_board_are_no_sheets():
+    # Coarse cells: its thickness is under six of them.
+    size = np.array([0.45, 0.3, 0.02])
+    body = collide.solid(*box_mesh(size), cells=40)
+    assert body.cell == collide.CELL[1] and body.sheet_share == 0
+    assert np.allclose(np.ptp(body.vertices, axis=0), size, atol=1e-3)
+
+
+def test_a_side_that_is_nearly_flat_is_made_flat():
+    turn = pose((0, 0, 0), (20, 10, 30))[:3, :3]
+    for v, f in (box_mesh((0.12, 0.08, 0.06)), cylinder_mesh(0.03, 0.09, 48)):
+        got = collide.piece(collide.solid(v @ turn.T, f, cells=50).vertices)
+        hull = ConvexHull(got.vertices.astype(float))
+        corners = hull.points[hull.simplices]
+        area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1) / 2  # fmt: skip
+        # Everything that looks down lies in one plane.
+        under = np.flatnonzero(hull.equations[:, :3] @ turn[:, 2] < -0.97)
+        largest = under[area[under].argmax()]
+        assert np.abs(hull.equations[under] - hull.equations[largest]).max() < 1e-4
+        assert area[under].sum() == pytest.approx(ConvexHull(v[:, :2]).volume, rel=0.08)
+    # A ball has no side.
+    way = np.random.default_rng(0).normal(size=(800, 3))
+    ball = 0.04 * way / np.linalg.norm(way, axis=1)[:, None]
+    assert np.allclose(np.linalg.norm(collide.flattened(ball, 0.0005), axis=1), 0.04, atol=6e-4)  # fmt: skip
 
 
 def test_the_gates_tell_a_lid_and_a_gap():

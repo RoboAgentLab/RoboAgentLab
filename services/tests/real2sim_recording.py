@@ -3,10 +3,24 @@ a gripper takes the block and sets it down elsewhere, from that gripper's own. E
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 from analytic_depth import box_mesh, cylinder_mesh, look_at, pose, scene_view
 
-from pi_embodied_services.scenes.real2sim import capture, rigid
+from pi_embodied_services.scenes.real2sim import (  # fmt: skip
+    capture,
+    collide,
+    holds,
+    render,
+    rigid,
+    surroundings,
+)
+from pi_embodied_services.scenes.real2sim import track as tracks
+from pi_embodied_services.scenes.real2sim.labels import Labels, Taken
+from pi_embodied_services.scenes.real2sim.placed import Placed, Shape
+from pi_embodied_services.scenes.real2sim.things import Thing
+from pi_embodied_services.scenes.real2sim.votes import Look, Votes
 
 SIZE = (160, 120)
 FOCAL = 150.0
@@ -115,3 +129,57 @@ def aim(time_s: float) -> np.ndarray:
     base = rigid.between(got["time_s"], got["base"], time_s)
     eye = rigid.put(base, np.array([0.10, 0.0, 0.0]))
     return look_at(eye, rigid.put(base, np.array([0, 0, 0.12])))
+
+
+def outlines(recording, masks, names=(TAKEN, STAYS), board: str = "table") -> Labels:
+    """What the outlines' stage would say of the pictures if it made no mistake."""
+    labels, boards = {}, {}
+    for p, shown in zip(sorted(recording.pictures, key=lambda p: p.index), masks):
+        labels[p.index] = sum(np.uint8(n) * shown[name] for n, name in enumerate(names, 1))  # fmt: skip
+        boards[p.index] = shown[board]
+    return Labels(tuple(names), labels, boards)
+
+
+def things() -> list[Placed]:
+    """The can and the carton as the stage that places them gives them: their true shapes, where they stood."""
+    out = []
+    for name, material, (v, f), at, rgb in (
+        (TAKEN, "metal", cylinder_mesh(*CAN, sides=24), CAN_AT, (200, 40, 40)),
+        (STAYS, "paper", box_mesh(CARTON), CARTON_AT, (40, 80, 200)),
+    ):
+        shape = Shape(v, f, np.tile(np.uint8(rgb), (len(v), 1)))
+        out.append(Placed(Thing(name, name, material=material), shape, at, 0.95))
+    return out
+
+
+def stages(folder):
+    """The recording with what the stages before the scene make of it: the outlines, the placed things, their colliders
+    and their track."""
+    rec, masks = make(folder)
+    placed = things()
+    colliders = {p.thing.name: collide.collider(p.shape.vertices, p.shape.faces, cells=60) for p in placed}  # fmt: skip
+    ways, named = tracks.assigned(rec.grippers, {p.thing.name: (p.thing, p.vertices) for p in placed}, holds.of(rec))  # fmt: skip
+    placed = [replace(p, way=ways[p.thing.name]) for p in placed]
+    return rec, outlines(rec, masks), placed, colliders, tracks.by_holds(rec, ways, named)  # fmt: skip
+
+
+def room(rec, labels, placed, colliders, followed):
+    """What stands around the things."""
+    taken = Taken(rec, labels, placed, followed, render.Cpu())
+    pictures = surroundings.chosen(rec, labels.of)
+    looks = [
+        Look(p.camera.K, p.cam2world, rec.depth(p), rec.sure(p), rec.hidden(p), labels.of[p.index], labels.boards[p.index])
+        for p in pictures
+    ]  # fmt: skip
+    standing = [
+        surroundings.Standing(
+            p.thing.name,
+            p.vertices,
+            p.shape.faces,
+            [rigid.put(p.pose, c.vertices.astype(float)) for c in colliders[p.thing.name].pieces],
+            True,
+        )
+        for p in placed
+    ]  # fmt: skip
+    v, f, c = surroundings.fused(rec, pictures, taken)
+    return surroundings.of(v, f, c, Votes(looks), standing, np.zeros((0, 3)))

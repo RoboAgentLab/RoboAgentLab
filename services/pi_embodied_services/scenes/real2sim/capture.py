@@ -47,12 +47,13 @@ names the field.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import json
 import math
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -269,6 +270,13 @@ class Recording:
         root = Path(folder)
         raw = read_below(root, NAME, RECORDING_BYTES)
         return cls(root, base.parse(raw, RECORDING_BYTES), hashlib.sha256(raw).hexdigest())  # fmt: skip
+
+    def moved(self, frame: np.ndarray) -> Recording:
+        """The same recording in another world: ``frame`` is that one from its own."""
+        out = copy.copy(self)
+        out.pictures = [replace(p, cam2world=frame @ p.cam2world) for p in self.pictures]  # fmt: skip
+        out.grippers = {n: replace(g, base=frame @ g.base) for n, g in self.grippers.items()}  # fmt: skip
+        return out
 
     # -- the parts ---------------------------------------------------------------
 

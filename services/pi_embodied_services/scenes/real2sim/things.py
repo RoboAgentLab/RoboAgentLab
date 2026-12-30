@@ -43,6 +43,8 @@ FORMAT = 1
 THINGS_BYTES = 1 << 20
 MAX_THINGS = 250
 MAX_BOARDS = 32
+#: The name the surroundings have in the scene.
+ROOM = "room"
 KINDS = ("free", "sheet", "hinge", "slide", "fixed")
 #: What a thing may be made of: density (kg/m^3) and friction against a gripper's pad, and the words that say so. The
 #: numbers are the middle of what SimFoundry, DexAgent and Agentic Real2Sim have for the same words. A hollow thing's
@@ -154,6 +156,8 @@ def _prompt(value, at: str) -> str:
 def _thing(value, at: str) -> Thing:
     base._object(value, at, ("name",), ("prompt", "kind", "material", "rough", "joint", "boards", "in", "mass"))  # fmt: skip
     name = base._name(value["name"], f"{at}.name")
+    if name == ROOM:
+        raise SpecError(f"{at}.name is {ROOM}, which is what stands around the things")
     prompt = _prompt(value.get("prompt", name.replace("_", " ")), f"{at}.prompt")
     kind = value.get("kind", "free")
     if kind not in KINDS:

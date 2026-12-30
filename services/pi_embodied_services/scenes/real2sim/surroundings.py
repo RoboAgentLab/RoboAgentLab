@@ -13,7 +13,7 @@ away from an arm, and what lies on a board that shows bare in other pictures is 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Container, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
@@ -28,6 +28,8 @@ from pi_embodied_services.scenes.real2sim.flats import Patches
 from pi_embodied_services.scenes.real2sim.votes import Votes, grown
 from pi_embodied_services.scenes.spec import SpecError
 
+#: The most pictures the room is asked of.
+ASKED = 48
 #: Cells and farthest depth of the fused surface (m).
 VOXEL, FAR = 0.004, 2.5
 #: The weights of a vertex's pictures have to come to this.
@@ -74,8 +76,9 @@ class Surroundings:
     #: The vertices of the board, which are at z = 0, and the faces that are not the room's.
     board: np.ndarray
     foreign: np.ndarray
-    #: What it is to bump into, the slabs of the board first.
+    #: What it is to bump into, and the outlines (K, 2) of the slabs whose free side is the board.
     pieces: list[Mesh]
+    tops: list[np.ndarray] = field(default_factory=list)
     account: dict = field(default_factory=dict)
 
 
@@ -90,11 +93,20 @@ def rooms(recording: Recording) -> list[Picture]:
     return [p for p in deep if p.camera.on is None] or deep
 
 
-def fused(recording: Recording, pictures: Iterable[Picture], left_out: Callable[[Picture], np.ndarray], *, frame: np.ndarray | None = None, cell: float = VOXEL):  # fmt: skip
+def chosen(recording: Recording, labelled: Container[int], most: int = ASKED) -> list[Picture]:  # fmt: skip
+    """The pictures the room is asked of and painted from: those with labels, and others spread over the rest."""
+    every = rooms(recording)
+    out = [p for p in every if p.index in labelled]
+    others = [p for p in every if p.index not in labelled]
+    room = min(max(most - len(out), 0), len(others))
+    out += [others[k] for k in np.linspace(0, len(others) - 1, room).round().astype(int)] if room else []  # fmt: skip
+    return sorted(out, key=lambda p: (p.time_s, p.index))
+
+
+def fused(recording: Recording, pictures: Iterable[Picture], left_out: Callable[[Picture], np.ndarray], cell: float = VOXEL):  # fmt: skip
     """The surface of the pictures' depths: vertices, triangles that face the cameras, and colours. ``left_out`` gives the
-    pixels of a picture that are not to be in it; ``frame`` moves the recording's world."""
+    pixels of a picture that are not to be in it."""
     out = grid.Fusion(cell)
-    frame = np.eye(4) if frame is None else frame
     for p in pictures:
         depth = recording.depth(p)
         if depth is None:
@@ -105,7 +117,7 @@ def fused(recording: Recording, pictures: Iterable[Picture], left_out: Callable[
             continue
         # A measured depth counts seven times a filled in one, and a near one more than a far one.
         weight = (0.15 + 0.85 * recording.sure(p)) * np.clip((0.6 / np.maximum(depth, 0.1)) ** 2, 0.15, 1.5)  # fmt: skip
-        out.add(depth, p.camera.K, frame @ p.cam2world, weight, recording.image(p))
+        out.add(depth, p.camera.K, p.cam2world, weight, recording.image(p))
     return out.surface(SEEN)
 
 
@@ -359,7 +371,14 @@ def of(vertices: np.ndarray, faces: np.ndarray, colours: np.ndarray, votes: Vote
         "taken_off": {k: int(v.sum()) for k, v in taken_off.items()},
         **_measured(patches.at[patches.near < WORK], pieces),
     }
-    return Surroundings(shown, faces, colours, of_board, foreign, pieces, account)
+    boards = [s for plane in planes if plane.level and plane.height == 0 for s in plane.slabs]  # fmt: skip
+    tops = [_in_order(s[s[:, 2] > -1e-6][:, :2]) for s in boards]
+    return Surroundings(shown, faces, colours, of_board, foreign, pieces, tops, account)
+
+
+def _in_order(corners: np.ndarray) -> np.ndarray:
+    """The corners of a convex outline, one after another around it."""
+    return corners[ConvexHull(corners).vertices]
 
 
 def _spread(vertices: np.ndarray, faces: np.ndarray, n: int = 6000) -> np.ndarray:

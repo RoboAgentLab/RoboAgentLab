@@ -51,6 +51,11 @@ MOST_SAMPLES = 2e6
 CRUMB = 0.01
 #: Corners of a piece: under the most the platform takes, since rounding can add some.
 CORNERS = 56
+#: How far a corner may be from its side's plane: metres, and a share of the length, the smaller. A side is a share of the
+#: surface at least, and what belongs to it leans less than this (a cosine); so many are looked for, from so many seeds.
+FLAT = (0.001, 0.012)
+SIDE, LEANS = 0.015, 0.985
+SIDES, SEEDS = 24, 12
 #: One hull is enough when the solid fills this share of it, and it sticks out no more than the gate below allows one.
 FULL = 0.9
 ONE_HULL_OUT = (0.003, 0.02)
@@ -230,10 +235,14 @@ def solid(vertices: np.ndarray, faces: np.ndarray, cells: int = CELLS, direction
     off = np.full(shape, 9.0)
     off[tuple(near.T)] = _off_triangle(at, v[faces][which[first]])
     distance = np.where(empty, off, -off)
-    # A surface with nothing thick behind it is a sheet: it gets the least thickness.
+    # A surface with nothing thick behind it is a sheet: it gets the least thickness. At a thick body's corner what is
+    # behind it starts farther off, by the root of three.
     wall = max(WALL, 1.3 * cell)
     core = distance < -0.55 * wall
-    backed = ndimage.distance_transform_edt(~core) * cell < 1.3 * wall + cell if core.any() else core  # fmt: skip
+    behind = 3**0.5 * (0.55 * wall + 1.5 * cell)
+    backed = (
+        ndimage.distance_transform_edt(~core) * cell < behind if core.any() else core
+    )
     sheet = shell & ~backed
     if sheet.any():
         to_sheet = ndimage.distance_transform_edt(~sheet) * cell
@@ -311,6 +320,54 @@ def _score(gates: dict) -> float:
     return gates["hollow_kept"] - 0.03 * out - 2 * gates["missed_share"] - 0.002 * gates["pieces"]  # fmt: skip
 
 
+def flattened(points: np.ndarray, off: float) -> np.ndarray:
+    """The corners of a convex shape with those of its nearly flat sides put on one plane, each by ``off`` at most.
+
+    A surface from pictures, or from a grid, has no flat side. A thing that stands on corners a hair off one plane is touched
+    at others of them in every step, and turns and creeps where it should rest."""
+    points = points[ConvexHull(points).vertices]
+    hull = ConvexHull(points)
+    facets, normals = hull.simplices, hull.equations[:, :3]
+    corners = points[facets]
+    area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1) / 2  # fmt: skip
+    middle = corners.mean(axis=1)
+    left, sides = np.ones(len(area), bool), []
+    while len(sides) < SIDES:
+        best = None
+        for seed in np.flatnonzero(left)[np.argsort(-area[left])[:SEEDS]]:
+            on = np.arange(len(area)) == seed
+            for _ in range(5):
+                normal = area[on] @ normals[on]
+                normal /= np.linalg.norm(normal)
+                height = float(area[on] @ (middle[on] @ normal) / area[on].sum())
+                over = points @ normal - height
+                now = left & (normals @ normal > LEANS) & (np.abs(over[facets]) <= off).all(axis=1)  # fmt: skip
+                if not now.any() or (now == on).all():
+                    break
+                on = now
+            if over.max() <= off and (best is None or area[on].sum() > best[0]):
+                best = area[on].sum(), normal, height, on
+        if best is None or best[0] < SIDE * area.sum():
+            break
+        sides.append(best[1:3])
+        left &= ~best[3]
+    if not sides:
+        return points
+    ways, heights = np.array([n for n, _ in sides]), np.array([h for _, h in sides])
+    near = np.abs(points @ ways.T - heights) <= off
+    out = points.copy()
+    for i in np.flatnonzero(near.any(axis=1)):
+        # On its largest sides, up to three that do not nearly run along each other.
+        mine, across = [], np.zeros((0, 3))
+        for k in np.flatnonzero(near[i]):
+            rest = ways[k] - across.T @ (across @ ways[k])
+            if len(mine) < 3 and np.linalg.norm(rest) > 0.25:
+                mine.append(k)
+                across = np.vstack([across, rest / np.linalg.norm(rest)])
+        out[i] += np.linalg.pinv(ways[mine]) @ (heights[mine] - ways[mine] @ points[i])
+    return out
+
+
 def thick_enough(points: np.ndarray, least: float = WALL) -> np.ndarray:
     """A convex shape's corners, moved apart across its thinnest way where that is under ``least``."""
     planes = ConvexHull(points, qhull_options="QJ").equations[:, :3]
@@ -324,7 +381,13 @@ def thick_enough(points: np.ndarray, least: float = WALL) -> np.ndarray:
 
 
 def piece(points: np.ndarray, what: str = "a piece", most: int = CORNERS) -> Mesh:
-    """The convex piece of some points, with corners few enough and thick enough to collide."""
+    """The convex piece of some points as a simulator can use it: flat where it is nearly flat, with corners few enough, and
+    thick enough."""
+    off = min(FLAT[0], FLAT[1] * float(np.ptp(points, axis=0).max()))
+    try:
+        points = flattened(np.asarray(points, dtype=np.float64), off)
+    except QhullError:
+        pass  # points of one plane, which the next line says better
     kept, _ = mesh.few(points, most, what)
     return mesh.hull(thick_enough(kept.vertices.astype(np.float64)), what)
 
