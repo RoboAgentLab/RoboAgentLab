@@ -58,6 +58,8 @@ export const SERVICE_DEFAULTS: Record<string, string> = {
 	asr: "http://127.0.0.1:18900",
 	// Text embeddings for --retrieval dense | hybrid (services' components/embed_server.py, its default port).
 	embed: "http://127.0.0.1:18910",
+	// Open-vocabulary boxes for --detector grounding-dino | owlv2 (services' components/detector_server.py, its default port).
+	detector: "http://127.0.0.1:18920",
 };
 
 /** Every service key a robot may read; a deployment naming another key is refused (a typo would be silent). */
@@ -82,6 +84,7 @@ export const SERVICE_KEYS = [
 	"finetuned",
 	"asr",
 	"embed",
+	"detector",
 ] as const;
 export type ServiceKey = (typeof SERVICE_KEYS)[number];
 

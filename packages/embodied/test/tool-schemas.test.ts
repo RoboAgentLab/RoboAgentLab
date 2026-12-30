@@ -10,6 +10,7 @@ import { RECALL_TOOL_SCHEMA } from "../src/capabilities/recall.ts";
 import { MM_TOOL_SCHEMAS } from "../src/modes/motormind/index.ts";
 import { units } from "../src/modes/units/index.ts";
 import { LISTEN_TOOL_SCHEMA } from "../src/observation/listen.ts";
+import { detectorSchemas } from "../src/primitives/detector.ts";
 import { geometryDefs } from "../src/primitives/geometry.ts";
 import behavior from "../src/robots/behavior/index.ts";
 import dualFranka, { DUAL_FRANKA_UNITS } from "../src/robots/dual_franka/index.ts";
@@ -46,6 +47,11 @@ const geometryOf = (cameras: string[]) => (pi: ExtensionAPI) => {
 	const rig = { cameras, call: async () => ({}), execute: async () => ({ content: [], details: {} }) };
 	for (const d of geometryDefs(rig))
 		pi.registerTool({ name: d.name, description: d.description, parameters: d.parameters } as never);
+};
+
+const detectorOf = (o: Parameters<typeof detectorSchemas>[1]) => (pi: ExtensionAPI) => {
+	for (const [name, t] of Object.entries(detectorSchemas({ cameras: ["agentview", "wrist"] }, o)))
+		pi.registerTool({ name, ...t, execute: async () => ({ content: [], details: {} }) } as never);
 };
 
 const ROBOTS: Record<string, (pi: ExtensionAPI) => unknown> = {
@@ -98,6 +104,10 @@ const ROBOTS: Record<string, (pi: ExtensionAPI) => unknown> = {
 	// --recall's tool (../src/capabilities/recall.ts), which every robot registers at start with it on.
 	recall: (pi) =>
 		pi.registerTool({ ...RECALL_TOOL_SCHEMA, execute: async () => ({ content: [], details: {} }) } as never),
+	// --detector's tools (../src/primitives/detector.ts), which a robot with detect registers at start: with masks cut
+	// from a detector's boxes, and boxes alone from a model.
+	detector_masks: detectorOf({ boxes: "grounding-dino", masks: true }),
+	detector_boxes: detectorOf({ boxes: "aux-model", masks: false }),
 	// --preferences-write's tool (../src/capabilities/preferences.ts), which every robot registers at start with it on.
 	remember_preference: (pi) =>
 		pi.registerTool({ ...PREFERENCE_TOOL_SCHEMA, execute: async () => ({ content: [], details: {} }) } as never),

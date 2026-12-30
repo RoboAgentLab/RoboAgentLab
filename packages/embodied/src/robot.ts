@@ -81,6 +81,8 @@ import { score } from "./planner/score.ts";
 import { textActions } from "./planner/text-actions.ts";
 import { type VerifyOptions, verify } from "./planner/verify.ts";
 import { strayArguments, strayRefusal, toolArguments } from "./primitives/arguments.ts";
+import { detectionReport } from "./primitives/detections.ts";
+import { DETECTOR, detector } from "./primitives/detector.ts";
 import { ikBackend } from "./primitives/ik.ts";
 import { type LeRobotSpec, lerobot } from "./primitives/lerobot.ts";
 import {
@@ -718,12 +720,12 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			return use?.kind === "retrieved" ? use.source : undefined;
 		},
 	});
-	// A robot that starts its model servers can start the speech recognizer and the embedding server too; `all` includes
-	// them only with --listen, and with --retrieval dense | hybrid.
+	// A robot that starts its model servers can start the speech recognizer, the embedding server and the detector too;
+	// `all` includes them only with --listen, with --retrieval dense | hybrid, and with a --detector they serve.
 	const models = spec.services
 		? modelServices(pi, {
 				...spec.services,
-				models: [...spec.services.models, { ...ASR, inAll: lis.on }, { ...EMBED, inAll: rc.local }],
+				models: [...spec.services.models, { ...ASR, inAll: lis.on }, { ...EMBED, inAll: rc.local }, DETECTOR(pi)],
 			})
 		: undefined;
 	/** A successful scene reset also restarts the units state (accumulated yaw, gripper, plan). */
@@ -1111,6 +1113,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				.map(([k, v]) => `${k} ${v}`)
 				.join(", "),
 	});
+	// --detector: what finds the objects the planner names (./primitives/detector.ts), over the robot's detection rig.
+	const dt = detector(pi, { exclusive, report: (rig) => detectionReport(pi, rig) });
 	let groundTruthRegistered = false;
 	/** `--privileged`: register `ground_truth_poses` at the first start that asks for it (off registers nothing), and name it. */
 	function groundTruth(): string[] {
@@ -1168,6 +1172,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				only.configError() ??
 				dm.configError() ??
 				rc.configError() ??
+				dt.configError() ??
 				lis.configError() ??
 				pf.configError(ctx.model?.provider) ??
 				extrasInPureMode(pi, ctx.model?.provider);
@@ -1249,6 +1254,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 							...ask.tools(),
 							...qu.tools(),
 							...rc.tools(),
+							...dt.tools(),
 							...pf.tools(),
 							// Pure units and code mode keep --listen's messages and leave its tool out (./primitives/optional.ts).
 							...(mode === "pure" ? [] : lis.tools()),
@@ -1625,12 +1631,13 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			memory_digest: mem?.digest() ?? null,
 			flash_plans_digest: fl?.plansDigest() ?? null,
 			demos_digest: dm.digest(),
-			// Only with --preferences, --harness, --operator-answers, --recall or --retrieval: a run without the flag keeps the record it had before its field existed.
+			// Only with --preferences, --harness, --operator-answers, --recall, --retrieval or --detector: a run without the flag keeps the record it had before its field existed.
 			...(pf.on() ? { preferences_digest: pf.digest() } : {}),
 			...(ha.on() ? { harness_digest: ha.digest() } : {}),
 			...(qu.digest() ? { operator_answers_digest: qu.digest() } : {}),
 			...(vf.digest() ? { verify_checks_digest: vf.digest() } : {}),
 			...(rc.digest() ? { retrieval_digest: rc.digest() } : {}),
+			...(dt.digest() ? { detector_digest: dt.digest() } : {}),
 			code_api_digest: api?.digest ?? null,
 			git_commit: gitCommit(),
 			git_dirty: gitDirty(),
@@ -1686,6 +1693,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...ask.result(),
 						...qu.result(),
 						...rc.result(),
+						...dt.result(),
 						...ta.result(),
 						...cpt.result(),
 						...cr.result(),
@@ -1772,7 +1780,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				provides: [...exposed.flatMap((e) => (available(e, has) ? (e.provides ?? []) : [])), ...pointed],
 				ikPlanner: spec.ikPlansMoves ? ikService : undefined,
 				env: spec.envModules?.() ?? [],
-				observes: spec.observes?.() ?? [],
+				observes: [...(spec.observes?.() ?? []), ...dt.modules()],
 				safety: spec.safety?.() === true,
 				tools: activated,
 			});

@@ -9998,6 +9998,198 @@
 				}
 			}
 		],
+		"detector_masks": [
+			{
+				"name": "detect_objects",
+				"description": "Find the things you name on a camera's current image: a box for each, with a short id (d3), and a mask cut out of the box, drawn on the returned overlay in rank order (red, blue, green, yellow, ...). Give one phrase per kind of thing, short and visual ('red mug', 'drawer handle'); several in one call are told apart by `phrase`. all=true returns every instance instead of the best of each phrase. Check the overlay: a detector can box the wrong thing. Ids die with the observation: detect again after any motion.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"phrases"
+					],
+					"properties": {
+						"phrases": {
+							"type": "array",
+							"items": {
+								"type": "string"
+							},
+							"minItems": 1,
+							"maxItems": 32,
+							"description": "What to find"
+						},
+						"camera": {
+							"type": "string",
+							"enum": [
+								"agentview",
+								"wrist"
+							],
+							"description": "Default agentview"
+						},
+						"min_score": {
+							"type": "number",
+							"minimum": 0,
+							"maximum": 1,
+							"description": "Least score of a box (default: the detector's own)"
+						},
+						"all": {
+							"type": "boolean",
+							"description": "Every instance, not only the best (default false)"
+						}
+					}
+				}
+			},
+			{
+				"name": "segment_at",
+				"description": "One SAM 3 mask on a camera's current image from where you point, with a short id (d3) drawn on the returned overlay: points [row, col] with labels (1 on the object, 0 off it: put a 0 on what the mask should leave out), a box [x0, y0, x1, y1] in pixels, or both. With `prompt` (text) and points, the best mask of the text is corrected by the points. Ids die with the observation: segment again after any motion.",
+				"parameters": {
+					"type": "object",
+					"properties": {
+						"points": {
+							"type": "array",
+							"items": {
+								"type": "array",
+								"items": {
+									"type": "integer"
+								},
+								"minItems": 2,
+								"maxItems": 2
+							},
+							"minItems": 1,
+							"maxItems": 32
+						},
+						"labels": {
+							"type": "array",
+							"items": {
+								"type": "integer",
+								"minimum": 0,
+								"maximum": 1
+							},
+							"maxItems": 32,
+							"description": "One per point (default: all 1)"
+						},
+						"box": {
+							"type": "array",
+							"items": {
+								"type": "number"
+							},
+							"minItems": 4,
+							"maxItems": 4
+						},
+						"prompt": {
+							"type": "string",
+							"description": "Text whose mask the points correct"
+						},
+						"camera": {
+							"type": "string",
+							"enum": [
+								"agentview",
+								"wrist"
+							],
+							"description": "Default agentview"
+						},
+						"min_score": {
+							"type": "number",
+							"minimum": 0,
+							"maximum": 1,
+							"description": "Default 0.2"
+						}
+					}
+				}
+			}
+		],
+		"detector_boxes": [
+			{
+				"name": "detect_objects",
+				"description": "Find the things you name on a camera's current image: a box for each, with a short id (d3), outlined on the returned overlay in rank order (red, blue, green, yellow, ...). Give one phrase per kind of thing, short and visual ('red mug', 'drawer handle'); several in one call are told apart by `phrase`. all=true returns every instance instead of the best of each phrase. Check the overlay: a detector can box the wrong thing. There is no mask: centroid_pixel is the box's centre, and depth_m the median depth around it, which may be what lies behind a thin or hollow thing. Ids die with the observation: detect again after any motion.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"phrases"
+					],
+					"properties": {
+						"phrases": {
+							"type": "array",
+							"items": {
+								"type": "string"
+							},
+							"minItems": 1,
+							"maxItems": 32,
+							"description": "What to find"
+						},
+						"camera": {
+							"type": "string",
+							"enum": [
+								"agentview",
+								"wrist"
+							],
+							"description": "Default agentview"
+						},
+						"all": {
+							"type": "boolean",
+							"description": "Every instance, not only the best (default false)"
+						}
+					}
+				}
+			},
+			{
+				"name": "segment_at",
+				"description": "One SAM 3 mask on a camera's current image from where you point, with a short id (d3) drawn on the returned overlay: points [row, col] with labels (1 on the object, 0 off it: put a 0 on what the mask should leave out), a box [x0, y0, x1, y1] in pixels, or both. With `prompt` (text) and points, the best mask of the text is corrected by the points. Ids die with the observation: segment again after any motion.",
+				"parameters": {
+					"type": "object",
+					"properties": {
+						"points": {
+							"type": "array",
+							"items": {
+								"type": "array",
+								"items": {
+									"type": "integer"
+								},
+								"minItems": 2,
+								"maxItems": 2
+							},
+							"minItems": 1,
+							"maxItems": 32
+						},
+						"labels": {
+							"type": "array",
+							"items": {
+								"type": "integer",
+								"minimum": 0,
+								"maximum": 1
+							},
+							"maxItems": 32,
+							"description": "One per point (default: all 1)"
+						},
+						"box": {
+							"type": "array",
+							"items": {
+								"type": "number"
+							},
+							"minItems": 4,
+							"maxItems": 4
+						},
+						"prompt": {
+							"type": "string",
+							"description": "Text whose mask the points correct"
+						},
+						"camera": {
+							"type": "string",
+							"enum": [
+								"agentview",
+								"wrist"
+							],
+							"description": "Default agentview"
+						},
+						"min_score": {
+							"type": "number",
+							"minimum": 0,
+							"maximum": 1,
+							"description": "Default 0.2"
+						}
+					}
+				}
+			}
+		],
 		"remember_preference": [
 			{
 				"name": "remember_preference",

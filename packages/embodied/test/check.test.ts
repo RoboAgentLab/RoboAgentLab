@@ -502,6 +502,33 @@ test("the preflight probes services.embed when the run ranks by the local embedd
 	}
 });
 
+test("the preflight probes services.detector when --detector names a provider it serves", async () => {
+	const up = await rpcServer(true, "detector");
+	const other = await rpcServer(true, "embed");
+	const spec: RobotCheckSpec = { python: { venv: "x", env: [] }, imports: [], gpu: false };
+	const row = async (flags: Record<string, string | true>) =>
+		(await runChecks("x", flags, { spec, dashboard: "skip", timeoutMs: 1 })).find(
+			(r) => r.check === "services.detector",
+		);
+	try {
+		useDeployment({ services: { detector: up.url } });
+		for (const on of ["grounding-dino", "owlv2", "owlv2+sam3"])
+			assert.equal((await row({ detector: on }))?.status, "PASS", on);
+		for (const off of [{}, { detector: "sam3" }, { detector: "sam3-prompts" }, { detector: "aux-model+sam3" }])
+			assert.equal(await row(off as Record<string, string>), undefined, JSON.stringify(off));
+		useDeployment({ services: { detector: other.url } });
+		assert.equal((await row({ detector: "owlv2" }))?.status, "FAIL", "another server on the port");
+		useDeployment({ services: { detector: `http://127.0.0.1:${await closedPort()}` } });
+		const down = await row({ detector: "owlv2" });
+		assert.equal(down?.status, "FAIL");
+		assert.match(down?.detail ?? "", /unreachable: .*\(open-vocabulary boxes \(--detector\)\)/);
+	} finally {
+		up.close();
+		other.close();
+		useDeployment({});
+	}
+});
+
 test("the preflight probes services.asr when --listen is on, whatever the robot, and not without it", async () => {
 	const up = await rpcServer(true, "asr");
 	const other = await rpcServer(true, "molmo");

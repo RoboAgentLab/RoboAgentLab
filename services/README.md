@@ -169,6 +169,9 @@ services/setup.sh asr && source services/.venv-asr/pi-embodied.env
 # Text embeddings for pi's --retrieval dense | hybrid (components/embed_server.py, E5): its own venv, built and used
 # the same way (PI_EMBODIED_EMBED_PYTHON, --serve-models embed, or python.embed and services.embed)
 services/setup.sh embed && source services/.venv-embed/pi-embodied.env
+# Open-vocabulary boxes for pi's --detector grounding-dino | owlv2 (components/detector_server.py): its own venv, built
+# and used the same way (PI_EMBODIED_DETECTOR_PYTHON, --serve-models detector, or python.detector and services.detector)
+services/setup.sh detector && source services/.venv-detector/pi-embodied.env
 
 # Flywheel LeRobot export: its own venv, Python >= 3.10 (lerobot 0.4 pins numpy 2 /
 # huggingface-hub). `services/setup.sh flywheel` builds it, checks that its lerobot writes
@@ -331,6 +334,11 @@ $PI_EMBODIED_ASR_PYTHON -m pi_embodied_services.components.asr_server --port 189
 # Text embeddings (own venv; pi --retrieval dense | hybrid reads services.embed, port 18910 by default)
 $PI_EMBODIED_EMBED_PYTHON -m pi_embodied_services.components.embed_server --port 18910 \
     [--model intfloat/e5-base-v2 | <folder>] [--device auto|cpu|cuda] [--threads N]
+
+# Open-vocabulary boxes (own venv; pi --detector grounding-dino | owlv2 reads services.detector, port 18920 by default)
+$PI_EMBODIED_DETECTOR_PYTHON -m pi_embodied_services.components.detector_server --port 18920 \
+    --provider grounding-dino|owlv2 [--model <Hub id> | <folder>] [--box-threshold X] [--text-threshold X] \
+    [--nms-iou 0.5] [--device auto|cpu|cuda] [--threads N]
 
 # Molmo (own venv; only needs this package on PYTHONPATH)
 MOLMO_CHECKPOINT_PATH=/ckpt/Molmo2-8B PYTHONPATH=services \
