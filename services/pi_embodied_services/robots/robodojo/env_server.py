@@ -60,7 +60,7 @@ import numpy as np
 
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
 from pi_embodied_services.robots.robodojo import sim
-from pi_embodied_services.utils import ground_truth
+from pi_embodied_services.utils import back_projection, ground_truth
 from pi_embodied_services.utils.code_exec import CodeRunMixin
 from pi_embodied_services.utils.gpu import pin_isaac
 from pi_embodied_services.utils.perception import (
@@ -1077,15 +1077,35 @@ class RobodojoEnvFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         h, w = self._image("cam_head").shape[:2]
         return sim.camera_meta(self._env, "cam_head", w, h)
 
-    def back_project(self, pixels, camera_name: str = "head") -> dict:
+    def back_project(
+        self, pixels, camera_name: str = "head", plane_z: float | None = None
+    ) -> dict:
         """Env-frame xyz of ``[col, row]`` pixels of the latest head image, from its same-step
-        metric depth (None where there is no depth)."""
+        metric depth (None where there is no depth). With ``plane_z`` the depth is not read: each
+        pixel's point is where its ray meets the horizontal plane at that height in the env frame
+        (None where the ray runs level or meets it behind the camera), which a server started
+        with ``--no-depth`` can answer too. Such a point is on the plane: right for a pixel at the
+        foot of an object standing on it, behind the object for a pixel higher up."""
         if camera_name != "head":
             raise ValueError("back_project reads the head camera only")
+        if plane_z is not None:
+            meta = self.get_camera_meta("head")
+            K, T = meta["intrinsic_K"], meta["extrinsic_cam2world"]
+            on = (
+                back_projection.on_plane(K, T, row, col, float(plane_z), digits=5)
+                for col, row in pixels
+            )
+            return {
+                "frame": "env",
+                "source": "plane",
+                "plane_z": float(plane_z),
+                "xyz": [p["world_xyz"] if p["valid"] else None for p in on],
+            }
         depth = self._obs.get("vision", {}).get("cam_head", {}).get("depth")
         if depth is None:
             raise ValueError(
-                "no head depth in the latest observation (the server runs with --no-depth)"
+                "no head depth in the latest observation (the server runs with --no-depth): "
+                "give plane_z, the height of the surface the pixels are on"
             )
         meta = self.get_camera_meta("head")
         return {

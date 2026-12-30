@@ -244,11 +244,15 @@
 					"modes": [
 						"code"
 					]
+				},
+				"plane_z": {
+					"type": "number",
+					"description": "Instead of the depth: the env-frame height (m) of the horizontal surface the pixels are on"
 				}
 			},
 			"doc": {
-				"tool": "Env-frame [x, y, z] (m) of [col, row] pixels of the latest head image, from its depth. Read-only.",
-				"code": "Env-frame xyz of [col, row] pixels of the latest head image, from its metric depth. Returns {frame, xyz: [[x, y, z] or None, ...]}.\n\nExample:\n    r = back_project([[320, 240]])\n    print(r[\"xyz\"][0])"
+				"tool": "Env-frame [x, y, z] (m) of [col, row] pixels of the latest head image, from its depth. With plane_z the depth is not read: each point is where the pixel's ray meets the horizontal plane at that height, so aim at the foot of an object standing on it. Read-only.",
+				"code": "Env-frame xyz of [col, row] pixels of the latest head image, from its metric depth. Returns {frame, xyz: [[x, y, z] or None, ...]}. With plane_z the depth is not read: each point is where the pixel's ray meets the horizontal plane at that height (None where it does not), which also works on a server started with --no-depth; such a point is on the plane, so aim at the foot of an object standing on it.\n\nExample:\n    r = back_project([[320, 240]])\n    print(r[\"xyz\"][0])\n    on_table = back_project([[320, 300]], plane_z=0.76)[\"xyz\"][0]"
 			},
 			"result": "read"
 		},

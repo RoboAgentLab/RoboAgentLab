@@ -191,9 +191,10 @@ async function fakeEnv(
 				result = [obs(), 0, false, false, {}];
 			} else if (method === "env.state") result = state();
 			else if (method === "env.render_camera") result = img();
-			else if (method === "env.back_project")
-				result = { frame: "env", xyz: (kwargs.pixels as number[][]).map(([c, r]) => [c / 100, r / 100, 0.75]) };
-			else if (method.startsWith("env.")) {
+			else if (method === "env.back_project") {
+				const z = typeof kwargs.plane_z === "number" ? kwargs.plane_z : 0.75;
+				result = { frame: "env", xyz: (kwargs.pixels as number[][]).map(([c, r]) => [c / 100, r / 100, z]) };
+			} else if (method.startsWith("env.")) {
 				motions++;
 				steps += 10;
 				const a = String(kwargs.arm ?? "left");
@@ -331,6 +332,23 @@ test("back_project (the tool once named locate) back-projects head pixels throug
 	const s = await start({}, env);
 	const r = await s.run("back_project", { pixels: [[320, 240]] });
 	assert.deepEqual(r.details.points, [{ pixel: [320, 240], xyz: [3.2, 2.4, 0.75] }]);
+	assert.deepEqual(
+		env.calls.filter((c) => c.method === "env.back_project").at(-1)?.kwargs,
+		{ pixels: [[320, 240]] },
+		"no plane unless one is given",
+	);
+	// On a plane of known height the server reads no depth: the height goes to it as given.
+	const p = await s.run("back_project", { pixels: [[320, 240]], plane_z: 0.9 });
+	assert.deepEqual(env.calls.filter((c) => c.method === "env.back_project").at(-1)?.kwargs, {
+		pixels: [[320, 240]],
+		plane_z: 0.9,
+	});
+	assert.deepEqual(p.details, {
+		frame: "env",
+		source: "plane",
+		plane_z: 0.9,
+		points: [{ pixel: [320, 240], xyz: [3.2, 2.4, 0.9] }],
+	});
 });
 
 test("tool schemas come from the manifest; program-only options and code primitives are not tools", async (t) => {
@@ -344,6 +362,7 @@ test("tool schemas come from the manifest; program-only options and code primiti
 		assert.equal(props(name).return_frames, undefined, `${name}: return_frames is a program's option`);
 	}
 	assert.equal(props("back_project").camera_name, undefined);
+	assert.equal(props("back_project").plane_z.type, "number");
 	assert.equal(props("back_project").pixels.maxItems, 32);
 	for (const name of ["locate", "solve_ik", "move_to_joints", "traj_plan", "move_along_trajectory", "step"])
 		assert.ok(!s.tools.has(name), name);

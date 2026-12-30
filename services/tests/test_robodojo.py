@@ -760,3 +760,37 @@ def test_checkpoint_paths_by_policy_and_action_type():
     ]
     assert download_ckpt.available(files, "G05") == ["RoboDojo-sim-arx_x5-joint-0"]
     assert download_ckpt.available(files, "Pi_05") == []
+
+
+def test_back_project_on_a_plane_needs_no_depth(facade):
+    """The head camera's calibration comes from its USD prim, so a pixel's ray can be met with a
+    surface of known height on a server started with --no-depth."""
+    K = np.array([[60.0, 0, 32], [0, 60.0, 24], [0, 0, 1]])
+    T = np.eye(4)
+    T[:3, :3] = np.diag([1.0, -1.0, -1.0])  # straight down, image right = env +x
+    T[:3, 3] = [0.2, -0.1, 1.5]
+    facade.get_camera_meta = lambda *a, **k: {
+        "intrinsic_K": K.tolist(),
+        "extrinsic_cam2world": T.tolist(),
+    }
+    table = facade.back_project([[32, 24], [44, 12]], plane_z=0.75)
+    assert table == {
+        "frame": "env",
+        "source": "plane",
+        "plane_z": 0.75,
+        "xyz": [[0.2, -0.1, 0.75], [0.35, 0.05, 0.75]],
+    }
+    # The same pixels through a depth image of that surface give the same points.
+    facade._obs = {
+        "vision": {"cam_head": {"depth": np.full((48, 64), 0.75, np.float32)}}
+    }
+    assert facade.back_project([[32, 24], [44, 12]])["xyz"] == table["xyz"]
+    # A plane above the camera is behind a ray that looks down: no point.
+    assert facade.back_project([[32, 24]], plane_z=2.0)["xyz"] == [None]
+
+    facade._obs = {"vision": {"cam_head": {}}}
+    with pytest.raises(ValueError, match="--no-depth.*give plane_z"):
+        facade.back_project([[32, 24]])
+    assert facade.back_project([[32, 24]], plane_z=0.75)["xyz"] == [[0.2, -0.1, 0.75]]
+    with pytest.raises(ValueError, match="head camera only"):
+        facade.back_project([[32, 24]], camera_name="left_wrist", plane_z=0.75)

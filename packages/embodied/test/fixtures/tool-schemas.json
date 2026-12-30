@@ -7049,7 +7049,7 @@
 			},
 			{
 				"name": "back_project",
-				"description": "Env-frame [x, y, z] (m) of [col, row] pixels of the latest head image, from its depth. Read-only.",
+				"description": "Env-frame [x, y, z] (m) of [col, row] pixels of the latest head image, from its depth. With plane_z the depth is not read: each point is where the pixel's ray meets the horizontal plane at that height, so aim at the foot of an object standing on it. Read-only.",
 				"parameters": {
 					"type": "object",
 					"required": [
@@ -7069,6 +7069,10 @@
 							"minItems": 1,
 							"maxItems": 32,
 							"description": "[[col, row], ...] of the latest head image"
+						},
+						"plane_z": {
+							"type": "number",
+							"description": "Instead of the depth: the env-frame height (m) of the horizontal surface the pixels are on"
 						}
 					}
 				}

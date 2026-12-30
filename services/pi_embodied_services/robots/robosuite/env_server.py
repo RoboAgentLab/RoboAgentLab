@@ -67,7 +67,13 @@ import numpy as np
 from pi_embodied_services.components.env_facade_base import BaseEnvFacade
 from pi_embodied_services.robots.libero import motormind_rig as rig
 from pi_embodied_services.robots.robosuite import tasks
-from pi_embodied_services.utils import ground_truth, primitives, reach, sim_snapshot
+from pi_embodied_services.utils import (
+    back_projection,
+    ground_truth,
+    primitives,
+    reach,
+    sim_snapshot,
+)
 from pi_embodied_services.utils.code_exec import CodeRunMixin
 from pi_embodied_services.utils.geometry import (
     GripGeometry,
@@ -111,6 +117,13 @@ VIDEO_SIZE = 256
 RECORD_SIZE = 256
 #: Image size of ``get_observation`` / ``segment`` / ``back_project`` (the code primitives).
 CODE_RES = 512
+
+#: This server's words for what ``back_project`` cannot answer (utils/back_projection.py NoAnswer).
+BACK_PROJECT_TEXTS = {
+    "few_pixels": "too few valid pixels in the region ({n}); widen the window or the z band",
+    "out_of_bounds": "pixel ({row}, {col}) out of bounds for {h}x{w}",
+    "no_depth": "no depth at pixel ({row}, {col}); pick another pixel",
+}
 #: The ik service's robot model for the Panda's grip site (components/ik_server.py ROBOTS).
 IK_ROBOT = "panda_libero"
 #: MotorMind mode's capability fields: LIBERO's Panda (motormind_rig.libero_caps).
@@ -1562,14 +1575,9 @@ class RobosuiteEnvFacade(
 
     @staticmethod
     def _world_xyz(view: dict, row: int, col: int) -> np.ndarray | None:
-        z = float(view["depth"][row, col])
-        if not (z > 0) or not np.isfinite(z):
-            return None
-        K = view["intrinsic_K"]
-        p = np.array(
-            [(col - K[0, 2]) * z / K[0, 0], (row - K[1, 2]) * z / K[1, 1], z, 1.0]
+        return back_projection.point(
+            view["depth"], view["intrinsic_K"], view["extrinsic_cam2world"], row, col
         )
-        return (view["extrinsic_cam2world"] @ p)[:3]
 
     def back_project(
         self,
@@ -1600,58 +1608,26 @@ class RobosuiteEnvFacade(
             >>> top = back_project(row_range=[200, 260], col_range=[240, 300])["center_xyz"]
         """
         view = self._view(camera)
-
-        def span(r):
-            return r if r is not None and len(r) == 2 and max(r) > min(r) else None
-
-        rows, cols = span(row_range), span(col_range)
-        if rows is not None or cols is not None:
-            if rows is None or cols is None:
-                raise ValueError("region mode needs both row_range and col_range")
-            r0, r1 = (int(np.clip(v, 0, CODE_RES)) for v in (min(rows), max(rows)))
-            c0, c1 = (int(np.clip(v, 0, CODE_RES)) for v in (min(cols), max(cols)))
-            pts = [
-                p
-                for p in (
-                    self._world_xyz(view, r, c)
-                    for r in range(r0, r1)
-                    for c in range(c0, c1)
-                )
-                if p is not None
-                and (z_min is None or p[2] >= z_min)
-                and (z_max is None or p[2] <= z_max)
-            ]
-            if len(pts) < 8:
-                raise ValueError(
-                    f"too few valid pixels in the region ({len(pts)}); widen the window or the z band"
-                )
-            a = np.asarray(pts)
-            return {
-                "camera": camera,
-                "mode": "region",
-                "center_xyz": [
-                    round(float((a[:, 0].min() + a[:, 0].max()) / 2), 4),
-                    round(float((a[:, 1].min() + a[:, 1].max()) / 2), 4),
-                    round(float(np.median(a[:, 2])), 4),
-                ],
-                "median_xyz": [round(float(v), 4) for v in np.median(a, axis=0)],
-                "n_valid": len(pts),
-            }
-        if row is None or col is None:
-            raise ValueError("give row and col, or row_range and col_range")
-        row, col = int(row), int(col)
-        if not (0 <= row < CODE_RES and 0 <= col < CODE_RES):
-            raise ValueError(
-                f"pixel ({row}, {col}) out of bounds for {CODE_RES}x{CODE_RES}"
-            )
-        p = self._world_xyz(view, row, col)
-        if p is None:
-            raise ValueError(f"no depth at pixel ({row}, {col}); pick another pixel")
-        return {
-            "camera": camera,
-            "pixel": [row, col],
-            "world_xyz": [round(float(v), 4) for v in p],
-        }
+        return back_projection.ask(
+            back_projection.DepthView(
+                (CODE_RES, CODE_RES),
+                lambda: (
+                    view["depth"],
+                    view["intrinsic_K"],
+                    view["extrinsic_cam2world"],
+                ),
+            ),
+            {"camera": camera},
+            BACK_PROJECT_TEXTS,
+            row=row,
+            col=col,
+            row_range=row_range,
+            col_range=col_range,
+            z_min=z_min,
+            z_max=z_max,
+            pairs_only=True,
+            whole_pixels=True,
+        )
 
     def segment(
         self,
