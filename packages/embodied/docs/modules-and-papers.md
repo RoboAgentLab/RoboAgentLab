@@ -230,6 +230,7 @@ decisions without a record), in stages; an episode a stage excluded is not looke
 | quality | `joint_motion` | a joint that jumps more than `--max-joint-jump-deg` between two steps (default 30), or reverses direction in more than `--max-reversal-frac` of its moves (off by default) | the kinds of check in open-evo-wam's action-quality filter; 30 degrees is its number, the method alone is reused |
 | quality | `robot_limits` | an episode with an action or joint step that the robot's limits file would refuse (`--limits`) | HALO's motion check has a limits check; here `components/limits.py` decides |
 | hygiene | `planner_session` | a run in which simulator ground truth was on offer (`--include-privileged`) | the planner export's rule |
+| hygiene | `expert_privileged` | a raw episode of an expert that reads the simulator's state (`--include-privileged`); the stage is in the record only when an episode is marked or the option is given | the mark `infra/gen_expert` leaves (below) |
 | hygiene | `eval_overlap` | an episode of a task instance an evaluation holds (`--against <instances.json or eval dir>`) | Real2SimLab's export against evaluation tasks, ActiveMoMa's and Robo-Harness_K1's held-out instances; method only |
 | selection | `score_threshold`, `top_share` | a score below `--min-score`, or outside the best `--top-share` (`--score`: a number of a session's result, a trajectory's `return`) | Hermes_Embodied keeps total reward of 0.5 or more, SPARC a score of 0.95 or more, InSight the top 70% of successful demonstrations; no default here |
 | dedup | `content_digest` | a second episode with the same bytes (`--keep-duplicates`) | |
@@ -244,7 +245,9 @@ use the TypeScript outcome rules of `src/infra/admit.ts`, which a fixture writte
 evaluation's status for the planner export, the result's claim not judged otherwise for teacher sessions, the
 result's own `success` for a session read alone. The LeRobot export still stops on an episode that does not hold the
 spec, where the admit step leaves it out and goes on. The export's reasons `steering`, `empty` and `no_seed` belong
-to its row formats, not to admission.
+to its row formats, not to admission. An episode an expert left says so in its metadata (`planner: "expert"`, `expert`,
+`privileged`), and the LeRobot export of such episodes counts them in `meta/flywheel.json` (`planners`, `experts`,
+`privileged_episodes`); an export without one is as it was.
 
 A trainer takes the record as `ADMIT=<record id or file>` (`finetuned/train.sh`) and checks it before it reads
 anything; without one it trains and prints a notice, since recordings made before the admit step have no record.
@@ -415,6 +418,75 @@ and `expert` records. It names the environment's `--kwargs` as a composition doe
 by digest) each only when there are some, so a task admitted with none is the record, with the id, that the same
 task was before the job took any. A task is generated for an environment that exists: its scene is another module's
 (`infra/gen_scene`, next), and so are its articulated objects (`infra/gen_asset`, after it).
+
+#### Experts on a robot's simulator
+
+`infra/gen_expert` also makes experts for the robots here (`src/infra/expert.ts`). An expert is a program for the robot's
+code API at one tier, kept as an `expert` record. It runs as `--code-oracle` runs a program: through the robot's own
+`eval.sh`, in the env server's sandbox, with the budgets of code mode, and no model is asked.
+
+```bash
+X=packages/embodied/src/scripts/expert.mjs
+node $X import lift --robot robosuite --store <dir>                      # an oracle of the robot, or a file
+node $X goals goals.json --robot robosuite --task Stack --tier privileged --store <dir>
+node $X generate --robot robosuite --task Lift --tier high --instruction "lift the red cube" --reference stack \
+  --model <provider/id> --out <dir> --store <dir>                        # or --proposals <dir of k.md>
+node $X verify <expert id> --seeds 0-9 --out <dir> --store <dir>         # the id it prints is the verified expert's
+node $X run <verified id> --seeds 0-49 --out <dir> --store <dir>         # or --seeds kept
+```
+
+A program comes from one of three places and is held to the same rules after that:
+
+- by hand: a `--code-oracle` file. Its header gives the tier and the task, its prelude is inlined;
+- from goals: `[{"pick": "red cube"}, {"place": "green cube", "above_m": 0.045}]`, picks and places in turn. They become a
+  program over the pose and motion primitives where the tier has them (`high`, `privileged`), else over the
+  deployment's grasp provider and its executors (`plan_grasp`, `execute_grasp`, `plan_place`, `execute_place`: `low`). The
+  goals cross as data. No planner is added for this: what moves the arm is what moves it for every program;
+- from a model: it is told the task, the tier's functions as code mode documents them, and the reference programs named
+  with `--reference`, which may not solve the same task. A program that does not reach the rate goes back at most
+  `--corrections` (2, up to 3) times with the seeds it solved and, for the first two it failed, the reason, the last
+  calls, what it printed and its traceback. Every attempt is run on seeds no earlier one was run on.
+
+`verify` runs the program from start to end on every seed and stores a second record, whose parent is the first, with
+`verification`: the judge (the simulator's own success signal), the rate, the seeds it solved (`kept`), the reason for every
+other, and whether the server ran programs under a uid of their own. An expert is `usable` at `--min-rate` (0.8) or above.
+A seed whose run has no verdict (an environment that failed, a server that did not start) is neither a success nor a
+failure: the step stops, and the same command again runs those seeds only.
+
+`run` replays a usable expert with `--collect-flywheel-data` and hands the raw episodes, the last one of each seed, to the
+admit step, so the demonstrations are a `dataset` record whose parent is the expert. Failed episodes are left out by its
+outcome rule (`--admit=--include-failures` keeps them). The success rate over the replayed seeds is in `run.json`: seeds
+taken with `kept` were chosen because the expert solved them, so their rate says nothing about it.
+
+An expert may read the simulator's state, as many of the catalogued ones do. Its tier says so (`privileged`,
+`<tier>+privileged`), the record has `privileged: true`, and so has every episode it leaves. `run` admits those with
+`--include-privileged`; given to the admit step by hand they are left out without it. What is privileged is the program:
+the episode's own arrays are the images, robot state and actions every recording has.
+
+A program's control steps reach the recorder through the env server: `code.run` with `record` keeps every step, and pi
+fetches them in slices when the program has ended (`code.recorded`). At most 2000 steps are kept; an episode that is
+longer, or whose steps do not add up to the ones the server counted, is not written, and `run` names its seed under
+`not_recorded`. This holds for any `--code-oracle` run with `--collect-flywheel-data` on robosuite and LIBERO; before, such
+a run wrote an episode without steps. A session line of an oracle run is marked `planner: "expert"` only when the
+program names its record; any other oracle run reads as it did.
+
+What was run here, on a Linux host's CPU as root, all with the simulator's state (`privileged`) and no model: CaP-X's
+`lift_privileged` and the goals above on robosuite's `Lift` and `Stack`, seeds 0 to 3, and a hand-written program and the
+goals soup, basket on LIBERO's `libero_object` task 0, seeds 0 to 2. Every seed was solved, and every seed that was
+replayed was recorded and admitted. These are few seeds of easy tasks: they show that the pieces work together, not how
+often a goals program solves a task.
+
+Of the catalogued works with an expert of this kind: GenManip solves pick and place goals with cuRobo and AnyGrasp,
+RoboTwin_2.0 and HumanoidGen have a model write the program of each task, RoboPRO_Benchmark keeps a seed only where its
+expert plans and succeeds, AW-0 replays validated programs without a model, and DemoFoundry runs a task's program again
+over randomized layouts. The methods are reused, none of their code.
+
+Not covered: experts written for the environment (GenSim2's solver configurations, PhysHow's reference solutions beside a
+generated environment), a frozen checker as the judge (the checkers of `infra/gen_checker` read gymnasium
+trajectories), collision-free motion planners and Arcadia's navigation follower, experts that keep a policy's state between
+calls, mixing an expert's actions with a policy's, and collecting on Metaworld, ManiSkill and Genesis, whose experts can be
+verified but whose env servers do not hand a program's steps back. A program written by a model has not been run here:
+`--model` is tested with a stand-in for pi.
 
 `infra/gen_scene` (`src/infra/gen-scene.ts`, the services' `scenes/`) makes MuJoCo scenes from a spec, in
 Text2MuJoCo's order of work: the spec is validated first, the model is written from the spec, and checks in the

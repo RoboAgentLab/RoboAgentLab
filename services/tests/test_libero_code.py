@@ -95,7 +95,14 @@ class ArmSim:
             terms.append(t)
             truncs.append(tr)
             infos.append(i)
-        return obs, np.stack(rews), np.stack(terms), np.stack(truncs), infos
+        # Shape [envs, steps], as RLinf's chunk_step gives them.
+        return (
+            obs,
+            np.stack(rews, axis=1),
+            np.stack(terms, axis=1),
+            np.stack(truncs, axis=1),
+            infos,
+        )
 
     def render_camera(self, camera_name, height, width, depth):
         rgb = np.zeros((height, width, 3), dtype=np.uint8)
@@ -1164,3 +1171,53 @@ def test_a_rehearsal_is_an_error_when_the_worker_cannot_hold_the_episode(monkeyp
         out = {"error": str(e)}
     assert "rehearse_take" in str(out.get("error")), out
     assert f._env.steps == 0, "nothing ran on the episode"
+
+
+def test_a_recorded_program_hands_back_every_env_step_the_raw_chunk_s_too():
+    f = facade()
+    f._rpc["code.api"]("low")
+    assert f._rpc["code.preflight"]()["record"] is True
+    out = f._rpc["code.run"](
+        "set_gripper(1)\nfor _ in range(5):\n    move_delta([0, 0, 0.09], 1)\n",
+        timeout_s=30,
+        tier="low",
+        record=True,
+    )
+    assert out["status"] == "ran" and out["success"] is True, out
+    assert out["recorded"] == {"steps": out["steps"], "complete": True}
+    steps = f._rpc["code.recorded"](0, 1000)
+    assert len(steps) == out["steps"]
+    assert set(steps[0]) == {"action", "obs", "reward", "terminated", "truncated"}
+    assert steps[0]["action"].shape == (7,) and steps[0]["action"].dtype == np.float32
+    first = out["success_step"] - 1
+    assert [s["terminated"] for s in steps].index(True) == first
+    # Each step's own frame, in order.
+    frames = [int(s["obs"]["main_images"][0, 0, 0]) for s in steps]
+    assert frames == list(range(frames[0], frames[0] + len(steps)))
+    raw = f._rpc["code.run"](
+        "chunk_step([[0, 0, 0, 0, 0, 0, i / 10] for i in range(3)])\nstep([0] * 6 + [1])\n",
+        timeout_s=30,
+        tier="raw",
+        record=True,
+    )
+    assert raw["status"] == "ran", raw
+    assert raw["recorded"] == {"steps": 4, "complete": True} and raw["steps"] == 4
+    taken = f._rpc["code.recorded"](0, 9)
+    assert [round(float(s["action"][6]), 1) for s in taken] == [0.0, 0.1, 0.2, 1.0]
+    assert all(isinstance(s["terminated"], bool) for s in taken)
+    f.reset()
+    solved = f._rpc["code.run"](
+        "chunk_step([[0, 0, 1, 0, 0, 0, 1]] * 8)\n",
+        timeout_s=30,
+        tier="raw",
+        record=True,
+    )
+    ends = [s["terminated"] for s in f._rpc["code.recorded"](0, 9)]
+    assert len(ends) == 8 and ends.index(True) == solved["success_step"] - 1 > 0
+    f._rpc["code.run"]("step([0] * 7)\n" * 4, timeout_s=30, tier="raw", record=True)
+    # Without record nothing is kept, and the tools' own record is apart from it.
+    f._rpc["code.run"]("step([0] * 7)\n", timeout_s=30, tier="raw")
+    assert f._run_record.count == 4
+    f.reset()  # the episode had ended with its success
+    moved = f._rpc["env.set_gripper"](gripper=1, tool_call=True)
+    assert moved["transitions"] and f._run_record.count == 4

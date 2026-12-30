@@ -20,7 +20,8 @@
     python -m pi_embodied_services.admit trajectories --robot R [--space S] <episode dir | dir of episode_*>...
         [--include-failures] [--joints KEY [--joint-columns 0-5,7-12] [--joint-unit rad|deg]]
         [--max-joint-jump-deg 30] [--max-reversal-frac F] [--limits FILE] [--against <file>]
-        [--score return [--min-score X] [--top-share S]] [--keep-duplicates] [--out decisions.json]
+        [--score return [--min-score X] [--top-share S]] [--include-privileged] [--keep-duplicates]
+        [--out decisions.json]
     python -m pi_embodied_services.admit units <root> [--keep-duplicates] [--out decisions.json]
 
 The output is the body of a ``dataset`` record; packages/embodied/src/scripts/admit.mjs runs this and stores it.
@@ -87,6 +88,7 @@ _READS = {
     },
     "trajectories": {
         "include_failures",
+        "include_privileged",
         "robot",
         "space",
         "joints",
@@ -184,6 +186,11 @@ def build(args: argparse.Namespace) -> dict:
                     columns=args.joint_columns,
                     unit=args.joint_unit,
                 )
+            )
+        # Only where it can decide something: an admission of episodes without the mark keeps the stages it had.
+        if args.include_privileged or any(map(pipeline.expert_privileged, items)):
+            stages.append(
+                pipeline.expert_stage(include_privileged=args.include_privileged)
             )
         group = tuple(spec.get("group", ()))
         task_of = lambda it: {  # noqa: E731

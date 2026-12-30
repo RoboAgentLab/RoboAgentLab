@@ -4,7 +4,7 @@
  * reports, with the robot's arrays, raw path, episode metadata and export space.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -16,6 +16,7 @@ import genesis from "../src/robots/genesis/index.ts";
 import maniskill, { FLYWHEEL_ACTION, ROBOT_IDS, ROBOTS, VIEW_SETUP } from "../src/robots/maniskill/index.ts";
 import metaworld from "../src/robots/metaworld/index.ts";
 import robosuite from "../src/robots/robosuite/index.ts";
+import { codeApiReply } from "./helpers/code-api.ts";
 import { deployFlags } from "./helpers/deployment.ts";
 
 type Handler = (event: any, ctx: any) => unknown;
@@ -96,7 +97,7 @@ async function fakeEnv(answer: (method: string, args: any[], kwargs: Record<stri
 			calls.push({ method, args, kwargs });
 			let result =
 				method === "code.api"
-					? { tier: null, manifest_digest: "fake", available: [], digest: "d" }
+					? (answer(method, args, kwargs) ?? { tier: null, manifest_digest: "fake", available: [], digest: "d" })
 					: answer(method, args, kwargs);
 			result ??= { status: "ok" };
 			res.end(JSON.stringify({ ok: true, result }));
@@ -587,4 +588,64 @@ test("ManiSkill and Metaworld: the lift's `retreat` is no parameter of the manif
 
 test("ManiSkill: every --robot has a Flywheel action width", () => {
 	assert.deepEqual(Object.keys(FLYWHEEL_ACTION).sort(), [...ROBOT_IDS].sort());
+});
+
+test("Robosuite --code-oracle: the control steps a program took are recorded, with who planned them", async (t) => {
+	const root = mkdtempSync(join(tmpdir(), "fly-program-"));
+	const program = join(root, "p.py");
+	writeFileSync(program, "# expert: expert-00\n\nRESULT = 1\n");
+	const obs = (size: number, success = false) => ({
+		agentview: image(size),
+		wrist: image(size),
+		robot0_eef_pos: f32([0, 0, 1]),
+		robot0_eef_quat: f32([0, 0, 0, 1]),
+		robot0_gripper_qpos: f32([0.04, -0.04]),
+		robot0_gripper_width: 0.08,
+		robot0_gripper_command: "open",
+		success,
+		success_step: success ? 3 : null,
+		truncated: false,
+		env_steps: 0,
+	});
+	const env = await fakeEnv((method, _args, kwargs) => {
+		if (method === "env.get_env_meta") return { task: "Lift", seed: 1, table_z: 0.8, max_move_m: 0.3 };
+		if (method === "env.reset") return [obs(8), {}];
+		if (method === "env.get_task_language") return "lift the cube";
+		if (method === "env.render_camera") return image(kwargs.height);
+		if (method === "code.api") return codeApiReply("robosuite", kwargs.tier, (c) => c === "sam3" || c === "fingers");
+		if (method === "code.preflight") return { isolated: true, error: null, record: true };
+		if (method === "code.recorded")
+			return [0, 1, 2].map((k) => ({ ...obs(256, k === 2), action: f32(new Array(7).fill(k)) }));
+		if (method === "code.run")
+			return {
+				status: "ran",
+				stdout: "",
+				calls: [],
+				n_calls: 1,
+				steps: 3,
+				obs: obs(8, true),
+				frames: [],
+				recorded: { steps: 3, complete: true },
+			};
+	});
+	t.after(env.close);
+	const s = stubPi({
+		"env-url": env.url,
+		task: "Lift",
+		seed: "1",
+		code: "true",
+		"code-api": "high",
+		"code-oracle": program,
+		"collect-flywheel-data": true,
+		"flywheel-root": root,
+	});
+	robosuite(s.pi);
+	await s.emit("session_start");
+	await s.emit("input", { source: "user", text: "go" });
+	await s.emit("session_shutdown");
+	process.exitCode = undefined;
+	assert.equal(env.calls.find((c) => c.method === "code.run")?.kwargs.record, true);
+	const { meta, arrays } = episode(join(root, "raw", "robosuite", "Lift", "seed_001"));
+	assert.deepEqual([meta.step_count, meta.is_success, meta.planner, meta.expert], [3, true, "expert", "expert-00"]);
+	assert.match(arrays["actions.npy"], /\(3, 7\)/);
 });

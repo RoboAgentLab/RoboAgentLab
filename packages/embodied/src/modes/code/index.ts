@@ -142,6 +142,8 @@ export const DEFAULT_MAX_MOVE_M = 3;
 export const ORACLE_MAX_CALLS = 1000;
 export const ORACLE_MAX_MOVE_M = 50;
 export const ORACLE_TIMEOUT_S = 600;
+/** How many recorded env steps (two or three camera images each) one `code.recorded` call brings. */
+const RECORDED_SLICE = 16;
 /** The most rehearsals `--code-rehearse` may allow an episode. */
 export const MAX_REHEARSALS = 64;
 
@@ -194,6 +196,11 @@ export type CodeSpec = {
 	 * tools do. The run's own report is prepended by this module.
 	 */
 	observe: (result: RunResult, signal: AbortSignal | undefined) => Promise<Result>;
+	/**
+	 * Give the Flywheel recorder the env steps a program took (`code.recorded`, in order), as the robot's motion tools
+	 * give theirs. A robot without it records none of a program's steps.
+	 */
+	recorded?: (steps: Json[]) => void;
 	/** Why no program may run now (the episode ended), else undefined. */
 	refuse?: () => string | undefined;
 	/** The task text for the prompt (default: the episode's task flags). */
@@ -299,6 +306,8 @@ export function code(
 		ready?: () => boolean;
 		/** An oracle ran instead of the model: the episode ran and is over. */
 		oracleRan?: () => void;
+		/** The Flywheel recorder (../../capabilities/flywheel.ts), when the robot has one. */
+		recorder?: { readonly recording: boolean; drop: (why: string) => void };
 		/** The robot's primitive manifest: the prompt is rendered from it, and the server must run the same one. */
 		manifest?: Manifest;
 		/** Whether the run has a capability a manifest entry requires (the robot's view; the server must agree). */
@@ -441,6 +450,8 @@ export function code(
 	let canRehearse = false;
 	/** Whether the server counts a program's env steps, as its preflight said. */
 	let countsSteps = false;
+	/** Whether the server can hand back a program's env steps, as its preflight said. */
+	let canRecord = false;
 	/** The episode's rehearsals: how many ran, the simulator steps they took, how many ended with the task solved. */
 	let rehearsed = { used: 0, steps: 0, solved: 0 };
 	/** With several --code-oracle files: what each one's rehearsal gave, and the one that was run. */
@@ -529,6 +540,11 @@ export function code(
 		};
 		signal?.addEventListener("abort", onAbort, { once: true });
 		const maxSteps = base.replan?.steps();
+		// Only a reference program's steps (--code-oracle) go to the Flywheel: it is the whole episode.
+		const recording =
+			!rehearse && oracleRun !== undefined && spec.recorded !== undefined && base.recorder?.recording === true;
+		if (recording && !canRecord)
+			base.recorder?.drop("this env server cannot hand back a program's steps: start it from this checkout");
 		let r: RunResult;
 		try {
 			r = await rpc.call<RunResult>(
@@ -548,6 +564,8 @@ export function code(
 					...(rehearse ? { rehearse: true } : {}),
 					// Only with --replan-every steps:<N>, which the start refused for a server that does not count them.
 					...(maxSteps === undefined ? {} : { max_steps: maxSteps }),
+					// Only for a program the Flywheel records.
+					...(recording && canRecord ? { record: true } : {}),
 				},
 				(timeout_s + 60) * 1000,
 				[],
@@ -610,6 +628,7 @@ export function code(
 				details: { status: r.status, rehearsal: outcome },
 			};
 		}
+		if (recording && canRecord) await collect(rpc, r);
 		// After an abort the run's effects are absorbed, but the robot's observation (camera
 		// images) is not fetched: its calls would fail on the aborted signal.
 		let observed: Result;
@@ -637,6 +656,30 @@ export function code(
 		};
 	}
 
+	/** Hand the env steps of the program that just ran to the recorder; all of them, or the episode is not written. */
+	async function collect(rpc: Pick<RpcClient, "call">, r: RunResult): Promise<void> {
+		const kept = r.recorded as { steps?: unknown; complete?: unknown } | undefined;
+		const n = Number(kept?.steps);
+		if (kept?.complete !== true || n !== Number(r.steps)) {
+			base.recorder?.drop(
+				kept?.complete === true
+					? `the env server kept ${n} of the program's ${r.steps} steps`
+					: `the env server did not keep all of the program's ${r.steps} steps`,
+			);
+			return;
+		}
+		try {
+			for (let start = 0; start < n; ) {
+				const steps = await rpc.call<Json[]>("code.recorded", { start, count: RECORDED_SLICE }, 120_000);
+				if (!Array.isArray(steps) || !steps.length) throw new Error(`step ${start} of ${n} is missing`);
+				spec.recorded?.(steps);
+				start += steps.length;
+			}
+		} catch (err) {
+			base.recorder?.drop(`the program's steps: ${err instanceof Error ? err.message : err}`);
+		}
+	}
+
 	pi.on("context", (event) => {
 		if (!mode() || pi.getFlag("stateless") !== true) return undefined;
 		const kept = latestTurn(event.messages);
@@ -656,6 +699,7 @@ export function code(
 		isolated = null;
 		canRehearse = false;
 		countsSteps = false;
+		canRecord = false;
 		rehearsed = { used: 0, steps: 0, solved: 0 };
 		candidates = [];
 		resetToolCalls();
@@ -677,6 +721,7 @@ export function code(
 			uid?: unknown;
 			rehearse?: unknown;
 			max_steps?: unknown;
+			record?: unknown;
 		};
 		let pre: Preflight;
 		try {
@@ -692,6 +737,7 @@ export function code(
 		isolated = pre.isolated === false ? false : pre.isolated === true && typeof pre.uid === "number" ? true : null;
 		canRehearse = pre.rehearse === true;
 		countsSteps = pre.max_steps === true;
+		canRecord = pre.record === true;
 		preflighted = true;
 	}
 	// --code-oracle: the first prompt runs the reference program once, as run_code would; the model is never asked.
@@ -984,6 +1030,18 @@ export function code(
 			};
 			return p.replace(/\{\{(\w+)\}\}/g, (match, k: string) => vars[k] ?? match).trim();
 		},
+		/** The `expert` record whose program ran (its file names it, ../../infra/expert.ts), else undefined. */
+		expert: (): string | undefined => oracleRun?.header.expert,
+		/** What a raw Flywheel episode says of a reference program's run: no model planned it. */
+		episodeMark: (): Json =>
+			oracleRun
+				? {
+						planner: "expert",
+						expert: oracleRun.header.expert ?? null,
+						program_sha256: oracleRun.sha256,
+						privileged: base.privileged(),
+					}
+				: {},
 		/** The robot result's code-mode fields: the mode and the tier the programs ran with. */
 		result: () =>
 			mode()
@@ -1008,6 +1066,7 @@ export function code(
 						...(api ? { code_tier_digest: api.digest } : {}),
 						// A reference program ran, not the model: never comparable with a planner's run.
 						...(oracleRun ? { code_oracle: oracleRun.name, code_oracle_sha256: oracleRun.sha256 } : {}),
+						...(oracleRun?.header.expert ? { expert: oracleRun.header.expert } : {}),
 						// Several reference programs: what each one's rehearsal gave; code_oracle is the one that ran.
 						...(candidates.length ? { code_oracle_candidates: candidates } : {}),
 						// Only with --code-rehearse: the rehearsals that ran, the simulator steps they took (none of them

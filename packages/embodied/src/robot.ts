@@ -674,7 +674,9 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			})
 		: undefined;
 	const video = spec.video ? episodeVideo(pi) : { frame: (_image: NdArray) => {} };
-	const fly = spec.flywheel ? flywheel(pi, spec.flywheel.spec, spec.flywheel.select) : undefined;
+	const fly = spec.flywheel
+		? flywheel(pi, spec.flywheel.spec, spec.flywheel.select, (): Record<string, unknown> => co?.episodeMark() ?? {})
+		: undefined;
 	// A replay with no program is a configuration error: the episode is invalid, like a failed start.
 	const fl = spec.flash ? flash(pi, spec.flash, { invalid: (why) => fail(why) }) : undefined;
 	// The `fallback/<primary>` planner (../fallback.ts), only when `--fallback-model` is on the command line.
@@ -995,6 +997,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				oracleRan: () => {
 					ran = ended = true;
 				},
+				recorder: fly,
 				manifest,
 				has,
 				vars: () => spec.vars?.() ?? {},
@@ -1763,7 +1766,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						// A roles, score or ensemble turn's message is that of the model that answered it (the acting role,
 						// the chosen candidate, the synthesis model): the run is marked roles, score or ensemble when one of
 						// its turns ran.
-						planner: actedBy ?? (kind === "model" && played ? played : kind),
+						planner: co?.expert() ? "expert" : (actedBy ?? (kind === "model" && played ? played : kind)),
 						// Every experiment flag's effective value and default (./infra/params.ts): the eval scripts compare them.
 						...params(pi),
 						...deploymentRecord(pi),
