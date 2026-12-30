@@ -19,6 +19,8 @@
  *   units <root>                              unit-token rollouts, by Show-Harness's dataset contract
  *
  *   --against <instances.json | eval dir>     leaves out every episode of a task instance an evaluation holds
+ *   --with-tasks                              lists each kept episode's task instance (sessions, trajectories): what
+ *     the gate compares an evaluation of a checkpoint trained on them with
  *   --score <key> --min-score X --top-share S keeps a score at X or above, and the best share S (a session's score
  *     is a number of its result, a trajectory's is `return`)
  *   --keep-duplicates                         keeps episodes with the same content (default: the first one)

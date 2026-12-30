@@ -38,6 +38,11 @@
 #              a record file, or an id in $PI_EMBODIED_DIRS_RECORDS). Checked before anything is read: a record that
 #              is not the admit step's, or keeps no episode, stops the run. Without it the run goes on with a notice
 #              (to refuse instead: replace the notice's echo with `exit 2`).
+#   RECORDS=   a record store, default $PI_EMBODIED_DIRS_RECORDS: the last checkpoint is stored there as a `checkpoint`
+#              record (packages/embodied/src/scripts/train.mjs record) with the data, the settings and, from ADMIT, the
+#              dataset record it came from. Without a store nothing is recorded.
+#   SELECT=last  the checkpoint recorded: last, best (the lowest eval_loss, with SET="val_size=... eval_strategy=steps
+#              eval_steps=...") or a step          INSTANCES= the task instances of the data (train.mjs --instances)
 #   LEROBOT_PYTHON= python with pyarrow, numpy and pillow for --from-lerobot (the flywheel venv), default $PYTHON
 # Machine-local files (venvs, checkpoints, locks, caches) default to <checkout>/.local (gitignored): the
 # checkout of $PI_EMBODIED_SERVICES when it is set, else the one this script is in.
@@ -137,3 +142,13 @@ fi
 train
 echo "adapter checkpoints under $DATA/saves/$NAME; serve one with:"
 echo "  LORA=$NAME=$DATA/saves/$NAME/checkpoint-<step> bash $HERE/serve.sh"
+RECORDS="${RECORDS:-${PI_EMBODIED_DIRS_RECORDS:-}}"
+[ -n "$RECORDS" ] || exit 0
+exec 9>&- # The GPU is free: reading the files for their digests needs none.
+LF_PY=(); [ -x "$LF_VENV/bin/python" ] && LF_PY=(--python "$LF_VENV/bin/python")
+node --experimental-strip-types "$PI/packages/embodied/src/scripts/train.mjs" record --backend llamafactory --name "$NAME" \
+  --output "$DATA/saves/$NAME" --config "$CONFIG" --init "$MODEL_PATH" --data "$DATA/rollouts" --runs "$DATA/rollouts" \
+  --select "${SELECT:-last}" --store "$RECORDS" ${LF_PY[@]+"${LF_PY[@]}"} \
+  ${ADMIT:+--dataset "$ADMIT"} ${INSTANCES:+--instances "$INSTANCES"} > "$DATA/$NAME.checkpoint.json" ||
+  { echo "the adapter is trained; its checkpoint record was refused (above)" >&2; exit 1; }
+echo "its record: $DATA/$NAME.checkpoint.json"

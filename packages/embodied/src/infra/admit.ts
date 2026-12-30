@@ -12,6 +12,7 @@
  * `judged_failed` in admit/rules.py: test/fixtures/admit-golden.json is written by the Python side
  * (services/tests/test_admit_golden.py) and read by test/admit.test.ts, so neither side can change alone.
  */
+import { type Instance, instancesError } from "./instances.ts";
 import { type Artifact, artifactError, makeArtifact } from "./records.ts";
 
 type Json = Record<string, unknown>;
@@ -60,6 +61,8 @@ export interface Decision {
 	provider: string | null;
 	reason: string | null;
 	detail: string | null;
+	/** Only with --with-tasks, of a kept episode: its task instance (./instances.ts), null when it recorded none. */
+	task?: Instance | null;
 }
 
 /** A `dataset` record's body: the admit step's decisions. */
@@ -99,6 +102,8 @@ export function datasetError(d: unknown): string | undefined {
 		if (e.decision === "kept") {
 			if (e.stage !== null || e.provider !== null || e.reason !== null || e.detail !== null)
 				return `episode ${e.id} is kept with a reason`;
+			if (e.task !== undefined && e.task !== null && instancesError([e.task]))
+				return `episode ${e.id}: task is not an object of task fields`;
 			kept++;
 		} else if (e.decision === "excluded") {
 			if (!(STAGES as readonly unknown[]).includes(e.stage)) return `episode ${e.id}: no stage excluded it`;

@@ -343,7 +343,66 @@ Not here yet: a model's verdict on an episode (Tether, Zero2Skill, SOAR), admiss
 simulator (SPAR, REAL; `oxs/replay.py` replays but is not a provider), tournament ranking (MASS, InSight's Swiss
 rounds), mixing ratios between rounds (AuraWorld's 2:1), the group filters of RL updates (RUA-R1's equal-reward
 groups and invalid-tool masks, which act on rollout groups inside a trainer), a queue for a person's review, and a
-check that the files a trainer reads are the ones the record kept.
+check that the files a trainer reads are the ones the record kept (`train.mjs`, below, refuses a LeRobot dataset with
+more episodes than the record keeps, and no more).
+
+`--with-tasks` lists each kept episode's task instance (its `robot_task` fields; sessions and trajectories): what an
+evaluation of a checkpoint trained on them is compared with. Without it the record is as it was.
+
+`infra/train` (`src/infra/train.ts`, `src/scripts/train.mjs`) starts a trainer you installed, in its own environment,
+and keeps the checkpoint it leaves as a record:
+
+```bash
+S=packages/embodied/src/scripts
+# an imitation policy, or a VLA (--init <weights>), on the flywheel's LeRobot export
+node $S/train.mjs --backend lerobot --python <venv>/bin/python --name act-1 --out <run> --data <LeRobot dataset> \
+  --dataset <dataset record> --policy act --steps 10000 --save-every 1000 --validation-split 0.1 --select best --store <dir>
+# a planner on a LLaMA-Factory dataset, with a flat yaml of yours for the rest
+node $S/train.mjs --backend llamafactory --python <venv>/bin/python --name sft-1 --out <run> --data <dir of dataset_info.json> \
+  --dataset-name sessions --config lora.yaml --steps 300 --save-every 100 --store <dir>
+# RLinf: a planner on task success, a VLA by reinforcement learning, a VLA fine-tuned (LeRobot v2.1 data)
+RPENT_ROOT=<RPent> node $S/train.mjs --backend rlinf --stage planner_rl --python <venv>/bin/python --repo <RLinf> \
+  --path <RPent> --path <Megatron-LM> --config <name> --init <model> --steps 100 --save-every 10 --name rl-1 --out <run>
+node $S/train.mjs --backend rlinf --stage vla_rl --python <venv>/bin/python --repo <RLinf> \
+  --config libero_spatial_ppo_openpi_pi05 --init <model> --steps 100 --save-every 10 --name vla-1 --out <run>
+node $S/train.mjs verify <checkpoint record> --store <dir>
+```
+
+| back end | stage | program | options read at |
+| --- | --- | --- | --- |
+| `lerobot` | `policy_sft` | `python -m lerobot.scripts.lerobot_train` | v0.7.0, needs its `training` extra |
+| `llamafactory` | `planner_sft` | `python -m llamafactory.cli train <run>/<name>.yaml` | 9ce6b663 (`finetuned/setup_llamafactory.sh`) |
+| `rlinf` | `planner_rl`, `vla_rl`, `vla_sft` | `examples/{agent/rpent/train,embodiment/train_embodied_agent,sft/train_vla_sft}.py` of its checkout | d45c347e (reproduce/rua-r1) for `planner_rl`, 8b01da94 for the others |
+
+Another version or commit is refused unless `--unpinned`; `--dry-run` prints the command and writes nothing. A setting
+the options do not name goes through `--set <key>=<value>` in the trainer's own words; one that uploads, runs elsewhere
+or names a secret is refused. The run's account is `<run>/train.json`; `--resume` goes on from the last complete
+checkpoint. RLinf's simulators, SAM 3 and task files for `planner_rl` are set up by its own instructions and started
+before; its evaluation numbers go to TensorBoard, which is not read, so its checkpoints have no validation number.
+
+The record holds the stage, the program's version, the recipe (settings, configuration digest, seed, the digest of the
+starting weights), the data's digest, the step, and every weight file's SHA-256; its parents are the dataset record and,
+with `--parent`, the checkpoint it started from, whose files are digested again first. The directory is in
+`produced_by`, not in the body. An evaluation of it is an eval report with it as `--parent`. `--validation-split` holds
+out a share of the data (episodes for LeRobot; rows for LLaMA-Factory, where steps of one episode fall on both sides:
+`--eval-dataset` avoids that), and `--select best` takes the saved step with the lowest loss on it. `--held-out
+<instances.json or eval dir>` refuses to train when the data holds one of those task instances, once for each list
+(dev, test). `finetuned/train.sh` writes the same record for its adapter when there is a record store.
+
+LeRobot's result is served by `components/lerobot_policy_server.py --policy <the directory verify prints>`, an adapter
+by `finetuned/serve.sh`; RLinf's checkpoints are converted first, by RLinf's own scripts. RLinf reads LeRobot v2.0 and
+v2.1, and the flywheel writes v3.0: there is no converter here.
+
+Corrections: a GUMI recording marks who acted at each step (`src`) and the steps from a takeover on (`dagger`), and the
+record counts them over the runs behind the data (`--runs`; a GUMI export names its own). A round of DAgger is then a
+dataset of the runs so far, the corrected ones among them. Not recorded, so not here: an expert's action for a state the
+policy went through without a takeover, a weight or filter per frame, corrections of a planner's turns, and corrections
+in words (OLAF, YAY_Robot).
+
+None of the three trainers was run by this front: its tests use stand-ins, and the options were checked against the
+trainers' sources (RLinf's by composing its configs with them; its data-collection and deployment configs, and those
+that train a small policy over a frozen VLA, refuse them). Not covered: world and video models (AuraWorld, open-evo-wam), residual heads over a frozen policy
+(CoRe, FIND), a provider's fine-tuning API (LLM-Personalize), and other trainers (verl, ms-swift, TRL, slime).
 
 `act/reward` and `exec/rl_train` (`src/infra/rl-train.ts`, the services' `pi_embodied_services/rl/`) train a policy
 under a reward program and keep both as records, a `reward` and the `checkpoint` made under it:
@@ -2316,6 +2375,35 @@ decision is stored with its reason and evidence and is final (`decide` exits 0 a
 evidence cannot decide). `current` gives the record a run of that kind reads: the accepted candidates followed from
 the parent (where two were accepted on one parent, the one decided last). Revisions are kept under
 `revisions/<id>.json` in the store.
+
+`evo/weights`: the candidate of a `weights` revision is a `checkpoint` record. Of one that `infra/train` wrote, two
+things more are read:
+
+- `--validation loss:lower:0.01`: the trainer's validation number must be at least that much better than the parent's
+  (`parent_vs_candidate`), or reach the value (a threshold gate), beside what the reports say. The two numbers must be
+  of the same kind and measured on the same data; a split of a dataset that grew is other data, so rounds need a fixed
+  `--eval-dataset` (LeRobot's trainer has none). A `parent_vs_candidate` gate with a validation and no `--episodes` or
+  `--threshold` reads no report: a lower loss alone, which says nothing of success.
+- the task instances it, and every checkpoint it came from, was trained on. Under `held_out`, or any gate with
+  `--disjoint`, a report with one of them decides nothing, and neither does one where that is not known. Both sides
+  must name their instances (`admit.mjs --with-tasks` or `train.mjs --instances`; `eval-report.mjs --instances`). The
+  other gates state it in the reason: `3 of the 50 episodes are ones checkpoint-... was trained on`. The data behind
+  weights that no record names is not known to it.
+
+`weights-rounds.mjs` (`src/infra/weights-rounds.ts`) runs the rounds: collect, admit, export, train, convert, serve,
+evaluate, gate, the next from the checkpoint kept last:
+
+```bash
+node packages/embodied/src/scripts/weights-rounds.mjs <dir> --plan plan.json --store <dir> --dry-run   # every command
+node packages/embodied/src/scripts/weights-rounds.mjs <dir> --plan plan.json --store <dir>
+```
+
+The plan is a JSON file of command lines (its fields are in the header of `src/infra/weights-rounds.ts`), run without a
+shell. `<dir>/rounds.json` is the account: each step's command, the SHA-256 of it and of its output, its exit code and
+the record it left. A step that fails stops the rounds (exit 1) and the same command goes on from there; a rejected
+round stops them unless the plan says `"on_reject": "continue"`, and a human gate waits for `gate.mjs judge` (exit 3). A
+`test` evaluation runs once, on the checkpoint kept at the end. It runs one step at a time on one host; how much a round
+collects, and with what exploration, is the plan's commands' business.
 
 `evo/reward` (`src/infra/rl-report.ts`, `src/scripts/rl-report.mjs`) makes a training job's evaluation the evidence of
 a `reward` revision. Each policy is trained under its reward program (`rl-train.mjs`, `reward-loop.mjs`) and reported

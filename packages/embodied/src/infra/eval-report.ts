@@ -38,6 +38,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
+import { cellInstance, type Instance } from "./instances.ts";
 import { type Suite, score } from "./modules/suites.ts";
 import { CELL_FLAGS, DEPLOYMENT, PI_FLAGS, SPATIAL_OFF, SPATIAL_PATHS } from "./params.ts";
 import { type Artifact, canonical, makeArtifact } from "./records.ts";
@@ -174,6 +175,11 @@ export type Episode = {
 	 * `task_return` and `x_displacement`, ./rl-report.ts), which a gate may compare in place of success (./gate.ts).
 	 */
 	metrics?: Record<string, number>;
+	/**
+	 * Only with --instances: the task the cell's session names (./instances.ts), null when it names none. The gate
+	 * compares it with what a checkpoint was trained on.
+	 */
+	instance?: Instance | null;
 	/** Only when true: a person answered a question of the planner's in the episode (--ask-operator without a script). */
 	person_answered?: true;
 };
@@ -399,7 +405,7 @@ export function splitOf(suite: Suite, r: Record<string, unknown>): string | null
 }
 
 /** The report of an eval dir; refused when its episodes ran under different compositions, or on another robot than the suite's. */
-export function buildReport(out: string, suite?: Suite): EvalReport {
+export function buildReport(out: string, suite?: Suite, o: { instances?: boolean } = {}): EvalReport {
 	const cells = readResults(out);
 	// A cell the run left no row in (the eval script wrote its status alone: the robot refused to start, pi failed)
 	// tells nothing of the composition: it is an invalid episode and no more.
@@ -442,6 +448,7 @@ export function buildReport(out: string, suite?: Suite): EvalReport {
 			...(toolCalls(r.code_tools) ? { tools: toolCalls(r.code_tools) } : {}),
 			...(metricsOf(id, r.metrics) ? { metrics: metricsOf(id, r.metrics) } : {}),
 			...(r.person_answered === true ? { person_answered: true as const } : {}),
+			...(o.instances ? { instance: cellInstance(join(out, id)) } : {}),
 		};
 	});
 	const scored = episodes.filter((e) => e.success !== null);

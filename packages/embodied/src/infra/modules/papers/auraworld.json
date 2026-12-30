@@ -50,7 +50,6 @@
 			"infra/admit",
 			"infra/train",
 			"infra/eval",
-			"infra/curriculum",
 			"infra/serve"
 		],
 		"evo": [
