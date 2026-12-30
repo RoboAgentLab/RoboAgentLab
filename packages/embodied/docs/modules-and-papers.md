@@ -1258,6 +1258,23 @@ about three minutes. The three failures (opening the middle drawer, the two mugs
 the microwave) each used all 100 answers, with most action lists stopped at a stalled move; their prompts ended
 near 114,000 tokens, just under the compaction threshold, so compaction has not yet run with the model.
 
+On LIBERO-Pro (2026-12-30, the same weights and server, `--libero-type pro`, seed 0 of the ten tasks of each suite, a
+25,000-step limit) an episode had 40 answers (`--ruar1-max-turns 40`), not the 100 of the run above:
+
+| perturbation | spatial | object | goal | long | all |
+|---|---|---|---|---|---|
+| language | 9 of 10 | 10 of 10 | 8 of 10 | 7 of 10 | 34 of 40 |
+| object | 7 of 10 | 6 of 10 | 8 of 10 | 4 of 10 | 25 of 40 |
+| position (`swap`) | 10 of 10 | 8 of 10 | 7 of 10 | 3 of 10 | 28 of 40 |
+| task | 8 of 10 | 9 of 10 | 8 of 10 | 4 of 10 | 29 of 40 |
+| all | 34 of 40 | 33 of 40 | 31 of 40 | 18 of 40 | 116 of 160 (72.5%) |
+
+The paper reports 88.3%. The two are not the same measurement: this is one episode a task and fewer answers. All 44
+failures used their 40 answers, and 23 of the 116 successes took more than 20, up to 39, so a higher limit may well
+raise the number; that has not been run. A successful episode took a median of 9 answers and 398 control steps. The
+language and position files are those of `RLinf/LIBERO-PRO`, the object and task files the published ones (above). No
+conversation was compacted.
+
 `exec/policy` also runs under a dexterous hand: DexSkydive's pen spinning behind the gym bridge
 (`pi_embodied_services/robots/gym_bridge/adapters/dexskydive.py`). DexSkydive (`gulucaptain/DexSkydive`, Apache-2.0)
 lets a computer-use agent press buttons on a web page while a Wuji Hand 2 (20 joints) spins a pen in MuJoCo. A button
