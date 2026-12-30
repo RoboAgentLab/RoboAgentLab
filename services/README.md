@@ -279,6 +279,8 @@ python -m pi_embodied_services.flywheel.cli export-lerobot --data-root ~/.pi/emb
   --robot libero --select libero_object/task_00 --annotations annotations.json
 # GUMI teleop / DAgger runs of one task
 python -m pi_embodied_services.flywheel.cli export-gumi <gumi-record>/<MMDD>/task_<id> --output-root runs/lerobot
+# An exported dataset as LeRobot v2.1, which RLinf reads (--rename <column>=<name> for the names its configuration reads)
+python -m pi_embodied_services.flywheel.cli to-v21 <dataset> --output <dir>
 # A LeRobot v2.1 dataset exported before (lerobot 0.3) converts in place
 python -m lerobot.datasets.v30.convert_dataset_v21_to_v30 --repo-id <id> --root <dir> --push-to-hub=false
 ```

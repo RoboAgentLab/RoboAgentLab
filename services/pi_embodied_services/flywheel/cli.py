@@ -101,6 +101,20 @@ def main(argv: list[str] | None = None) -> int:
         help="comma-separated units for runs recorded before the recorder wrote theirs",
     )
 
+    old = commands.add_parser(
+        "to-v21",
+        help="write a LeRobot v3.0 dataset again as v2.1, which RLinf reads",
+    )
+    old.add_argument("dataset", type=Path, help="the v3.0 dataset; it is only read")
+    old.add_argument("--output", type=Path, required=True, help="a new directory")
+    old.add_argument(
+        "--rename",
+        action="append",
+        default=[],
+        metavar="COLUMN=NAME",
+        help="give a column the name a training configuration reads (repeatable)",
+    )
+
     planner = commands.add_parser(
         "export-planner",
         help="export eval runs' planner sessions: SFT trajectories (LLaMA-Factory ShareGPT, OpenAI/VeRL) "
@@ -206,6 +220,20 @@ def main(argv: list[str] | None = None) -> int:
                 ),
             ],
         )
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    if args.command == "to-v21":
+        from pi_embodied_services.flywheel.v21 import to_v21
+
+        if any("=" not in r for r in args.rename):
+            parser.error("--rename is <column>=<name>")
+        rename = dict(r.split("=", 1) for r in args.rename)
+        if len(rename) != len(args.rename):
+            parser.error("--rename names one column twice")
+        try:
+            result = to_v21(args.dataset, args.output, rename)
+        except (ValueError, FileExistsError) as e:
+            parser.error(str(e))
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     if args.command == "export-gumi":
