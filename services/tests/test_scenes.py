@@ -154,7 +154,7 @@ REFUSED = [
     (setter("ground", None), r"ground must be an object"),
     (setter("bodies.0", "block"), r"bodies\[0\] must be an object"),
     # The version.
-    (setter("version", 2), r"version must be 1"),
+    (setter("version", 3), r"version must be 1"),
     (setter("version", 1.0), r"version must be 1"),
     (setter("version", True), r"version must be 1"),
     (setter("version", "1"), r"version must be 1"),
@@ -570,7 +570,7 @@ def test_a_compiled_scene_is_read_back_and_anything_else_is_refused():
         (xml.replace('timestep="0.002"', 'timestep="0.5"'), "timestep is not the compiler's"),
         (xml.replace('angle="radian"', 'angle="degree"'), "angles are not radians"),
         (xml.replace('angle="radian"', 'angle="radian" meshdir="/tmp"'), "attributes the compiler does not write"),
-        (xml.replace('data="1.0"', 'data="2.0"'), "the scene is not of format 1"),
+        (xml.replace('data="1.0"', 'data="3.0"'), "the scene is not of format 1"),
         (xml.replace("pi_scene_world", "world"), "custom numbers are not"),
         (xml.replace('name="pi_ground"', 'name="floor"'), "first geom is not the ground"),
         (xml.replace("<worldbody>", "<worldbody>text"), "<worldbody> carries text"),

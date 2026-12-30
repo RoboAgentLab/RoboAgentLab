@@ -212,7 +212,7 @@ REFUSED = [
     ([("links.0", "case")], r"links\[0\] must be an object"),
     ([("joints.0", None)], r"joints\[0\] must be an object"),
     ([("prior", [5, 30])], r"prior must be an object"),
-    ([("version", 2)], r"^version must be 1"),
+    ([("version", 3)], r"^version must be 1"),
     ([("version", True)], r"^version must be 1"),
     ([("version", 1.0)], r"^version must be 1"),
     ([("mount", "hanging")], r"^mount must be one of standing, mounted"),

@@ -8,7 +8,7 @@ with nothing acting on it. It reports:
   spec gives, with how deep, and the depth of the deepest pair of all. The depths are measured from
   the shapes (``overlap.py``) and not read from MuJoCo's contacts, which miss some pairs altogether.
   Two bodies that are both fixed, or a fixed one and the ground, never collide in MuJoCo, so they
-  may be in each other and are not reported;
+  may be in each other and are not reported; nor are links an asset says never touch, or visuals;
 - ``left_world``: the bodies one of whose geoms reached outside the world's box at some step by
   more than ``world_slack`` (:data:`WORLD_SLACK`; below the ground, ``ground_slack``,
   :data:`GROUND_SLACK`, which is wider because a landing body is in the ground for a moment). It
@@ -90,6 +90,20 @@ def _half_extents(kind, size, rot, types):
     return half
 
 
+def _bounds(kind, size, pos, rot, types, points=None):
+    """The low and the high corner of each geom's box in the world. ``points`` are the vertices of the geoms that are
+    meshes (M, V, 3), in their order, each filled up to as many with one of its own."""
+    import numpy as np
+
+    half = _half_extents(kind, size, rot, types)
+    low, high = pos - half, pos + half
+    if points is not None:
+        at = kind == int(types.mjGEOM_MESH)
+        out = np.einsum("nij,nvj->nvi", rot[at], points) + pos[at][:, None]
+        low[at], high[at] = out.min(axis=1), out.max(axis=1)
+    return low, high
+
+
 def check_options(settle_s: float, penetration: float) -> None:
     """Raise ValueError unless the audit takes these options. The scene job calls it before it reads the spec."""
     if not (math.isfinite(settle_s) and MIN_SETTLE_S <= settle_s <= MAX_SETTLE_S):
@@ -142,8 +156,16 @@ def audit(
     name = lambda g: mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g)  # noqa: E731
     # What is welded to the same thing never collides: the fixed bodies and the ground are welded to the world.
     welded = model.body_weldid[model.geom_bodyid]
-    found = zip(*overlap.overlapping(overlap.of_model(model, data), welded))
-    pairs = sorted(((float(d), name(a), name(b)) for a, b, d in found), key=lambda p: -p[0])  # fmt: skip
+    # A visual touches nothing, and is not asked about either.
+    solid = np.flatnonzero(model.geom_contype | model.geom_conaffinity)
+    free = np.zeros((model.nbody, model.nbody), dtype=bool)
+    for pair in facts.get("apart", []):
+        i, j = (model.body(n).id for n in pair)
+        free[i, j] = free[j, i] = True
+    body = model.geom_bodyid[solid]
+    shapes = overlap.of_model(model, data, solid)
+    found = zip(*overlap.overlapping(shapes, welded[solid], lambda a, b: free[body[a], body[b]]))  # fmt: skip
+    pairs = sorted(((float(d), name(solid[a]), name(solid[b])) for a, b, d in found), key=lambda p: -p[0])  # fmt: skip
     deep = [p for p in pairs if p[0] > penetration]
     report["start"] = {
         "deepest": pairs[0][0] if pairs else 0.0,
@@ -166,10 +188,20 @@ def audit(
     index = {i: k for k, i in enumerate(ids)}
     for a in placed:
         index.update({model.body(link).id: names.index(a["name"]) for link in a["links"]})  # fmt: skip
-    geoms = np.array([g for g in range(model.ngeom) if int(model.geom_bodyid[g]) in index], dtype=int)  # fmt: skip
+    geoms = np.array([g for g in solid if int(model.geom_bodyid[g]) in index], dtype=int)  # fmt: skip
     owner = np.array([index[int(model.geom_bodyid[g])] for g in geoms], dtype=int)
     kind = model.geom_type[geoms]
     size = model.geom_size[geoms]
+    corners = [
+        model.mesh_vert[model.mesh_vertadr[m] :][: model.mesh_vertnum[m]]
+        for m in model.geom_dataid[geoms][kind == int(mujoco.mjtGeom.mjGEOM_MESH)]
+    ]
+    most = max(map(len, corners), default=0)
+    points = np.array([np.pad(c, ((0, most - len(c)), (0, 0)), "edge") for c in corners]) if corners else None  # fmt: skip
+
+    def reached():
+        return _bounds(kind, size, data.geom_xpos[geoms], data.geom_xmat[geoms].reshape(-1, 3, 3), mujoco.mjtGeom, points)  # fmt: skip
+
     left: set[int] = set()
     bad = False
     steps = int(round(settle_s / model.opt.timestep))
@@ -185,16 +217,13 @@ def audit(
         ):
             bad = True
             break
-        centre = data.geom_xpos[geoms]
-        half = _half_extents(kind, size, data.geom_xmat[geoms].reshape(-1, 3, 3), mujoco.mjtGeom)  # fmt: skip
-        out = np.any((centre - half < low) | (centre + half > high), axis=1)
+        bottom, top = reached()
+        out = np.any((bottom < low) | (top > high), axis=1)
         left.update(int(k) for k in owner[out])
     if steps and not bad:
         # The ground's slack is for the moment of a landing. Where the scene ends, a body that is still
         # further in the ground than a resting contact goes is under the world, not on it.
-        centre = data.geom_xpos[geoms]
-        half = _half_extents(kind, size, data.geom_xmat[geoms].reshape(-1, 3, 3), mujoco.mjtGeom)  # fmt: skip
-        left.update(int(k) for k in owner[(centre - half)[:, 2] < -WORLD_SLACK])
+        left.update(int(k) for k in owner[reached()[0][:, 2] < -WORLD_SLACK])
     report["steps"] = steps
     report["non_finite"] = bad
     report["left_world"] = [names[i] for i in sorted(left)]

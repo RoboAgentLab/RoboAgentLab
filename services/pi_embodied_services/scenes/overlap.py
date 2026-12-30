@@ -1,4 +1,4 @@
-"""How deep two primitive geoms are in each other, from their shapes and poses alone (numpy only).
+"""How deep two geoms are in each other, from their shapes and poses alone (numpy; scipy for a mesh).
 
 The asset checks (``asset_check.py``) ask this of every pair of geoms of different links, and the
 scene audit (``audit.py``) of every pair of geoms that can meet. It is not asked of MuJoCo: its
@@ -18,7 +18,10 @@ is always looked at:
 - two boxes, or a box and a segment, are measured by the separating axes, which are all there are;
 - a cylinder is held to the separating axes of a prism inscribed in it, and measured along them as
   the cylinder it is. The prism falls short of the cylinder by at most ``r (1 - cos(pi / n))``, so the
-  value is at most that much over the true depth; ``n`` is taken for that to be under :data:`CHORD`.
+  value is at most that much over the true depth; ``n`` is taken for that to be under :data:`CHORD`;
+- a mesh is the convex hull of its vertices. What one shape can be moved by without parting from the other
+  is a convex solid too, the Minkowski difference of the two, and its faces are all the directions there are
+  (:func:`_hulls`). They are found for the pairs that no cheap direction parts.
 
 So a value over 0 is over the true depth by at most :data:`CHORD` per cylinder (or no more than what
 the caller is after: :func:`depths`). A value under 0 says that the two are apart by at least that much;
@@ -32,7 +35,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 #: The kinds of shape. A plane is the half-space below the z of its own frame.
-PLANE, SPHERE, CAPSULE, BOX, CYLINDER = range(5)
+PLANE, SPHERE, CAPSULE, BOX, CYLINDER, MESH = range(6)
 KINDS = {"plane": PLANE, "sphere": SPHERE, "capsule": CAPSULE, "box": BOX, "cylinder": CYLINDER}  # fmt: skip
 #: Metres a value may be over the true depth for each cylinder of the pair, and for a pair measured by distance.
 CHORD = 1e-4
@@ -59,16 +62,29 @@ class Shapes:
     size: np.ndarray
     pos: np.ndarray
     mat: np.ndarray
+    #: For a mesh, which of ``meshes`` it is: the vertices (V, 3) in its own frame. None when there is no mesh.
+    mesh: np.ndarray | None = None
+    meshes: tuple[np.ndarray, ...] = ()
 
     def __len__(self) -> int:
         return len(self.kind)
 
     def take(self, index) -> Shapes:
-        return Shapes(self.kind[index], self.size[index], self.pos[index], self.mat[index])  # fmt: skip
+        mesh = None if self.mesh is None else self.mesh[index]
+        return Shapes(self.kind[index], self.size[index], self.pos[index], self.mat[index], mesh, self.meshes)  # fmt: skip
+
+    def corners(self, i: int) -> np.ndarray:
+        """The vertices of shape ``i``, a mesh, turned as it is, from its own origin."""
+        return self.meshes[self.mesh[i]] @ self.mat[i].T
 
     def bound(self) -> np.ndarray:
         """The radius of each shape's bounding sphere."""
         s, k = self.size, self.kind
+        if self.mesh is not None:
+            far = [np.linalg.norm(m, axis=1).max() for m in self.meshes]
+            far = np.array([*far, 0.0])[np.where(k == MESH, self.mesh, -1)]
+            rest = replace(self, kind=np.where(k == MESH, PLANE, k), mesh=None)
+            return np.where(k == MESH, far, rest.bound())
         return np.select(
             [k == SPHERE, k == CAPSULE, k == CYLINDER, k == PLANE],
             [s[:, 0], s[:, 0] + s[:, 1], np.hypot(s[:, 0], s[:, 1]), 0.0],
@@ -235,8 +251,89 @@ def _to_solid(a: Shapes, b: Shapes) -> np.ndarray:
     return off((low + high) / 2)
 
 
+def _core(s: Shapes, i: int) -> np.ndarray:
+    """The corners of shape ``i`` from its centre: a sphere's point, a capsule's segment, a cylinder's prism."""
+    kind, size, turn = int(s.kind[i]), s.size[i], s.mat[i].T
+    if kind == MESH:
+        return s.corners(i)
+    if kind == SPHERE:
+        return np.zeros((1, 3))
+    if kind == CAPSULE:
+        return np.array([[0, 0, -size[1]], [0, 0, size[1]]]) @ turn
+    if kind == BOX:
+        return np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]) * size @ turn  # fmt: skip
+    n = int(_sides(s.take([i]))[0])
+    a = 2 * np.pi * np.arange(n) / n
+    rim = np.stack([size[0] * np.cos(a), size[0] * np.sin(a)], 1)
+    return np.concatenate([np.insert(rim, 2, z, axis=1) for z in (-size[1], size[1])]) @ turn  # fmt: skip
+
+
+def _to_triangles(corners: np.ndarray) -> float:
+    """The distance of the origin to the nearest of M triangles (M, 3, 3)."""
+    a, b, c = corners[:, 0], corners[:, 1], corners[:, 2]
+    dot = lambda x, y: np.einsum("nk,nk->n", x, y)  # noqa: E731
+    best = np.full(len(a), np.inf)
+    for p, q in ((a, b), (b, c), (c, a)):
+        way = q - p
+        t = np.clip(-dot(p, way) / np.maximum(dot(way, way), 1e-300), 0.0, 1.0)
+        best = np.minimum(best, np.linalg.norm(p + t[:, None] * way, axis=1))
+    normal = np.cross(b - a, c - a)
+    length = np.linalg.norm(normal, axis=1)
+    # Over a triangle's inside the way to its plane is the shortest: on the same side of all three edges.
+    side = np.stack([dot(np.cross(q - p, -p), normal) for p, q in ((a, b), (b, c), (c, a))])  # fmt: skip
+    over = (side >= 0).all(axis=0) & (length > 1e-14)
+    flat = np.abs(dot(a, normal)) / np.maximum(length, 1e-300)
+    return float(np.where(over, np.minimum(best, flat), best).min())
+
+
+def _hulls(a: Shapes, b: Shapes, over: float) -> tuple[np.ndarray, int]:
+    """:func:`depths` for N pairs of a shape and a mesh ``b``."""
+    from scipy.spatial import ConvexHull
+
+    round_ = a.kind[0] in (SPHERE, CAPSULE)
+    value, work = np.empty(len(a)), 0
+    for i in range(len(a)):
+        one, w = a.take([i]), b.pos[i] - a.pos[i]
+        radius = float(a.size[i, 0]) if round_ else 0.0
+        mine, theirs = _core(a, i), b.corners(i)
+
+        def reach(d):
+            if a.kind[0] == CYLINDER:
+                return _reach(one, d[None])[0]
+            return (d @ mine.T).max(axis=1)
+
+        # The way between the centres, and the axes of both frames: most pairs that are apart are parted by one.
+        d = np.concatenate([w[None], a.mat[i].T, b.mat[i].T])
+        length = np.linalg.norm(d, axis=1)
+        d = d[length > 1e-12] / length[length > 1e-12][:, None]
+        d = np.concatenate([d, -d])
+        cheap = radius + (reach(d) + (-d @ theirs.T).max(axis=1) - d @ w).min()
+        work += _LOOK
+        if cheap <= min(over, 0.0):
+            value[i] = cheap
+            continue
+        # The shapes' centres apart by ``x`` meet when x is a corner of ``a`` less one of ``b``, or between such.
+        both = (mine[:, None] - theirs[None]).reshape(-1, 3) - w
+        got = ConvexHull(both)
+        work += len(both)
+        normal, off = got.equations[:, :3], got.equations[:, 3]
+        if off.max() > 0 and round_:
+            value[i] = radius - _to_triangles(both[got.simplices])
+        elif a.kind[0] == CYLINDER:
+            value[i] = (reach(normal) + (-normal @ theirs.T).max(axis=1) - normal @ w).min()  # fmt: skip
+        else:
+            value[i] = radius - off.max()
+    return value, work
+
+
 def _alike(a: Shapes, b: Shapes, over: float) -> tuple[np.ndarray, int]:
     """:func:`depths` for N pairs of one kind each side, the kinds in order."""
+    if b.kind[0] == MESH and a.kind[0] == PLANE:
+        up, rise = a.mat[:, :, 2], b.pos - a.pos
+        low = [((b.corners(i) + rise[i]) @ up[i]).min() for i in range(len(b))]
+        return -np.array(low), len(a)
+    if b.kind[0] == MESH:
+        return _hulls(a, b, over)
     if a.kind[0] == PLANE:
         up = a.mat[:, :, 2]
         height = np.einsum("nk,nk->n", b.pos - a.pos, up)
@@ -279,25 +376,39 @@ def depths(a: Shapes, b: Shapes, over: float = 0.0) -> tuple[np.ndarray, int]:
     return value, work
 
 
-def of_model(model, data) -> Shapes:
-    """The geoms of a loaded MuJoCo model where ``data`` has them. Of the kinds the compiler writes, the
-    ground's plane included: any other is a KeyError."""
+def of_model(model, data, geoms=None) -> Shapes:
+    """The geoms of a loaded MuJoCo model where ``data`` has them, or those of the ids ``geoms``. Of the kinds the
+    compiler writes, the ground's plane included: any other is a KeyError."""
     import mujoco
 
     kinds = {int(getattr(mujoco.mjtGeom, f"mjGEOM_{name.upper()}")): kind for name, kind in KINDS.items()}  # fmt: skip
+    kinds[int(mujoco.mjtGeom.mjGEOM_MESH)] = MESH
+    at = np.arange(model.ngeom) if geoms is None else np.asarray(geoms, dtype=int)
+    kind = np.array([kinds[int(k)] for k in model.geom_type[at]], dtype=int)
+    mesh, meshes = None, ()
+    if (kind == MESH).any():
+        used, which = np.unique(model.geom_dataid[at], return_inverse=True)
+        mesh = which.reshape(-1)
+        # MuJoCo's vertices are in the frame its geom_xpos and geom_xmat are of, not the file's.
+        spans = [(model.mesh_vertadr[m], model.mesh_vertnum[m]) if m >= 0 else (0, 1) for m in used]  # fmt: skip
+        meshes = tuple(model.mesh_vert[k : k + n].astype(np.float64) for k, n in spans)
     return Shapes(
-        np.array([kinds[int(k)] for k in model.geom_type]),
-        model.geom_size.copy(),
-        data.geom_xpos.copy(),
-        data.geom_xmat.reshape(-1, 3, 3).copy(),
+        kind,
+        model.geom_size[at],
+        data.geom_xpos[at],
+        data.geom_xmat[at].reshape(-1, 3, 3),
+        mesh,
+        meshes,
     )
 
 
-def overlapping(shapes: Shapes, group: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # fmt: skip
+def overlapping(shapes: Shapes, group: np.ndarray, skip=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # fmt: skip
     """The pairs of shapes of different groups that are in each other: the lower index of each, the higher,
-    and how deep (:func:`depths`)."""
+    and how deep (:func:`depths`). ``skip(a, b)`` says which pairs of these indices are not asked about."""
     a, b = np.triu_indices(len(shapes), 1)
     other = group[a] != group[b]
+    if skip is not None:
+        other &= ~skip(a, b)
     a, b, depth = a[other], b[other], np.zeros(int(other.sum()))
     for k in range(0, len(a), _POSES):
         part = slice(k, k + _POSES)

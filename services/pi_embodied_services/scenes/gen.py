@@ -1,6 +1,10 @@
 """The scene job (``infra/gen_scene``): a spec file validated, compiled to MJCF and audited in MuJoCo.
 
-    python -m pi_embodied_services.scenes.gen --spec spec.json --out <dir> [--settle 2.0] [--penetration 0.001] [--timeout <s>]
+    python -m pi_embodied_services.scenes.gen --spec spec.json --out <dir> [--settle 2.0] [--penetration 0.001] [--timeout <s>] [--store <dir>]
+
+``--store`` is the asset store (``asset_store.py``) a spec of version 2 names records and mesh files of. The
+account of such a scene also has ``files``, the SHA-256 of every one it was made of, and ``robot`` and
+``cameras``, their names.
 
 ``<dir>`` (which must not hold a ``scene.json`` yet) gets ``spec.json`` (the spec's bytes as they
 were given), the compiled model, and ``scene.json``, the account: the format, the scene's name,
@@ -30,8 +34,9 @@ import sys
 from pathlib import Path
 
 from pi_embodied_services.scenes import audit as auditing
+from pi_embodied_services.scenes.asset_store import AssetStore
 from pi_embodied_services.scenes.compile import to_mjcf
-from pi_embodied_services.scenes.spec import FORMAT, SPEC_BYTES, SpecError, load
+from pi_embodied_services.scenes.spec import SPEC_BYTES, WIDE, SpecError, load
 
 #: The exit status of a spec refused by validation (2 is argparse's own, 3 the RL jobs' isolation refusal).
 EXIT_REFUSED = 4
@@ -68,7 +73,7 @@ def run(args) -> dict:
             f"the spec is {source.stat().st_size} bytes; at most {SPEC_BYTES} are taken"
         )
     raw = source.read_bytes()
-    scene = load(raw)
+    scene = load(raw, AssetStore(args.store) if args.store else None)
     xml = to_mjcf(scene).encode("utf-8")
     report = auditing.audit(xml.decode("utf-8"), args.settle, args.penetration)
     out.mkdir(parents=True, exist_ok=True)
@@ -76,11 +81,20 @@ def run(args) -> dict:
     (out / "spec.json").write_bytes(raw)
     (out / model).write_bytes(xml)
     body = {
-        "format": FORMAT,
+        "format": scene.spec["version"],
         "name": scene.name,
         "bodies": len(scene.bodies),
         # Only for a scene that holds some, so the account of any other is what it was.
         **({"assets": len(scene.assets)} if scene.assets else {}),
+        **(
+            {
+                "robot": scene.robot["name"] if scene.robot else None,
+                "cameras": [c["name"] for c in scene.cameras],
+                "files": list(scene.files),
+            }
+            if scene.spec["version"] == WIDE
+            else {}
+        ),
         "spec": {"file": "spec.json", "sha256": hashlib.sha256(raw).hexdigest()},
         "xml": {"file": model, "sha256": hashlib.sha256(xml).hexdigest()},
         "mujoco": report["mujoco"],
@@ -98,6 +112,7 @@ def main(argv=None) -> int:
     ap.add_argument("--settle", type=float, default=auditing.SETTLE_S)
     ap.add_argument("--penetration", type=float, default=auditing.PENETRATION)
     ap.add_argument("--timeout", type=float)
+    ap.add_argument("--store")
     args = ap.parse_args(argv)
     try:
         with ending_after(args.timeout):
