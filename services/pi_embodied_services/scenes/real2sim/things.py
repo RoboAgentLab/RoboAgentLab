@@ -22,8 +22,10 @@ SAM 3 is asked for (the name's, when left out). ``kind`` is
   ``boards`` are measured: a door is seen from one side, and its shape is boards and not a guess at the back of it;
 - ``fixed``: a thing that is not moved but wanted for itself. What is not listed is part of the surroundings.
 
-``rough`` is where a thing is about and how large. It tells like things apart and is not needed otherwise. ``in`` names the
-drawer or the door a thing goes with. ``material`` is one of :data:`MATERIALS`; left out, it is told by the words of the
+A ``prompt`` may have several names with a ``|`` between them. ``rough`` is where a thing is about and how large. It tells like things
+apart and is not needed otherwise. In place of a board it may be a spot of the recording and a size (m): ``{"gripper": "right", "at_s": 3.2,
+"size": 0.09}`` for what that gripper closes on as it takes the thing, ``{"picture": 12, "pixel": [310, 220], "size": 0.09}`` for what a picture shows
+in that row and column. ``in`` names the drawer or the door a thing goes with. ``material`` is one of :data:`MATERIALS`; left out, it is told by the words of the
 name and the prompt. A ``mass`` (kg) that was weighed goes before the volume times the density.
 """
 
@@ -37,6 +39,7 @@ import numpy as np
 
 from pi_embodied_services.scenes import spec as base
 from pi_embodied_services.scenes.real2sim import rigid
+from pi_embodied_services.scenes.real2sim.capture import SECONDS
 from pi_embodied_services.scenes.spec import SpecError
 
 FORMAT = 1
@@ -85,6 +88,19 @@ class Board:
 
 
 @dataclass(frozen=True)
+class Spot:
+    """A place the recording knows: between the fingers of a ``gripper`` at a time, or else at a pixel of a picture."""
+
+    #: How large the thing there is (m).
+    size: float
+    gripper: str | None = None
+    at_s: float = 0.0
+    picture: int = 0
+    #: Its row and column.
+    pixel: tuple[int, int] = (0, 0)
+
+
+@dataclass(frozen=True)
 class Joint:
     #: ``hinge`` or ``slide``.
     kind: str
@@ -104,7 +120,7 @@ class Thing:
     prompt: str
     kind: str = "free"
     material: str = "other"
-    rough: Board | None = None
+    rough: Board | Spot | None = None
     joint: Joint | None = None
     boards: tuple[Board, ...] = ()
     #: The door or drawer it goes with.
@@ -153,6 +169,22 @@ def _board(value, at: str) -> Board:
     )
 
 
+def _rough(value, at: str) -> Board | Spot:
+    if not isinstance(value, dict) or not {"gripper", "picture"} & set(value):
+        return _board(value, at)
+    if "gripper" in value:
+        base._object(value, at, ("gripper", "at_s", "size"), ())
+        where = {"gripper": base._name(value["gripper"], f"{at}.gripper"), "at_s": base._number(value["at_s"], f"{at}.at_s", -SECONDS, SECONDS)}  # fmt: skip
+    else:
+        base._object(value, at, ("picture", "pixel", "size"), ())
+        pixel = value["pixel"]
+        whole = [value["picture"], *(pixel if isinstance(pixel, list) and len(pixel) == 2 else [None])]  # fmt: skip
+        if not all(type(n) is int and 0 <= n < 100_000 for n in whole):
+            raise SpecError(f"{at} must name a picture by its number and a pixel by its row and column")  # fmt: skip
+        where = {"picture": whole[0], "pixel": (whole[1], whole[2])}
+    return Spot(base._number(value["size"], f"{at}.size", *base.DIMENSION), **where)
+
+
 def _joint(value, kind: str, at: str) -> Joint:
     base._object(value, at, ("origin", "axis", "range"), ())
     axis = np.array(base._vector(value["axis"], f"{at}.axis", 3, -1, 1))
@@ -165,26 +197,27 @@ def _joint(value, kind: str, at: str) -> Joint:
     return Joint(kind, origin, axis / np.linalg.norm(axis), (low, high))
 
 
-def _prompt(value, at: str) -> str:
-    """Words for a model that finds things by their names, in any language."""
-    if not isinstance(value, str) or not value.strip() or len(value) > 200 or not value.isprintable():  # fmt: skip
+def prompt(value, at: str) -> str:
+    """Words for a model that finds things by their names, in any language, or several of them with a | between."""
+    if not isinstance(value, str) or len(value) > 200 or not value.isprintable() or not all(w.strip() for w in value.split("|")):  # fmt: skip
         raise SpecError(f"{at} must be 1 to 200 printable characters")
     return value.strip()
 
 
-def _thing(value, at: str) -> Thing:
+def thing(value, at: str) -> Thing:
+    """One of a list."""
     base._object(value, at, ("name",), ("prompt", "kind", "material", "rough", "joint", "boards", "in", "mass"))  # fmt: skip
     name = base._name(value["name"], f"{at}.name")
     if name == ROOM:
         raise SpecError(f"{at}.name is {ROOM}, which is what stands around the things")
-    prompt = _prompt(value.get("prompt", name.replace("_", " ")), f"{at}.prompt")
+    words = prompt(value.get("prompt", name.replace("_", " ")), f"{at}.prompt")
     kind = value.get("kind", "free")
     if kind not in KINDS:
         raise SpecError(f"{at}.kind must be one of {', '.join(KINDS)}")
     jointed = kind in ("hinge", "slide")
     if jointed != ("joint" in value) or jointed != ("boards" in value):
         raise SpecError(f"{at}: a hinge or a slide has a joint and boards, and nothing else has")  # fmt: skip
-    material = value.get("material", material_of(f"{prompt} {name}"))
+    material = value.get("material", material_of(f"{words} {name}"))
     if material not in MATERIALS:
         raise SpecError(f"{at}.material must be one of {', '.join(MATERIALS)}")
     boards = value.get("boards", [])
@@ -192,10 +225,10 @@ def _thing(value, at: str) -> Thing:
         raise SpecError(f"{at}.boards must be a list of 1 to {MAX_BOARDS} boards")
     return Thing(
         name,
-        prompt,
+        words,
         kind,
         material,
-        _board(value["rough"], f"{at}.rough") if "rough" in value else None,
+        _rough(value["rough"], f"{at}.rough") if "rough" in value else None,
         _joint(value["joint"], kind, f"{at}.joint") if jointed else None,
         tuple(_board(b, f"{at}.boards[{i}]") for i, b in enumerate(boards)),
         None if value.get("in") is None else base._name(value["in"], f"{at}.in"),
@@ -210,14 +243,20 @@ def parse(raw: str | bytes) -> list[Thing]:
         raise SpecError(f"format must be {FORMAT}")
     if not isinstance(value["things"], list) or not 1 <= len(value["things"]) <= MAX_THINGS:  # fmt: skip
         raise SpecError(f"things must be a list of 1 to {MAX_THINGS} things")
-    out = [_thing(v, f"things[{i}]") for i, v in enumerate(value["things"])]
-    by_name = {t.name: t for t in out}
-    if len(by_name) != len(out):
+    return checked([thing(v, f"things[{i}]") for i, v in enumerate(value["things"])])
+
+
+def checked(things: list[Thing]) -> list[Thing]:
+    """The things, when they can be a list together; else SpecError."""
+    by_name = {t.name: t for t in things}
+    if len(by_name) != len(things):
         raise SpecError("things has a name twice")
-    for i, t in enumerate(out):
+    if not 1 <= len(things) <= MAX_THINGS:
+        raise SpecError(f"there must be 1 to {MAX_THINGS} things")
+    for i, t in enumerate(things):
         if t.inside is not None and (t.inside not in by_name or by_name[t.inside].joint is None):  # fmt: skip
             raise SpecError(f"things[{i}].in must name a hinge or a slide of the list")
-    return out
+    return things
 
 
 def load(path: str | Path) -> list[Thing]:

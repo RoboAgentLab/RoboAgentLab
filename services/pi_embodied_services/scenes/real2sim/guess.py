@@ -383,8 +383,8 @@ def _by_pixels(segmenter: Segmenter, p: Picture, rgb: np.ndarray, depth: np.ndar
 
 
 def along_with(guesses: list[Guess], before: Mapping[str, np.ndarray]) -> list[Guess]:
-    """The guesses that are not sure, shifted as their sure neighbours were: ``before`` has the middles of all of them from before."""
-    sure = [g for g in guesses if g.sure]
+    """The guesses that are not sure, shifted as their sure neighbours were: ``before`` has the middles from before, of all that had one."""
+    sure = [g for g in guesses if g.sure and g.thing.name in before]
     if not sure:
         return guesses
     where = np.array([before[g.thing.name] for g in sure])

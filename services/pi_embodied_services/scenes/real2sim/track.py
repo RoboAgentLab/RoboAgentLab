@@ -29,6 +29,7 @@ import numpy as np
 
 from pi_embodied_services.scenes.real2sim import rigid
 from pi_embodied_services.scenes.real2sim.capture import Gripper, Hold, Recording
+from pi_embodied_services.scenes.real2sim.holds import SHORTEST
 from pi_embodied_services.scenes.real2sim.things import Joint, Thing
 
 #: How near a thing has to come to the line the fingers close on to be what they hold, by its kind (m); and how long after
@@ -204,10 +205,34 @@ def _off_line(points: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
     return float(np.linalg.norm(points - a - share[:, None] * along, axis=1).min())
 
 
-def assigned(grippers: Mapping[str, Gripper], things: Mapping[str, tuple[Thing, np.ndarray]], holds: Iterable[Hold], joints: Mapping[str, Joint] | None = None) -> tuple[dict[str, Way], list[Hold]]:  # fmt: skip
+def _apart(
+    from_s: float, to_s: float, rows: Iterable[Segment]
+) -> list[tuple[float, float]]:
+    """What is left of a time outside of some others, without what is too short to be a hold."""
+    out, at = [], from_s
+    for s in sorted(rows, key=lambda s: s.from_s):
+        if s.to_s > at and s.from_s < to_s:
+            out.append((at, s.from_s))
+            at = s.to_s
+    return [(a, b) for a, b in [*out, (at, to_s)] if b - a >= SHORTEST]
+
+
+def settled(holds: Iterable[Hold], held: Mapping[str, list[Segment]]) -> list[Hold]:
+    """The holds with those that ``held`` says of a thing in place of what was found of the same gripper at those times."""
+    said = [(name, s) for name, rows in held.items() for s in rows if s.mode != REST]
+    out = [Hold(s.mode, s.from_s, s.to_s, name) for name, s in said]
+    for h in holds:
+        mine = [s for _, s in said if s.mode == h.gripper]
+        out += [replace(h, from_s=a, to_s=b) for a, b in _apart(h.from_s, h.to_s, mine)] if mine else [h]  # fmt: skip
+    return sorted(out, key=lambda h: (h.from_s, h.gripper))
+
+
+def assigned(grippers: Mapping[str, Gripper], things: Mapping[str, tuple[Thing, np.ndarray]], holds: Iterable[Hold], joints: Mapping[str, Joint] | None = None, held: Mapping[str, list[Segment]] | None = None) -> tuple[dict[str, Way], list[Hold]]:  # fmt: skip
     """What each hold is of, and how the things go by that. ``things`` are points on each where it is at first, ``joints``
     those of doors and drawers in the same scene (their own, when left out). A hold that names nothing is of what is nearest to the line its fingers close
-    on, where that is near enough. A thing two grippers have goes with the first of them until that lets go."""
+    on, where that is near enough. A thing two grippers have goes with the first of them until that lets go. ``held`` is what is known of who
+    has a thing when; at those times it goes by that alone."""
+    held = held or {}
     joints = {n: t.joint for n, (t, _) in things.items()} if joints is None else joints
     ways = {n: Way(joint=joints.get(n)) for n in things}
 
@@ -215,21 +240,31 @@ def assigned(grippers: Mapping[str, Gripper], things: Mapping[str, tuple[Thing, 
         inside = things[name][0].inside
         return replace(ways[name], within=ways[inside]) if inside in ways else ways[name]  # fmt: skip
 
-    named = []
-    for h in sorted(holds, key=lambda h: (h.from_s, h.gripper)):
+    named, order = [], lambda x: (x[0].from_s, x[0].gripper)
+    waiting = sorted(((h, True) for h in holds), key=order)
+    while waiting:
+        h, whole = waiting.pop(0)
         gripper = grippers[h.gripper]
         if h.thing is None:
             at = min(h.from_s + LOOK_AFTER, (h.from_s + h.to_s) / 2)
             ends = gripper.pinch(at)
             best = None
             for name, (thing, points) in things.items():
+                if any(s.mode == REST and s.from_s <= at <= s.to_s for s in held.get(name, ())):  # fmt: skip
+                    continue
                 off = _off_line(rigid.put(way_of(name).gone(grippers, at), points), *ends)  # fmt: skip
                 reach = CLOTH_REACH if thing.material == "cloth" else REACH[thing.kind]
                 if off < reach and (best is None or off < best[0]):
                     best = off, name
             h = replace(h, thing=best and best[1])
-        named.append(h)
-        if h.thing in things:
+        if whole:
+            named.append(h)
+        told = held.get(h.thing, ())
+        if whole and told and Segment(h.gripper, h.from_s, h.to_s) not in told:
+            # What is left of it beside the times that are settled, each in its turn.
+            left = [(replace(h, from_s=a, to_s=b), False) for a, b in _apart(h.from_s, h.to_s, told)]  # fmt: skip
+            waiting = sorted([*waiting, *left], key=order)
+        elif h.thing in things:
             way = way_of(h.thing)
             start = max([h.from_s, *(g.to_s for g in way.grasps)])
             if start < h.to_s:
@@ -264,16 +299,22 @@ def by_holds(recording: Recording, ways: Mapping[str, Way], holds: Iterable[Hold
     for h in sorted(holds, key=lambda h: h.from_s):
         rows, at = had[h.gripper], h.from_s
         way = ways.get(h.thing)
+
+        def beside(a: float, b: float) -> Held:
+            """What the gripper does in a time in which the thing does not go with it."""
+            other = way and any(g.gripper != h.gripper and g.from_s < b and g.to_s > a for g in way.grasps)  # fmt: skip
+            return Held(a, b, h.thing, WITH_THE_OTHER) if other else Held(a, b, None, SOMETHING_ELSE)  # fmt: skip
+
         for g in way.grasps if way else ():
             a, b = max(g.from_s, h.from_s), min(g.to_s, h.to_s)
             if g.gripper != h.gripper or b <= a:
                 continue
             if a > at:
-                rows.append(Held(at, a, h.thing, WITH_THE_OTHER))
+                rows.append(beside(at, a))
             rows.append(Held(a, b, h.thing, CARRIES))
             at = b
         if at < h.to_s:
-            rows.append(Held(at, h.to_s, h.thing, WITH_THE_OTHER) if way else Held(at, h.to_s, None, SOMETHING_ELSE))  # fmt: skip
+            rows.append(beside(at, h.to_s))
     index = np.array([p.index for p in recording.pictures])
     moves = np.array([[w.gone(recording.grippers, t) for t in times] for w in ways.values()])  # fmt: skip
     moves = moves.reshape(len(ways), len(times), 4, 4)

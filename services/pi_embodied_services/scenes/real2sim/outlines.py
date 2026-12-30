@@ -11,7 +11,8 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping
+from collections import Counter
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -23,9 +24,10 @@ from pi_embodied_services.scenes.real2sim.capture import Hold, Picture, Recordin
 from pi_embodied_services.scenes.real2sim.guess import WIDE, Guess
 from pi_embodied_services.scenes.real2sim.labels import Labels
 from pi_embodied_services.scenes.real2sim.segment import Segmenter
-from pi_embodied_services.scenes.real2sim.things import MAX_THINGS, Thing
-from pi_embodied_services.scenes.real2sim.track import Way
+from pi_embodied_services.scenes.real2sim.things import MAX_THINGS, Spot, Thing
+from pi_embodied_services.scenes.real2sim.track import Segment, Way
 from pi_embodied_services.scenes.real2sim.votes import HAND, grown
+from pi_embodied_services.scenes.spec import SpecError
 
 #: What takes the pictures belongs to no place, nor does what works in them.
 HANDS = ("person", "hand", "arm", "robot gripper", "handheld device")
@@ -91,11 +93,31 @@ def _ball(at: np.ndarray, radius: float, n: int = 400) -> np.ndarray:
     return at + radius * out / np.linalg.norm(out, axis=1, keepdims=True) * np.cbrt(rng.random((n, 1)))  # fmt: skip
 
 
-def _first_guess(thing: Thing, known: Mapping[str, np.ndarray]) -> Guess | None:
+def _spot(recording: Recording, spot: Spot) -> np.ndarray:
+    """Where a spot of the recording is in its world."""
+    if spot.gripper is not None:
+        if spot.gripper not in recording.grippers:
+            raise SpecError(f"a rough place names {spot.gripper}, which is no gripper of the recording")  # fmt: skip
+        return np.mean(recording.grippers[spot.gripper].pinch(spot.at_s), axis=0)
+    p = next((p for p in recording.pictures if p.index == spot.picture), None)
+    if p is None:
+        raise SpecError(f"a rough place names picture {spot.picture}, which the recording does not have")  # fmt: skip
+    depth, (row, col) = recording.depth(p), spot.pixel
+    near = np.zeros(0) if depth is None else depth[max(row - 3, 0) : row + 4, max(col - 3, 0) : col + 4]  # fmt: skip
+    if not (near > 0).any():
+        raise SpecError(f"a rough place names row {row}, column {col} of picture {spot.picture}, where no depth was measured")  # fmt: skip
+    far = float(np.median(near[near > 0]))
+    return rigid.put(p.cam2world, far * (np.linalg.inv(p.camera.K) @ [col, row, 1.0]))
+
+
+def _first_guess(recording: Recording, thing: Thing, known: Mapping[str, np.ndarray]) -> Guess | None:  # fmt: skip
     if thing.name in known:
         return Guess(thing, known[thing.name], "an earlier round", sure=True)
     if thing.boards:
         return Guess(thing, np.concatenate([_filled(b) for b in thing.boards]), "the list")  # fmt: skip
+    if isinstance(thing.rough, Spot):
+        ball = _ball(_spot(recording, thing.rough), 0.36 * thing.rough.size)
+        return Guess(thing, ball, "a spot of the recording", sure=True)
     return None if thing.rough is None else Guess(thing, _filled(thing.rough), "the list")  # fmt: skip
 
 
@@ -124,13 +146,15 @@ def guessed(recording: Recording, segmenter: Segmenter, things: list[Thing], giv
         names = [h.thing] if h.thing else [t.name for t in things if h.from_s >= first + AT_FIRST]  # fmt: skip
         for name in names:
             until[name] = min(until.get(name, math.inf), h.from_s - 0.3)
-    guesses = [g for t in things if (g := _first_guess(t, known)) is not None]
-    before = {g.thing.name: g.middle for g in guesses}
+    guesses = [g for t in things if (g := _first_guess(recording, t, known)) is not None]  # fmt: skip
+    # A spot is where it is, and says nothing of how far off the places of the list are.
+    spots = {t.name for t in things if isinstance(t.rough, Spot) and t.name not in known}  # fmt: skip
+    before = {g.thing.name: g.middle for g in guesses if g.thing.name not in spots}
     pictures = [p for p in recording.pictures if p.camera.on is None and p.depth is not None]  # fmt: skip
     if pictures:
         if any(g.sure for g in guesses):
             guesses = guess.along_with(guesses, before)
-        unplaced = [t for t in things if t.name not in before]
+        unplaced = [t for t in things if t.name not in before and t.name not in spots]
         words = {t.prompt for t in unplaced} | {g.thing.prompt for g in guesses if not g.sure}  # fmt: skip
         early = [p for p in pictures if p.time_s < min(until.values(), default=math.inf)]  # fmt: skip
         early = early or pictures
@@ -139,21 +163,29 @@ def guessed(recording: Recording, segmenter: Segmenter, things: list[Thing], giv
         guesses += guess.named(unplaced, guesses, seen, until)
         # What a gripper has at the first moment is not looked for on the table.
         soon = {h.thing for h in given if h.from_s < first + AT_FIRST}
-        guesses = guess.along_with(guesses, {**before, **{g.thing.name: g.middle for g in guesses if g.thing.name not in before}})  # fmt: skip
+        guesses = guess.along_with(guesses, {**before, **{g.thing.name: g.middle for g in guesses if g.thing.name not in before and g.thing.name not in spots}})  # fmt: skip
         guesses = guess.felt(guesses, recording, segmenter, _spread(early, ASKED_AGAIN), until, soon)  # fmt: skip
     return {g.thing.name: g for g in guesses}
 
 
-def handled(recording: Recording, things: list[Thing], guesses: dict[str, Guess], given: list[Hold]) -> tuple[list[Thing], dict[str, Guess], list[Hold], dict[str, Way], list[str]]:  # fmt: skip
-    """What each hold is of. Also the things and the guesses with those that only a gripper has shown, and their names."""
+def holds_of(recording: Recording, held: Mapping[str, list[Segment]]) -> list[Hold]:
+    """The holds of a recording, with those that are settled as they are."""
     start = first_moment(recording)
     # What a gripper holds soon after the first moment it held then, whatever moment its pads speak.
-    given = [replace(h, from_s=start) if h.from_s < start + AT_FIRST else h for h in given]  # fmt: skip
+    given = [replace(h, from_s=start) if h.from_s < start + AT_FIRST else h for h in holds.of(recording)]  # fmt: skip
+    return tracks.settled(given, held)
+
+
+def handled(recording: Recording, things: list[Thing], guesses: dict[str, Guess], given: list[Hold], held: Mapping[str, list[Segment]] | None = None, dropped: Collection[str] = ()) -> tuple[list[Thing], dict[str, Guess], list[Hold], dict[str, Way], list[str]]:  # fmt: skip
+    """What each hold is of. Also the things and the guesses with those that only a gripper has shown, and their names. Of those
+    the ``dropped`` are not made: their holds are of nothing."""
+    start = first_moment(recording)
     things, guesses, missed = list(things), dict(guesses), []
+    shown, nothing = Counter(), set()
     for _ in range(len(given) + 1):
         near = {n: (g.thing, g.points) for n, g in guesses.items()}
-        ways, named = tracks.assigned(recording.grippers, near, given)
-        alone = next((h for h in named if h.thing not in guesses and h.to_s - h.from_s > MISSED), None)  # fmt: skip
+        ways, named = tracks.assigned(recording.grippers, near, given, held=held)
+        alone = next((h for h in named if h.thing not in guesses and h.to_s - h.from_s > MISSED and (h.gripper, h.from_s) not in nothing), None)  # fmt: skip
         if alone is None or len(things) >= MAX_THINGS:
             break
         # Of the list's own things only one that was found nowhere can be what this is.
@@ -161,8 +193,11 @@ def handled(recording: Recording, things: list[Thing], guesses: dict[str, Guess]
         if len(nowhere) == 1:
             thing = nowhere[0]
         else:
-            n = sum(m.startswith(f"held_{alone.gripper}") for m in missed) + 1
-            thing = Thing(f"held_{alone.gripper}_{n}", "object")
+            shown[alone.gripper] += 1
+            thing = Thing(f"held_{alone.gripper}_{shown[alone.gripper]}", "object")
+            if thing.name in dropped:
+                nothing.add((alone.gripper, alone.from_s))
+                continue
             things.append(thing)
             missed.append(thing.name)
         middle = np.mean(recording.grippers[alone.gripper].pinch(alone.from_s), axis=0)
@@ -392,12 +427,13 @@ def _worth(mask: np.ndarray, score: float, rough: np.ndarray, boards: bool, dept
     return None if off > 0.25 else over + 0.15 * score - off
 
 
-def found(recording: Recording, segmenter: Segmenter, things: list[Thing], known: Mapping[str, np.ndarray] | None = None) -> Outlines:  # fmt: skip
+def found(recording: Recording, segmenter: Segmenter, things: list[Thing], known: Mapping[str, np.ndarray] | None = None, held: Mapping[str, list[Segment]] | None = None, dropped: Collection[str] = ()) -> Outlines:  # fmt: skip
     """The outlines of the things of a list. ``known`` are points on those an earlier round has made and placed, in the recording's
-    world: their own shape tells them from their like beside them better than a rough one."""
-    given = holds.of(recording)
+    world: their own shape tells them from their like beside them better than a rough one. ``held`` is what is known of who has a thing when,
+    and ``dropped`` names what is not to be made of a gripper's holds."""
+    given = holds_of(recording, held or {})
     guesses = guessed(recording, segmenter, things, given, known or {})
-    things, guesses, named, ways, missed = handled(recording, things, guesses, given)
+    things, guesses, named, ways, missed = handled(recording, things, guesses, given, held, dropped)  # fmt: skip
     outliner = Outliner(recording, segmenter, things, guesses, ways, missed)
     sharp = Sharp(recording)
     labels = Labels(tuple(t.name for t in things))

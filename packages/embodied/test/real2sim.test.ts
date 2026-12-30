@@ -64,6 +64,7 @@ const account = (name = "bench", over: (a: Reconstruction) => void = () => {}): 
 			can: { ...made, prompt: "soda can", kind: "free", asset: CAN, size_mm: [60, 60, 90], carried_by: ["right"], fit: { overlap: 0.96, pictures: 20, shape_by: "sam-3d-objects", stands_on: "board" } },
 			door: { ...made, prompt: "cabinet door", kind: "hinge", asset: null, size_mm: [400, 18, 600], carried_by: [], fit: { overlap: 0.91, pictures: 12, shape_by: "boards" } },
 		}, // biome-ignore format: a table
+		corrections: null,
 		left_out: [],
 		room: { asset: ROOM, pieces: 12 },
 		holds: { right: [{ from_s: 1, to_s: 3, object: "can", role: "carries" }] },
@@ -138,6 +139,7 @@ test("an account that is no reconstruction's is refused, field by field", () => 
 		[(a) => { a.things.can.fit.overlap = 1.2; }, "can does not say how it fits the pictures"],
 		[(a) => { delete a.things.can.collider.good; }, "can has no gates on its collider"],
 		[(a) => { a.things.can.mass_kg = null; }, "can has no mass, friction or pieces"],
+		[(a) => { delete a.corrections; }, "corrections is neither null nor an object"],
 		[(a) => { a.left_out = [{ name: "cup" }]; }, "left_out is not a list of things with the reason"],
 		[(a) => { delete a.options; }, "made_with or options is missing"],
 	]; // biome-ignore format: a table
@@ -171,7 +173,10 @@ test("what is left out, fits badly, collides as something else or is lost makes 
 
 test("the record of a scene made from a recording says what it was made from", (t) => {
 	const store = tmp(t);
-	const block = recordingOf({ made: account(), replay: replay() }, sceneOf());
+	const known = { format: 1, names: { can: "can|tin" } };
+	const made = account("bench", (a) => { a.corrections = known; }); // biome-ignore format: one line
+	const block = recordingOf({ made, replay: replay() }, sceneOf());
+	assert.deepEqual(block.corrections, known);
 	assert.equal(block.things.can.moved, 0.0002);
 	assert.equal(block.things.door.moved, null);
 	assert.deepEqual(block.replay, {
@@ -242,7 +247,7 @@ const WORDS = ["--recording", "rec", "--things", "things.json", "--assets", "ass
 test("the launcher takes a recording to an audited scene and stores it", (t) => {
 	const work = tmp(t);
 	python(work, { "scenes.real2sim": reconstructed(), "scenes.gen": scene() });
-	const ran = launch(work, [...WORDS, "--store", join(work, "records"), "--gripper", "right=hand.json", "--seeds", "3", "--settle", "1"]); // biome-ignore format: one line
+	const ran = launch(work, [...WORDS, "--store", join(work, "records"), "--corrections", "known.json", "--gripper", "right=hand.json", "--seeds", "3", "--settle", "1"]); // biome-ignore format: one line
 	assert.equal(ran.status, 0, ran.stderr);
 	assert.match(ran.stderr, /^outlines: 40 s$/m);
 	const said = JSON.parse(ran.stdout);
@@ -254,7 +259,7 @@ test("the launcher takes a recording to an audited scene and stores it", (t) => 
 	assert.equal(stored.id, said.record);
 	assert.deepEqual(stored.produced_by.params, { rounds: 1, seeds: 2, keep: 2, patience: 1 });
 	const calls = readFileSync(join(work, "calls"), "utf8").split("---\n");
-	assert.match(calls[0], /^scenes\.real2sim\n-m\npi_embodied_services\.scenes\.real2sim\n--recording=\/.*\/rec\n--things=\/.*\/things\.json\n--store=\/.*\/assets\n--out=.*\/out\/reconstruction\n--seeds=3\n--gripper=right=\/.*\/hand\.json\n$/); // biome-ignore format: one line
+	assert.match(calls[0], /^scenes\.real2sim\n-m\npi_embodied_services\.scenes\.real2sim\n--recording=\/.*\/rec\n--things=\/.*\/things\.json\n--corrections=\/.*\/known\.json\n--store=\/.*\/assets\n--out=.*\/out\/reconstruction\n--seeds=3\n--gripper=right=\/.*\/hand\.json\n$/); // biome-ignore format: one line
 	assert.match(calls[1], /^scenes\.gen\n.*\n.*\n--spec\n.*\/out\/reconstruction\/spec\.json\n--out\n.*\/out\/scene\n--store\n\/.*\/assets\n--settle\n1\n$/); // biome-ignore format: one line
 	// Another run does not write over it.
 	assert.match(launch(work, WORDS).stderr, /real2sim\.json already exists/);

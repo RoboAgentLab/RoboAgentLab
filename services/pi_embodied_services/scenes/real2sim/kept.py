@@ -22,11 +22,11 @@ from pi_embodied_services.scenes.real2sim.place import Placing
 from pi_embodied_services.scenes.real2sim.placed import Placed, Shape
 from pi_embodied_services.scenes.real2sim.shapes import Candidate
 from pi_embodied_services.scenes.real2sim.surroundings import Surroundings
-from pi_embodied_services.scenes.real2sim.things import Board, Joint, Thing
+from pi_embodied_services.scenes.real2sim.things import Board, Joint, Spot, Thing
 from pi_embodied_services.scenes.real2sim.track import Grasp, Way
 
 #: What a file may hold, by name.
-KINDS = {k.__name__: k for k in (Board, Candidate, Collider, CutOut, Grasp, Guess, Hold, Joint, Labels, Mesh, Outlines, Placed, Placing, Shape, Surroundings, Thing, Way)}  # fmt: skip
+KINDS = {k.__name__: k for k in (Board, Candidate, Collider, CutOut, Grasp, Guess, Hold, Joint, Labels, Mesh, Outlines, Placed, Placing, Shape, Spot, Surroundings, Thing, Way)}  # fmt: skip
 
 
 def write(path: Path, raw: bytes) -> None:

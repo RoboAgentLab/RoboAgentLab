@@ -1,7 +1,7 @@
 """The reconstruction job (``infra/real2sim``): a recording in, a scene out, stage by stage.
 
     python -m pi_embodied_services.scenes.real2sim --recording <dir> --things <list.json> --store <dir> --out <dir>
-        [--sam3 <url>] [--sam3d <url>] [--gripper <name>=<gripper.json>]... [--until <stage>] [--again <stage>]
+        [--corrections <file.json>] [--sam3 <url>] [--sam3d <url>] [--gripper <name>=<gripper.json>]... [--until <stage>] [--again <stage>]
         [--rounds 1] [--seeds 2] [--keep 2] [--device cpu|cuda] [--workers 2] [--patience 1.0]
 
     stage       what it makes                                              with
@@ -14,21 +14,22 @@
     scene       spec.json and reconstruction.json                          MuJoCo
     replay      the recorded grippers once more, in the scene: replay.json MuJoCo
 
-``capture.py`` states the recording's format and ``things.py`` that of the list. ``--store`` is the asset store the records and meshes go
+``capture.py`` states the recording's format, ``things.py`` that of the list, and ``corrections.py`` that of what is known better than the list
+and the stages: things to add or to leave out, other words for them, who had what when. ``--store`` is the asset store the records and meshes go
 to, and which ``scenes.gen`` then needs with the spec. ``--sam3`` and ``--sam3d`` are the services ``components/sam3_server.py`` and
 ``components/sam3d_server.py``; each is only asked by the stages that name it above.
 
 ``<out>`` keeps what every stage made under ``stages/``, and one that is there is not made again: a run that was stopped goes on where it
 was, on another machine too. ``--until`` ends after a stage. ``--again`` makes a stage and all after it anew. A folder of another recording,
-another list or other options is refused. With more ``--rounds`` the first three stages are gone through again (as ``outlines-2`` and so
+another list, other corrections or other options is refused. With more ``--rounds`` the first three stages are gone through again (as ``outlines-2`` and so
 on), now that the things' own shapes tell them from their like beside them; what is seen as before keeps its shapes.
 
 ``--gripper`` gives a model for the replay (``verify.py`` states its format); a gripper without one is its two pads. ``--device cuda`` draws
 through nvdiffrast, in one process whatever ``--workers`` says. ``--patience`` is by how much longer CoACD may take over a cut than it
 is given.
 
-Exit 0 when the last stage asked for is done, and the path of what it made is the last line printed; 4 when the recording, the list or
-the scene is refused; 1 on anything else. The reason is the last line of stderr.
+Exit 0 when the last stage asked for is done, and the path of what it made is the last line printed; 4 when the recording, the list, the
+corrections or the scene is refused; 1 on anything else. The reason is the last line of stderr.
 """
 
 from __future__ import annotations
@@ -51,6 +52,7 @@ from pi_embodied_services.scenes.asset_store import AssetStore
 from pi_embodied_services.scenes.gen import EXIT_REFUSED
 from pi_embodied_services.scenes.real2sim import (
     collide,
+    corrections,
     cutouts,
     ground,
     kept,
@@ -102,6 +104,9 @@ class Job:
         self.recording = Recording.load(args.recording)
         self.list = Path(args.things).read_bytes()
         self.things = listed.parse(self.list)
+        self.said = corrections.read(args.corrections) if args.corrections else None
+        known = corrections.parse(self.said) if self.said else corrections.Corrections()
+        self.things, self.known = known.of(self.things, self.recording), known
         self.drawer = render.drawer(args.device)
         self.workers = 1 if args.device == "cuda" else args.workers
         self.order = [_named(s, n) for n in range(1, args.rounds + 1) for s in ROUND] + list(AFTER)  # fmt: skip
@@ -113,12 +118,13 @@ class Job:
     def _claim(self) -> None:
         """The folder is this run's, or none's yet, and holds nothing of what is to be made again."""
         mine = {"recording": self.recording.sha256, "things": hashlib.sha256(self.list).hexdigest()}  # fmt: skip
+        mine["corrections"] = self.said and hashlib.sha256(self.said).hexdigest()
         mine |= {o: getattr(self.args, o) for o in OPTIONS}
         path = self.stages / "run.json"
         theirs = json.loads(path.read_text()) if path.exists() else mine
         apart = [k for k in mine if mine[k] != theirs.get(k)]
         if apart and self.args.again != self.order[0]:
-            raise SpecError(f"{self.out} holds a run with another {' and '.join(apart)}: name another folder, or begin --again {self.order[0]}")  # fmt: skip
+            raise SpecError(f"{self.out} holds a run that differs in its {' and '.join(apart)}: name another folder, or begin --again {self.order[0]}")  # fmt: skip
         if self.args.again:
             anew = self.order[self.order.index(self.args.again) :]
             old = [
@@ -182,7 +188,7 @@ class Job:
             # What the list had missed is a thing like any other once it has a shape.
             things = [t for t in before[0].things if t.name not in before[0].missed or t.name in known]  # fmt: skip
         a, b, c = (_named(s, n) for s in ROUND)
-        got = self.done(a, lambda: outlines.found(self.recording, self.segmenter, things, known))  # fmt: skip
+        got = self.done(a, lambda: outlines.found(self.recording, self.segmenter, things, known, self.known.held, self.known.dropped))  # fmt: skip
         if self.ends(a):
             return None
         shaped = self.shapes_of(b, got, _named("shapes", n - 1) if n > 1 else None)
@@ -242,6 +248,7 @@ class Job:
                 for p in placing.things
                 if p.thing.name in built.things
             },
+            "corrections": self.said and json.loads(self.said),
             "missed": got.missed,
             "left_out": placing.left_out + built.left_out,
             "ground": placing.ground,
@@ -365,6 +372,7 @@ def main(argv=None, *, segmenter: Segmenter | None = None, modeller: Modeller | 
     ap = argparse.ArgumentParser(prog="python -m pi_embodied_services.scenes.real2sim", description=__doc__.split("\n\n")[0])  # fmt: skip
     ap.add_argument("--recording", required=True)
     ap.add_argument("--things", required=True)
+    ap.add_argument("--corrections")
     ap.add_argument("--store", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--sam3", default=SAM3)

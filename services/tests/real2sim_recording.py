@@ -20,6 +20,7 @@ from pi_embodied_services.scenes.real2sim import (  # fmt: skip
 from pi_embodied_services.scenes.real2sim import track as tracks
 from pi_embodied_services.scenes.real2sim.labels import Labels
 from pi_embodied_services.scenes.real2sim.placed import Placed, Shape
+from pi_embodied_services.scenes.real2sim.segment import Segmenter
 from pi_embodied_services.scenes.real2sim.things import Thing
 
 SIZE = (160, 120)
@@ -80,11 +81,12 @@ def meshes(time_s: float):
     ]
 
 
-class Colours:
-    """Stands for SAM 3 (``segment.Segmenter``): a thing is what has its colour, and of the names in ``many`` every piece that has it.
+class Colours(Segmenter):
+    """A segmenter that asks no SAM 3: a thing is what has its colour, and of the names in ``many`` every piece that has it.
     ``blind`` to some names, it finds those things by a pixel alone."""
 
     def __init__(self, of=None, blind=(), many=()):
+        super().__init__(None)
         self.of, self.blind, self.many = of or COLOURS, set(blind), set(many)
 
     def _pieces(self, rgb, name):
@@ -92,18 +94,14 @@ class Colours:
         mine = (near.argmin(axis=0) == list(self.of).index(name)) & (near.min(axis=0) < 90)  # fmt: skip
         return ndimage.label(mine)[0] if name in self.many else mine.astype(int)
 
-    def named(self, rgb, words, least):
-        if words not in self.of or words in self.blind:
+    def _ask(self, rgb, least, *, text_prompt=None, point=None):
+        if point is not None:
+            pieces = [self._pieces(rgb, name) for name in self.of]
+            return [(p == p[tuple(point)], 0.8) for p in pieces if p[tuple(point)]][:1]
+        if text_prompt not in self.of or text_prompt in self.blind:
             return []
-        pieces = self._pieces(rgb, words)
+        pieces = self._pieces(rgb, text_prompt)
         return [(pieces == k, 0.9) for k in range(1, pieces.max() + 1) if (pieces == k).sum() > 3]  # fmt: skip
-
-    def at(self, rgb, row, col, least):
-        for name in self.of:
-            pieces = self._pieces(rgb, name)
-            if pieces[row, col]:
-                return [(pieces == pieces[row, col], 0.8)]
-        return []
 
 
 class Lots:

@@ -63,6 +63,9 @@ export type Reconstruction = {
 	/** The scene from the recording's world, by rows. */
 	scene_from_recording: number[][];
 	things: Record<string, Made>;
+	/** What was known better than the list of things and the stages, as it was given (`scenes/real2sim/corrections.py`); null
+	 * when nothing was. */
+	corrections: Record<string, unknown> | null;
 	left_out: LeftOut[];
 	/** The room: null where the recording has no depth. */
 	room: { asset: string; pieces: number } | null;
@@ -91,6 +94,7 @@ export type SceneRecording = Reconstruction["recording"] & {
 	scene_from_recording: number[][];
 	/** Per thing, with how far it moved while the scene settled. */
 	things: Record<string, Made & { moved: number | null }>;
+	corrections: Record<string, unknown> | null;
 	left_out: LeftOut[];
 	made_with: Record<string, string | null>;
 	/** Seconds in which the grippers had something, and in either run those in which it went with them and those in which
@@ -129,6 +133,7 @@ export function accountError(t: unknown): string | undefined {
 	}
 	if (things.filter(([, o]) => o.asset !== null).length > MAX_WIDE_ASSETS)
 		return `things names more than ${MAX_WIDE_ASSETS} assets`;
+	if (a.corrections !== null && !isObject(a.corrections)) return "corrections is neither null nor an object";
 	const left = a.left_out;
 	if (!Array.isArray(left) || left.some((g) => typeof g?.name !== "string" || typeof g.why !== "string"))
 		return "left_out is not a list of things with the reason";
@@ -219,6 +224,7 @@ export function recordingOf(
 				},
 			]), // biome-ignore format: a table
 		),
+		corrections: made.corrections,
 		left_out: made.left_out,
 		made_with: made.made_with,
 		replay: replay && {

@@ -24,13 +24,16 @@ LIST = {
 }
 
 
-def run(folder, *more, things=LIST, lots=None):
+def run(folder, *more, things=LIST, lots=None, known=None):
     """The job's exit status, and who made the shapes."""
     if not (folder / "rec").exists():
         made.make(folder / "rec", before=8, after=2, held=3, times=2)
     (folder / "things.json").write_text(json.dumps(things))
     lots = lots or made.Lots(tries=(((1.06, 0.93, 1.04), (0.008, -0.006, 0.004)),))
     words = ["--recording", folder / "rec", "--things", folder / "things.json", "--store", folder / "store", "--out", folder / "out"]  # fmt: skip
+    if known is not None:
+        (folder / "known.json").write_text(json.dumps({"format": 1, **known}))
+        words += ["--corrections", folder / "known.json"]
     words = [*map(str, words), "--seeds", "1", "--keep", "1", "--workers", "1", *more]
     return cli.main(words, segmenter=made.Colours(), modeller=lots), lots
 
@@ -64,11 +67,16 @@ def test_a_folder_of_another_run_is_refused(folder, capsys):
     other = {**LIST, "things": LIST["things"][:1]}
     assert run(folder, "--until", "outlines", things=other)[0] == gen.EXIT_REFUSED
     said = capsys.readouterr().err.strip().splitlines()[-1]
-    assert said.startswith("scenes.real2sim: ") and "another things" in said
+    assert said.startswith("scenes.real2sim: ") and "differs in its things" in said
     before = sorted((folder / "out" / "stages").iterdir())
     assert run(folder, "--until", "room", "--again", "track", "--patience", "2")[0] == gen.EXIT_REFUSED  # fmt: skip
     assert sorted((folder / "out" / "stages").iterdir()) == before
     assert run(folder, "--until", "nowhere")[0] == 1
+    # What is known better makes it another run, and has to be of the things of the list.
+    assert run(folder, "--until", "room", known={"names": {"can": "can"}})[0] == gen.EXIT_REFUSED  # fmt: skip
+    assert "differs in its corrections" in capsys.readouterr().err
+    assert run(folder, "--until", "room", known={"drop": ["cup"]})[0] == gen.EXIT_REFUSED  # fmt: skip
+    assert "corrections.drop has cup" in capsys.readouterr().err
 
 
 def test_the_track_is_in_the_recordings_own_world(folder):
@@ -86,6 +94,23 @@ def test_the_track_is_in_the_recordings_own_world(folder):
     for k in np.flatnonzero(t > made.TO_S):
         there = rigid.put(moves[i, k], made.CAN_AT[:3, 3])
         assert np.linalg.norm(there - made.CAN_LATER[:3, 3]) < 0.004
+
+
+def test_what_is_known_better_is_held_to(tmp_path):
+    # The list calls the can what no picture shows, has a thing too many, and the gripper is said to have let go earlier than it did.
+    things = {**LIST, "things": [{"name": "can", "prompt": "tin of beans"}, LIST["things"][1], {"name": "receipt"}]}  # fmt: skip
+    half = (made.FROM_S + made.TO_S) / 2
+    known = {
+        "drop": ["receipt"],
+        "names": {"can": "tin of beans|can"},
+        "held": {"can": [{"mode": "right", "from_s": made.FROM_S, "to_s": half}, {"mode": "rest", "from_s": half, "to_s": 60}]},
+    }  # fmt: skip
+    assert run(tmp_path, "--until", "track", things=things, known=known)[0] == 0
+    text = json.loads((tmp_path / "out" / "stages" / "track.json").read_text())
+    assert set(text["things"]) == {"can", "carton"}
+    rows = [(s["mode"], round(s["to_s"], 2)) for s in text["things"]["can"]["segments"]]  # fmt: skip
+    assert rows[:2] == [("rest", round(made.FROM_S, 2)), ("right", round(half, 2))] and len(rows) == 3  # fmt: skip
+    assert [h["role"] for h in text["holds"]["right"]] == ["carries", "something else"]
 
 
 def test_what_a_stage_leaves_is_read_without_running_it(tmp_path):

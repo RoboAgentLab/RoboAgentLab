@@ -3,6 +3,7 @@ colour stands for what SAM 3 knows of it."""
 
 from __future__ import annotations
 
+import copy
 from dataclasses import replace
 
 import numpy as np
@@ -252,7 +253,9 @@ def test_holds_of_one_thing_by_a_name_of_the_recording(bench):
 def test_what_a_gripper_has_at_first_is_where_its_fingers_are(bench):
     rec, _ = bench
     seen = outlines.guessed(rec, made.Colours(), [CAN, CARTON], [], {})
-    _, guesses, _, ways, _ = outlines.handled(rec, [CAN, CARTON], seen, [Hold("right", 0.3, 0.9, made.TAKEN)])  # fmt: skip
+    late = copy.copy(rec)
+    late.noted = [Hold("right", 0.3, 0.9, made.TAKEN)]
+    _, guesses, _, ways, _ = outlines.handled(rec, [CAN, CARTON], seen, outlines.holds_of(late, {}))  # fmt: skip
     # The pads spoke late: it was there from the first moment on.
     assert ways[made.TAKEN].grasps[0].from_s == 0.0
     a, b = rec.grippers["right"].pinch(0.0)

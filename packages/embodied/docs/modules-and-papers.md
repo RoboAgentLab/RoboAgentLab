@@ -1266,8 +1266,14 @@ is unpickled, and a refusal names the field. `capture.write` makes one of arrays
 this one. Its z is up and its 0 about the height of the board; a recording that only guesses these says `"up": "guessed"`,
 and the board is looked for farther off. When a gripper had something in it is read from the force on its pads and its
 opening (`scenes/real2sim/holds.py`), unless the recording lists its holds itself. What the scene should hold is a **list of
-things** (`scenes/real2sim/things.py`): a name, the words a segmenter is asked for, the material, and for a door or a
+things** (`scenes/real2sim/things.py`): a name, the words a segmenter is asked for (several names with a `|` between them), the material, and for a door or a
 drawer its joint and its measured boards.
+
+What somebody who has looked at the recording knows better goes into one more file, `--corrections`
+(`scenes/real2sim/corrections.py` states it), and holds in every run: `drop` leaves things out and `add` puts more in, by where a gripper closes on them or by a
+pixel of a picture; `names` has other words for a thing; `held` says who has a thing when; and `first` turns a thing that came the wrong way
+round, or was seen only after it had been tipped over, before it is fitted. The record of the scene keeps them.
+`lids` names the screw caps that come off, and a run that is given one is refused, since nothing cuts a cap from its bottle yet.
 
 The job is one pipeline put together from what the catalogued works of this kind do: a part for each function and no
 second way to do it. The code is written here; the works' methods are what it follows (the registry's entry lists them too):
@@ -1305,7 +1311,7 @@ them with your own account. CoACD and fast-simplification are MIT.
 
 The module is `partial`. What a thing does without a gripper, or between its fingers, is not followed: `track.json` and `track.npz`
 (`scenes/real2sim/track.py` states both) have room for it and the replay leads by it, and until a tracker writes them a thing in a gripper goes
-stiffly with that. A lid does not come off its jar. Without
+stiffly with that. A lid does not come off its jar, though the corrections have a place for it. Without
 depth every thing of the list needs its `rough` place, and the scene has no room. Not covered: cloth and liquids, depth
 estimated from the pictures, mass and friction measured from the motion, and light (a texture keeps that of the recording, and
 the scene lights it once more). The tests hold each part against made-up recordings whose truth is known, and run all

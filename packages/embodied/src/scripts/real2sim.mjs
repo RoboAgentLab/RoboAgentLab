@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * real2sim.mjs <dir> --recording <dir> --things <list.json> --assets <dir>
+ * real2sim.mjs <dir> --recording <dir> --things <list.json> --assets <dir> [--corrections <file.json>]
  *              [--sam3 <url>] [--sam3d <url>] [--gripper <name>=<gripper.json>]... [--rounds 1] [--seeds 2] [--keep 2]
  *              [--device cpu|cuda] [--workers 2] [--patience 1.0] [--until <stage>] [--again <stage>]
  *              [--settle <s>] [--penetration <m>] [--parent <scene record>] [--keep-partial] [--python <exe>]
@@ -9,7 +9,8 @@
  * `infra/real2sim` (src/infra/real2sim.ts): a recording of things that somebody worked on becomes a scene of
  * reconstructed meshes. The recording is a folder of posed pictures, with depth where a camera measured it and with the
  * tracks of the grippers where there were some (services/pi_embodied_services/scenes/real2sim/capture.py states the
- * format); --things lists what the scene should hold (`things.py`). The job (`python -m
+ * format); --things lists what the scene should hold (`things.py`), and --corrections what somebody who has looked at
+ * the recording knows better than the list and the stages (`corrections.py`). The job (`python -m
  * pi_embodied_services.scenes.real2sim`, whose words the first three lines are, --assets being its --store) writes the
  * things' records and meshes to the asset store --assets and a scene spec that names them; the spec then goes to the
  * scene job of gen-scene.mjs, which alone decides whether the scene loads and stands (--settle, --penetration).
@@ -52,7 +53,7 @@ try {
 		allowPositionals: true,
 		options: {
 			...Object.fromEntries(
-				["recording", "things", "assets", ...JOB, "settle", "penetration", "parent", "python", "store"].map((o) => [
+				["recording", "things", "assets", "corrections", ...JOB, "settle", "penetration", "parent", "python", "store"].map((o) => [
 					o,
 					{ type: "string" },
 				]),
@@ -102,7 +103,8 @@ try {
 		if (!g.includes("=") || !name || !file) throw new Error(`--gripper ${g}: name the recording's gripper and its file, as right=gripper.json`); // biome-ignore format: one line
 		return `--gripper=${name}=${resolve(file)}`;
 	});
-	let error = await job("scenes.real2sim", [`--recording=${resolve(values.recording)}`, `--things=${resolve(values.things)}`, `--store=${assets}`, `--out=${work}`, ...given, ...grippers]); // biome-ignore format: one line
+	const known = values.corrections?.trim() ? [`--corrections=${resolve(values.corrections)}`] : [];
+	let error = await job("scenes.real2sim", [`--recording=${resolve(values.recording)}`, `--things=${resolve(values.things)}`, ...known, `--store=${assets}`, `--out=${work}`, ...given, ...grippers]); // biome-ignore format: one line
 	if (!error && values.until !== undefined && !["scene", "replay"].includes(values.until)) {
 		console.error(`${work} is done up to ${values.until}`);
 		process.exit(0);
