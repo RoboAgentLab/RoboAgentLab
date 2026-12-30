@@ -89,6 +89,12 @@ for (const file of ["SYSTEM.md", "compact/SYSTEM.md"])
 		const noPi0 = toolSections(text, ["move_to", "gr00t_act", "release", "finish"]);
 		assert.match(noPi0, /`gr00t_act` \(GR00T\) are grasp policies with the same contract:/);
 		assert.doesNotMatch(noPi0, /pi0/i);
+		const openpi = toolSections(text, ["move_to", "openpi_act", "release", "finish"]);
+		assert.match(openpi, /\. `openpi_act` \(a policy served over openpi's protocol\) are grasp policies/);
+		assert.match(
+			toolSections(text, [...base, "openvla_act", "openpi_act"]),
+			/`openvla_act` \(OpenVLA\), `openpi_act` \(a policy/,
+		);
 	});
 
 test("the pick heuristics: descend, lift with a partly closed gripper", () => {
@@ -124,6 +130,10 @@ test("a checkpoint fine-tuned on another suite is refused; unknown suites are tr
 		assert.equal(suiteMismatch(vla, pro), undefined, pro);
 	assert.equal(suiteMismatch({ ...vla, suite: "libero_goal" }, "libero_goal_swap"), undefined);
 	assert.equal(suiteMismatch({ ...vla, suite: "libero_object" }, "libero_object_object"), undefined);
+	// A policy that names no suite is trusted on its suite, not on its action space.
+	const other = { service: "openpi", model: "ws://10.0.0.2:8000", suite: null, action_space: "bridge_ee_delta_euler" };
+	assert.match(suiteMismatch(other, "libero_10")!, /openpi ws:\/\/10\.0\.0\.2:8000 answers in bridge_ee_delta_euler/);
+	assert.equal(suiteMismatch({ ...other, action_space: "libero_osc" }, "libero_10"), undefined);
 	assert.equal(baseSuite("libero_spatial_with_mug"), "libero_spatial");
 	assert.equal(baseSuite("libero_100"), "libero_100", "not libero_10");
 	const wrong = suiteMismatch(vla, "libero_goal_task")!;
@@ -185,7 +195,7 @@ test("vlaInfo reads healthz and vla.info; a server without vla.info is its healt
 test("every adapter runs on LIBERO; OpenVLA's Bridge statistics also on ManiSkill's bridge WidowX", () => {
 	assert.deepEqual(
 		adaptersFor("libero").map((a) => a.tool),
-		["openvla_act", "openvla_oft_act", "gr00t_act"],
+		["openvla_act", "openvla_oft_act", "gr00t_act", "openpi_act"],
 	);
 	assert.deepEqual(
 		adaptersFor("maniskill").map((a) => a.tool),
@@ -228,7 +238,7 @@ test("mountAdapters: a client per named adapter, refused without an embodiment, 
 	);
 	assert.throws(
 		() => mountAdapters(pi, ["octo"], "maniskill"),
-		/--vla-adapter octo: not one of openvla, openvla-oft, gr00t/,
+		/--vla-adapter octo: not one of openvla, openvla-oft, gr00t, openpi/,
 	);
 	assert.throws(
 		() => mountAdapters(pi, ["openvla-oft"], "libero"),

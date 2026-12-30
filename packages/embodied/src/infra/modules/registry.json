@@ -344,12 +344,12 @@
 		{
 			"id": "exec/planner",
 			"state": "partial",
-			"title": "collision-aware motion planning"
+			"title": "collision-aware motion planning (the ik service: local with PyRoKi, trajectory optimisation with cuRobo, sampling with OMPL on MuJoCo geometry; two arms, a held object and a perceived world not yet)"
 		},
 		{
 			"id": "exec/nav",
 			"state": "exists",
-			"title": "navigation stack (shortest paths over the floor map on nav_sim)"
+			"title": "navigation stack (shortest paths over the floor map on nav_sim; a Nav2 action through the ROS 2 bridge)"
 		},
 		{
 			"id": "exec/policy",
@@ -379,7 +379,7 @@
 		{
 			"id": "exec/pddl",
 			"state": "partial",
-			"title": "symbolic planner (built-in STRIPS planner; Fast Downward not yet)"
+			"title": "symbolic planner (built-in STRIPS planner, or a Fast Downward the operator installed)"
 		},
 		{
 			"id": "exec/tamp",

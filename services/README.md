@@ -188,6 +188,10 @@ uv pip install -e "services[flywheel]"
 uv venv services/.venv-ik --python 3.12 && source services/.venv-ik/bin/activate
 uv pip install -e "services[ik]"
 python -m pi_embodied_services.components.ik_server --port 18400   # --backend curobo (GPU)
+# --backend mujoco plans for any arm there is an MJCF of, on the CPU: a straight line, else OMPL's RRT-Connect through
+# the model's own collision geometry; ARMS.json is described in components/ik_mujoco.py
+uv pip install -e "services[ik-mujoco]"
+python -m pi_embodied_services.components.ik_server --port 18400 --backend mujoco --arms ARMS.json
 
 # Third-party VLAs (components/openvla_server.py, openvla_oft_server.py, gr00t_server.py): one venv
 # each; their repos pin torch 2.2 / their own transformers, which no robot extra shares. On sm_120
@@ -330,6 +334,9 @@ OPENVLA_OFT_CHECKPOINT_PATH=/ckpt/openvla-7b-oft-finetuned-libero-spatial \
 python -m pi_embodied_services.components.openvla_oft_server --port 18700    # [--no-center-crop] [--repo <openvla-oft clone>]
 GR00T_CHECKPOINT_PATH=/ckpt/RLinf-Gr00t-N1.6-SFT-Spatial \
 python -m pi_embodied_services.components.gr00t_server --port 18800          # [--embodiment libero_panda] [--suite libero_spatial for a local copy]
+# Any policy served over openpi's websocket protocol (openpi's scripts/serve_policy.py): pi --vla-adapter openpi with
+# services.openpi, or libero/serve.sh with OPENPI_PYTHON and OPENPI_POLICY. [openpi-client] is all this side needs
+python -m pi_embodied_services.components.openpi_server --policy ws://127.0.0.1:8000 --port 18850   # [--embodiment libero|FILE] [--model NAME] [--suite S]
 
 # SAM3 (shared)
 SAM3_CHECKPOINT_PATH=/ckpt/sam3/sam3.pt python -m pi_embodied_services.components.sam3_server --port 18300

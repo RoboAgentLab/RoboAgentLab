@@ -3047,6 +3047,42 @@
 				}
 			},
 			{
+				"name": "openpi_act",
+				"description": "A policy behind openpi's websocket protocol (pi0, pi0.5 or another; LIBERO's action space) closed-loop grasp, run as action chunks until the pick heuristics say the object is lifted or the budget ends. Use it only for the grasp; you do every move_to and release. Success needs a descent then a lift with the gripper partly closed; it is a hint, confirm from gripper opening and the wrist image.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"prompt"
+					],
+					"properties": {
+						"prompt": {
+							"type": "string",
+							"description": "VLA instruction, e.g. 'pick up the black bowl'"
+						},
+						"max_chunks": {
+							"type": "integer",
+							"description": "Action-chunk budget (default 24)"
+						},
+						"lift_thresh": {
+							"type": "number",
+							"description": "Post-descent ascent for success, m (default 0.05)"
+						},
+						"gripper_closed_thresh": {
+							"type": "number",
+							"description": "Finger separation below which the gripper counts as closed (default 0.06)"
+						},
+						"gripper_open_thresh": {
+							"type": "number",
+							"description": "Minimum finger separation accepted as holding (default 0.0)"
+						},
+						"descent_thresh": {
+							"type": "number",
+							"description": "Required descent before lift detection, m (default 0.10)"
+						}
+					}
+				}
+			},
+			{
 				"name": "pi0_doubled",
 				"description": "Pi0.5 closed-loop contact skill for non-pick interactions (knob, stove, drawer, button, short push). success only mirrors task termination; inspect the images for intermediate progress.",
 				"parameters": {
@@ -8954,6 +8990,31 @@
 							"type": "number",
 							"description": "Degrees per second (default: the profile's); the limits refuse a rate above their cap, or clamp it",
 							"minimum": 0.01
+						}
+					}
+				}
+			},
+			{
+				"name": "navigate_to",
+				"description": "Send the robot's navigation stack to a point: it plans a way around what it knows and drives it. Returns when it arrived or gave up: `moved.navigation` is its status (succeeded, aborted, canceled), `moved.distance_m` how far the robot is from where it started, `stopped` why it ended early.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"x",
+						"y"
+					],
+					"properties": {
+						"x": {
+							"type": "number",
+							"description": "The point's x in metres, inside the workspace"
+						},
+						"y": {
+							"type": "number",
+							"description": "The point's y in metres, inside the workspace"
+						},
+						"heading_deg": {
+							"type": "number",
+							"description": "The heading to end with, in degrees counter-clockwise from +x (default: the direction from here to the point)"
 						}
 					}
 				}

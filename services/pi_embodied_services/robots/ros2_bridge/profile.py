@@ -22,7 +22,11 @@ A profile is a JSON file (``profiles/<name>.json`` beside this module, or any pa
   and the yaw velocity). ``pose``: the topic the planar pose is read from (``x``, ``y``, and ``heading``, a yaw in
   radians, or ``orientation``, a quaternion). ``reset``: the service that restores the world, called with no
   arguments. ``teleport``: the service that puts the robot at a pose (``x``, ``y``, ``heading``: its request's
-  fields). Every role is required: an episode starts by resetting and teleporting, and moves by both topics;
+  fields). These four are required: an episode starts by resetting and teleporting, and moves by both topics.
+  ``navigate`` is optional: the action of a navigation stack that drives the robot to a pose (Nav2's
+  ``nav2_msgs/action/NavigateToPose``: the goal's fields ``x``, ``y``, ``orientation``, a quaternion, and ``frame``,
+  its frame's name; ``remaining``, the feedback's distance to go), with ``frame_id``, the name of the frame the pose
+  topic is in. With it the robot has ``navigate_to``;
 - ``rate_hz``: how often a move sends its velocity (1 to 100);
 - ``workspace``: the planar box the robot stays in, ``min`` and ``max`` as [x, y] in metres of the pose's frame;
 - ``limits``: the shared limit filter's spec (components/limits.py) every published velocity passes, with exactly
@@ -78,6 +82,12 @@ ROLES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "reset": ("service", "srv", ()),
     "teleport": ("service", "srv", ("x", "y", "heading")),
 }
+#: The roles a profile may leave out, and those of their fields it may leave out.
+OPTIONAL_ROLES: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    "navigate": ("action", "action", ("x", "y", "orientation", "frame")),
+}
+OPTIONAL_FIELDS = {"pose": ("heading", "orientation"), "navigate": ("remaining",)}
+_FRAME = re.compile(r"^[A-Za-z][A-Za-z0-9_/]*$")
 #: The pose's heading is one of these: a yaw in radians, or a quaternion message.
 HEADINGS = ("heading", "orientation")
 _PROFILE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -124,6 +134,9 @@ class Profile:
     limits: Mapping[str, float]
     linear_mps: float
     angular_radps: float
+    #: The navigation action and the frame its goals are in; None when the profile has none.
+    navigate: Role | None = None
+    frame_id: str = ""
     file: str | None = None
     sha256: str | None = None
 
@@ -171,6 +184,32 @@ class Profile:
             _put(msg, self.teleport.fields[key], float(value))
         return msg
 
+    def navigate_args(self, x: float, y: float, heading: float) -> dict:
+        """The ``navigate`` goal for a pose. Its stamp stays zero: the latest transform there is."""
+        msg: dict = {}
+        fields = self.navigate.fields
+        _put(msg, fields["frame"], self.frame_id)
+        _put(msg, fields["x"], float(x))
+        _put(msg, fields["y"], float(y))
+        turn = {
+            "x": 0.0,
+            "y": 0.0,
+            "z": math.sin(heading / 2),
+            "w": math.cos(heading / 2),
+        }
+        _put(msg, fields["orientation"], turn)
+        return msg
+
+    def remaining(self, feedback: Any) -> float | None:
+        """The distance to go in a ``navigate`` feedback; None when it does not say."""
+        path = self.navigate.fields.get("remaining")
+        if path is None or feedback is None:
+            return None
+        try:
+            return _number(_get(feedback, path, self.navigate.name), path)
+        except ValueError:
+            return None
+
 
 def _put(msg: dict, path: str, value: Any) -> None:
     *parents, last = path.split(".")
@@ -212,8 +251,8 @@ def _keys(
 
 
 def _role(name: str, tree: Any, where: str) -> Role:
-    kind, iface, needed = ROLES[name]
-    fields = set(needed) | (set(HEADINGS) if name == "pose" else set())
+    kind, iface, needed = {**ROLES, **OPTIONAL_ROLES}[name]
+    fields = set(needed) | set(OPTIONAL_FIELDS.get(name, ()))
     _keys(tree, {kind, "type"} | fields, {kind, "type", *needed}, f"{where}.{name}")
     if name == "pose" and sum(k in tree for k in HEADINGS) != 1:
         raise ValueError(
@@ -267,8 +306,17 @@ def parse_profile(
         raise ValueError(
             f"{where}.rate_hz must be {RATE_HZ[0]:g} to {RATE_HZ[1]:g}, not {rate:g}"
         )
-    roles = _keys(tree["roles"], set(ROLES), set(ROLES), f"{where}.roles")
-    parsed = {r: _role(r, roles[r], f"{where}.roles") for r in ROLES}
+    known = set(ROLES) | set(OPTIONAL_ROLES)
+    roles = dict(_keys(tree["roles"], known, set(ROLES), f"{where}.roles"))
+    frame_id = ""
+    if "navigate" in roles and isinstance(roles["navigate"], Mapping):
+        roles["navigate"] = dict(roles["navigate"])
+        frame_id = roles["navigate"].pop("frame_id", None)
+        if not isinstance(frame_id, str) or not _FRAME.match(frame_id):
+            raise ValueError(
+                f"{where}.roles.navigate.frame_id must name the pose topic's frame (map), not {frame_id!r}"
+            )
+    parsed = {r: _role(r, roles[r], f"{where}.roles") for r in roles}
     box = _keys(tree["workspace"], {"min", "max"}, {"min", "max"}, f"{where}.workspace")
     lo = _point(box["min"], f"{where}.workspace.min")
     hi = _point(box["max"], f"{where}.workspace.max")
@@ -310,6 +358,8 @@ def parse_profile(
         limits={k: float(limits[k]) for k in TWIST_KEYS},
         linear_mps=linear,
         angular_radps=angular,
+        navigate=parsed.get("navigate"),
+        frame_id=frame_id,
         file=file,
         sha256=sha256,
     )

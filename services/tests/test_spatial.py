@@ -330,6 +330,8 @@ def test_obstacles_cover_the_occupied_voxels_and_nothing_free():
     assert min(collision.point_distance(b, [(0, 0, 0.09)])[0] for b in left) > 0
     near = m.obstacles(region=((-0.1, -0.1, 0.02), (0.1, 0.1, 0.2)), most=100_000)
     assert 0 < len(near["obstacles"]) < len(got["obstacles"])
+    with pytest.raises(ValueError, match="one or more"):
+        m.obstacles(most=0)
     wary = m.obstacles(unknown=True, most=100_000)
     every = [collision.parse_obstacle(o) for o in wary["obstacles"]]
     assert min(collision.point_distance(b, [(0, 0, 0.05)])[0] for b in every) < 0

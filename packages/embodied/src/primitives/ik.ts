@@ -3,7 +3,7 @@
  * env server asks whether a target is reachable (`env.preview_reach`), plans collision-free paths
  * with (`env.plan_motion`, refused when none exists) and checks the arm against the scene with
  * before each servo segment (`env.check_motion`, utils/motion.py). The ik server's `--backend`
- * (pyroki, or curobo for collision-free trajectory optimisation) is chosen where it is started;
+ * (pyroki, curobo for collision-free trajectory optimisation, or mujoco for sampled paths) is chosen where it is started;
  * `ikBackend` asks the service which one it runs, for the run's record.
  * Off by default; the robot then behaves as before.
  */
@@ -62,7 +62,7 @@ export function ikArgs(pi: ExtensionAPI): string[] {
 export const BACKEND_TIMEOUT_MS = 10_000;
 
 /**
- * The backend the ik service runs (`ik.robots`: `pyroki` or `curobo`) with --ik on, else undefined; undefined too when
+ * The backend the ik service runs (`ik.robots`: `pyroki`, `curobo` or `mujoco`) with --ik on, else undefined; undefined too when
  * the service does not answer in time or names none in the module-reference form (the env server reports an
  * unreachable service itself). The services' `utils/motion.py` `ik_backend` asks the same.
  */

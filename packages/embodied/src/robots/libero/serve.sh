@@ -5,6 +5,7 @@
 #   OPENVLA_PYTHON=... [OPENVLA_CHECKPOINT_PATH=... OPENVLA_PORT=18600]   pi --vla-adapter openvla (services.openvla)
 #   OPENVLA_OFT_PYTHON=... [OPENVLA_OFT_CHECKPOINT_PATH=... OPENVLA_OFT_PORT=18700]   --vla-adapter openvla-oft
 #   GR00T_PYTHON=... [GR00T_CHECKPOINT_PATH=... GR00T_PORT=18800]   --vla-adapter gr00t
+#   OPENPI_PYTHON=... OPENPI_POLICY=ws://HOST:PORT [OPENPI_PORT=18850]   --vla-adapter openpi (the policy itself runs elsewhere)
 # PI05=off leaves Pi0.5 out (an adapter-only run on a GPU that cannot hold both).
 # start records each server it launches in $LOG_DIR/<module>-<port>.pid, and stop stops only those:
 # a port that already answers is left alone, so servers someone else started keep running.
@@ -19,9 +20,11 @@ SAM3=pi_embodied_services.components.sam3_server
 OPENVLA_PORT=${OPENVLA_PORT:-18600}
 OPENVLA_OFT_PORT=${OPENVLA_OFT_PORT:-18700}
 GR00T_PORT=${GR00T_PORT:-18800}
+OPENPI_PORT=${OPENPI_PORT:-18850}
 OPENVLA=pi_embodied_services.components.openvla_server
 OPENVLA_OFT=pi_embodied_services.components.openvla_oft_server
 GR00T=pi_embodied_services.components.gr00t_server
+OPENPI=pi_embodied_services.components.openpi_server
 mkdir -p "$LOG_DIR"
 
 up() { curl -sf -X POST "http://127.0.0.1:$1/call" -d '{"method":"healthz"}' | grep -q '"ok": *true'; }
@@ -57,6 +60,7 @@ if [ "${1:-start}" = stop ]; then
 	stop_one "$OPENVLA" "$OPENVLA_PORT"
 	stop_one "$OPENVLA_OFT" "$OPENVLA_OFT_PORT"
 	stop_one "$GR00T" "$GR00T_PORT"
+	stop_one "$OPENPI" "$OPENPI_PORT"
 	exit 0
 fi
 
@@ -80,6 +84,11 @@ fi
 if [ -n "${GR00T_PYTHON:-}" ]; then
 	PYTHON=$GR00T_PYTHON start_one "$GR00T" "$GR00T_PORT" gr00t_server.log --transport http
 	ports+=("$GR00T_PORT")
+fi
+if [ -n "${OPENPI_PYTHON:-}" ]; then
+	PYTHON=$OPENPI_PYTHON start_one "$OPENPI" "$OPENPI_PORT" openpi_server.log --transport http \
+		--policy "${OPENPI_POLICY:?OPENPI_PYTHON needs OPENPI_POLICY=ws://HOST:PORT}"
+	ports+=("$OPENPI_PORT")
 fi
 
 for port in "${ports[@]}"; do

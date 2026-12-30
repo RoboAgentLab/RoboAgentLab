@@ -463,6 +463,8 @@ class VoxelMap:
         corner) whose voxels are no obstacle: the thing to be grasped. Boxes never cover a free voxel unless there
         are more than ``most``; then neighbouring voxels are taken together, twice as coarse until they fit, and
         ``voxel`` says how coarse."""
+        if most < 1:
+            raise ValueError("most is the number of boxes at most, one or more")
         state = self.states()
         full = state == OCCUPIED
         if unknown:

@@ -17,7 +17,7 @@ const GRASP = {
 	anygrasp: "anygrasp",
 	graspnet1b: "graspnet1b",
 };
-const ADAPTERS = { openvla: "openvla", "openvla-oft": "openvla_oft", gr00t: "gr00t" };
+const ADAPTERS = { openvla: "openvla", "openvla-oft": "openvla_oft", gr00t: "gr00t", openpi: "openpi" };
 const SERVICES = [
 	"sam3",
 	"molmo",

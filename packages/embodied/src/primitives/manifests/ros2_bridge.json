@@ -91,6 +91,36 @@
 			"result": "motion"
 		},
 		{
+			"name": "navigate_to",
+			"side": "env",
+			"method": "env.navigate_to",
+			"tier": "high",
+			"mutating": true,
+			"requires": ["navigate"],
+			"provides": ["act/nav", "exec/nav"],
+			"params": {
+				"x": {
+					"type": "number",
+					"required": true,
+					"description": "The point's x in metres, inside the workspace"
+				},
+				"y": {
+					"type": "number",
+					"required": true,
+					"description": "The point's y in metres, inside the workspace"
+				},
+				"heading_deg": {
+					"type": "number",
+					"description": "The heading to end with, in degrees counter-clockwise from +x (default: the direction from here to the point)"
+				}
+			},
+			"doc": {
+				"tool": "Send the robot's navigation stack to a point: it plans a way around what it knows and drives it. Returns when it arrived or gave up: `moved.navigation` is its status (succeeded, aborted, canceled), `moved.distance_m` how far the robot is from where it started, `stopped` why it ended early.",
+				"code": "Send the navigation stack to (x, y) metres, facing heading_deg there. Returns the new observation with moved {distance_m, navigation[, remaining_m]}, and stopped when it did not arrive (navigation aborted, stop, timeout, workspace, limits: ...).\n\nExample:\n    r = navigate_to(8.0, 3.0)\n    print(r[\"moved\"][\"navigation\"], r.get(\"stopped\"), r[\"state\"][\"pose\"])"
+			},
+			"result": "motion"
+		},
+		{
 			"name": "stop_here",
 			"side": "env",
 			"method": "env.stop_here",

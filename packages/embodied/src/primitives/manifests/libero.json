@@ -628,6 +628,15 @@
 			}
 		},
 		{
+			"name": "openpi_act",
+			"side": "ts",
+			"tier": "high",
+			"module": "vla-adapters",
+			"doc": {
+				"tool": "A policy behind openpi's websocket protocol (pi0, pi0.5 or another; LIBERO's action space) closed-loop grasp, run as action chunks until the pick heuristics say the object is lifted or the budget ends. Use it only for the grasp; you do every move_to and release. Success needs a descent then a lift with the gripper partly closed; it is a hint, confirm from gripper opening and the wrist image."
+			}
+		},
+		{
 			"name": "pi0_doubled",
 			"side": "ts",
 			"tier": "high",

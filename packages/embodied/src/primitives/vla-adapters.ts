@@ -1,6 +1,7 @@
 /**
- * Third-party VLA policies as robot tools. The services' `openvla_server`, `openvla_oft_server` and
- * `gr00t_server` (../../../services/pi_embodied_services/components) all speak the Pi0.5 wire format
+ * Third-party VLA policies as robot tools. The services' `openvla_server`, `openvla_oft_server`, `gr00t_server`
+ * and `openpi_server`, which asks a policy served elsewhere over openpi's websocket protocol
+ * (../../../services/pi_embodied_services/components), all speak the Pi0.5 wire format
  * and answer in their checkpoint's action space (`vla.info`'s `action_space`). `--vla-adapter <name>`
  * mounts `<name>_act` on a robot the adapter declares an embodiment for (endpoint: services.<name>);
  * nothing is mounted when it is off, and `serve.sh` starts the servers.
@@ -31,7 +32,7 @@ export type VlaEmbodiment = {
 export type VlaAdapter = {
 	tool: string;
 	flag: string;
-	service: "openvla" | "openvla_oft" | "gr00t";
+	service: "openvla" | "openvla_oft" | "gr00t" | "openpi";
 	/** LIBERO's grasp-tool description of the model (`pickDescription`). */
 	model: string;
 	/** The robots that can mount it, by robot name. */
@@ -70,6 +71,13 @@ export const VLA_ADAPTERS: readonly VlaAdapter[] = [
 		flag: "gr00t",
 		service: "gr00t",
 		model: "GR00T N1.6/N1.7 (LIBERO libero_panda fine-tune; 16-step chunks)",
+		embodiments: { libero: LIBERO },
+	},
+	{
+		tool: "openpi_act",
+		flag: "openpi",
+		service: "openpi",
+		model: "A policy behind openpi's websocket protocol (pi0, pi0.5 or another; LIBERO's action space)",
 		embodiments: { libero: LIBERO },
 	},
 ];
@@ -189,6 +197,8 @@ export type VlaInfo = {
 	unnorm_key?: string | null;
 	/** The action space its chunks are in (services' vla_adapter_base); a server from before it answers LIBERO's. */
 	action_space?: string;
+	/** False when the policy cannot be given a seed (openpi's protocol has none): none is sent, and none recorded. */
+	seeded?: boolean;
 	/** Pi0.5: the embodiment preset its server was started with (`--embodiment`: libero, metaworld, ...). */
 	embodiment?: string;
 };
@@ -210,6 +220,7 @@ export async function vlaInfo(client: RpcClient): Promise<VlaInfo> {
 			revision: info.revision,
 			suite: info.suite,
 			...(info.action_space ? { action_space: info.action_space } : {}),
+			...(info.seeded === false ? { seeded: false } : {}),
 			...(info.embodiment ? { embodiment: info.embodiment } : {}),
 		};
 	} catch {
@@ -236,11 +247,15 @@ export function baseSuite(suite: string): string {
  * Why a VLA fine-tuned on one LIBERO suite must not run on `suite`: the adapters report the
  * checkpoint's suite (OpenVLA-OFT's `libero_all` mixture reports the suite of its `--unnorm-key`,
  * whose statistics it un-normalises with; a custom checkpoint reports none and is trusted), compared
- * with the episode's base suite. Undefined when the checkpoint fits.
+ * with the episode's base suite. One that answers in another action space than LIBERO's is refused too, whatever its
+ * suite. Undefined when the checkpoint fits.
  */
 export function suiteMismatch(info: VlaInfo, suite: string): string | undefined {
 	const base = baseSuite(suite);
-	if (!info.suite || info.suite === base) return undefined;
+	if (!info.suite || info.suite === base)
+		return info.action_space && info.action_space !== "libero_osc"
+			? `${vlaIdentity(info)} answers in ${info.action_space}, but LIBERO executes libero_osc: serve a policy of LIBERO's action space before using its grasp tool.`
+			: undefined;
 	const episode = base === suite ? suite : `${suite} (base suite ${base})`;
 	const fix = (FINE_TUNED_SUITES as readonly string[]).includes(base)
 		? `restart its server with --suite ${base}${info.service === "openvla-oft" ? ` or --suite libero_all --unnorm-key ${base}_no_noops` : ""}, or --model-path a checkpoint fine-tuned on ${base},`

@@ -2,7 +2,7 @@
 
     python -m pi_embodied_services.symbolic.plan --world <name | dir> --describe
     python -m pi_embodied_services.symbolic.plan --world <name | dir> (--goal <file> | --problem <file>) --out <dir>
-        [--search gbfs] [--max-nodes 200000] [--timeout 60]
+        [--search gbfs] [--max-nodes 200000] [--timeout 60] [--fast-downward <fast-downward.py>]
 
 A world is a directory with ``domain.pddl`` (the actions), ``world.pddl`` (a problem whose objects and
 initial state are the world's true state, and whose goal is the operator's: it judges the outcome and
@@ -20,12 +20,15 @@ planner (``pddl.search``) looks for a plan; the plan then runs on the world, eve
 against the true state, so a problem whose initial state was not the world's shows the step that failed
 and why; and the world's own goal judges the state the plan left.
 
+``--fast-downward`` names an installed Fast Downward to plan with instead (``fast_downward.py``); ``--search`` is then
+one of its searches, ``lama-first`` unless named, and ``plan.json`` says so under ``planner``.
+
 ``<dir>`` gets ``plan.json`` (``status``: ``solved``, ``unsolvable``, ``limit`` or ``invalid``, with the
 error; the plan; expanded states; the run on the world: steps executed, the failing step and its unmet
 preconditions, and ``goal_met`` by the world's goal; the SHA-256 of the domain and of the problem
 planned), ``problem.pddl`` (the problem planned, the world's facts with the goal in goal mode) and
 ``plan.txt``. ``<dir>`` must not already hold a ``plan.json``. Exit 0 whenever plan.json was written;
-1 when the world itself cannot be read or <dir> is taken.
+1 when the world itself cannot be read, <dir> is taken or an outside planner breaks down.
 """
 
 from __future__ import annotations
@@ -36,9 +39,11 @@ import json
 import sys
 from pathlib import Path
 
-from . import pddl
+from . import fast_downward, pddl
 
 WORLDS = Path(__file__).parent / "worlds"
+#: The built-in planner's searches, the default first.
+BUILT_IN = ("gbfs", "bfs")
 
 
 def world_dir(name: str) -> Path:
@@ -108,21 +113,38 @@ def run(args) -> dict:
         out["problem_sha256"] = hashlib.sha256(ptext.encode()).hexdigest()
         (Path(args.out) / "problem.pddl").write_text(ptext)
         problem = pddl.parse_problem(ptext, domain)
-        actions = pddl.ground(domain, problem)
-        res = pddl.search(problem, actions, args.search, args.max_nodes, args.timeout)
+        limits = f"{args.max_nodes} expanded states or {args.timeout} s"
+        if args.fast_downward is None:
+            actions = pddl.ground(domain, problem)
+            res = pddl.search(
+                problem, actions, args.search, args.max_nodes, args.timeout
+            )
+            steps = [g.show() for g in res.plan]
+        else:
+            res = fast_downward.search(
+                args.fast_downward,
+                dtext,
+                ptext,
+                domain,
+                problem,
+                args.search,
+                args.timeout,
+            )
+            steps = [pddl.show_atom(s) for s in res.plan]
+            limits = f"{args.timeout} s ({res.reason})"
     except pddl.PddlError as e:
         out["error"] = str(e)
         return out
     out.update(
         status=res.status,
-        plan=[g.show() for g in res.plan],
+        plan=steps,
         expanded=res.expanded,
         seconds=round(res.seconds, 3),
     )
     if res.status != "solved":
         out["error"] = {
             "unsolvable": "no plan reaches this goal from this initial state",
-            "limit": f"no plan found within {args.max_nodes} expanded states or {args.timeout} s",
+            "limit": f"no plan found within {limits}",
         }[res.status]
         return out
     ran = pddl.execute(
@@ -144,9 +166,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--goal")
     ap.add_argument("--problem")
     ap.add_argument("--out")
-    ap.add_argument("--search", choices=["gbfs", "bfs"], default="gbfs")
+    ap.add_argument("--search", choices=[*BUILT_IN, *fast_downward.SEARCHES])
     ap.add_argument("--max-nodes", type=int, default=200_000)
     ap.add_argument("--timeout", type=float, default=60.0)
+    ap.add_argument("--fast-downward", metavar="PROGRAM")
     args = ap.parse_args(argv)
     try:
         if args.describe:
@@ -154,16 +177,27 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if (args.goal is None) == (args.problem is None) or not args.out:
             ap.error("give --out and exactly one of --goal, --problem (or --describe)")
-        if args.max_nodes < 1 or not args.timeout > 0:
+        if args.max_nodes < 1 or not 0 < args.timeout < float("inf"):
             ap.error("--max-nodes must be >= 1 and --timeout > 0")
+        own = args.fast_downward is None
+        names = BUILT_IN if own else tuple(fast_downward.SEARCHES)
+        args.search = args.search or names[0]
+        if args.search not in names:
+            other = "Fast Downward's: it needs --fast-downward" if own else "the built-in planner's"  # fmt: skip
+            ap.error(f"--search {args.search} is {other}")
+        planner = {"name": "built-in"}
+        if not own:
+            # Asked before anything is written: a program that is not there is the operator's to mend, not the writer's.
+            said = fast_downward.version(args.fast_downward)
+            planner = {"name": "fast-downward", "version": said}
         out = Path(args.out)
         if (out / "plan.json").exists():
             raise pddl.PddlError(
                 f"{out / 'plan.json'} already exists: a run never overwrites another's"
             )
         out.mkdir(parents=True, exist_ok=True)
-        result = run(args)
-    except (pddl.PddlError, OSError) as e:
+        result = {**run(args), "planner": planner}
+    except (pddl.PddlError, fast_downward.FastDownwardError, OSError) as e:
         print(f"symbolic.plan: {e}", file=sys.stderr)
         return 1
     (out / "plan.txt").write_text("".join(f"{s}\n" for s in result["plan"]))

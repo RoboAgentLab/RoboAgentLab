@@ -247,10 +247,10 @@ Rule 1 — Pi0 is ONLY for the grasp. Use:
    Rule 1b.
 
 [/tool:pi0_pick]
-[tool:openvla_act|openvla_oft_act|gr00t_act]
-Rule 1a — Other grasp policies. [tool:openvla_act]`openvla_act` (OpenVLA)[/tool:openvla_act][tool:openvla_oft_act][tool:openvla_act], [/tool:openvla_act]`openvla_oft_act` (OpenVLA-OFT)[/tool:openvla_oft_act][tool:gr00t_act][tool:openvla_act|openvla_oft_act], [/tool:openvla_act|openvla_oft_act]`gr00t_act` (GR00T)[/tool:gr00t_act] are grasp policies with the same contract[tool:pi0_pick] as `pi0_pick`[/tool:pi0_pick]: pre-position about 15 cm above the target, give a short grasp prompt and a modest `max_chunks` (8-20), then do the transport with `move_to` and the placement with `release`. Their `success` is the same hint. Prefer the one the task names; otherwise try another policy before raising a budget.
+[tool:openvla_act|openvla_oft_act|gr00t_act|openpi_act]
+Rule 1a — Other grasp policies. [tool:openvla_act]`openvla_act` (OpenVLA)[/tool:openvla_act][tool:openvla_oft_act][tool:openvla_act], [/tool:openvla_act]`openvla_oft_act` (OpenVLA-OFT)[/tool:openvla_oft_act][tool:gr00t_act][tool:openvla_act|openvla_oft_act], [/tool:openvla_act|openvla_oft_act]`gr00t_act` (GR00T)[/tool:gr00t_act][tool:openpi_act][tool:openvla_act|openvla_oft_act|gr00t_act], [/tool:openvla_act|openvla_oft_act|gr00t_act]`openpi_act` (a policy served over openpi's protocol)[/tool:openpi_act] are grasp policies with the same contract[tool:pi0_pick] as `pi0_pick`[/tool:pi0_pick]: pre-position about 15 cm above the target, give a short grasp prompt and a modest `max_chunks` (8-20), then do the transport with `move_to` and the placement with `release`. Their `success` is the same hint. Prefer the one the task names; otherwise try another policy before raising a budget.
 
-[/tool:openvla_act|openvla_oft_act|gr00t_act]
+[/tool:openvla_act|openvla_oft_act|gr00t_act|openpi_act]
 Rule 1b — JUDGE THE GRASP from perception, NOT from a name. After a pick, decide
    "did I grab the target?" from two coord-free signals:
      • GRIPPER (proprioception): `state.robot0_gripper_qpos` from the latest
