@@ -563,7 +563,7 @@ test("infra/gen_scene is partial with its provider; Text2MuJoCo claims no run, a
 	assert.match(title, /a JSON spec of primitive bodies, validated, compiled to MJCF and audited in MuJoCo/);
 	assert.match(
 		title,
-		/holding the articulated assets of infra\/gen_asset where a spec places them; a model's proposals not yet run, meshes .* not yet/,
+		/holding the articulated assets of infra\/gen_asset where a spec places them; .* a model's proposals not yet run, .*rooms.* not yet/,
 	);
 	const p = papers.find((x) => x.id === "text2mujoco") as PaperDeclaration;
 	assert.ok(p, "text2mujoco is declared");
@@ -1201,7 +1201,7 @@ test("infra/gen_asset is partial with its provider; SimSure and Artisan claim no
 		/links made of primitive shapes and the hinges and slides between them, validated, compiled to MJCF/,
 	);
 	assert.match(title, /a named reason per failed test/);
-	for (const gap of [/a model's proposals not yet run/, /meshes, textures/, /colliders by decomposition/, /text-to-3D or image-to-3D models/, /automatic refinement not yet/])
+	for (const gap of [/a model's proposals not yet run/, /imported from a URDF or an MJCF and audited in a scene, not checked as a mechanism/, /textures, objects from/, /text-to-3D or image-to-3D models/, /automatic refinement not yet/])
 		assert.match(title, gap); // biome-ignore format: one list
 	for (const [id, repo, sha, license, arxiv, gaps] of [
 		[

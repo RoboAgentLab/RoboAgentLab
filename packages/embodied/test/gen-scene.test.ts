@@ -97,8 +97,8 @@ test("the checks before the interpreter refuse what needs no simulator to refuse
 		[Buffer.from([0x7b, 0xff, 0x7d]), "the spec is not JSON"],
 		["[1]", "the spec must be an object"],
 		["null", "the spec must be an object"],
-		[text("a", { version: 2 }), "version must be 1: the one format this reader takes"],
-		[text("a", { version: "1" }), "version must be 1: the one format this reader takes"],
+		[text("a", { version: 3 }), "version must be 1, or 2 for the wider format"],
+		[text("a", { version: "1" }), "version must be 1, or 2 for the wider format"],
 		[text("Table"), name],
 		[text("a/../b"), name],
 		[text('a"><include file="x"/>'), name],
@@ -118,6 +118,9 @@ test("the checks before the interpreter refuse what needs no simulator to refuse
 	assert.equal(specError(text("a", { bodies: Array.from({ length: 64 }, () => ({})) })), undefined);
 	assert.equal(specError(text("a", { assets: Array.from({ length: 8 }, () => ({})) })), undefined);
 	assert.equal(specError(text("a".repeat(32))), undefined);
+	// The wider format may have no body of its own; what else it says is the services' to check.
+	assert.equal(specError(text("a", { version: 2, bodies: [], robot: {}, cameras: [] })), undefined);
+	assert.equal(specError(text("a", { version: 2, bodies: null })), "bodies must be a list of 0 to 64 bodies");
 	// Exactly at the limit is taken.
 	assert.equal(specError(`${text("a")}${" ".repeat(SPEC_BYTES - text("a").length)}`), undefined);
 });
@@ -166,6 +169,41 @@ function sceneDir(
 	writeFileSync(join(dir, "scene.json"), JSON.stringify(a));
 	return a;
 }
+
+test("a scene of version 2 is read with its robot, cameras and files, and its record keeps the files", () => {
+	const work = mkdtempSync(join(tmpdir(), "gen-scene-"));
+	try {
+		const wide = { version: 2, robot: { name: "arm" }, assets: [{ name: "tray" }], bodies: [] };
+		const moved = (m: number) => ({ pos: [0, 0, 0], quat: [1, 0, 0, 0], moved: m, joints: {} });
+		const make = (at: string, over: (a: SceneAccount) => void = () => {}, own: Record<string, unknown> = {}) =>
+			sceneDir(join(work, at), "table", (a) => {
+				Object.assign(a, { format: 2, bodies: 0, assets: 1, robot: "arm", cameras: ["front"], files: [sha("a")] });
+				a.audit.bodies = {};
+				a.audit.assets = { tray: moved(0.1), arm: moved(0.2) };
+				over(a);
+			}, true, { ...wide, ...own }); // biome-ignore format: one call
+		assert.equal(accountError(make("a")), undefined);
+		const body = sceneRecord(join(work, "a"), readScene(join(work, "a"))).body;
+		assert.deepEqual([body.format, body.files, body.audit.max_moved], [2, [sha("a")], 0.2]);
+		const cases: [Record<string, unknown>, string][] = [
+			[{ robot: undefined }, "robot is neither a name nor null"],
+			[{ robot: "Arm" }, "robot is neither a name nor null"],
+			[{ robot: null }, "the audit does not give every asset's resting pose"],
+			[{ cameras: ["a b"] }, "cameras is not a list of names"],
+			[{ cameras: undefined }, "cameras is not a list of names"],
+			[{ files: ["../x"] }, "files is not a list of SHA-256"],
+			[{ format: 3 }, "format is not 1 or 2"],
+			[{ format: 1, bodies: 1 }, "robot, cameras and files are of format 2"],
+			[{ format: 1 }, "bodies is not a count"],
+		];
+		for (const [over, why] of cases) assert.equal(accountError(make("b", (a) => Object.assign(a, over))), why);
+		// The account's version is the spec's.
+		make("c", () => {}, { version: 1, bodies: [{}] });
+		assert.throws(() => readScene(join(work, "c")), /is not the account of the spec beside it/);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
 
 test("a scene job's directory is read only when its files are the ones scene.json names; a passing scene becomes a record", () => {
 	const work = mkdtempSync(join(tmpdir(), "gen-scene-"));
@@ -277,7 +315,7 @@ test("an account that contradicts itself is refused, field by field", () => {
 		const poses = "the audit does not give every body's resting pose";
 		const lost = "the audit passed a scene that did not load, did not stay finite or lost a body";
 		const cases: [(a: SceneAccount) => void, string][] = [
-			[(a) => { a.format = 2; }, "format is not 1"],
+			[(a) => { a.format = 3; }, "format is not 1 or 2"],
 			[(a) => { a.name = "../x"; }, "name is not a scene's name"],
 			[(a) => { a.bodies = 0; }, "bodies is not a count"],
 			[(a) => { a.bodies = 65; }, "bodies is not a count"],
@@ -458,7 +496,7 @@ test("gen-scene.mjs: a folder of specs; what is refused or fails its audit is in
 		writeFileSync(join(props, "a_table.json"), text("table"));
 		writeFileSync(join(props, "b_overlap.json"), text("stack", { description: "overlap" }));
 		writeFileSync(join(props, "c_outside.json"), text("deep", { description: "refuse" }));
-		writeFileSync(join(props, "d_version.json"), text("old", { version: 2 }));
+		writeFileSync(join(props, "d_version.json"), text("old", { version: 3 }));
 		writeFileSync(join(props, "e_markup.json"), text('x"><include file="/etc/passwd"/>'));
 		writeFileSync(join(props, "f_broken.json"), '{"version": 1,');
 		writeFileSync(join(props, "g_huge.json"), `${text("huge")}${" ".repeat(SPEC_BYTES)}`);
@@ -493,7 +531,7 @@ test("gen-scene.mjs: a folder of specs; what is refused or fails its audit is in
 				null,
 				null,
 				"bodies[0].geoms[0] reaches outside the world along z",
-				"version must be 1: the one format this reader takes",
+				"version must be 1, or 2 for the wider format",
 				"name must be a name of lower-case letters, digits and underscores that starts with a letter, at most 32 long",
 				"the spec is not JSON",
 				`the spec is ${text("huge").length + SPEC_BYTES} bytes; at most 262144 are taken`,
@@ -562,7 +600,7 @@ test("gen-scene.mjs: a folder of specs; what is refused or fails its audit is in
 			"0 passed: table",
 			"1 failed: stack (1 pair(s) of geoms overlap at the start by more than 0.001 m: block_0 and ball_0 by 0.07 m)",
 			"2 refused (bodies[0].geoms[0] reaches outside the world along z)",
-			"3 refused (version must be 1: the one format this reader takes)",
+			"3 refused (version must be 1, or 2 for the wider format)",
 		]);
 		const plain = JSON.parse(readFileSync(join(work, "t", "gen.json"), "utf8"));
 		assert.equal(plain.task, null);
@@ -578,6 +616,29 @@ test("gen-scene.mjs: a folder of specs; what is refused or fails its audit is in
 		assert.equal(fromEnv[0].train, trainOn(join(work, "u")));
 		assert.ok(again.stderr.includes(`train on it: ${trainOn(join(work, "u"))}\n`));
 		assert.equal(listArtifacts(store).length, 2);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+});
+
+test("gen-scene.mjs: --assets is the job's store, and a directory that is there", () => {
+	const work = mkdtempSync(join(tmpdir(), "gen-scene-"));
+	try {
+		const { python } = standIns(work);
+		mkdirSync(join(work, "specs"));
+		mkdirSync(join(work, "kept"));
+		writeFileSync(join(work, "specs", "a.json"), text("a"));
+		const go = (out: string, ...more: string[]) =>
+			run(work, [join(work, out), "--proposals", join(work, "specs"), "--python", python, ...more]);
+		assert.equal(go("one").status, 0);
+		assert.equal(go("two", "--assets", join(work, "kept")).status, 0);
+		const [one, two] = calls(work);
+		assert.ok(!one.includes("--store"));
+		assert.equal(two[two.indexOf("--store") + 1], join(work, "kept"));
+		const none = go("three", "--assets", join(work, "none"));
+		assert.equal(none.status, 1);
+		assert.match(none.stderr, /--assets .* is not a directory/);
+		assert.equal(calls(work).length, 2);
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}

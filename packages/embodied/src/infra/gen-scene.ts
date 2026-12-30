@@ -10,7 +10,9 @@
  * here (`specError`) is the little that needs no interpreter: the size, that it is a JSON object of this format with a
  * name and a list of bodies, and that `assets` is a list of objects. An articulated asset (`infra/gen_asset`) is in the
  * spec whole; `inlineAssets` puts one there that a proposal names by a file or a record instead, so the text the job
- * compiles, and the record that keeps it, need nothing else to be read.
+ * compiles, and the record that keeps it, need nothing else to be read. A spec of version 2 may also name assets with
+ * mesh files, by the SHA-256 the services' asset store (`scenes/asset_store.py`) keeps each under: those stay names, and
+ * the account and the record list every file the scene was made of.
  */
 
 import { spawnSync } from "node:child_process";
@@ -23,6 +25,8 @@ import { type Artifact, makeArtifact } from "./records.ts";
 
 /** The spec format (`version`), the longest spec taken and the most bodies in one: the services' numbers. */
 export const FORMAT = 1;
+/** The version with mesh assets, places, a robot and cameras. A scene of it may have no body of its own. */
+export const WIDE = 2;
 export const SPEC_BYTES = 256 << 10;
 export const MAX_BODIES = 64;
 /** The most articulated assets in one scene, and the longest file one is read from: the services' numbers. */
@@ -99,11 +103,13 @@ export function specError(text: string | Buffer): string | undefined {
 		return "the spec is not JSON";
 	}
 	if (!isObject(v)) return "the spec must be an object";
-	if (v.version !== FORMAT) return `version must be ${FORMAT}: the one format this reader takes`;
+	const wide = v.version === WIDE;
+	if (v.version !== FORMAT && !wide) return `version must be ${FORMAT}, or ${WIDE} for the wider format`;
 	if (typeof v.name !== "string" || !NAME.test(v.name))
 		return "name must be a name of lower-case letters, digits and underscores that starts with a letter, at most 32 long";
-	if (!Array.isArray(v.bodies) || v.bodies.length < 1 || v.bodies.length > MAX_BODIES)
-		return `bodies must be a list of 1 to ${MAX_BODIES} bodies`;
+	const least = wide ? 0 : 1;
+	if (!Array.isArray(v.bodies) || v.bodies.length < least || v.bodies.length > MAX_BODIES)
+		return `bodies must be a list of ${least} to ${MAX_BODIES} bodies`;
 	const bad = v.bodies.findIndex((b) => !isObject(b));
 	if (bad >= 0) return `bodies[${bad}] must be an object`;
 	const assets = v.assets ?? [];
@@ -217,7 +223,7 @@ export type Audit = {
 	non_finite?: boolean;
 	left_world?: string[];
 	bodies?: Record<string, { pos: number[]; quat: number[]; moved: number }>;
-	/** Only of a scene that holds articulated assets: also where each joint was at the start and at the end. */
+	/** Only of a scene that holds assets or a robot, which is one of them here: also where each joint was at the start and at the end. */
 	assets?: Record<
 		string,
 		{ pos: number[]; quat: number[]; moved: number; joints: Record<string, { rest: number; end: number }> }
@@ -232,6 +238,10 @@ export type SceneAccount = {
 	bodies: number;
 	/** How many articulated assets the scene holds; absent for none. */
 	assets?: number;
+	/** Of a scene of version 2: the robot's name, the cameras', and the SHA-256 of every file of the asset store in it. */
+	robot?: string | null;
+	cameras?: string[];
+	files?: string[];
 	spec: { file: string; sha256: string };
 	xml: { file: string; sha256: string };
 	mujoco: string;
@@ -243,11 +253,20 @@ export type SceneAccount = {
 export function accountError(t: unknown): string | undefined {
 	const a = t as SceneAccount;
 	if (!isObject(t)) return "not an object";
-	if (a.format !== FORMAT) return `format is not ${FORMAT}`;
+	const wide = a.format === WIDE;
+	if (a.format !== FORMAT && !wide) return `format is not ${FORMAT} or ${WIDE}`;
 	if (typeof a.name !== "string" || !NAME.test(a.name)) return "name is not a scene's name";
-	if (!Number.isInteger(a.bodies) || a.bodies < 1 || a.bodies > MAX_BODIES) return "bodies is not a count";
+	if (!Number.isInteger(a.bodies) || a.bodies < (wide ? 0 : 1) || a.bodies > MAX_BODIES)
+		return "bodies is not a count";
 	if (a.assets !== undefined && (!Number.isInteger(a.assets) || a.assets < 1 || a.assets > MAX_ASSETS))
 		return "assets is not a count";
+	const all = (v: unknown, like: RegExp) => Array.isArray(v) && v.every((s) => typeof s === "string" && like.test(s));
+	if (wide) {
+		if (a.robot !== null && !all([a.robot], NAME)) return "robot is neither a name nor null";
+		if (!all(a.cameras, NAME)) return "cameras is not a list of names";
+		if (!all(a.files, SHA)) return "files is not a list of SHA-256";
+	} else if (a.robot !== undefined || a.cameras !== undefined || a.files !== undefined)
+		return `robot, cameras and files are of format ${WIDE}`;
 	if (!isObject(a.spec) || a.spec.file !== "spec.json" || !SHA.test(String(a.spec.sha256)))
 		return "spec is not spec.json with its SHA-256";
 	if (typeof a.passed !== "boolean") return "passed is missing";
@@ -280,7 +299,10 @@ export function accountError(t: unknown): string | undefined {
 		for (const b of Object.values(bodies))
 			if (!isObject(b) || !isNumber(b.moved)) return "the audit does not give every body's resting pose";
 		const placed = Object.values(audit.assets ?? {});
-		if (placed.length !== (a.assets ?? 0) || placed.some((p) => !isObject(p) || !isNumber(p.moved)))
+		if (
+			placed.length !== (a.assets ?? 0) + (a.robot ? 1 : 0) ||
+			placed.some((p) => !isObject(p) || !isNumber(p.moved))
+		)
 			return "the audit does not give every asset's resting pose";
 	}
 	return undefined;
@@ -311,13 +333,16 @@ export function readScene(dir: string): { account: SceneAccount; spec: unknown; 
 	const text = read(account.spec.file, account.spec.sha256, "spec");
 	const cheap = specError(text);
 	if (cheap) throw new Error(`${join(dir, account.spec.file)}: ${cheap}`);
-	const spec = JSON.parse(text) as { name?: unknown; bodies?: unknown[]; assets?: unknown[] };
+	const spec = JSON.parse(text) as { version?: unknown; name?: unknown; bodies?: unknown[]; assets?: unknown[] };
 	if (
+		spec.version !== account.format ||
 		spec.name !== account.name ||
 		spec.bodies?.length !== account.bodies ||
 		(spec.assets?.length ?? 0) !== (account.assets ?? 0)
 	)
-		throw new Error(`${file} is not the account of the spec beside it (the name, the bodies or the assets differ)`);
+		throw new Error(
+			`${file} is not the account of the spec beside it (the version, the name, the bodies or the assets differ)`,
+		);
 	return { account, spec, xml: read(account.xml.file, account.xml.sha256, "model") };
 }
 
@@ -329,6 +354,8 @@ export type SceneBody = {
 	/** Of the spec file's bytes, and of the compiled model's (`scene.xml`): the digest a job trained on it records. */
 	spec_sha256: string;
 	xml_sha256: string;
+	/** Of a scene of version 2: the files of the asset store it was made of, by their SHA-256. */
+	files?: string[];
 	mujoco: string;
 	/** The audit in a few numbers; the whole report stays in the run's `scene.json`. */
 	audit: {
@@ -368,6 +395,7 @@ export function sceneRecord(
 			spec: read.spec,
 			spec_sha256: a.spec.sha256,
 			xml_sha256: a.xml.sha256,
+			...(a.files ? { files: a.files } : {}),
 			mujoco: a.mujoco,
 			audit: {
 				settle_s: audit.settle_s,

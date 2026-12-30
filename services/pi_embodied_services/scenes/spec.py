@@ -43,6 +43,31 @@ free, a ``mounted`` one fixed there. A name is unique among the bodies and the a
 link must lie inside the world with the asset's joints at rest. Meshes and textures are not part of
 the format.
 
+A spec whose ``version`` is 2 (:data:`WIDE`) may say more, each of it left out at will. One of version 1 is
+read as it always was, and refuses these keys:
+
+- an asset is given by ``"asset": "<SHA-256>"`` instead of ``spec``: a record of the asset store
+  (``asset_store.py``), whose shapes may be mesh files of that store (``asset_record.py``). ``joints`` puts its
+  joints somewhere else than at their rest, by name;
+- ``robot`` is an asset too, written as one, and one of a scene's at most. It brings no controller: nothing
+  drives its joints;
+- ``cameras`` are at most :data:`MAX_CAMERAS`, each
+
+      {"name": "front", "pos": [1, 0, 0.8], "look_at": [0, 0, 0.3], "fovy": 45, "size": [640, 480]}
+
+  in the world, or with ``"on": "<asset or robot>/<link>"`` in that link's frame. ``quat`` takes the place of
+  ``look_at``, which is the world's. A camera looks along its own -z with +y up, as MuJoCo's do;
+- a body, an asset or the robot may say what it stands on or in, instead of a pose:
+
+      {"name": "cup", "place": {"on": "table", "at": [0.1, 0], "yaw": 0.5}, "geoms": [...]}
+
+  ``on`` or ``in`` names a body, an asset, the robot, or the ``world`` (its ground). The thing is turned by its
+  ``quat``, then by ``yaw`` about the vertical, its frame's origin is put ``at`` that far from the parent's origin
+  along the parent's own x and y, and it is let down from above to the highest shape of the parent under it, by
+  the boxes around their shapes (:func:`_seat`); ``part`` names the one link of an asset that counts. With ``in``
+  it must end inside the parent's box and with ``on`` its lowest point above the parent's middle. With a ``pos``
+  as well the pose is kept, and refused when it is not such a one.
+
 :func:`load` reads a spec's text and :func:`validate` a parsed object; both return a
 :class:`Scene`, the normal form the compiler takes (every default filled in, every number a float,
 every quaternion of unit length), or raise :class:`SpecError` naming the field.
@@ -57,12 +82,22 @@ from dataclasses import dataclass
 
 #: The spec format this module reads (the spec's ``version``).
 FORMAT = 1
+#: The format that also has mesh assets, a robot, cameras and places.
+WIDE = 2
 #: The longest spec text taken.
 SPEC_BYTES = 256 << 10
 MAX_BODIES = 64
 MAX_GEOMS = 8
 #: Articulated assets in one scene.
 MAX_ASSETS = 8
+MAX_CAMERAS = 16
+#: The shapes that collide in a scene of version 2, all together.
+MAX_SHAPES = 1024
+#: Degrees a camera sees upright, and the pixels of its picture along an edge.
+FOVY = (1.0, 170.0)
+PIXELS = (16, 4096)
+#: Metres a pose that is given may be off the place it is said to have.
+PLACE_TOL = 5e-3
 #: A body's or a scene's name.
 NAME = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 #: Names the compiler and the environment give their own elements.
@@ -105,6 +140,8 @@ class Scene:
     """A validated spec in normal form: what :func:`validate` returns and the compiler takes."""
 
     spec: dict
+    #: The digests of the asset store's files it is made of; none for a spec of version 1.
+    files: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
@@ -121,6 +158,14 @@ class Scene:
     @property
     def assets(self) -> list[dict]:
         return self.spec["assets"]
+
+    @property
+    def robot(self) -> dict | None:
+        return self.spec.get("robot")
+
+    @property
+    def cameras(self) -> list[dict]:
+        return self.spec.get("cameras", [])
 
 
 def _object(value, where: str, required: tuple[str, ...], optional: tuple[str, ...]):
@@ -231,6 +276,17 @@ def half_extents(geom: dict, rows) -> tuple[float, float, float]:
 
 def world_box(body: dict, geom: dict):
     """A geom's axis-aligned box in the world, as ``(low, high)``, at the pose the spec gives its body."""
+    if geom["type"] == "mesh":
+        # A piece is not centred on its frame: the box is the vertices' own.
+        turn, turned = _matrix(body["quat"]), _matrix(_mul(body["quat"], geom["quat"]))
+        low, high = [], []
+        for i in range(3):
+            centre = body["pos"][i] + sum(turn[i][j] * geom["pos"][j] for j in range(3))
+            a, b, c = turned[i]
+            along = [a * x + b * y + c * z for x, y, z in geom["points"]]
+            low.append(centre + min(along))
+            high.append(centre + max(along))
+        return low, high
     rows = _matrix(body["quat"])
     centre = [
         body["pos"][i] + sum(rows[i][j] * geom["pos"][j] for j in range(3))
@@ -279,8 +335,47 @@ def _geom(value, where: str) -> dict:
     return out
 
 
-def _body(value, where: str) -> dict:
-    _object(value, where, ("name", "pos", "geoms"), ("quat", "fixed"))
+def _place(value, where: str) -> dict:
+    _object(value, where, (), ("on", "in", "at", "yaw", "part"))
+    if ("on" in value) == ("in" in value):
+        raise SpecError(f"{where} needs on or in, one of them")
+    how = "on" if "on" in value else "in"
+    parent = value[how]
+    if parent != "world":
+        parent = _name(parent, f"{where}.{how}")
+    elif how == "in" or "part" in value:
+        raise SpecError(f"{where}: on the world is on its ground, which has no inside and no part")  # fmt: skip
+    return {
+        "how": how,
+        "parent": parent,
+        "at": _vector(value.get("at", [0, 0]), f"{where}.at", 2, -1e3, 1e3),
+        "yaw": _number(value.get("yaw", 0.0), f"{where}.yaw", -2 * math.pi, 2 * math.pi),
+        "part": _name(value["part"], f"{where}.part") if "part" in value else None,
+    }  # fmt: skip
+
+
+def _pose(value: dict, where: str) -> dict:
+    """The pose of a thing of a version 2 spec: ``pos`` is None until :func:`_settle` has found its place."""
+    place = _place(value["place"], f"{where}.place") if "place" in value else None
+    if "pos" not in value and place is None:
+        raise SpecError(f"{where} needs pos, or a place")
+    pos = value.get("pos")
+    return {
+        "pos": None
+        if "pos" not in value
+        else _vector(pos, f"{where}.pos", 3, -1e3, 1e3),  # fmt: skip
+        "quat": _quat(value.get("quat", list(IDENTITY)), f"{where}.quat"),
+        "place": place,
+    }
+
+
+def _body(value, where: str, wide: bool = False) -> dict:
+    _object(
+        value,
+        where,
+        ("name", "geoms") if wide else ("name", "pos", "geoms"),
+        ("pos", "quat", "fixed", "place") if wide else ("quat", "fixed"),
+    )
     fixed = value.get("fixed", False)
     if not isinstance(fixed, bool):
         raise SpecError(f"{where}.fixed must be true or false")
@@ -289,8 +384,14 @@ def _body(value, where: str) -> dict:
         raise SpecError(f"{where}.geoms must be a list of 1 to {MAX_GEOMS} geoms")
     return {
         "name": _name(value["name"], f"{where}.name"),
-        "pos": _vector(value["pos"], f"{where}.pos", 3, -1e3, 1e3),
-        "quat": _quat(value.get("quat", list(IDENTITY)), f"{where}.quat"),
+        **(
+            _pose(value, where)
+            if wide
+            else {
+                "pos": _vector(value["pos"], f"{where}.pos", 3, -1e3, 1e3),
+                "quat": _quat(value.get("quat", list(IDENTITY)), f"{where}.quat"),
+            }
+        ),
         "fixed": fixed,
         "geoms": [_geom(g, f"{where}.geoms[{i}]") for i, g in enumerate(geoms)],
     }
@@ -309,19 +410,203 @@ def _asset(value, where: str) -> dict:
     }
 
 
-def validate(value) -> Scene:
-    """The spec ``value`` (a parsed JSON object) in normal form; SpecError when it is refused."""
+def _placed(value, where: str, store, files: set[str]) -> dict:
+    """An asset or the robot of a version 2 spec: ``spec``'s normal form with its joints where the scene has them."""
     from pi_embodied_services.scenes import asset_spec
 
+    _object(
+        value, where, ("name",), ("spec", "asset", "pos", "quat", "place", "joints")
+    )
+    if ("spec" in value) == ("asset" in value):
+        raise SpecError(f"{where} needs spec or asset, one of them")
+    if "spec" in value:
+        asset = asset_spec.validate(value["spec"], f"{where}.spec.", store)
+    else:
+        asset = asset_spec.fetch(value["asset"], f"{where}.asset", store)
+    files.update(asset.files)
+    joints = value.get("joints", {})
+    if not isinstance(joints, dict):
+        raise SpecError(f"{where}.joints must be an object of a number to a joint")
+    known = {j["name"]: j for j in asset.spec["joints"] if j["type"] != "fixed"}
+    at = {}
+    for name, given in joints.items():
+        if name not in known:
+            raise SpecError(
+                f"{where}.joints has {str(name)[:40]!r}, which is no joint of it that moves"
+            )
+        span = known[name]["range"] or (-4 * math.pi, 4 * math.pi)
+        at[name] = _number(given, f"{where}.joints.{name}", *span)
+    moved = [
+        {**j, "rest": at[j["name"]]} if j["name"] in at else j
+        for j in asset.spec["joints"]
+    ]
+    return {
+        "name": _name(value["name"], f"{where}.name"),
+        **_pose(value, where),
+        "spec": {**asset.spec, "joints": moved},
+    }
+
+
+def _camera(value, where: str) -> dict:
+    _object(value, where, ("name", "pos"), ("quat", "look_at", "fovy", "size", "on"))
+    if ("quat" in value) == ("look_at" in value):
+        raise SpecError(f"{where} needs quat or look_at, one of them")
+    pos = _vector(value["pos"], f"{where}.pos", 3, -1e3, 1e3)
+    on = value.get("on")
+    if on is not None:
+        if not isinstance(on, str) or on.count("/") != 1:
+            raise SpecError(f"{where}.on must be <asset or robot>/<link>")
+        if "look_at" in value:
+            raise SpecError(f"{where} moves with a link: it needs quat, in the link's frame, and no look_at")  # fmt: skip
+        on = [_name(part, f"{where}.on") for part in on.split("/")]
+    size = value.get("size", [640, 480])
+    if (
+        not isinstance(size, list)
+        or len(size) != 2
+        or any(type(n) is not int or not PIXELS[0] <= n <= PIXELS[1] for n in size)
+    ):
+        raise SpecError(f"{where}.size must be two whole numbers of pixels in [{PIXELS[0]}, {PIXELS[1]}]")  # fmt: skip
+    if "quat" in value:
+        quat = _quat(value["quat"], f"{where}.quat")
+    else:
+        quat = _looking(pos, _vector(value["look_at"], f"{where}.look_at", 3, -1e3, 1e3), where)  # fmt: skip
+    return {
+        "name": _name(value["name"], f"{where}.name"),
+        "pos": pos,
+        "quat": quat,
+        "fovy": _number(value.get("fovy", 45.0), f"{where}.fovy", *FOVY),
+        "size": list(size),
+        "on": on,
+    }
+
+
+def _looking(eye, at, where: str) -> list[float]:
+    """The rotation of a camera at ``eye`` that looks at ``at`` with the world's z up in its picture."""
+    away = [e - a for e, a in zip(eye, at)]
+    far = math.sqrt(sum(c * c for c in away))
+    if far < 1e-6:
+        raise SpecError(f"{where}.look_at is where the camera is")
+    z = [c / far for c in away]
+    flat = math.hypot(z[0], z[1])
+    # Straight up or down there is no upright: the picture's up is then the world's y.
+    x = [-z[1] / flat, z[0] / flat, 0.0] if flat > 1e-9 else [1.0, 0.0, 0.0]
+    # From x to its place about the vertical, then up or down about the picture's own x.
+    turn = math.atan2(x[1], x[0]) / 2
+    tilt = math.atan2(flat, z[2]) / 2 if flat > 1e-9 else (0.0 if z[2] > 0 else math.pi / 2)  # fmt: skip
+    q = _mul((math.cos(turn), 0.0, 0.0, math.sin(turn)), (math.cos(tilt), math.sin(tilt), 0.0, 0.0))  # fmt: skip
+    return [c + 0.0 for c in q]
+
+
+def boxes_of(thing: dict, pose: dict | None = None):
+    """The boxes of a body's or an asset's shapes at its pose, or at ``pose``, each as ``(link or None, low, high)``."""
+    from pi_embodied_services.scenes import asset_spec
+
+    pose = pose or thing
+    if "geoms" in thing:
+        return [(None, *world_box(pose, g)) for g in thing["geoms"]]
+    found = asset_spec.rest_boxes(thing["spec"], pose["pos"], pose["quat"])
+    return [(link, low, high) for link, _, low, high in found]
+
+
+def _bounds(boxes):
+    return (
+        [min(b[1][k] for b in boxes) for k in range(3)],
+        [max(b[2][k] for b in boxes) for k in range(3)],
+    )
+
+
+def _seat(thing: dict, parent: dict | None, where: str) -> None:
+    """Give a thing with a ``place`` its pose, or hold the one it has to it. By the boxes around the shapes: a
+    support that is tilted or round is taken for its box, so what stands on it starts a little above it."""
+    place = thing["place"]
+    given = thing["pos"]
+    turn = (math.cos(place["yaw"] / 2), 0.0, 0.0, math.sin(place["yaw"] / 2))
+    quat = [c + 0.0 for c in _mul(turn, thing["quat"])] if place["yaw"] else thing["quat"]  # fmt: skip
+    if given is None:
+        x, y = place["at"]
+        if parent is not None:
+            rows = _matrix(parent["quat"])
+            x, y = (parent["pos"][i] + rows[i][0] * x + rows[i][1] * y for i in range(2))  # fmt: skip
+        given = [x + 0.0, y + 0.0, 0.0]
+    elif place["yaw"] or place["at"] != [0.0, 0.0]:
+        raise SpecError(f"{where} gives a pos, and a place with at or yaw: the pose is one of them")  # fmt: skip
+    pose = {"pos": given, "quat": quat}
+    own = boxes_of(thing, pose)
+    floor, name = [(None, [-math.inf, -math.inf, 0.0], [math.inf, math.inf, 0.0])], "the ground"  # fmt: skip
+    if parent is not None:
+        name = parent["name"]
+        floor = boxes_of(parent)
+        if place["part"] is not None:
+            if place["part"] not in {link for link, *_ in floor}:
+                raise SpecError(f"{where}.place.part {place['part']} is no link of {name} with a shape")  # fmt: skip
+            floor = [b for b in floor if b[0] == place["part"]]
+    # How far the thing goes up for each of its shapes to clear each one under it.
+    ups = [
+        high[2] - lo[2]
+        for _, lo, hi in own
+        for _, low, high in floor
+        if all(lo[k] < high[k] and low[k] < hi[k] for k in (0, 1))
+    ]
+    if not ups:
+        raise SpecError(f"{where} is over no shape of {name}: it would stand on nothing there")  # fmt: skip
+    up = max(ups)
+    if thing["pos"] is not None:
+        if abs(up) > PLACE_TOL:
+            raise SpecError(
+                f"{where} is said to be {place['how']} {name}, and its pos is {abs(up):.3g} m too "
+                f"{'low' if up > 0 else 'high'} for that: leave pos out to have it put there"
+            )
+        up = 0.0
+    thing["pos"] = [given[0], given[1], given[2] + up]
+    thing["quat"] = quat
+    if parent is None:
+        return
+    lo, hi = _bounds(boxes_of(thing))
+    low, high = _bounds(floor)
+    if place["how"] == "in":
+        out = [k for k in (0, 1) if lo[k] < low[k] - INSIDE_TOL or hi[k] > high[k] + INSIDE_TOL]  # fmt: skip
+        if out or lo[2] >= high[2] - INSIDE_TOL:
+            raise SpecError(f"{where} is not in {name}: it stands on top of it, or sticks out at its side")  # fmt: skip
+    elif lo[2] < (low[2] + high[2]) / 2:
+        raise SpecError(f"{where} is not on {name} but in it: its lowest point is under the middle")  # fmt: skip
+
+
+def _settle(things: list[tuple[str, dict]]) -> None:
+    """Seat every thing that has a place, parents first; ``things`` are the spec's own with their field's name."""
+    by_name = {thing["name"]: thing for _, thing in things}
+    waiting = [(where, thing) for where, thing in things if thing["place"]]
+    for where, thing in waiting:
+        parent = thing["place"]["parent"]
+        if parent != "world" and parent not in by_name:
+            raise SpecError(f"{where}.place names {parent}, which is not in the scene")
+    left = {thing["name"] for _, thing in waiting}
+    while waiting:
+        ready = [(w, t) for w, t in waiting if t["place"]["parent"] not in left]
+        if not ready:
+            raise SpecError(f"places go in a circle: {', '.join(sorted(left))} stand on each other")  # fmt: skip
+        for where, thing in ready:
+            _seat(thing, by_name.get(thing["place"]["parent"]), where)
+            left.discard(thing["name"])
+        waiting = [(w, t) for w, t in waiting if t["name"] in left]
+
+
+def validate(value, store=None) -> Scene:
+    """The spec ``value`` (a parsed JSON object) in normal form; SpecError when it is refused. ``store`` is the
+    ``asset_store.AssetStore`` with the files a version 2 spec names."""
+    from pi_embodied_services.scenes import asset_spec
+
+    wide = isinstance(value, dict) and type(value.get("version")) is int and value["version"] == WIDE  # fmt: skip
     _object(
         value,
         "the spec",
         ("version", "name", "world", "bodies"),
-        ("description", "ground", "assets"),
+        ("description", "ground", "assets", *(("robot", "cameras") if wide else ())),
     )
     version = value["version"]
-    if isinstance(version, bool) or version != FORMAT or not isinstance(version, int):
-        raise SpecError(f"version must be {FORMAT}: the one format this reader takes")
+    if not wide and (
+        isinstance(version, bool) or version != FORMAT or not isinstance(version, int)
+    ):
+        raise SpecError(f"version must be {FORMAT}, or {WIDE} for the wider format")
     description = _text(value.get("description", ""), "description")
     assets = value.get("assets", [])
     if not isinstance(assets, list) or len(assets) > MAX_ASSETS:
@@ -337,10 +622,13 @@ def validate(value) -> Scene:
     )
     ground = _object(value.get("ground", {}), "ground", (), ("friction", "rgba"))
     bodies = value["bodies"]
-    if not isinstance(bodies, list) or not 1 <= len(bodies) <= MAX_BODIES:
-        raise SpecError(f"bodies must be a list of 1 to {MAX_BODIES} bodies")
+    # A scene of assets alone is one too, where assets may be anything.
+    least = 0 if wide and (assets or "robot" in value) else 1
+    if not isinstance(bodies, list) or not least <= len(bodies) <= MAX_BODIES:
+        raise SpecError(f"bodies must be a list of {least} to {MAX_BODIES} bodies")
+    files: set[str] = set()
     out = {
-        "version": FORMAT,
+        "version": version,
         "name": _name(value["name"], "name"),
         "description": description,
         "world": {"size": size, "gravity": gravity},
@@ -352,9 +640,17 @@ def validate(value) -> Scene:
                 ground.get("rgba", list(DEFAULT_GROUND_RGBA)), "ground.rgba", 4, 0, 1
             ),
         },
-        "bodies": [_body(b, f"bodies[{i}]") for i, b in enumerate(bodies)],
-        "assets": [_asset(a, f"assets[{i}]") for i, a in enumerate(assets)],
+        "bodies": [_body(b, f"bodies[{i}]", wide) for i, b in enumerate(bodies)],
+        "assets": [
+            _placed(a, f"assets[{i}]", store, files)
+            if wide
+            else _asset(a, f"assets[{i}]")
+            for i, a in enumerate(assets)
+        ],
     }
+    if wide:
+        out["robot"] = _placed(value["robot"], "robot", store, files) if "robot" in value else None  # fmt: skip
+        _widened(out, value.get("cameras", []))
     seen: set[str] = set()
     low = (-size[0] / 2, -size[1] / 2, 0.0)
     high = (size[0] / 2, size[1] / 2, size[2])
@@ -364,13 +660,40 @@ def validate(value) -> Scene:
         seen.add(body["name"])
         for j, geom in enumerate(body["geoms"]):
             _inside(world_box(body, geom), low, high, f"bodies[{i}].geoms[{j}]")
-    for i, asset in enumerate(out["assets"]):
+    placed = [(f"assets[{i}]", asset) for i, asset in enumerate(out["assets"])]
+    if out.get("robot"):
+        placed.append(("robot", out["robot"]))
+    for where, asset in placed:
         if asset["name"] in seen:
-            raise SpecError(f"assets[{i}].name {asset['name']} is used twice")
+            raise SpecError(f"{where}.name {asset['name']} is used twice")
         seen.add(asset["name"])
         for link, j, lo, hi in asset_spec.rest_boxes(asset["spec"], asset["pos"], asset["quat"]):  # fmt: skip
-            _inside((lo, hi), low, high, f"assets[{i}]'s link {link}, geoms[{j}],")
-    return Scene(out)
+            _inside((lo, hi), low, high, f"{where}'s link {link}, geoms[{j}],")
+    return Scene(out, tuple(sorted(files)))
+
+
+def _widened(out: dict, cameras) -> None:
+    """What only a version 2 spec has: the cameras, and the poses of what has a place."""
+    if not isinstance(cameras, list) or len(cameras) > MAX_CAMERAS:
+        raise SpecError(f"cameras must be a list of at most {MAX_CAMERAS} cameras")
+    out["cameras"] = [_camera(c, f"cameras[{i}]") for i, c in enumerate(cameras)]
+    robot = [("robot", out["robot"])] if out["robot"] else []
+    assets = [(f"assets[{i}]", a) for i, a in enumerate(out["assets"])]
+    names: set[str] = set()
+    for i, camera in enumerate(out["cameras"]):
+        if camera["name"] in names:
+            raise SpecError(f"cameras[{i}].name {camera['name']} is used twice")
+        names.add(camera["name"])
+        if camera["on"] is not None:
+            thing, link = camera["on"]
+            held = next((a for _, a in assets + robot if a["name"] == thing), None)
+            if held is None or link not in {part["name"] for part in held["spec"]["links"]}:  # fmt: skip
+                raise SpecError(f"cameras[{i}].on names {thing}/{link}, which is no link of an asset or the robot")  # fmt: skip
+    shapes = [len(b["geoms"]) for b in out["bodies"]]
+    shapes += [len(k["geoms"]) for _, a in assets + robot for k in a["spec"]["links"]]
+    if sum(shapes) > MAX_SHAPES:
+        raise SpecError(f"the scene has {sum(shapes)} shapes that collide; at most {MAX_SHAPES} are taken")  # fmt: skip
+    _settle([*((f"bodies[{i}]", b) for i, b in enumerate(out["bodies"])), *assets, *robot])  # fmt: skip
 
 
 def _inside(box, low, high, what: str) -> None:
@@ -416,6 +739,7 @@ def parse(text: str | bytes, limit: int):
         raise SpecError(f"the spec is not JSON: {e}") from None
 
 
-def load(text: str | bytes) -> Scene:
-    """A spec's text (UTF-8 JSON, at most :data:`SPEC_BYTES`) as a :class:`Scene`; SpecError otherwise."""
-    return validate(parse(text, SPEC_BYTES))
+def load(text: str | bytes, store=None) -> Scene:
+    """A spec's text (UTF-8 JSON, at most :data:`SPEC_BYTES`) as a :class:`Scene`; SpecError otherwise. ``store`` as
+    for :func:`validate`."""
+    return validate(parse(text, SPEC_BYTES), store)

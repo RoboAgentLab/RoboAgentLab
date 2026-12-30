@@ -36,6 +36,8 @@ bounds, a joint that names no link, a link with two parents, a cycle, a link no 
 axis of no length, a range that is empty and a rest outside it are each refused with the field
 named. :func:`load` reads a text and :func:`validate` a parsed object; both return an
 :class:`Asset`, the normal form the compiler takes, or raise ``spec.SpecError``.
+
+A spec whose ``version`` is 2 may hold mesh files of an asset store, and is ``asset_record.py``'s to read.
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ import math
 from dataclasses import dataclass
 
 from pi_embodied_services.scenes import spec as base
+from pi_embodied_services.scenes.asset_store import AssetStore
 from pi_embodied_services.scenes.spec import SpecError
 
 #: The asset format this module reads (the spec's ``version``).
@@ -68,6 +71,8 @@ class Asset:
     """A validated asset in normal form: what :func:`validate` returns and the compiler takes."""
 
     spec: dict
+    #: The digests of the store's files it is made of; none for an asset of primitive shapes.
+    files: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
@@ -108,7 +113,7 @@ def _link(value, where: str) -> dict:
     }
 
 
-def _joint(value, where: str) -> dict:
+def _joint(value, where: str, bounds: dict = JOINTS) -> dict:
     base._object(
         value,
         where,
@@ -122,8 +127,8 @@ def _joint(value, where: str) -> dict:
     length = math.sqrt(sum(c * c for c in axis))
     if length < MIN_AXIS:
         raise SpecError(f"{where}.axis has no direction: its length is {length:g}")
-    span = _pair(value["range"], f"{where}.range", *JOINTS[kind])
-    rest = base._number(value.get("rest", 0.0), f"{where}.rest", *JOINTS[kind])
+    span = _pair(value["range"], f"{where}.range", *bounds[kind])
+    rest = base._number(value.get("rest", 0.0), f"{where}.rest", *bounds[kind])
     if not span[0] <= rest <= span[1]:
         raise SpecError(
             f"{where}.rest {rest:g} is outside the joint's range [{span[0]:g}, {span[1]:g}]"
@@ -206,9 +211,15 @@ def _prior(value, where: str) -> dict:
     return out
 
 
-def validate(value, at: str = "") -> Asset:
+def validate(value, at: str = "", store: AssetStore | None = None) -> Asset:
     """The spec ``value`` (a parsed JSON object) in normal form; SpecError when it is refused.
-    ``at`` goes before every field's name: an asset inside a scene is ``assets[0].spec.``."""
+    ``at`` goes before every field's name: an asset inside a scene is ``assets[0].spec.``. ``store`` holds the
+    files a spec of the second format names."""
+    from pi_embodied_services.scenes import asset_record
+
+    if asset_record.is_one(value):
+        spec, files = asset_record.validate(value, at, store)
+        return Asset(spec, tuple(files))
     base._object(
         value,
         at.rstrip(".") or "the spec",
@@ -218,7 +229,7 @@ def validate(value, at: str = "") -> Asset:
     version = value["version"]
     if isinstance(version, bool) or not isinstance(version, int) or version != FORMAT:
         raise SpecError(
-            f"{at}version must be {FORMAT}: the one format this reader takes"
+            f"{at}version must be {FORMAT}, or {asset_record.FORMAT} for an asset with mesh files"
         )
     mount = value["mount"]
     if not isinstance(mount, str) or mount not in MOUNTS:
@@ -243,9 +254,27 @@ def validate(value, at: str = "") -> Asset:
     return Asset(out)
 
 
-def load(text: str | bytes) -> Asset:
-    """A spec's text (UTF-8 JSON, at most :data:`ASSET_BYTES`) as an :class:`Asset`; SpecError otherwise."""
-    return validate(base.parse(text, ASSET_BYTES))
+def load(text: str | bytes, store: AssetStore | None = None) -> Asset:
+    """A spec's text (UTF-8 JSON, at most :data:`ASSET_BYTES`, or ``asset_record.RECORD_BYTES`` for the second
+    format) as an :class:`Asset`; SpecError otherwise."""
+    from pi_embodied_services.scenes import asset_record
+
+    value = base.parse(text, asset_record.RECORD_BYTES)
+    if not asset_record.is_one(value):
+        value = base.parse(text, ASSET_BYTES)
+    return validate(value, store=store)
+
+
+def fetch(digest, where: str, store: AssetStore | None) -> Asset:
+    """The asset a store keeps under a digest; its files are the record's own and the record itself."""
+    from pi_embodied_services.scenes import asset_record
+
+    if store is None:
+        raise SpecError(f"{where} is a file of the asset store, and no store was named")
+    raw = store.get(digest, asset_record.RECORD_BYTES, where)
+    value = base.parse(raw, asset_record.RECORD_BYTES)
+    asset = validate(value, f"{where}: ", store)
+    return Asset(asset.spec, tuple(sorted({digest, *asset.files})))
 
 
 # ---------------------------------------------------------------------------
@@ -272,6 +301,15 @@ def walk(
 
 def joint_pose(joint: dict) -> tuple[list[float], list[float]]:
     """The child's frame in its parent's with the joint at rest, as a position and a quaternion."""
+    if "quat" in joint:
+        # The second format: the child's frame is turned against its parent's, and the axis with it.
+        if joint["type"] == "fixed":
+            return list(joint["origin"]), list(joint["quat"])
+        plain = {k: v for k, v in joint.items() if k != "quat"}
+        along, turn = joint_pose({**plain, "origin": [0.0, 0.0, 0.0]})
+        rows = base._matrix(joint["quat"])
+        pos = [o + sum(rows[i][k] * along[k] for k in range(3)) for i, o in enumerate(joint["origin"])]  # fmt: skip
+        return [p + 0.0 for p in pos], list(base._mul(joint["quat"], turn))
     if joint["type"] == "slide":
         pos = [o + a * joint["rest"] for o, a in zip(joint["origin"], joint["axis"])]
         return [p + 0.0 for p in pos], list(base.IDENTITY)
