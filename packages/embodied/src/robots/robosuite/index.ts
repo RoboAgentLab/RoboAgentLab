@@ -332,6 +332,7 @@ export default function robosuite(pi: ExtensionAPI) {
 				if (r.obs) absorb(r.obs as Obs);
 				return observe({ name: "run_code", status: r.status, env_steps: Number(r.steps) || 0 });
 			},
+			recorded: (steps) => recordSteps(steps as unknown as Step[]),
 		},
 		units: {
 			vectors: VECTORS,
@@ -440,11 +441,16 @@ export default function robosuite(pi: ExtensionAPI) {
 		return out;
 	}
 
+	/** Control steps the server recorded (a motion's, a program's) go to the Flywheel. */
+	function recordSteps(steps: Step[]) {
+		for (const s of steps)
+			fly.transition(s.action.toArray(), flyObs(s), s.success ? 1 : 0, s.success, Boolean(s.truncated));
+	}
+
 	/** A motion call's result: its video frames go to the episode video, the observation is absorbed. */
 	function motion(r: Motion) {
 		for (const f of r.info.frames ?? []) video.frame(f);
-		for (const s of r.info.steps ?? [])
-			fly.transition(s.action.toArray(), flyObs(s), s.success ? 1 : 0, s.success, Boolean(s.truncated));
+		recordSteps(r.info.steps ?? []);
 		const { frames: _frames, steps: _steps, ...info } = r.info;
 		absorb(r.obs);
 		return info;

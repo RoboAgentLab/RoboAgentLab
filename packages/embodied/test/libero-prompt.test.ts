@@ -104,13 +104,15 @@ async function listen(server: Server) {
  * a server started with --touch does: its meta says so, `env.get_state` carries the summary, `env.touch_state` and its
  * privileged twin answer, and its code API has the `tactile` capability.
  */
-async function fakeEnv(o: { chunk?: number; successAt?: number; touch?: boolean } = {}) {
+async function fakeEnv(o: { chunk?: number; successAt?: number; touch?: boolean; record?: boolean } = {}) {
 	const s = { steps: 0, eef: [0, 0, 1] };
 	const calls: string[] = [];
 	const kwargsOf: Record<string, Record<string, unknown>> = {};
+	// The recorder takes the 256 px images the real server returns.
+	const px = o.record ? 256 : 4;
 	const obs = () => ({
-		main_images: nd("uint8", [4, 4, 3], Buffer.alloc(48)),
-		wrist_images: nd("uint8", [4, 4, 3], Buffer.alloc(48)),
+		main_images: nd("uint8", [px, px, 3], Buffer.alloc(px * px * 3)),
+		wrist_images: nd("uint8", [px, px, 3], Buffer.alloc(px * px * 3)),
 		states: f32([...s.eef, 0, 0, 0, 0.02, -0.02]),
 	});
 	const server = createServer((req, res) => {
@@ -136,7 +138,22 @@ async function fakeEnv(o: { chunk?: number; successAt?: number; touch?: boolean 
 			else if (method === "env.touch_state_privileged" && o.touch)
 				result = { ...TOUCH, pads: TOUCH.pads.map((p) => ({ ...p, touching: ["akita_black_bowl_1_g0"] })) };
 			else if (method === "code.run")
-				result = { status: "ran", stdout: "", stderr: "", result: null, calls: [], n_calls: 1, steps: 1 };
+				result = {
+					...{ status: "ran", stdout: "", stderr: "", result: null, calls: [], n_calls: 1, steps: 1 },
+					// A program of three env steps that solves the task, kept for the recorder.
+					...(o.record
+						? { steps: 3, success: true, success_step: 3, recorded: { steps: 3, complete: true } }
+						: {}),
+				};
+			else if (method === "code.preflight" && o.record) result = { isolated: true, error: null, record: true };
+			else if (method === "code.recorded" && o.record)
+				result = [0, 1, 2].map((k) => ({
+					action: f32(new Array(7).fill(k)),
+					obs: obs(),
+					reward: k === 2 ? 1 : 0,
+					terminated: k === 2,
+					truncated: false,
+				}));
 			else if (method === "env.reset") {
 				s.steps = 0;
 				s.eef = [0, 0, 1];
@@ -1029,4 +1046,27 @@ test("--replan-every does not start a LIBERO run whose policy tools are left out
 	assert.match(none.notices.join(" "), /no tool of this run can be stopped while it runs/);
 	const alone = await session(t, { vla: "env", "vla-alone": "pi0", "replan-every": "steps:5" });
 	assert.match(alone.notices.join(" "), /--replan-every cannot run with --vla-alone/);
+});
+
+test("--code-oracle with --collect-flywheel-data: the env steps of the program are LIBERO's episode, marked as the expert's", async (t) => {
+	const root = mkdtempSync(join(tmpdir(), "libero-expert-"));
+	const oracle = join(root, "p.py");
+	writeFileSync(oracle, "# expert: expert-00\n\nRESULT = 1\n");
+	const s = await session(
+		t,
+		{ code: "true", "code-api": "high", "code-oracle": oracle, "collect-flywheel-data": true, "flywheel-root": root },
+		{ record: true },
+	);
+	await s.emit("input", { source: "user", text: "go" });
+	assert.equal(s.env.kwargsOf["code.run"].record, true);
+	await s.emit("session_shutdown");
+	process.exitCode = undefined;
+	const raw = readdirSync(join(root, "raw"), { recursive: true }).map(String);
+	const file = raw.filter((f) => f.endsWith("episode.json"));
+	assert.equal(file.length, 1);
+	const meta = JSON.parse(readFileSync(join(root, "raw", file[0]), "utf8"));
+	assert.deepEqual(
+		[meta.step_count, meta.is_success, meta.planner, meta.expert, meta.privileged],
+		[3, true, "expert", "expert-00", false],
+	);
 });

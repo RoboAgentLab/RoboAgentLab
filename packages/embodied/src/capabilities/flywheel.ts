@@ -206,7 +206,13 @@ function write(ep: Episode): { path: string; step_count: number; is_success: boo
  * Mount the recorder. `select` is the export's default selection: the path below `raw/<robot>/`
  * whose episodes make one dataset (e.g. LIBERO's `<suite>/task_NN`, every seed of one task).
  */
-export function flywheel(pi: ExtensionAPI, spec: FlywheelSpec, select: () => string) {
+export function flywheel(
+	pi: ExtensionAPI,
+	spec: FlywheelSpec,
+	select: () => string,
+	/** Fields of episode.json that say who planned the episode, when no planner did (../modes/code `episodeMark`). */
+	mark: () => Record<string, unknown> = () => ({}),
+) {
 	pi.registerFlag("collect-flywheel-data", {
 		type: "boolean",
 		default: false,
@@ -231,6 +237,7 @@ export function flywheel(pi: ExtensionAPI, spec: FlywheelSpec, select: () => str
 		const done = ep;
 		ep = undefined;
 		try {
+			done.meta = { ...done.meta, metadata: { ...done.meta.metadata, ...mark() } };
 			pi.appendEntry("flywheel_episode", write(done));
 		} catch (err) {
 			const message = `[flywheel] episode not written: ${err instanceof Error ? err.message : err}`;
@@ -274,6 +281,12 @@ export function flywheel(pi: ExtensionAPI, spec: FlywheelSpec, select: () => str
 		reset(obs: FlywheelObs, meta: FlywheelMeta) {
 			finish();
 			if (pi.getFlag("collect-flywheel-data")) ep = episode(root(), spec, meta, obs);
+		},
+		/** Give up the open episode: some of its steps are not known, and the rest would read as all of them. */
+		drop(why: string) {
+			if (!ep) return;
+			ep = undefined;
+			console.error(`[flywheel] episode not written: ${why}`);
 		},
 		/** Whether this episode is being recorded (robots skip building observations otherwise). */
 		get recording() {

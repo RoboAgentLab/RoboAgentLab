@@ -29,7 +29,7 @@ from pi_embodied_services.admit import pipeline, rules
 from pi_embodied_services.admit.__main__ import main
 from pi_embodied_services.components.limits import Limits
 from pi_embodied_services.finetuned import check_dataset
-from pi_embodied_services.flywheel.export import _successful_episodes
+from pi_embodied_services.flywheel.export import _successful_episodes, planned_by
 from pi_embodied_services.flywheel.planner_export import export_planner
 from pi_embodied_services.flywheel.specs import select, spec
 
@@ -710,3 +710,55 @@ def test_a_verifiers_verdict_admits_and_excludes_nothing_and_simulator_checks_ar
     assert rules.excluded({**checked, "privileged": True}, {}, set()) == "privileged"
     verdict = {**checked, "modules": ["loop/verifier", "obs/success_query"]}
     assert rules.excluded(verdict, {}, set()) == "ground_truth"
+
+
+def test_a_privileged_expert_s_episodes_need_a_word_and_others_change_nothing(
+    tmp_path, capsys
+):
+    def expert(n, **mark):
+        return record(
+            tmp_path,
+            "libero",
+            ["libero_10", "task_03", f"seed_{n:03d}"],
+            {"suite": "libero_10", "task_id": 3, "seed": n, **mark},
+            6,
+            True,
+        )
+
+    raw = str(tmp_path / "raw")
+    argv = ["trajectories", "--robot", "libero", raw]
+    expert(0)
+    expert(1, planner="expert", expert="expert-0123456789abcdef", privileged=False)
+    assert main(argv) == 0
+    before = json.loads(capsys.readouterr().out)
+    assert before["totals"]["kept"] == 2
+    assert "expert_privileged" not in [s["provider"] for s in before["stages"]]
+    expert(2, planner="expert", expert=None, privileged=True)
+    assert main(argv) == 0
+    body = json.loads(capsys.readouterr().out)
+    assert [e["decision"] for e in body["episodes"]] == ["kept", "kept", "excluded"]
+    assert body["totals"]["excluded"] == {"hygiene/privileged": 1}
+    assert main([*argv, "--include-privileged"]) == 0
+    body = json.loads(capsys.readouterr().out)
+    assert body["totals"]["kept"] == 3
+    # The record says that it was asked for.
+    assert {
+        "stage": "hygiene",
+        "provider": "expert_privileged",
+        "params": {"include": ["privileged"]},
+    } in body["stages"]
+
+
+def test_the_lerobot_export_says_who_planned_marked_episodes():
+    assert planned_by([{"seed": 1}, {"planner": None}]) == {}
+    marked = [
+        {"planner": "expert", "expert": "expert-b", "privileged": True},
+        {"planner": "expert", "expert": "expert-a", "privileged": False},
+        {"planner": "expert", "expert": None, "privileged": False},
+        {"seed": 4},
+    ]
+    assert planned_by(iter(marked)) == {
+        "planners": {"expert": 3},
+        "experts": ["expert-a", "expert-b"],
+        "privileged_episodes": 1,
+    }

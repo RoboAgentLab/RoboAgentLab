@@ -26,6 +26,7 @@ from pi_embodied_services.robots.robosuite.env_server import (
     OPEN,
     RobosuiteEnvFacade,
 )
+from pi_embodied_services.utils.code_exec import StepRecord
 
 
 class FakeSim:
@@ -269,6 +270,23 @@ def test_a_recorded_motion_returns_every_control_step_with_the_composite_action(
     assert len(out["info"]["frames"]) == 1, "the video keeps its own rate"
     assert f._record is None
     assert "steps" not in f.set_gripper("open", arm="robot1", steps=2)["info"]
+    # A program's record (code.run's ``record``) runs across its calls, whatever each one records.
+    f._run_record = StepRecord()
+    f.set_gripper("open", arm="robot1", steps=2)
+    assert f._run_record.count == 0, "off until a recorded run begins"
+    f._run_record.begin()
+    f.set_gripper("close", arm="robot1", steps=2)
+    both = f.set_gripper("open", arm="robot1", steps=3, record=True)["info"]["steps"]
+    assert f._run_record.end() == {"steps": 5, "complete": True} and len(both) == 3
+    taken = f._run_record.take(0, 9)
+    assert set(taken[0]) == {
+        "agentview",
+        "wrist",
+        "robot1_gripper_width",
+        "success",
+        "action",
+    }
+    assert taken[2:] == both
 
 
 @pytest.mark.parametrize("task", ["Lift", "Restack", "TwoArmLift", "Wipe"])

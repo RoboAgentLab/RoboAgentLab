@@ -294,6 +294,27 @@ def trajectory_stages(*, include_failures: bool = False) -> list[Stage]:
     return stages
 
 
+def expert_privileged(it: dict[str, Any]) -> bool:
+    """Whether a raw episode says a scripted expert that read the simulator's state planned it."""
+    return it.get("metadata", {}).get("privileged") is True
+
+
+def expert_stage(*, include_privileged: bool = False) -> Stage:
+    """The planner sessions' rule for a run with simulator truth on offer, for a raw episode that is marked so (an
+    expert's, packages/embodied/src/infra/expert.ts). Its images and states are the robot's own; its actions are not
+    ones a policy that sees only those could have chosen."""
+    return {
+        "stage": "hygiene",
+        "provider": "expert_privileged",
+        "params": {"include": ["privileged"] if include_privileged else []},
+        "each": lambda it: (
+            ("privileged", None)
+            if expert_privileged(it) and not include_privileged
+            else None
+        ),
+    }
+
+
 def _columns(text: str | None) -> list[int] | None:
     if not text:
         return None

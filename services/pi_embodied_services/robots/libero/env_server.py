@@ -51,7 +51,7 @@ from pi_embodied_services.utils import (
     reach,
     sim_snapshot,
 )
-from pi_embodied_services.utils.code_exec import CodeRunMixin
+from pi_embodied_services.utils.code_exec import CodeRunMixin, StepRecord
 from pi_embodied_services.utils.geometry import (
     GripGeometry,
     jaw_frame,
@@ -772,6 +772,7 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         # Code mode (run_code): code.api, the programs' whitelist and the startup self-check come
         # from packages/embodied/src/primitives/manifests/libero.json (with pi); the runner adds
         # the sandbox, the budgets and the stop handling.
+        self._run_record = StepRecord()
         self._manifest_code_run(
             "libero",
             have=self._has,
@@ -982,16 +983,17 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         self._absorb(obs, bool(term), bool(np.any(trunc)))
         self._mm_tick(obs)
         self._count_run_steps([bool(term)])
+        taken = {
+            "action": np.asarray(action, dtype=np.float32).reshape(-1),
+            "obs": obs,
+            "reward": self._strip(to_numpy_tree(rew)),
+            "terminated": bool(term),
+            "truncated": bool(np.any(trunc)),
+        }
         if self._record is not None:
-            self._record.append(
-                {
-                    "action": np.asarray(action, dtype=np.float32).reshape(-1),
-                    "obs": obs,
-                    "reward": self._strip(to_numpy_tree(rew)),
-                    "terminated": bool(term),
-                    "truncated": bool(np.any(trunc)),
-                }
-            )
+            self._record.append(taken)
+        if self._run_record is not None:
+            self._run_record.add(taken)
         return (
             obs,
             self._strip(to_numpy_tree(rew)),
@@ -1028,6 +1030,20 @@ class LiberoEnvFacade(primitives.ScriptedMotions, CodeRunMixin, BaseEnvFacade):
         for o in obs_list:
             self._mm_tick(o)
         self._count_run_steps([bool(t) for t in term])
+        if self._run_record is not None and self._run_record.on:
+            acts = np.asarray(actions, dtype=np.float32).reshape(len(obs_list), -1)
+            rews = np.asarray(self._strip(to_numpy_tree(rew))).reshape(-1)
+            cuts = np.asarray(trunc).reshape(-1)
+            for a, o, r, t, c in zip(acts, obs_list, rews, term, cuts, strict=True):
+                self._run_record.add(
+                    {
+                        "action": a,
+                        "obs": o,
+                        "reward": r,
+                        "terminated": bool(t),
+                        "truncated": bool(c),
+                    }
+                )
         obs_field = obs_list if return_all_frames else obs_list[-1]
         return (
             obs_field,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -97,7 +97,7 @@ function fakeEnv(
 	const calls: { method: string; kwargs: Record<string, unknown>; signal?: AbortSignal }[] = [];
 	let interrupts = 0;
 	/** While set, `code.run` waits in the client's queue (behind another call) until it resolves. */
-	const queue: { hold?: Promise<void>; preflight?: Record<string, unknown> | Error; tools?: Error; helpers?: Error; docs?: ToolDoc[] } = {}; // biome-ignore format: one line
+	const queue: { hold?: Promise<void>; preflight?: Record<string, unknown> | Error; tools?: Error; helpers?: Error; docs?: ToolDoc[]; recorded?: (start: number, count: number) => unknown } = {}; // biome-ignore format: one line
 	const rpc = {
 		interrupt: async () => {
 			interrupts++;
@@ -147,6 +147,8 @@ function fakeEnv(
 					ms: 1,
 					...(await answer(kwargs)),
 				} as T;
+			if (method === "code.recorded" && queue.recorded)
+				return queue.recorded(Number(kwargs.start), Number(kwargs.count)) as T;
 			throw new Error(`unexpected ${method}`);
 		},
 	};
@@ -190,6 +192,10 @@ async function toyRobot(
 		helpers?: Error;
 		/** The fixture manifest (default toy: high and low tiers). */
 		manifest?: string;
+		/** The robot has a Flywheel recorder; the env hands back a program's steps with this. */
+		recorded?: (start: number, count: number) => unknown;
+		/** With `recorded`: the robot does not give the recorder a program's steps. */
+		unrecorded?: boolean;
 		/** RobotSpec.capabilities (default: none). */
 		/** The robot's tools (default move_to and segment). */
 		start?: string[];
@@ -202,13 +208,24 @@ async function toyRobot(
 	if (o.tools) env.queue.tools = o.tools;
 	if (o.helpers) env.queue.helpers = o.helpers;
 	if (o.docs) env.queue.docs = o.docs;
+	env.queue.recorded = o.recorded;
 	const observed: RunResult[] = [];
-	defineRobot(f.pi, {
+	const robot = defineRobot(f.pi, {
 		name: "toy",
+		...(flags.privileged === true ? { groundTruth: async () => ({}) } : {}),
+		...(o.recorded
+			? { flywheel: { spec: { robot: "toy", images: {}, state: 1, action: 1 }, select: () => "t" } }
+			: {}),
 		manifest: o.manifest ?? "toy",
 		task: [],
 		keepImages: 2,
-		start: async () => o.start ?? ["move_to", "segment"],
+		start: async () => {
+			robot.fly?.reset(
+				{ images: {}, state: [0] },
+				{ path: ["t", "seed_0"], metadata: { seed: 0, task_language: "x" } },
+			);
+			return o.start ?? ["move_to", "segment"];
+		},
 		prompt: () => "ROBOT PROMPT",
 		result: () => ({}),
 		...(o.has ? { capabilities: o.has } : {}),
@@ -219,6 +236,14 @@ async function toyRobot(
 			instruction: () => "put the cube in the bowl",
 			refuse: () => (o.ended ? "Episode already ended." : undefined),
 			real: o.real,
+			...(o.recorded && !o.unrecorded
+				? {
+						recorded: (steps: Record<string, unknown>[]) => {
+							for (const t of steps)
+								robot.fly?.transition([Number(t.n)], { images: {}, state: [Number(t.n)] }, 0, false, false);
+						},
+					}
+				: {}),
 			observe: async (r, signal) => {
 				observed.push(r);
 				if (o.observeNeedsSignal && signal?.aborted) throw new Error("env.raw_obs: aborted");
@@ -664,6 +689,85 @@ function tempOracle(): string {
 	writeFileSync(path, "RESULT = 1\n");
 	return path;
 }
+
+/** The raw Flywheel episodes below `root`, their metadata and step counts. */
+function rawEpisodesOf(root: string): Record<string, any>[] {
+	const dir = join(root, "raw", "toy", "t", "seed_0");
+	return existsSync(dir)
+		? readdirSync(dir).map((d) => JSON.parse(readFileSync(join(dir, d, "episode.json"), "utf8")))
+		: [];
+}
+
+test("an oracle's env steps go to the Flywheel in order, and the episode says who planned it", async (t) => {
+	const was = process.env.PI_EMBODIED_DIRS_FLYWHEEL;
+	t.after(() => {
+		if (was === undefined) delete process.env.PI_EMBODIED_DIRS_FLYWHEEL;
+		else process.env.PI_EMBODIED_DIRS_FLYWHEEL = was;
+	});
+	const slice = (start: number, count: number) =>
+		Array.from({ length: Math.max(0, Math.min(count, 40 - start)) }, (_, i) => ({ n: start + i }));
+	const go = async (o: Parameters<typeof toyRobot>[1], header = "", flags: Record<string, unknown> = {}) => {
+		const root = mkdtempSync(join(tmpdir(), "code-fly-"));
+		process.env.PI_EMBODIED_DIRS_FLYWHEEL = root;
+		const oracle = join(root, "p.py");
+		writeFileSync(oracle, `${header}RESULT = 1\n`);
+		const f = await toyRobot(
+			{ code: true, "code-oracle": oracle, "collect-flywheel-data": true, ...flags },
+			{
+				preflight: { isolated: true, error: null, record: true },
+				answer: () => ({ steps: 40, recorded: { steps: 40, complete: true } }) as Partial<RunResult>,
+				recorded: slice,
+				...o,
+			},
+		);
+		await f.emit("input", { source: "user", text: "go" });
+		const r = await result(f);
+		const sent = f.env.calls.find((c) => c.method === "code.run")?.kwargs;
+		return { r, sent, episodes: rawEpisodesOf(root), asked: f.env.calls.filter((c) => c.method === "code.recorded") };
+	};
+
+	const named = await go({}, "# expert: expert-00\n# tier: privileged\n\n", { privileged: true });
+	assert.equal(named.sent?.record, true);
+	assert.deepEqual(
+		named.asked.map((c) => c.kwargs.start),
+		[0, 16, 32],
+	);
+	assert.equal(named.episodes.length, 1);
+	assert.equal(named.episodes[0].step_count, 40);
+	assert.deepEqual(
+		[named.episodes[0].planner, named.episodes[0].expert, named.episodes[0].privileged, named.episodes[0].seed],
+		["expert", "expert-00", true, 0],
+	);
+	assert.equal(named.episodes[0].program_sha256, named.r.code_oracle_sha256);
+	assert.deepEqual([named.r.planner, named.r.expert], ["expert", "expert-00"]);
+
+	const plain = await go({});
+	assert.deepEqual([plain.r.planner, "expert" in plain.r], ["model", false], "a plain oracle's result is as it was");
+	assert.deepEqual(
+		[plain.episodes[0].planner, plain.episodes[0].expert, plain.episodes[0].privileged],
+		["expert", null, false],
+	);
+
+	// All of the steps, or no episode.
+	const reply = (recorded: unknown) => ({ answer: () => ({ steps: 40, recorded }) as Partial<RunResult> });
+	for (const [why, o] of [
+		["over the server's cap", reply({ steps: 40, complete: false })],
+		["fewer than it counted", reply({ steps: 39, complete: true })],
+		["none reported", reply(undefined)],
+		["a server without it", { preflight: { isolated: true, error: null } }],
+		["a slice that is empty", { recorded: (start: number, n: number) => (start < 16 ? slice(start, n) : []) }],
+		["a call that fails", { recorded: () => { throw new Error("handed out already"); } }], // biome-ignore format: one line
+	] as const) {
+		const got = await go(o as never);
+		assert.equal(got.episodes.length, 0, why);
+		assert.equal(got.r.code_oracle, "p.py", `${why}: the run itself stands`);
+		if (why === "a server without it") assert.equal("record" in (got.sent ?? {}), false);
+	}
+	const off = await go({}, "", { "collect-flywheel-data": false });
+	assert.deepEqual(["record" in (off.sent ?? {}), off.asked.length, off.episodes.length], [false, 0, 0]);
+	const robot = await go({ unrecorded: true });
+	assert.deepEqual(["record" in (robot.sent ?? {}), robot.asked.length], [false, 0]);
+});
 
 test("code mode's preflight refuses a server that cannot isolate a program, before the episode", async () => {
 	const f = await toyRobot(

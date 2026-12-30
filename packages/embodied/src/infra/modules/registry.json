@@ -579,7 +579,7 @@
 		{
 			"id": "infra/gen_expert",
 			"state": "partial",
-			"title": "expert or demonstration generation"
+			"title": "expert or demonstration generation (a program for a robot's code API at a named tier, written by hand, compiled from pick and place goals over the platform's pose, motion and grasp primitives, or written by a model that is told what its runs showed; run from start to end over seeds and judged by the simulator's success signal, kept with its success rate, the seeds it solved and a reason for every other, replayed without a model to collect episodes that go through infra/admit; or an act(obs, step) for a gymnasium task of infra/gen_task; a model's programs not yet run, replays collected on libero and robosuite only, a frozen checker as the judge, solvers with collision-free planning, navigation, experts that write the environment and mixing an expert with a policy not yet)"
 		},
 		{
 			"id": "infra/real2sim",
