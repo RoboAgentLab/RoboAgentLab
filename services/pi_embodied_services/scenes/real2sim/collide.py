@@ -1,0 +1,470 @@
+"""What a simulator touches of a reconstructed mesh (``infra/real2sim``): convex pieces that keep its hollows open, and
+a measure of how well they stand for it.
+
+MuJoCo collides with the convex hull of a mesh, and the hull of a mug is a mug with a lid. So a mesh is cut (CoACD, as
+SceneRig, SimFoundry, LiteReality-Agent, EnRealWorld and EmbodiedSWE do), and since a cut can close what was open, every
+one is measured before it is taken (the gates of RoboShadow, LiteReality-Agent, InSpatio-R2S2R, DexAgent):
+
+- ``hollow_kept``: the share of the room inside the hull and well off the mesh that no piece fills;
+- ``sticks_out_mm``: how far the pieces are outside of the mesh (the 98th percentile of what is outside);
+- ``missed_share``: the share of the solid no piece covers.
+
+A mesh made from pictures is no solid. Its surface can be open, doubled or broken, and it may have walls inside that
+nobody sees. :func:`solid` makes one of it on a fine grid: what can be seen from outside from any of many directions is
+empty, and everything else is full, but a surface with nothing behind it, which gets the least thickness a collider may
+have. The grid also gives the volume, the centre and the inertia.
+
+Needs numpy and scipy; a mesh that is no single hull needs ``coacd`` and ``fast-simplification`` as well
+(``services/setup.sh real2sim``), which run in a process of their own with a time limit.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy import ndimage
+from scipy.spatial import ConvexHull, cKDTree
+
+from pi_embodied_services.scenes import mesh
+from pi_embodied_services.scenes import spec as base
+from pi_embodied_services.scenes.mesh import Mesh
+from pi_embodied_services.scenes.real2sim import grid, render
+from pi_embodied_services.scenes.real2sim.things import Board
+from pi_embodied_services.scenes.spec import SpecError
+
+#: Cells along the longest side, and the least and the largest cell (m).
+CELLS = 170
+CELL = (0.0006, 0.0035)
+#: Directions a cell may be seen from.
+DIRECTIONS = 192
+#: The least thickness of a wall: a tenth over what a colliding shape may have.
+WALL = 1.1 * base.DIMENSION[0]
+#: Points taken on a mesh's surface.
+MOST_SAMPLES = 2e6
+#: Parts of the solid smaller than this share of it are crumbs.
+CRUMB = 0.01
+#: Corners of a piece: under the most the platform takes, since rounding can add some.
+CORNERS = 56
+#: One hull is enough when the solid fills this share of it, and it sticks out no more than the gate below allows one.
+FULL = 0.9
+ONE_HULL_OUT = (0.003, 0.02)
+#: The gates: the hollows kept, how far out (m, or a share of the length, the larger), the share missed.
+HOLLOW_KEPT = 0.85
+OUT = (0.004, 0.03)
+MISSED = 0.08
+#: CoACD from coarse to fine: threshold, most pieces, triangles it is given, its preprocessing's resolution, its search's
+#: iterations, and the seconds it has. The last is for a mesh none of the others gets done.
+LADDER = (
+    (0.05, 32, 6000, 60, 60, 60),
+    (0.025, 48, 8000, 70, 60, 75),
+    (0.012, 64, 12000, 90, 80, 90),
+    (0.10, 24, 2500, 40, 30, 60),
+)
+#: A finer cut goes on being tried while it betters the score by this.
+BETTER = 0.02
+_CUT = """
+import json, sys
+import coacd, fast_simplification, numpy as np
+given, out, options = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+with np.load(given, allow_pickle=False) as z:
+    v, f = z["v"], z["f"]
+most = options.pop("triangles")
+if len(f) > most:
+    v, f = fast_simplification.simplify(v.astype(np.float32), f.astype(np.int32), target_reduction=1 - most / len(f))
+coacd.set_log_level("error")
+parts = [np.asarray(p) for p, _ in coacd.run_coacd(coacd.Mesh(v.astype(np.float64), f), seed=0, max_ch_vertex=64, mcts_nodes=16, **options)]
+np.savez(out, points=np.concatenate(parts), sizes=[len(p) for p in parts])
+"""  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Solid:
+    """A mesh as a full body on a grid of cubes. ``distance`` is how far each node is from its surface, negative inside."""
+
+    low: np.ndarray
+    cell: float
+    distance: np.ndarray
+    #: The closed surface of it, triangles turned outwards.
+    vertices: np.ndarray
+    faces: np.ndarray
+    #: The share of the surface that had nothing behind it and was given a thickness.
+    sheet_share: float
+
+    @property
+    def inside(self) -> np.ndarray:
+        return self.distance < 0
+
+    def weigh(self) -> tuple[float, np.ndarray, np.ndarray]:
+        """Volume, centre, and the inertia about it of one kilogram of the solid: summed over the tetrahedra between
+        its middle and the triangles of its surface."""
+        middle = self.vertices.mean(axis=0)
+        corners = self.vertices[self.faces] - middle
+        volumes = np.einsum("nk,nk->n", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6  # fmt: skip
+        volume = float(volumes.sum())
+        total = corners.sum(axis=1)
+        centre = volumes @ total / (4 * volume)
+        spread = np.einsum("n,ni,nj->ij", volumes, total, total)
+        spread += np.einsum("n,nki,nkj->ij", volumes, corners, corners)
+        spread = spread / (20 * volume) - np.outer(centre, centre)
+        return volume, centre + middle, np.eye(3) * np.trace(spread) - spread
+
+
+@dataclass(frozen=True)
+class Collider:
+    pieces: list[Mesh]
+    volume: float
+    centre: np.ndarray
+    #: Of one kilogram, about the centre, along the mesh's axes.
+    inertia: np.ndarray
+    #: How it was made and what its gates say (the account's numbers).
+    account: dict = field(default_factory=dict)
+
+
+def _directions(n: int) -> np.ndarray:
+    """``n`` directions spread evenly over the sphere (a Fibonacci lattice)."""
+    i = np.arange(n) + 0.5
+    up, turn = np.arccos(1 - 2 * i / n), np.pi * (1 + 5**0.5) * i
+    return np.stack([np.cos(turn) * np.sin(up), np.sin(turn) * np.sin(up), np.cos(up)], axis=1)  # fmt: skip
+
+
+def _seen_from_outside(v: np.ndarray, f: np.ndarray, low, cell: float, shape, directions: int) -> np.ndarray:  # fmt: skip
+    """The nodes of the grid that a straight line from outside reaches along one of the directions."""
+    middle = (v.min(axis=0) + v.max(axis=0)) / 2
+    reach = np.linalg.norm(v - middle, axis=1).max() + 6 * cell
+    side = int(np.ceil(3 * reach / cell))
+    scale = side / (2 * reach)
+    seen = np.zeros(int(np.prod(shape)), bool)
+    left = np.arange(len(seen))
+    nodes = np.stack(np.unravel_index(left, shape), axis=1) * cell + low - middle
+    for d in _directions(directions):
+        a = np.cross(d, [0, 0, 1.0] if abs(d[2]) < 0.9 else [1.0, 0, 0])
+        a /= np.linalg.norm(a)
+        turn = np.stack([a, np.cross(d, a), d])
+        p = (v - middle) @ turn.T
+        p[:, :2] = (p[:, :2] + reach) * scale
+        nearest, _ = render.draw(p, f, (side, side), parallel=True)
+        # Before what any of the four pixels around it shows, or a node just inside of an outline would be seen past it.
+        nearest[:-1] = np.minimum(nearest[:-1], nearest[1:])
+        nearest[:, :-1] = np.minimum(nearest[:, :-1], nearest[:, 1:])
+        q = nodes[left] @ turn.T
+        at = np.clip((q[:, :2] + reach) * scale, 0, side - 1).astype(int)
+        free = q[:, 2] < nearest[at[:, 1], at[:, 0]] - 0.02 * cell
+        seen[left[free]] = True
+        left = left[~free]
+    return seen.reshape(shape)
+
+
+def _samples(corners: np.ndarray, apart: float) -> tuple[np.ndarray, np.ndarray]:
+    """Points on the triangles, about ``apart`` from each other, and the triangle of each."""
+    sides = np.roll(corners, -1, axis=1) - corners
+    longest = np.linalg.norm(sides, axis=2).argmax(axis=1)
+    rows = np.arange(len(corners))
+    # Rows of points along each triangle's longest side, up to the corner opposite.
+    base, start = sides[rows, longest], corners[rows, longest]
+    tip = corners[rows, (longest + 2) % 3] - start
+    length = np.linalg.norm(base, axis=1)
+    high = np.linalg.norm(np.cross(base, tip), axis=1) / np.maximum(length, 1e-30)
+    while (0.5 * (length / apart + 2) * (high / apart + 2)).sum() > MOST_SAMPLES:
+        apart *= 1.25
+    n = np.stack([np.ceil(length / apart), np.ceil(high / apart)], axis=1).astype(int)
+    points, which = [], []
+    for along, up in np.unique(np.maximum(n, 1), axis=0):
+        mine = np.flatnonzero((np.maximum(n, 1) == (along, up)).all(axis=1))
+        for k in range(up + 1):
+            steps = max(int(np.ceil(along * (1 - k / up))), 1)
+            share = np.linspace(0, 1 - k / up, steps + 1)
+            points.append(
+                (
+                    start[mine][:, None]
+                    + share[:, None] * base[mine][:, None]
+                    + k / up * tip[mine][:, None]
+                ).reshape(-1, 3)
+            )
+            which.append(np.repeat(mine, steps + 1))
+    return np.concatenate(points), np.concatenate(which)
+
+
+def _off_triangle(p: np.ndarray, corners: np.ndarray) -> np.ndarray:
+    """The distance of each point to its triangle."""
+    a, b, c = corners[:, 0], corners[:, 1], corners[:, 2]
+    normal = np.cross(b - a, c - a)
+    length = np.linalg.norm(normal, axis=1)
+    flat = length > 0
+    normal[flat] /= length[flat, None]
+    over = np.einsum("nk,nk->n", p - a, normal)
+    foot = p - over[:, None] * normal
+    within = flat.copy()
+    edge = np.full(len(p), np.inf)
+    for s, e in ((a, b), (b, c), (c, a)):
+        along = e - s
+        within &= np.einsum("nk,nk->n", np.cross(along, foot - s), normal) >= 0
+        share = np.einsum("nk,nk->n", p - s, along) / np.maximum(np.einsum("nk,nk->n", along, along), 1e-30)  # fmt: skip
+        nearest = s + np.clip(share, 0, 1)[:, None] * along
+        edge = np.minimum(edge, np.linalg.norm(p - nearest, axis=1))
+    return np.where(within, np.abs(over), edge)
+
+
+def solid(vertices: np.ndarray, faces: np.ndarray, cells: int = CELLS, directions: int = DIRECTIONS) -> Solid:  # fmt: skip
+    """The full body a surface stands for, whatever state the surface is in."""
+    v = np.asarray(vertices, dtype=np.float64)
+    if not len(faces):
+        raise SpecError("a mesh without a triangle is no body")
+    cell = float(np.clip(np.ptp(v, axis=0).max() / cells, *CELL))
+    low = v.min(axis=0) - 4 * cell
+    shape = tuple(np.ceil((v.max(axis=0) + 4 * cell - low) / cell).astype(int) + 1)
+    if np.prod(shape, dtype=np.float64) > 5e7:
+        raise SpecError(f"a mesh of {np.ptp(v, axis=0).max():.3g} m is too large to be one thing")  # fmt: skip
+    empty = _seen_from_outside(v, faces, low, cell, shape, directions)
+    points, which = _samples(v[faces], 0.7 * cell)
+    shell = np.zeros(shape, bool)
+    shell[tuple(np.rint((points - low) / cell).astype(int).T)] = True
+    near = np.argwhere(ndimage.binary_dilation(shell, iterations=4))
+    at = near * cell + low
+    _, first = cKDTree(points).query(at)
+    off = np.full(shape, 9.0)
+    off[tuple(near.T)] = _off_triangle(at, v[faces][which[first]])
+    distance = np.where(empty, off, -off)
+    # A surface with nothing thick behind it is a sheet: it gets the least thickness.
+    wall = max(WALL, 1.3 * cell)
+    core = distance < -0.55 * wall
+    backed = ndimage.distance_transform_edt(~core) * cell < 1.3 * wall + cell if core.any() else core  # fmt: skip
+    sheet = shell & ~backed
+    if sheet.any():
+        to_sheet = ndimage.distance_transform_edt(~sheet) * cell
+        thick = np.minimum(off, to_sheet) - wall / 2
+        distance = np.where(to_sheet < 3 * cell, np.minimum(distance, thick), distance)
+    distance = np.clip(distance, -4 * cell, 4 * cell)
+    parts, n = ndimage.label(distance < 0)
+    if not n:
+        raise SpecError("a mesh with no surface to speak of is no body")
+    sizes = np.bincount(parts.ravel())
+    crumbs = np.isin(parts, np.flatnonzero(sizes <= CRUMB * sizes[1:].sum()))
+    distance = np.where(crumbs & (parts > 0), cell, distance)
+    corners, triangles = grid.surface(distance)
+    return Solid(low, cell, distance, corners * cell + low, triangles, float(sheet.sum() / shell.sum()))  # fmt: skip
+
+
+def _fill(corners: np.ndarray, body: Solid) -> np.ndarray:
+    """The nodes a convex shape covers: of every upright line of nodes, those between the planes below and above."""
+    planes = ConvexHull(corners).equations
+    x, y, z = (
+        low + np.arange(n) * body.cell for low, n in zip(body.low, body.distance.shape)
+    )
+    out = np.zeros(body.distance.shape, bool)
+    low, high = corners.min(axis=0) - 1e-9, corners.max(axis=0) + 1e-9
+    i, j = (
+        np.flatnonzero((x >= low[0]) & (x <= high[0])),
+        np.flatnonzero((y >= low[1]) & (y <= high[1])),
+    )
+    if not len(i) or not len(j):
+        return out
+    side = (
+        x[i, None, None] * planes[:, 0] + y[j, None] * planes[:, 1] + planes[:, 3]
+    ).reshape(-1, len(planes))
+    up, down = planes[:, 2] > 1e-9, planes[:, 2] < -1e-9
+    top = (-side[:, up] / planes[up, 2]).min(axis=1) + 1e-9
+    bottom = (-side[:, down] / planes[down, 2]).max(axis=1) - 1e-9
+    top[(side[:, ~up & ~down] > 1e-9).any(axis=1)] = -np.inf
+    out[np.ix_(i, j)] = ((z >= bottom[:, None]) & (z <= top[:, None])).reshape(
+        len(i), len(j), -1
+    )
+    return out
+
+
+def measure(pieces: list[Mesh], body: Solid) -> dict:
+    """What the gates say of pieces that stand for a solid."""
+    covered = np.zeros(body.distance.shape, bool)
+    for p in pieces:
+        covered |= _fill(p.vertices.astype(np.float64), body)
+    around = _fill(
+        mesh.few(body.vertices, 200, "the mesh")[0].vertices.astype(np.float64), body
+    )
+    away = ndimage.distance_transform_edt(~body.inside) * body.cell
+    hollow = around & (away > max(0.003, 1.5 * body.cell))
+    outside = away[covered & ~body.inside]
+    return {
+        "pieces": len(pieces),
+        "hollow_share": round(float(hollow.sum() / max(around.sum(), 1)), 3),
+        "hollow_kept": round(1 - float((hollow & covered).sum() / hollow.sum()), 3) if hollow.sum() > 50 else 1.0,
+        "sticks_out_mm": round(float(np.percentile(outside, 98)) * 1000, 1) if len(outside) > 20 else 0.0,
+        "missed_share": round(float((body.inside & ~covered).sum() / body.inside.sum()), 3),
+    }  # fmt: skip
+
+
+def good(gates: dict, length: float) -> bool:
+    """Whether pieces stand for a mesh of this length (m) well enough."""
+    return (
+        gates["hollow_kept"] >= HOLLOW_KEPT
+        and gates["sticks_out_mm"] <= 1000 * max(OUT[0], OUT[1] * length)
+        and gates["missed_share"] < MISSED
+    )
+
+
+def _score(gates: dict) -> float:
+    out = max(gates["sticks_out_mm"] - 2, 0)
+    return gates["hollow_kept"] - 0.03 * out - 2 * gates["missed_share"] - 0.002 * gates["pieces"]  # fmt: skip
+
+
+def thick_enough(points: np.ndarray, least: float = WALL) -> np.ndarray:
+    """A convex shape's corners, moved apart across its thinnest way where that is under ``least``."""
+    planes = ConvexHull(points, qhull_options="QJ").equations[:, :3]
+    widths = np.ptp(points @ planes.T, axis=0)
+    thin = int(widths.argmin())
+    if widths[thin] >= least:
+        return points
+    normal = planes[thin]
+    over = points @ normal
+    return points + np.where(over > (over.max() + over.min()) / 2, 0.5, -0.5)[:, None] * normal * (least - widths[thin])  # fmt: skip
+
+
+def piece(points: np.ndarray, what: str = "a piece") -> Mesh:
+    """The convex piece of some points, with corners few enough and thick enough to collide."""
+    kept, _ = mesh.few(points, CORNERS, what)
+    return mesh.hull(thick_enough(kept.vertices.astype(np.float64)), what)
+
+
+def cut(vertices: np.ndarray, faces: np.ndarray, *, threshold: float, most: int, triangles: int, resolution: int, search: int, seconds: float) -> list[np.ndarray]:  # fmt: skip
+    """The corners of CoACD's convex pieces, from a process of its own. RuntimeError, with what it said, when it does not
+    end in time or ends badly."""
+    options = {
+        "threshold": threshold,
+        "max_convex_hull": most,
+        "triangles": triangles,
+        "preprocess_resolution": resolution,
+        "mcts_iterations": search,
+    }
+    with tempfile.TemporaryDirectory() as folder:
+        given, out = os.path.join(folder, "given.npz"), os.path.join(folder, "out.npz")
+        np.savez(given, v=vertices, f=faces)
+        try:
+            ran = subprocess.run(
+                [sys.executable, "-c", _CUT, given, out, json.dumps(options)],
+                capture_output=True,
+                text=True,
+                timeout=seconds,
+                env={"OMP_NUM_THREADS": "2", **os.environ},
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"not done in {seconds:g} s") from None
+        if "No module named" in ran.stderr:
+            raise ImportError(
+                "cutting a mesh into convex pieces needs coacd and fast-simplification (services/setup.sh real2sim)"
+            )
+        if ran.returncode or not os.path.exists(out):
+            raise RuntimeError(ran.stderr.strip()[-200:] or f"ended with {ran.returncode}")  # fmt: skip
+        with np.load(out, allow_pickle=False) as z:
+            return np.split(z["points"], np.cumsum(z["sizes"])[:-1])
+
+
+def _solid_pieces(parts: list[np.ndarray]) -> list[Mesh]:
+    """The pieces of a cut that have a volume to speak of."""
+    kept = [p for p in parts if len(p) >= 4 and np.linalg.matrix_rank(p - p.mean(axis=0), tol=1e-5) == 3]  # fmt: skip
+    volume = np.array([ConvexHull(p).volume for p in kept])
+    return [piece(p) for p, w in zip(kept, volume) if w > 1e-4 * volume.sum()]
+
+
+def collider(vertices: np.ndarray, faces: np.ndarray, *, cells: int = CELLS, patience: float = 1.0) -> Collider:  # fmt: skip
+    """The convex pieces of a mesh: one hull where that is as good as the mesh, else the first cut that passes the gates,
+    or the best of them. ``patience`` stretches the seconds each cut has, on a machine with other work."""
+    body = solid(vertices, faces, cells)
+    length = float(np.ptp(body.vertices, axis=0).max())
+    volume, centre, inertia = body.weigh()
+    fills = min(volume / ConvexHull(body.vertices).volume, 1.0)
+    best = [piece(body.vertices, "the mesh")]
+    gates = {"how": "one hull", **measure(best, body)}
+    tried = [gates]
+    simple = fills > FULL and gates["sticks_out_mm"] <= 1000 * max(ONE_HULL_OUT[0], ONE_HULL_OUT[1] * length)  # fmt: skip
+    last = None
+    for threshold, most, triangles, resolution, search, seconds in () if simple else LADDER:  # fmt: skip
+        if threshold > LADDER[0][0] and gates["how"] != "one hull":
+            break
+        how = f"CoACD {threshold:g}"
+        try:
+            parts = _solid_pieces(
+                cut(
+                    body.vertices,
+                    body.faces,
+                    threshold=threshold,
+                    most=most,
+                    triangles=triangles,
+                    resolution=resolution,
+                    search=search,
+                    seconds=seconds * patience,
+                )
+            )
+        except RuntimeError as e:
+            tried.append({"how": how, "failed": str(e)})
+            continue
+        now = {"how": how, **measure(parts, body)}
+        tried.append(now)
+        if _score(now) > _score(gates):
+            best, gates = parts, now
+        stuck = last is not None and _score(now) < _score(last) + BETTER and gates["hollow_kept"] >= HOLLOW_KEPT  # fmt: skip
+        if good(now, length) or stuck:
+            break
+        last = now
+    account = {
+        **gates,
+        "good": good(gates, length),
+        "fills_its_hull": round(fills, 3),
+        "sheet_share": round(body.sheet_share, 2),
+        "volume_cm3": round(volume * 1e6, 1),
+        "cell_mm": round(body.cell * 1000, 2),
+        "tried": tried,
+    }
+    return Collider(best, volume, centre, inertia, account)
+
+
+def of_boards(boards: tuple[Board, ...]) -> Collider:
+    """A door's or a drawer's collider: its boards are convex already."""
+    pieces = [piece(b.corners(), "a board") for b in boards]
+    volumes = np.array([float(np.prod(b.size)) for b in boards])
+    centres = np.array([b.centre for b in boards])
+    centre = volumes @ centres / volumes.sum()
+    inertia = np.zeros((3, 3))
+    for b, volume in zip(boards, volumes):
+        turn, off = b.pose[:3, :3], b.centre - centre
+        spread = turn @ np.diag(b.size**2 / 12) @ turn.T + np.outer(off, off)
+        inertia += volume * (np.eye(3) * np.trace(spread) - spread)
+    account = {
+        "how": "its boards",
+        "pieces": len(pieces),
+        "hollow_share": 0.0,
+        "hollow_kept": 1.0,
+        "sticks_out_mm": 0.0,
+        "missed_share": 0.0,
+        "good": True,
+        "volume_cm3": round(float(volumes.sum()) * 1e6, 1),
+    }
+    return Collider(pieces, float(volumes.sum()), centre, inertia / volumes.sum(), account)  # fmt: skip
+
+
+def slices(vertices: np.ndarray, faces: np.ndarray, along, thick: float = 0.007) -> list[Mesh]:  # fmt: skip
+    """The mesh cut across ``along`` into slices ``thick`` long, each slice's hull a piece. For a gripper's finger: the hull
+    of the whole finger fills the opening behind its pad, and what is held there would be pushed out."""
+    v = np.asarray(vertices, dtype=np.float64)
+    along = np.asarray(along, dtype=np.float64) / np.linalg.norm(along)
+    height = v @ along
+    n = max(round(float(np.ptp(height)) / thick), 1)
+    levels = np.linspace(height.min(), height.max(), n + 1)
+    a = v[faces][:, [0, 1, 2]].reshape(-1, 3)
+    b = v[faces][:, [1, 2, 0]].reshape(-1, 3)
+    ha, hb = a @ along, b @ along
+    out = []
+    for low, high in zip(levels, levels[1:]):
+        inside = v[(height >= low) & (height <= high)]
+        cuts = []
+        for level in (low, high):
+            cross = (ha < level) != (hb < level)
+            share = (level - ha[cross]) / (hb[cross] - ha[cross])
+            cuts.append(a[cross] + share[:, None] * (b[cross] - a[cross]))
+        points = np.concatenate([inside, *cuts])
+        if len(points) >= 4 and np.linalg.matrix_rank(points - points.mean(axis=0), tol=1e-5) >= 2:  # fmt: skip
+            out.append(piece(points, "a slice"))
+    return out
