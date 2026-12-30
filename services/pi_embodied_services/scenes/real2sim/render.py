@@ -122,7 +122,7 @@ class Cuda:
             import torch
         except ImportError:
             raise ImportError(
-                "drawing on a GPU needs torch and nvdiffrast (services/setup.sh real2sim --cuda; nvdiffrast is for "
+                "drawing on a GPU needs torch and nvdiffrast (services/setup.sh sam3d; nvdiffrast is for "
                 "non-commercial use); --device cpu needs neither"
             ) from None
         self.torch, self.dr = torch, dr

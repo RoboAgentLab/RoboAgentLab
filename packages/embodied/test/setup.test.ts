@@ -686,6 +686,33 @@ test("setup.sh detector installs the detector's own venv and names it for --serv
 	assert.doesNotMatch(out, /preflight:|does not import/);
 });
 
+test("setup.sh real2sim and sam3d build the venvs that make scenes from recordings and the shapes in them", () => {
+	const script = join(PKG, "../../services/setup.sh");
+	const home = mkdtempSync(join(tmpdir(), "pi-embodied-home-"));
+	const run = (target: string, ...more: string[]) =>
+		execFileSync("bash", [script, target, "--dry-run", "--venv", join(home, target), ...more], {
+			env: { ...process.env, HOME: home, PI_EMBODIED_WEIGHTS: join(home, "w") },
+			encoding: "utf8",
+		});
+	const cpu = run("real2sim");
+	assert.match(cpu, /uv venv --python 3\.12 \S*\/real2sim$/m);
+	assert.match(cpu, /pip install .*services\\\[real2sim\\\]/);
+	assert.match(cpu, /export PI_EMBODIED_REAL2SIM_PYTHON=\S*\/real2sim\/bin\/python/);
+	assert.doesNotMatch(cpu, /SAM3D/);
+	// The model's venv can run the job as well, on its GPU; only what the caller asked for is downloaded.
+	const gpu = run("sam3d");
+	assert.match(gpu, /uv venv --python 3\.10 \S*\/sam3d$/m);
+	assert.match(gpu, /sam3d_install\.sh \S*\/sam3d\/bin\/python \S+$/m);
+	assert.match(run("sam3d", "--weights"), /sam3d_install\.sh \S*\/sam3d\/bin\/python \S+ --weights$/m);
+	for (const name of ["PI_EMBODIED_SAM3D_PYTHON", "PI_EMBODIED_REAL2SIM_PYTHON"])
+		assert.match(gpu, new RegExp(`export ${name}=\\S*/sam3d/bin/python`));
+	for (const name of ["ROOT", "DINOV2", "CHECKPOINTS"]) assert.match(gpu, new RegExp(`export SAM3D_${name}=`));
+	for (const out of [cpu, gpu]) {
+		assert.doesNotMatch(out, /export PI_EMBODIED_PYTHON=/);
+		assert.doesNotMatch(out, /preflight:|does not import/);
+	}
+});
+
 test("setup.sh behavior builds the Isaac Sim 6.1 stack unless B1K_STACK=isaac51 asks for OmniGibson's own", () => {
 	const script = join(PKG, "../../services/setup.sh");
 	const home = mkdtempSync(join(tmpdir(), "pi-embodied-home-"));

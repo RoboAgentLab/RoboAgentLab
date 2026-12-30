@@ -131,6 +131,16 @@ detector = [
     "scipy",
     "pillow>=10",
 ]
+real2sim = [
+    # Scenes made from recordings (scenes/real2sim; pi's infra/real2sim) on the CPU: convex pieces of the
+    # reconstructed meshes (CoACD, MIT), thinner copies of them (fast-simplification, MIT), and MuJoCo to let
+    # the scene come to rest and to replay the recording in it. services/setup.sh real2sim; setup.sh sam3d
+    # adds SAM 3D Objects and nvdiffrast to it in a venv of its own (components/sam3d_install.sh).
+    "coacd>=1.0.5",
+    "fast-simplification>=0.1.9",
+    "mujoco==3.3.0",
+    "pillow>=10",
+]
 # Third-party VLA adapters (components/openvla_server.py, openvla_oft_server.py,
 # gr00t_server.py): one venv each. Their repositories pin torch 2.2 / transformers 4.40
 # (OpenVLA family; OFT needs its transformers fork for bidirectional attention) or

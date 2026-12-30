@@ -107,6 +107,43 @@ class Colours:
         return []
 
 
+class Lots:
+    """Stands for SAM 3D Objects (``shapes.Modeller``): it knows the things by their colours, and what each is like and where it stood at first
+    (``truth``). By ``tries`` its answers are off: for each seed how much the thing is stretched along its own axes, and how far it
+    is moved in the world."""
+
+    name = "stand-in"
+
+    def __init__(self, truth=None, tries=(((1, 1, 1), (0, 0, 0)),)):
+        self.truth = truth or {TAKEN: (cylinder_mesh(*CAN, sides=48), CAN_AT), STAYS: (box_mesh(CARTON), CARTON_AT)}  # fmt: skip
+        self.tries, self.asked = tries, []
+
+    def mesh(self, cut, depth, seed):
+        shown = np.median(cut.rgb[cut.mask], axis=0)
+        name = min(self.truth, key=lambda n: np.abs(shown - COLOURS[n]).sum())
+        self.asked.append((name, cut.picture, seed))
+        (v, f), at = self.truth[name]
+        stretch, shift = self.tries[seed % len(self.tries)]
+        # A shape comes in axes of its own.
+        own = rigid.motion([0.3, 1.1, -0.4])
+        colours = np.tile(np.uint8(COLOURS[name]), (len(v), 1))
+        shape = Shape(rigid.put(own, v * stretch), f, colours)
+        world = rigid.motion(shift=shift) @ at @ rigid.inverse(own)
+        return shape, rigid.inverse(cut.camera) @ world
+
+    def sample(self, cut, depth, seed, n: int = 6000):
+        """Points all over its surface."""
+        shape, camera_from = self.mesh(cut, depth, seed)
+        corners = shape.vertices[shape.faces]
+        area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1) / 2  # fmt: skip
+        rng = np.random.default_rng(seed)
+        t = rng.choice(len(area), n, p=area / area.sum())
+        u = np.sort(rng.random((n, 2)), axis=1)
+        share = np.stack([u[:, 0], u[:, 1] - u[:, 0], 1 - u[:, 1]], axis=1)
+        points = np.einsum("nk,nkd->nd", share, corners[t])
+        return rigid.put(camera_from, points), 1.5 * float(np.sqrt(area.sum() / n))
+
+
 def lens(times: int = 1):
     """The matrix of a camera whose pictures are ``times`` as large as :data:`SIZE`."""
     return [[times * FOCAL, 0, (times * SIZE[0] - 1) / 2], [0, times * FOCAL, (times * SIZE[1] - 1) / 2], [0, 0, 1]]  # fmt: skip
