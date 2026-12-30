@@ -1,4 +1,4 @@
-"""A store of asset files by their content (``infra/gen_asset``): mesh files and asset records.
+"""A store of asset files by their content (``infra/gen_asset``): mesh files, textures and asset records.
 
 A file is kept under the SHA-256 of its bytes, ``<root>/<first two digits>/<digest>``, and is only ever asked
 for by that digest. So no text of a spec is a path: what is not 64 lower-case hexadecimal digits is refused
@@ -30,6 +30,8 @@ class AssetStore:
         self.shapes: dict | None = None
         self.triangles = 0
         self.hulls = 0
+        #: The digests of its pictures that were found sound.
+        self.pictures: set[str] = set()
 
     def for_one_scene(self) -> AssetStore:
         """The same files, for the things of one scene to share the shapes they make of them."""

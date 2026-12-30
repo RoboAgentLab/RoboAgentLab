@@ -9,11 +9,12 @@ Three questions, asked of a validated scene (``spec.Scene``) or of its things in
   before and nothing that stood on it is left behind. A suggestion, as numbers and as a sentence: nothing
   here changes a scene;
 - :func:`scatter`: a pose for each of some things, drawn in a region, on a support or in one, until it is clear
-  of what is there already, inside the world and with all it stands on under it.
+  of what is there already, inside the world and with all it stands on under it. In a room it may stand with its
+  back to a wall, or hang there, and nothing is put in front of a door or a window.
 
 A thing stands on what is just under its lowest corners, every one of them: a cup half over the edge of a table is
 not on it. (A cylinder's rim has sixteen.) What is held by the world, a fixed body or a mounted asset, needs nothing
-under it.
+under it. The walls of a scene's rooms (``rooms.py``) are such, and are never what is moved.
 """
 
 from __future__ import annotations
@@ -42,6 +43,8 @@ RIM = 16
 GAP = 1e-3
 FAR = 0.5
 STEPS = 400
+#: The field of a scene's rooms: what is there stays where it is.
+ROOMS = "floor_plan.rooms"
 #: The overlaps a fix is looked for, the deepest first.
 LISTED = 20
 #: The poses drawn for one thing before it is said not to fit.
@@ -117,6 +120,12 @@ def solid(thing: dict, where: str = "") -> Solid:
     return Solid(thing, where, shapes, [g[3] for g in geoms], links, np.array([part[k] for k in links], int))  # fmt: skip
 
 
+def box_between(low, high) -> Shapes:
+    """One box by its corners, as shapes."""
+    a, b = np.array([low], float), np.array([high], float)
+    return Shapes(np.full(1, overlap.BOX), (b - a) / 2, (a + b) / 2, np.eye(3)[None])
+
+
 def together(shapes: list[Shapes]) -> Shapes:
     """Several lists of shapes as one."""
     meshes, which = (), []
@@ -128,10 +137,16 @@ def together(shapes: list[Shapes]) -> Shapes:
 
 
 def things_of(scene: Scene) -> list[tuple[str, dict]]:
-    """The bodies, the assets and the robot, each with its field's name."""
+    """The bodies, the assets, the robot and the rooms' walls, each with its field's name."""
     out = [(f"bodies[{i}]", b) for i, b in enumerate(scene.bodies)]
     out += [(f"assets[{i}]", a) for i, a in enumerate(scene.assets)]
-    return out + ([("robot", scene.robot)] if scene.robot else [])
+    out += [("robot", scene.robot)] if scene.robot else []
+    return out + walls_of(scene.plan)
+
+
+def walls_of(plan: dict | None) -> list[tuple[str, dict]]:
+    rooms = plan["rooms"] if plan else []
+    return [(f"{ROOMS}[{i}]", r["body"]) for i, r in enumerate(rooms) if r["body"]["geoms"]]  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -364,7 +379,7 @@ def fixes(scene: Scene, over: float) -> list[dict]:
         if o.a == o.b:
             fix = _between(a, o)
         else:
-            tried = [(s.held or s.where == "robot", _move(scene, solids, k, j)) for s, k, j in ((a, o.a, o.b), (b, o.b, o.a))]  # fmt: skip
+            tried = [(s.held or s.where == "robot", _move(scene, solids, k, j)) for s, k, j in ((a, o.a, o.b), (b, o.b, o.a)) if not s.where.startswith(ROOMS)]  # fmt: skip
             # What stands by itself is moved rather than what somebody fixed there, and then the shorter way is taken.
             found = [(last, float(np.linalg.norm(m["by"])), n, m) for n, (last, m) in enumerate(tried) if m]  # fmt: skip
             fix = min(found)[-1] if found else {
@@ -382,8 +397,9 @@ def fixes(scene: Scene, over: float) -> list[dict]:
 
 @dataclass(frozen=True)
 class Want:
-    """A thing whose pose is drawn: ``how`` is on, in or box. ``region`` is two corners, along the parent's own x and y
-    (None for all of it) or, for a box, in the world. ``yaw`` is a range (rad); None is any rotation there is."""
+    """A thing whose pose is drawn: ``how`` is on, in, box, room or wall. ``region`` is two corners, along the parent's
+    own x and y (None for all of it) or, for a box, in the world. ``yaw`` is a range (rad); None is any rotation there is.
+    In a room, and with its back to one of its walls, ``parent`` is the room and the region is about its middle."""
 
     name: str
     how: str
@@ -392,6 +408,8 @@ class Want:
     region: list[list[float]] | None
     yaw: list[float] | None
     clearance: float
+    #: For what hangs at a wall: how high its lowest point is, as a range.
+    height: list[float] | None = None
 
 
 def _between_two(low: float, high: float, share: float) -> float:
@@ -405,9 +423,42 @@ def _any_turn(draw) -> list[float]:
     return [s * math.cos(b), r * math.sin(a), r * math.cos(a), s * math.sin(b)]
 
 
-def _draw(want: Want, thing: dict, parent: dict | None, world, draw) -> tuple[dict, dict]:  # fmt: skip
+def _in_room(want: Want, thing: dict, room, draw) -> tuple[dict, dict]:
+    """A pose on the floor of a room, whose corners between its walls are ``room``. With its back to a wall a thing's own
+    +y points into the room, which is a front as SceneSmith has it (MIT, 67cc408f), and it is as far from the wall as its
+    clearance."""
+    low, high = room
+    if want.how == "room":
+        yaw = _between_two(*want.yaw, draw())
+        middle = [(a + b) / 2 for a, b in zip(low, high)]
+        region = want.region or [[a - m for a, m in zip(ends, middle)] for ends in room]
+        at = [m + _between_two(a, b, draw()) for m, a, b in zip(middle, *region)]
+    else:
+        # The longer a wall, the more often it is taken.
+        long = [high[0] - low[0], high[1] - low[1]]
+        way = draw() * 2 * sum(long)
+        side = next((k for k in range(3) if way < sum(long[i % 2] for i in range(k + 1))), 3)  # fmt: skip
+        # South, west, north, east: the wall is at the low end of y, of x, and at the high ends.
+        yaw = (0.0, -math.pi / 2, math.pi, math.pi / 2)[side]
+        along = side % 2
+        turn = base._mul((math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)), thing["quat"])  # fmt: skip
+        lo, hi = base._bounds(base.boxes_of(thing, {"pos": [0.0] * 3, "quat": turn}))
+        gap = max(want.clearance, GAP) + TOUCH
+        at = [0.0, 0.0]
+        at[along] = _between_two(low[along] - lo[along], high[along] - hi[along], draw())  # fmt: skip
+        at[1 - along] = low[1 - along] + gap - lo[1 - along] if side < 2 else high[1 - along] - gap - hi[1 - along]  # fmt: skip
+        if want.height is not None:
+            given = {"pos": [*at, _between_two(*want.height, draw()) - lo[2]], "quat": [c + 0.0 for c in turn]}  # fmt: skip
+            return given, {**thing, **given, "place": None}
+    place = {"on": "world", "at": at, "yaw": yaw}
+    return {"place": place}, {**thing, "pos": None, "place": base._place(place, "")}
+
+
+def _draw(want: Want, thing: dict, parent: dict | None, world, draw, room=None) -> tuple[dict, dict]:  # fmt: skip
     """A pose for the thing: what is written into its spec, and the thing with it (still without a height, on a
     support)."""
+    if want.how in ("room", "wall"):
+        return _in_room(want, thing, room, draw)
     if want.how == "box":
         pos = [_between_two(a, b, draw()) for a, b in zip(*want.region)]
         if want.yaw is None:
@@ -432,9 +483,13 @@ def _draw(want: Want, thing: dict, parent: dict | None, world, draw) -> tuple[di
     return {"place": place}, {**thing, "pos": None, "place": base._place(place, "")}
 
 
-def _try(want: Want, there: dict, group: list, given: dict, thing: dict, world):
+def _try(
+    want: Want, there: dict, group: list, given: dict, thing: dict, world, free=()
+):
     """Why this pose is none for the thing, or the solids of it and its riders there."""
-    parent = there.get(want.parent)
+    # A room is no thing, though one may have its name.
+    stands_on = want.parent if want.how in ("on", "in") else None
+    parent = there.get(stands_on)
     by_name = {want.name: thing}
     try:
         if thing["place"]:
@@ -450,7 +505,10 @@ def _try(want: Want, there: dict, group: list, given: dict, thing: dict, world):
     if any(low[k] < ends[0][k] - base.INSIDE_TOL or high[k] > ends[1][k] + base.INSIDE_TOL for k in range(3)):  # fmt: skip
         return "outside the world"
     made = [solid(t) for t in by_name.values()]
-    if want.how != "box":
+    for name, zone in free:
+        if any(len(m.shapes) and _deepest(m.shapes, zone).max() > TOUCH for m in made):
+            return f"in front of {name}"
+    if want.how in ("on", "in"):
         floor = None
         if parent is not None:
             on = [k for k, link in enumerate(parent.links) if want.part in (None, link)]
@@ -459,7 +517,7 @@ def _try(want: Want, there: dict, group: list, given: dict, thing: dict, world):
             return f"partly off {want.parent}"
     if there:
         names = [s.name for s in there.values() for _ in range(len(s.shapes))]
-        room = np.array([TOUCH if n == want.parent else -want.clearance for n in names])
+        room = np.array([TOUCH if n == stands_on else -want.clearance for n in names])
         near = max(overlap.APART, want.clearance)
         deep = _deepest(together([m.shapes for m in made]), together([s.shapes for s in there.values()]), near)  # fmt: skip
         if (deep > room).any():
@@ -467,11 +525,15 @@ def _try(want: Want, there: dict, group: list, given: dict, thing: dict, world):
     return made
 
 
-def scatter(things: list[tuple[str, dict]], wants: list[Want], world, stream) -> dict[str, dict]:  # fmt: skip
+def scatter(things: list[tuple[str, dict]], wants: list[Want], world, stream, plan: dict | None = None) -> dict[str, dict]:  # fmt: skip
     """A pose for every thing of ``wants``, in their order but what they stand on first. ``things`` are all of the
     scene's in normal form, those of ``wants`` without a pose. ``stream(name)`` gives the function a thing's numbers in
     [0, 1) are drawn with. What comes back is, by name, what to write into the spec: a ``place``, or ``pos`` and
-    ``quat``. SpecError names the thing that fits nowhere in :data:`PLACES` tries, and what was in the way."""
+    ``quat``. ``plan`` is the floor plan with the rooms they are wanted in, whose walls are among the things: nothing is
+    put in front of its doors and windows. SpecError names the thing that fits nowhere in :data:`PLACES` tries, and what was in the way."""
+    from pi_embodied_services.scenes import rooms
+
+    free = [(n, box_between(a, b)) for n, a, b in (rooms.kept_free(plan) if plan else [])]  # fmt: skip
     alone = [copy.copy(t) for _, t in things]
     where = {t["name"]: w for w, t in things}
     by_name = {t["name"]: t for t in alone}
@@ -483,7 +545,7 @@ def scatter(things: list[tuple[str, dict]], wants: list[Want], world, stream) ->
     there = {t["name"]: solid(t, where[t["name"]]) for t in still}
     out, left = {}, list(wants)
     while left:
-        want = next((w for w in left if w.parent in (None, "world") or w.parent in there), None)  # fmt: skip
+        want = next((w for w in left if w.how in ("room", "wall") or w.parent in (None, "world") or w.parent in there), None)  # fmt: skip
         if want is None:
             raise SpecError(f"variants.scatter goes in a circle: {', '.join(w.name for w in left)} stand on each other")  # fmt: skip
         left.remove(want)
@@ -492,18 +554,27 @@ def scatter(things: list[tuple[str, dict]], wants: list[Want], world, stream) ->
         while more := [by_name[n] for n in riders[want.name] if n not in names and by_name[n]["place"]["parent"] in names]:  # fmt: skip
             group += sorted(more, key=lambda t: t["name"])
             names |= {t["name"] for t in more}
-        parent = there[want.parent].thing if want.parent in there else None
+        parent, room = None, None
+        if want.how in ("room", "wall"):
+            room = rooms.inner(plan, want.parent) if plan else None
+            if room is None:
+                raise SpecError(f"variants.scatter puts {want.name} in {want.parent}, which is no room of the scene")  # fmt: skip
+            if want.height is not None and not is_held(by_name[want.name]):
+                raise SpecError(f"variants.scatter hangs {want.name} at a wall, where only what is fixed stays")  # fmt: skip
+        elif want.parent in there:
+            parent = there[want.parent].thing
         draw, why = stream(want.name), collections.Counter()
         for _ in range(PLACES):
-            given, thing = _draw(want, by_name[want.name], parent, world, draw)
-            got = _try(want, there, group, given, thing, world)
+            given, thing = _draw(want, by_name[want.name], parent, world, draw, room)
+            got = _try(want, there, group, given, thing, world, free)
             if isinstance(got, list):
                 there |= {s.name: s for s in got}
                 out[want.name] = given
                 break
             why[got] += 1
         else:
-            place = "in its box" if want.how == "box" else f"{want.how} {want.parent}"
+            said = {"box": "in its box", "room": f"in the room {want.parent}", "wall": f"at a wall of the room {want.parent}"}  # fmt: skip
+            place = said.get(want.how, f"{want.how} {want.parent}")
             found = ", ".join(f"{n} {reason}" for reason, n in why.most_common(3))
             raise SpecError(f"{want.name} fits nowhere {place} in {PLACES} tries: {found}")  # fmt: skip
     return out

@@ -24,7 +24,13 @@ A version 2 scene (``spec.WIDE``) says so in its format number, and may have mor
 own inertia, links held fixed, joints without an end, cameras, lights, and pairs of links that do not touch. A mesh
 is written as numbers, read from the asset store by its digest and checked before (``asset_record.py``): a
 piece that collides as its vertices, whose hull MuJoCo makes itself, and one that is only seen with its
-triangles too. So the model still names no file, and is whole without the store.
+triangles too. So the model still names no file, and is whole without the store: but for its textures.
+
+A texture is the one thing MuJoCo takes from a file only. The model names each ``<SHA-256>.png``, which the scene job
+puts beside it; :func:`textures_of` says which they are, and :func:`unpainted` gives the same model without them, for
+whoever simulates and draws nothing. A material goes on a geom as it is, but where it has a texture, a primitive gets a
+skin (``skin.py``): a visual of its own shape, ``<body>/skin_<n>``, while the geom itself is hidden. The walls of a
+room are a fixed body ``pi_room_<name>``, with a visual ``pi_room_<name>/floor`` where its floor has a look of its own.
 
 The spec's validation is what keeps a model's text out of the simulator; the writer escapes every
 attribute as well, so a name that got past validation would still be an attribute's value and not
@@ -33,7 +39,8 @@ markup.
 :func:`read_scene` is the other direction, for whoever is handed a ``scene.xml`` (the audit, the
 environment): it takes only a file made of the elements and attributes this compiler writes, in the
 shape it writes them, and refuses anything else, so a hand-edited scene cannot bring in a file or a
-plugin either, and a mesh only as numbers in a scene of version 2.
+plugin either, a mesh only as numbers in a scene of version 2, and a texture only as a file beside it that is named by
+its SHA-256.
 """
 
 from __future__ import annotations
@@ -43,8 +50,9 @@ import re
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import quoteattr
 
-from pi_embodied_services.scenes import asset_record, asset_spec
+from pi_embodied_services.scenes import asset_record, asset_spec, rooms
 from pi_embodied_services.scenes.asset_spec import Asset
+from pi_embodied_services.scenes.skin import skin
 from pi_embodied_services.scenes.spec import (
     DEFAULT_FRICTION,
     DEFAULT_GRAVITY,
@@ -87,6 +95,10 @@ SCENE_BYTES = 32 << 20
 ROBOT_KEY = "pi_scene_robot"
 #: The geom groups of a link that has visuals: MuJoCo's viewer shows the first and hides the second.
 SEEN, HIDDEN = "2", "3"
+#: What the skins of a body's geoms are called after its name, and the materials and skins of a model.
+SKIN = "skin_"
+MATERIAL = "pi_material_"
+SKINS = "pi_skin"
 
 
 #: What MuJoCo may take for the contacts of an asset that is held (``asset_mjcf``). The checks turn its ``noslip`` solver
@@ -124,14 +136,42 @@ def _size(geom: dict) -> list[float]:
 
 
 class _Meshes:
-    """The meshes of one model, each written once: by its digest, its scale and whether it is seen."""
+    """The meshes of one model, each written once: by its digest, its scale and whether it is seen. And its materials and
+    their textures."""
 
     def __init__(self):
         self.names: dict[tuple, str] = {}
         self.lines: list[str] = []
+        self.materials: dict[tuple, str] = {}
+        self.textures: dict[str, None] = {}
+
+    def material(self, look: dict, rgba) -> dict[str, str]:
+        """The attribute that gives a geom this look. MuJoCo takes a geom's colour for unsaid when it is its default, a
+        grey, so the material has it as well."""
+        key = (look["texture"], look["tile"] if look.get("plane") else None, look["roughness"], look["metallic"], tuple(rgba))  # fmt: skip
+        if look["texture"]:
+            self.textures[look["texture"]] = None
+        return {"material": self.materials.setdefault(key, f"{MATERIAL}{len(self.materials)}")}  # fmt: skip
+
+    def _painted(self) -> list[str]:
+        lines = ["\t\t" + _tag("texture", {"name": d, "type": "2d", "file": f"{d}.png"}) for d in self.textures]  # fmt: skip
+        for (texture, tile, roughness, metallic, rgba), name in self.materials.items():
+            attrs = {"name": name, "rgba": _nums(rgba)}
+            if texture:
+                attrs["texture"] = texture
+            if tile:
+                attrs |= {"texuniform": "true", "texrepeat": _nums((1 / tile, 1 / tile))}  # fmt: skip
+            for key, value in (("roughness", roughness), ("metallic", metallic)):
+                if value is not None:
+                    attrs[key] = _num(value)
+            lines.append("\t\t" + _tag("material", attrs))
+        return lines
 
     def name(self, shape: dict) -> str:
         key = (shape["mesh"], tuple(shape["scale"]), "faces" in shape)
+        if "uv" in shape:
+            # Two skins are one when they are the same to the last number.
+            key = (*key, shape["points"], shape["uv"])
         if key not in self.names:
             self.names[key] = f"{shape['mesh']}_{len(self.names)}"
             attrs = {
@@ -140,13 +180,16 @@ class _Meshes:
                 "inertia": "shell" if "faces" in shape else "convex",
                 "vertex": _nums(c for p in shape["points"] for c in p),
             }
+            if "uv" in shape:
+                attrs["texcoord"] = _nums(c for t in shape["uv"] for c in t)
             if "faces" in shape:
                 attrs["face"] = " ".join(str(i) for f in shape["faces"] for i in f)
             self.lines.append("\t\t" + _tag("mesh", attrs))
         return self.names[key]
 
     def block(self) -> list[str]:
-        return ["\t<asset>", *self.lines, "\t</asset>"] if self.lines else []
+        lines = self._painted() + self.lines
+        return ["\t<asset>", *lines, "\t</asset>"] if lines else []
 
 
 def _apart_lines(pairs) -> list[str]:
@@ -169,8 +212,25 @@ def _visual_tag(name: str, shape: dict, meshes: _Meshes) -> str:
             "conaffinity": "0",
             "group": SEEN,
             "rgba": _nums(shape["rgba"]),
+            **(meshes.material(shape["material"], shape["rgba"]) if "material" in shape else {}),
         },
-    )
+    )  # fmt: skip
+
+
+def _has_skin(geom: dict) -> bool:
+    return "material" in geom and geom["material"]["texture"] is not None
+
+
+def _skins(geoms: list[dict]) -> list[tuple[int, dict]]:
+    """The visuals the textures of these geoms are drawn on, each with its geom's number."""
+    return [
+        (i, {
+            "mesh": SKINS, "scale": (1.0, 1.0, 1.0), **skin(g, g["material"]["tile"], g["pos"]),
+            "pos": g["pos"], "quat": g["quat"], "rgba": g["rgba"], "material": g["material"],
+        })
+        for i, g in enumerate(geoms)
+        if _has_skin(g)
+    ]  # fmt: skip
 
 
 def _camera_tag(camera: dict) -> str:
@@ -207,7 +267,7 @@ def _geom_tag(
     weight = "mass" if "mass" in geom else "density"
     shape = (
         {"mesh": meshes.name(geom)}
-        if meshes is not None and geom["type"] == "mesh"
+        if meshes is not None and "mesh" in geom
         else {"size": _nums(_size(geom))}
     )
     return _tag(
@@ -222,11 +282,16 @@ def _geom_tag(
             weight: _num(geom[weight]),
             "friction": _nums((geom["friction"], *_OTHER_FRICTION)),
             "rgba": _nums(geom["rgba"]),
+            **(
+                meshes.material(geom["material"], geom["rgba"])
+                if "material" in geom and not _has_skin(geom)
+                else {}
+            ),
         },
     )
 
 
-def _ground_tag(size, ground: dict) -> str:
+def _ground_tag(size, ground: dict, meshes: _Meshes | None = None) -> str:
     return _tag(
         "geom",
         {
@@ -236,8 +301,27 @@ def _ground_tag(size, ground: dict) -> str:
             "size": _nums((size[0] / 2, size[1] / 2, 0.05)),
             "friction": _nums((ground["friction"], *_OTHER_FRICTION)),
             "rgba": _nums(ground["rgba"]),
+            **(
+                meshes.material({**ground["material"], "plane": True}, ground["rgba"])
+                if "material" in ground
+                else {}
+            ),
         },
     )
+
+
+def _floor(room: dict) -> dict | None:
+    """The visual of a room's floor, where it has a look of its own."""
+    look = room["floor"]
+    if look is None:
+        return None
+    (x0, y0), (x1, y1) = room["low"], room["high"]
+    tile = (look.get("material") or {}).get("tile")
+    # Seen from above with the world's y up, and counted from the world's middle: rooms that touch go on from each other.
+    points = ((x0, y0, 0.0), (x1, y0, 0.0), (x1, y1, 0.0), (x0, y1, 0.0))
+    uv = tuple((x / tile + 0.0, -y / tile + 0.0) for x, y, _ in points) if tile else ((0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0))  # fmt: skip
+    return {"mesh": SKINS, "scale": (1.0, 1.0, 1.0), "points": points, "faces": ((0, 1, 2), (0, 2, 3)), "uv": uv,
+            "pos": [0.0, 0.0, rooms.LIFT], "quat": IDENTITY, **look}  # fmt: skip
 
 
 def _meets_as_mesh(asset: dict) -> bool:
@@ -322,9 +406,13 @@ def _asset_lines(
         seen = link.get("visuals", [])
         for i, geom in enumerate(link["geoms"]):
             name = f"{prefix}{link['name']}_{i}"
-            lines.append(pad + "\t" + _geom_tag(name, geom, meshes, bool(seen)))
+            hidden = bool(seen) or _has_skin(geom)
+            lines.append(pad + "\t" + _geom_tag(name, geom, meshes, hidden))
         for i, shape in enumerate(seen):
             name = f"{prefix}{link['name']}{SEPARATOR}{i}"
+            lines.append(pad + "\t" + _visual_tag(name, shape, meshes))
+        for i, shape in _skins(link["geoms"]):
+            name = f"{prefix}{link['name']}{SEPARATOR}{SKIN}{i}"
             lines.append(pad + "\t" + _visual_tag(name, shape, meshes))
         lines += [pad + "\t" + _camera_tag(c) for c in cameras if c["on"][1] == link["name"]]  # fmt: skip
     while open_at:
@@ -409,12 +497,13 @@ def to_mjcf(scene: Scene) -> str:
         ),
         "\t</custom>",
         "\t<worldbody>",
-        "\t\t" + _ground_tag((x, y), s["ground"]),
+        "\t\t" + _ground_tag((x, y), s["ground"], meshes),
         *("\t\t" + _light_tag(v) for v in scene.lights),
         *("\t\t" + _camera_tag(c) for c in scene.cameras if c["on"] is None),
     ]
     at = lines.index("\t<worldbody>")
-    for body in s["bodies"]:
+    walls = [{**r["body"], "floor": _floor(r)} for r in scene.plan["rooms"]] if scene.plan else []  # fmt: skip
+    for body in [*walls, *s["bodies"]]:
         lines.append(
             "\t\t"
             + _tag(
@@ -430,7 +519,12 @@ def to_mjcf(scene: Scene) -> str:
         if not body["fixed"]:
             lines.append("\t\t\t" + _tag("freejoint", {"name": body["name"]}))
         for i, geom in enumerate(body["geoms"]):
-            lines.append("\t\t\t" + _geom_tag(f"{body['name']}_{i}", geom))
+            lines.append("\t\t\t" + _geom_tag(f"{body['name']}_{i}", geom, meshes, _has_skin(geom)))  # fmt: skip
+        shown = [(f"{SKIN}{i}", shape) for i, shape in _skins(body["geoms"])]
+        if body.get("floor"):
+            shown.append((rooms.FLOOR, body["floor"]))
+        for name, shape in shown:
+            lines.append("\t\t\t" + _visual_tag(f"{body['name']}{SEPARATOR}{name}", shape, meshes))  # fmt: skip
         lines.append("\t\t</body>")
     for asset in placed:
         lines += _asset_lines(
@@ -507,26 +601,69 @@ def _children(el, n: int | None = None) -> list:
 
 
 #: A mesh's name in a model: its file's digest, and its place among the model's.
-_MESH_NAME = re.compile(r"[0-9a-f]{64}_(0|[1-9]\d{0,4})\Z")
+_MESH_NAME = re.compile(r"(?:[0-9a-f]{64}|pi_skin)_(0|[1-9]\d{0,4})\Z")
+_MATERIAL_NAME = re.compile(MATERIAL + r"(0|[1-9]\d{0,4})\Z")
+_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _WHOLE = re.compile(r"\d{1,6}\Z")
 #: An asset's visual: its link's name in the model, the separator, its number.
 _VISUAL = ("name", "type", "mesh", "pos", "quat", "mass", "contype", "conaffinity", "group", "rgba")  # fmt: skip
 
 
-def _meshes_of(el) -> dict[str, bool]:
-    """The meshes of a version 2 scene: each one's name, and whether it is one that is only seen."""
+class _Assets(dict):
+    """The meshes of a version 2 scene: each one's name, and whether it is one that is only seen. And its materials and
+    textures."""
+
+    def __init__(self):
+        super().__init__()
+        self.materials: set[str] = set()
+        self.textures: list[str] = []
+
+
+def _painted_of(kids: list, out: _Assets) -> None:
+    while kids and kids[0].tag == "texture":
+        a = _element(kids.pop(0), "texture", ("name", "type", "file")).attrib
+        if not _DIGEST.match(a["name"]) or a["type"] != "2d" or a["file"] != f"{a['name']}.png" or a["name"] in out.textures:  # fmt: skip
+            raise SceneError("a texture is not a file named by its SHA-256, or is there twice")  # fmt: skip
+        out.textures.append(a["name"])
+    while kids and kids[0].tag == "material":
+        a = _element(kids.pop(0), "material", ("name", "rgba"), ("texture", "texuniform", "texrepeat", "roughness", "metallic")).attrib  # fmt: skip
+        m = _MATERIAL_NAME.match(a["name"])
+        if not m or int(m[1]) != len(out.materials):
+            raise SceneError("a material's name is not one the compiler writes")
+        if a.get("texture", "") not in ("", *out.textures) or a.get("texture") == "":
+            raise SceneError("a material has a texture the scene does not have")
+        if ("texuniform" in a) != ("texrepeat" in a) or a.get("texuniform", "true") != "true":  # fmt: skip
+            raise SceneError("a material's texture is not laid as the compiler does")
+        for key, n in (("rgba", 4), ("texrepeat", 2), ("roughness", 1), ("metallic", 1)):  # fmt: skip
+            if key in a:
+                _floats(a[key], n, f"a material's {key}")
+        out.materials.add(a["name"])
+
+
+def _meshes_of(el) -> _Assets:
     from pi_embodied_services.scenes import mesh
 
     _element(el, "asset", ())
-    out: dict[str, bool] = {}
-    for k, one in enumerate(_children(el)):
-        _children(_element(one, "mesh", ("name", "inertia", "vertex"), ("face",)), 0)
+    out = _Assets()
+    kids = _children(el)
+    if not kids:
+        raise SceneError("the scene has an <asset> with nothing in it")
+    for one in kids:
+        _children(one, 0)
+    _painted_of(kids, out)
+    for k, one in enumerate(kids):
+        _element(one, "mesh", ("name", "inertia", "vertex"), ("face", "texcoord"))
         name, seen = one.attrib["name"], "face" in one.attrib
         m = _MESH_NAME.match(name)
         if not m or int(m[1]) != k:
             raise SceneError("a mesh's name is not one the compiler writes")
         if one.attrib["inertia"] != ("shell" if seen else "convex"):
             raise SceneError("a mesh's inertia is not the compiler's")
+        if "texcoord" in one.attrib:
+            two = one.attrib["vertex"].count(" ") + 1
+            if not seen or two % 3:
+                raise SceneError("a mesh that collides has texture coordinates")
+            _floats(one.attrib["texcoord"], two // 3 * 2, "a mesh's texture coordinates")  # fmt: skip
         most = 3 * mesh.MAX_TRIANGLES if seen else mesh.PIECE_VERTICES
         n = one.attrib["vertex"].count(" ") + 1
         if n % 3 or not 4 * 3 <= n + (3 if seen else 0) <= most * 3:
@@ -538,9 +675,12 @@ def _meshes_of(el) -> dict[str, bool]:
             if not whole or len(corners) % 3 or len(corners) > 3 * mesh.MAX_TRIANGLES:
                 raise SceneError("a mesh's triangles are not three of its vertices each")  # fmt: skip
         out[name] = seen
-    if not out:
-        raise SceneError("the scene has an <asset> with no mesh")
     return out
+
+
+def _look_of(el, meshes: _Assets | None) -> None:
+    if meshes is None or el.attrib["material"] not in meshes.materials:
+        raise SceneError("a geom has a material the scene does not have")
 
 
 def _camera_of(el) -> str:
@@ -567,8 +707,10 @@ def _light_of(el) -> str:
 
 
 def _visual_of(el, name: str, meshes: dict[str, bool]) -> None:
-    _children(_element(el, "geom", _VISUAL), 0)
+    _children(_element(el, "geom", _VISUAL, ("material",)), 0)
     a = el.attrib
+    if "material" in a:
+        _look_of(el, meshes)
     if a["name"] != name or a["type"] != "mesh" or not meshes.get(a["mesh"]):
         raise SceneError("a visual is not named after its link, or shows no mesh of the scene")  # fmt: skip
     if (a["mass"], a["contype"], a["conaffinity"], a["group"]) != ("0.0", "0", "0", SEEN):  # fmt: skip
@@ -589,6 +731,40 @@ def _mesh_geom_of(el, meshes: dict[str, bool]) -> None:
     for key in ("mass", "density"):
         if key in el.attrib:
             _floats(el.attrib[key], 1, f"a geom's {key}")
+
+
+def _skins_of(
+    own: str, hard: list, shown: list, meshes: _Assets
+) -> tuple[set[int], list]:
+    """Which of the geoms of a body or a link have a skin among its visuals, checked, and the other visuals."""
+    skins, rest = set(), []
+    for el in shown:
+        name = el.attrib.get("name", "")
+        number = name.removeprefix(f"{own}{SEPARATOR}{SKIN}")
+        if number == name:
+            rest.append(el)
+            continue
+        if not _WHOLE.match(number) or not max(skins, default=-1) < int(number) < len(hard):  # fmt: skip
+            raise SceneError("a skin is not named after a geom")
+        skins.add(int(number))
+        _visual_of(el, f"{own}{SEPARATOR}{SKIN}{int(number)}", meshes)
+    return skins, rest
+
+
+def _painted_geom_of(el, own: str, i: int, meshes: _Assets, hidden: bool, names: re.Pattern) -> None:  # fmt: skip
+    """A geom that collides, of a scene of version 2: it may be hidden behind a visual, and have a material."""
+    if el.attrib.get("group", HIDDEN) != HIDDEN or ("group" in el.attrib) != hidden:
+        raise SceneError("a geom's group is not the compiler's")
+    if el.attrib.get("type") == "mesh":
+        _mesh_geom_of(el, meshes)
+    else:
+        if "material" in el.attrib:
+            _look_of(el, meshes)
+        plain = {k: v for k, v in el.attrib.items() if k not in ("group", "material")}
+        _geom_of(ET.Element("geom", plain), plane=False, names=names)
+    _children(el, 0)
+    if el.attrib["name"] != f"{own}_{i}":
+        raise SceneError("a geom is not named after its link or its body")
 
 
 def _geom_of(el, plane: bool, names: re.Pattern = _NAME) -> None:
@@ -624,20 +800,13 @@ def _wide_link_of(own: str, kids: list, meshes: dict[str, bool], cameras: list) 
         geoms.append(kids.pop(0))
     shown = [g for g in geoms if "contype" in g.attrib]
     hard = geoms[: len(geoms) - len(shown)]
+    skins, shown = _skins_of(own, hard, shown, meshes)
     if len(hard) > asset_record.MAX_GEOMS or len(shown) > asset_record.MAX_VISUALS:
         raise SceneError(f"the link {own} has more shapes than the compiler writes")
     for i, geom in enumerate(hard):
-        if geom.attrib.get("group", HIDDEN) != HIDDEN or ("group" in geom.attrib) != bool(shown):  # fmt: skip
-            raise SceneError("a geom's group is not the compiler's")
-        if geom.attrib.get("type") == "mesh":
-            _mesh_geom_of(geom, meshes)
-        else:
-            plain = ET.Element("geom", {k: v for k, v in geom.attrib.items() if k != "group"})  # fmt: skip
-            _geom_of(plain, plane=False, names=_ASSET_NAME)
-        _children(geom, 0)
-        if geom.attrib["name"] != f"{own}_{i}":
-            raise SceneError("a geom is not named after its link")
-    for i, geom in enumerate(geoms[len(hard) :]):
+        hidden = bool(shown) or i in skins
+        _painted_geom_of(geom, own, i, meshes, hidden, _ASSET_NAME)
+    for i, geom in enumerate(shown):
         _visual_of(geom, f"{own}{SEPARATOR}{i}", meshes)
     while kids and kids[0].tag == "camera":
         cameras.append(_camera_of(kids.pop(0)))
@@ -732,7 +901,8 @@ def read_scene(text: str | bytes) -> tuple[ET.Element, dict]:
     with ``world`` the three sizes, ``bodies`` each body's name and whether it is free, in order, and
     ``assets`` each articulated asset's name, root, links and joints (their names in the model). Of a scene of
     version 2 also ``robot``, the name of the asset that is it or None, ``cameras``, their names, and ``apart``,
-    the pairs of links that never touch.
+    the pairs of links that never touch; and where there are some, ``textures``, the SHA-256 of the files it needs beside
+    it, and ``rooms``, their names.
     SceneError when the text is not a scene this compiler wrote."""
     raw = text.encode("utf-8") if isinstance(text, str) else text
     if len(raw) > SCENE_BYTES:
@@ -759,7 +929,7 @@ def read_scene(text: str | bytes) -> tuple[ET.Element, dict]:
     if len(kids) != 4:
         raise SceneError("<mujoco> has other elements than the compiler writes")
     compiler, option, custom, worldbody = kids
-    meshes = None if not wide else {} if held is None else _meshes_of(held)
+    meshes = None if not wide else _Assets() if held is None else _meshes_of(held)
     if _element(compiler, "compiler", ("angle",)).attrib["angle"] != "radian":
         raise SceneError("the scene's angles are not radians")
     _children(compiler, 0)
@@ -789,6 +959,9 @@ def read_scene(text: str | bytes) -> tuple[ET.Element, dict]:
     ground, *rest = _children(worldbody) or [None]
     if ground is None:
         raise SceneError("the scene has no ground")
+    if wide and "material" in ground.attrib:
+        _look_of(ground, meshes)
+        ground = ET.Element("geom", {k: v for k, v in ground.attrib.items() if k != "material"})  # fmt: skip
     _geom_of(ground, plane=True)
     _children(ground, 0)
     if ground.attrib["name"] != GROUND:
@@ -811,13 +984,16 @@ def read_scene(text: str | bytes) -> tuple[ET.Element, dict]:
         _children(_element(flag, "flag", ("filterparent", *more)), 0)
         if flag.attrib != {"filterparent": "disable", **more}:
             raise SceneError("the scene's contact flag is not the compiler's")
-    if not (0 if wide and placed else 1) <= len(rest) <= MAX_BODIES:
-        raise SceneError(f"the scene has {len(rest)} bodies, not 1 to {MAX_BODIES}")
+    walls = next((i for i, b in enumerate(rest) if not b.attrib.get("name", "").startswith(rooms.PREFIX)), len(rest))  # fmt: skip
+    if not wide and walls or walls > rooms.MAX_ROOMS:
+        raise SceneError("the scene has rooms, which one of version 1 has not, or too many")  # fmt: skip
+    if not (0 if wide and placed else 1) <= len(rest) - walls <= MAX_BODIES:
+        raise SceneError(f"the scene has {len(rest) - walls} bodies, not 1 to {MAX_BODIES}")  # fmt: skip
     bodies, seen = [], set()
-    for body in rest:
+    for k, body in enumerate(rest):
         _element(body, "body", ("name", "pos", "quat"))
         name = body.attrib["name"]
-        if not _NAME.match(name) or name in seen:
+        if not _NAME.match(name) or name in seen or (k >= walls and name.startswith(rooms.PREFIX)):  # fmt: skip
             raise SceneError("a body's name is not one the compiler writes, or is there twice")  # fmt: skip
         seen.add(name)
         _floats(body.attrib["pos"], 3, "a body's pos")
@@ -829,6 +1005,23 @@ def read_scene(text: str | bytes) -> tuple[ET.Element, dict]:
             _children(joint, 0)
             if joint.attrib["name"] != name:
                 raise SceneError("a free joint is not named after its body")
+        if wide:
+            hard = [el for el in kids if "contype" not in el.attrib]
+            if kids[: len(hard)] != hard:
+                raise SceneError(f"the body {name} has a visual before a geom")
+            skins, shown = _skins_of(name, hard, kids[len(hard) :], meshes)
+            if k < walls and shown:
+                _visual_of(shown.pop(), f"{name}{SEPARATOR}{rooms.FLOOR}", meshes)
+            most = 3 * rooms.MAX_OPENINGS + 4 * (rooms.MAX_OPENINGS + 1) if k < walls else MAX_GEOMS  # fmt: skip
+            if shown or not (k >= walls) <= len(hard) <= most or (k < walls and free):
+                raise SceneError(f"the body {name} has shapes the compiler does not write")  # fmt: skip
+            for i, geom in enumerate(hard):
+                _painted_geom_of(geom, name, i, meshes, i in skins, _NAME)
+                if geom.attrib["type"] == "mesh":
+                    raise SceneError("a body collides as a mesh")
+            if k >= walls:
+                bodies.append({"name": name, "free": free})
+            continue
         if not 1 <= len(kids) <= MAX_GEOMS:
             raise SceneError(f"the body {name} has {len(kids)} geoms, not 1 to {MAX_GEOMS}")  # fmt: skip
         for i, geom in enumerate(kids):
@@ -847,6 +1040,11 @@ def read_scene(text: str | bytes) -> tuple[ET.Element, dict]:
             raise SceneError("the scene has too many cameras, or two of one name")
         pairs = [] if apart is None else _apart_of(apart, assets)
         facts = {"robot": robot, "cameras": cameras, "apart": pairs}
+        # Said of a scene that has them.
+        if meshes.textures:
+            facts["textures"] = meshes.textures
+        if walls:
+            facts["rooms"] = [b.attrib["name"].removeprefix(rooms.PREFIX) for b in rest[:walls]]  # fmt: skip
     return root, {
         "name": root.attrib["model"],
         "world": size,
@@ -855,3 +1053,29 @@ def read_scene(text: str | bytes) -> tuple[ET.Element, dict]:
         "assets": assets,
         **facts,
     }
+
+
+# ---------------------------------------------------------------------------
+# Textures
+
+_FILE = re.compile(r'<texture name="([0-9a-f]{64})" type="2d" file="\1\.png"/>')
+
+
+def textures_of(xml: str) -> list[str]:
+    """The SHA-256 of each texture a model this compiler wrote needs, as ``<SHA-256>.png``."""
+    return _FILE.findall(xml)
+
+
+def unpainted(xml: str) -> str:
+    """The same model for a simulation that draws nothing: without its textures, so that it needs no file."""
+    if "<texture " not in xml:
+        return xml
+    root = ET.fromstring(xml)
+    assets = root.find("asset")
+    for el in list(assets):
+        if el.tag == "texture":
+            assets.remove(el)
+        elif el.tag == "material":
+            for key in ("texture", "texuniform", "texrepeat"):
+                el.attrib.pop(key, None)
+    return ET.tostring(root, encoding="unicode")

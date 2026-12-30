@@ -2,9 +2,9 @@
 
 :func:`parse` reads STL (binary or text) and OBJ. It is this module's own reader, so MuJoCo is never handed
 a file: the compiler writes the numbers read here into the model. Of an OBJ only the ``v`` and ``f`` lines
-are read; a material library, a texture or a group is passed over and nothing it names is opened. Vertices
-are single precision, as MuJoCo keeps them; equal ones are made one, in the file's order, and a triangle
-that thereby has two corners in one place is left out.
+are read (and, by :func:`parse_seen`, the ``vt`` ones); a material library, a texture or a group is passed over
+and nothing it names is opened. Vertices are single precision, as MuJoCo keeps them; equal ones are made one, in the
+file's order, and a triangle that thereby has two corners in one place is left out.
 
 MuJoCo collides with the convex hull of a mesh, whatever its shape is. So a mesh that is to collide must be
 convex (:func:`convex`), and one that is not is cut into pieces that are, by :func:`pieces`: ``hull`` is one
@@ -44,6 +44,8 @@ class Mesh:
 
     vertices: np.ndarray
     faces: np.ndarray
+    #: Texture coordinates (N, 2; float32) of one that is only seen, ``v`` 0 at the top of the picture; None without.
+    uv: np.ndarray | None = None
 
     @cached_property
     def volume(self) -> float:
@@ -53,22 +55,33 @@ class Mesh:
         return abs(float(np.einsum("nk,nk->n", a, np.cross(b, c)).sum())) / 6
 
 
-def _made(corners: np.ndarray, what: str) -> Mesh:
-    """The mesh of triangles given by their corners (M, 3, 3)."""
+def _made(corners: np.ndarray, what: str, uv: np.ndarray | None = None) -> Mesh:
+    """The mesh of triangles given by their corners (M, 3, 3). With ``uv`` (M, 3, 2) a vertex is one only where its
+    texture coordinates are one too."""
     points = np.asarray(corners, dtype=np.float64).reshape(-1, 3)
     if not np.isfinite(points).all() or np.abs(points).max(initial=0.0) > COORDINATE:
         raise SpecError(f"{what} has a coordinate that is no number or over {COORDINATE:g}")  # fmt: skip
     # Adding zero makes a negative zero the same vertex as a zero.
     points = points.astype(np.float32) + np.float32(0)
+    if uv is not None:
+        uv = np.asarray(uv, dtype=np.float64).reshape(-1, 2)
+        if not np.isfinite(uv).all() or np.abs(uv).max(initial=0.0) > COORDINATE:
+            raise SpecError(f"{what} has a texture coordinate that is no number or over {COORDINATE:g}")  # fmt: skip
+        uv = uv.astype(np.float32) + np.float32(0)
+        # Triangles that are left out are told by their places alone, as without texture coordinates.
+        _, place = np.unique(points, axis=0, return_inverse=True)
+        points = np.concatenate([points, uv], axis=1)
     _, first, which = np.unique(points, axis=0, return_index=True, return_inverse=True)
     order = np.argsort(first)
     rank = np.empty_like(order)
     rank[order] = np.arange(len(order))
     faces = rank[which.reshape(-1)].reshape(-1, 3)
-    whole = (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 0] != faces[:, 2])  # fmt: skip
+    ends = faces if uv is None else place.reshape(-1, 3)
+    whole = (ends[:, 0] != ends[:, 1]) & (ends[:, 1] != ends[:, 2]) & (ends[:, 0] != ends[:, 2])  # fmt: skip
     if not whole.any():
         raise SpecError(f"{what} has no triangle")
-    return Mesh(points[first[order]], faces[whole])
+    points = points[first[order]]
+    return Mesh(points[:, :3], faces[whole], None if uv is None else points[:, 3:])
 
 
 def _count(n: int, what: str) -> None:
@@ -121,8 +134,8 @@ def _obj(raw: bytes, what: str) -> Mesh:
     return _made(np.array(vertices, dtype=np.float64)[index], what)
 
 
-def parse(raw: bytes, what: str = "the mesh") -> Mesh:
-    """The mesh a file's bytes hold; SpecError when they hold none that is taken."""
+def _stl(raw: bytes, what: str) -> Mesh | None:
+    """The mesh of an STL; None when the file is none."""
     if len(raw) > MESH_BYTES:
         raise SpecError(f"{what} is {len(raw)} bytes; at most {MESH_BYTES} are taken")
     if len(raw) >= 84:
@@ -134,7 +147,68 @@ def parse(raw: bytes, what: str = "the mesh") -> Mesh:
             return _made(facets["f"][:, 1:], what)
     if raw.lstrip()[:5].lower() == b"solid":
         return _stl_text(raw, what)
-    return _obj(raw, what)
+    return None
+
+
+def parse(raw: bytes, what: str = "the mesh") -> Mesh:
+    """The mesh a file's bytes hold; SpecError when they hold none that is taken."""
+    got = _stl(raw, what)
+    return _obj(raw, what) if got is None else got
+
+
+def parse_seen(raw: bytes, what: str = "the mesh") -> Mesh:
+    """The mesh of a file that is only seen, with its texture coordinates where the file is an OBJ that has one for
+    every corner (:func:`to_obj` writes one); otherwise :func:`parse`'s."""
+    got = _stl(raw, what)
+    if got is not None:
+        return got
+    got = _obj(raw, what)
+    points, uv, corners = [], [], []
+    try:
+        for line in raw.splitlines():
+            words = line.split()
+            if words[:1] == [b"v"]:
+                points.append([float(x) for x in words[1:4]])
+            elif words[:1] == [b"vt"]:
+                uv.append([float(words[1]), 1.0 - float(words[2])])
+            elif words[:1] == [b"f"]:
+                at = [w.split(b"/")[:2] for w in words[1:]]
+                if any(len(a) < 2 or not a[1] for a in at):
+                    return got
+                at = [[i - 1 if i > 0 else n + i for i, n in zip(map(int, a), (len(points), len(uv)))] for a in at]  # fmt: skip
+                corners += [(at[0], at[k], at[k + 1]) for k in range(1, len(at) - 1)]
+        index = np.array(corners)
+        if index.min() < 0 or index[..., 1].max() >= len(uv):
+            raise ValueError
+    except (ValueError, IndexError):
+        raise SpecError(f"{what} is an OBJ whose texture coordinates cannot be read") from None  # fmt: skip
+    return _made(np.array(points)[index[..., 0]], what, np.array(uv)[index[..., 1]])
+
+
+def to_obj(mesh: Mesh) -> bytes:
+    """The mesh with its texture coordinates as an OBJ: the same mesh gives the same bytes. ``v`` is up in that format."""
+    uv = mesh.uv.astype(np.float64)
+    lines = ["v " + " ".join(repr(float(c)) for c in p) for p in mesh.vertices]
+    lines += [f"vt {float(u)!r} {1.0 - float(v)!r}" for u, v in uv]
+    lines += [
+        "f " + " ".join(f"{i + 1}/{i + 1}" for i in f) for f in mesh.faces.tolist()
+    ]
+    return ("\n".join(lines) + "\n").encode()
+
+
+def wrapped(mesh: Mesh, tile: float) -> Mesh:
+    """The mesh with texture coordinates laid on it along the axes: each triangle takes the two it is least slanted to,
+    and the picture repeats every ``tile`` of their length."""
+    corners = mesh.vertices[mesh.faces].astype(np.float64)
+    normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    axis = np.abs(normal).argmax(axis=1)
+    side = np.where(np.take_along_axis(normal, axis[:, None], 1)[:, 0] < 0, -1.0, 1.0)
+    first, second = np.array([1, 0, 0])[axis], np.array([2, 2, 1])[axis]
+    rows = np.arange(len(corners))
+    # As on a box: right, seen from outside, and up.
+    u = corners[rows, :, first] * np.where(axis == 1, -side, side)[:, None]
+    v = -corners[rows, :, second]
+    return _made(corners, "the mesh", np.stack([u, v], axis=2) / tile)
 
 
 def to_stl(mesh: Mesh) -> bytes:

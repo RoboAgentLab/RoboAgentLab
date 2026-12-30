@@ -9,4 +9,8 @@ MuJoCo and gymnasium. ``gen`` is the job of one scene, ``gen_asset`` of one asse
 ``views`` reads and writes a file of posed depth views, ``capture`` takes one of a MuJoCo scene (it needs
 MuJoCo), and ``reconstruct`` is the job that makes a spec of one, by ``sight``, ``fit`` and ``rays``,
 which need numpy only.
+
+What a scene is made of comes from ``asset_import`` (URDF, MJCF), ``mesh_import`` (GLB, OBJ, STL), ``library`` (an index over
+a folder of assets the operator has) and ``generated`` (a mesh made by a model the operator runs), each a job that fills the
+asset store. ``picture`` and ``skin`` are its textures, ``rooms`` its floor plan, and ``export`` writes it as USD or SDF.
 """

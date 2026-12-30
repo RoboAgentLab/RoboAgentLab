@@ -4,7 +4,9 @@
 
 ``--store`` is the asset store (``asset_store.py``) a spec of version 2 names records and mesh files of. The
 account of such a scene also has ``files``, the SHA-256 of every one it was made of, and ``robot`` and
-``cameras``, their names.
+``cameras``, their names. A scene with textures has each beside the model as ``<SHA-256>.png``, where MuJoCo looks for
+it, and its digest among the ``files``. A scene with rooms has the ``rooms`` in its audit, which is what ``rooms.look``
+says of them: a finding there (something in front of a door, a room no door leads to) fails the audit.
 
 ``<dir>`` (which must not hold a ``scene.json`` yet) gets ``spec.json`` (the spec's bytes as they
 were given), the compiled model, and ``scene.json``, the account: the format, the scene's name,
@@ -36,9 +38,9 @@ import sys
 from pathlib import Path
 
 from pi_embodied_services.scenes import audit as auditing
-from pi_embodied_services.scenes import layout
+from pi_embodied_services.scenes import layout, picture, rooms
 from pi_embodied_services.scenes.asset_store import AssetStore
-from pi_embodied_services.scenes.compile import to_mjcf
+from pi_embodied_services.scenes.compile import textures_of, to_mjcf
 from pi_embodied_services.scenes.spec import SPEC_BYTES, WIDE, SpecError, load
 
 #: The exit status of a spec refused by validation (2 is argparse's own, 3 the RL jobs' isolation refusal).
@@ -76,12 +78,20 @@ def run(args) -> dict:
             f"the spec is {source.stat().st_size} bytes; at most {SPEC_BYTES} are taken"
         )
     raw = source.read_bytes()
-    scene = load(raw, AssetStore(args.store) if args.store else None)
+    store = AssetStore(args.store) if args.store else None
+    scene = load(raw, store)
     xml = to_mjcf(scene).encode("utf-8")
     report = auditing.audit(xml.decode("utf-8"), args.settle, args.penetration)
     if (report.get("start") or {}).get("count"):
         report["start"]["fixes"] = layout.fixes(scene, args.penetration)
+    if report["loads"] and scene.plan:
+        report["rooms"] = rooms.look(scene)
+        report["reasons"] += report["rooms"]["findings"]
+        report["passed"] = not report["reasons"]
+    painted = {d: store.get(d, picture.PICTURE_BYTES, "the texture") for d in textures_of(xml.decode("utf-8"))}  # fmt: skip
     out.mkdir(parents=True, exist_ok=True)
+    for digest, picture_bytes in painted.items():
+        (out / f"{digest}.png").write_bytes(picture_bytes)
     model = "scene.xml" if report["passed"] else "rejected.xml"
     (out / "spec.json").write_bytes(raw)
     (out / model).write_bytes(xml)

@@ -45,14 +45,16 @@ from pi_embodied_services.scenes import (
     goals,
     layout,  # noqa: F401
     mesh,  # noqa: F401
+    picture,  # noqa: F401
     variants,
 )
 from pi_embodied_services.scenes import spec as base
 from pi_embodied_services.scenes import task as _task
 from pi_embodied_services.scenes.asset_store import AssetStore
 from pi_embodied_services.scenes.audit import PENETRATION, in_each_other
-from pi_embodied_services.scenes.compile import read_scene, to_mjcf
+from pi_embodied_services.scenes.compile import read_scene, to_mjcf, unpainted
 from pi_embodied_services.scenes.functions import DRAWS, FunctionError, Functions
+from pi_embodied_services.scenes.rooms import PREFIX
 from pi_embodied_services.scenes.spec import SpecError
 
 ENV_ID = "PiTask-v0"
@@ -133,7 +135,7 @@ class _World:
             _gripper(root, self.size)
         else:
             joints = self._arm(root, arm)
-        self.model = model = mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))  # fmt: skip
+        self.model = model = mujoco.MjModel.from_xml_string(unpainted(ET.tostring(root, encoding="unicode")))  # fmt: skip
         self.data = data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
         self.drives = [int(model.actuator_trnid[k, 0]) for k in range(model.nu)]
@@ -200,6 +202,8 @@ class _World:
         model = self.model
         self.owner: list[tuple[str, str | None] | None] = [None] * model.nbody
         self.owner[0] = ("world", None)
+        for room in self.facts.get("rooms", ()):
+            self.owner[model.body(PREFIX + room).id] = ("world", None)
         self.roots, self.links, self.joints = {}, {}, {}
         things = {}
         for body in self.facts["bodies"]:

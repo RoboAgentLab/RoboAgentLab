@@ -54,7 +54,7 @@ import math
 
 from pi_embodied_services.scenes import asset_spec, overlap
 from pi_embodied_services.scenes.asset_spec import Asset
-from pi_embodied_services.scenes.compile import asset_mjcf
+from pi_embodied_services.scenes.compile import asset_mjcf, unpainted
 from pi_embodied_services.scenes.spec import SpecError
 
 #: The version of the checks: it changes with a test or a threshold, so two reports say if they compare.
@@ -289,7 +289,9 @@ class _Held:
         import mujoco
 
         self.mj = mujoco
-        self.model = mujoco.MjModel.from_xml_string(asset_mjcf(asset, hold=hold))
+        self.model = mujoco.MjModel.from_xml_string(
+            unpainted(asset_mjcf(asset, hold=hold))
+        )
         if hold:
             self.model.opt.noslip_iterations = NOSLIP
         self.data = mujoco.MjData(self.model)

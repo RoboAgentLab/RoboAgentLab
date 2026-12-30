@@ -893,7 +893,7 @@ from their descriptions; none of their code is used.
 
 The compiler (`scenes/compile.py`) takes a validated spec only and writes every element and attribute of the model
 itself, from the spec's numbers and names. No text of the spec is passed through, and the model has no include,
-texture, plugin, actuator or sensor, and a mesh only in version 2, as numbers and never as a file: a ground plane,
+plugin, actuator or sensor, and only in version 2 a mesh, as numbers and never as a file, and a texture, as a file named by its digest: a ground plane,
 one body per spec body with its geoms, the gravity and a fixed timestep. The same spec gives the same bytes. The spec is therefore the only thing of a proposer's that reaches
 MuJoCo, and validation is what stands between the two; the writer also escapes every attribute, and the reader of a
 compiled scene (`read_scene`, which the audit and the environment load a file through) takes only the elements the
@@ -962,8 +962,55 @@ becomes a `scene` record: the spec, the two digests, MuJoCo's version and the au
 trained on the scene names it by digest: its `assets.scene.sha256` is the record's `xml_sha256`; the record does not
 hold the model, which the compiler writes again from the record's spec.
 
-The module is `partial`. Textures are not covered, nor are variants that differ in how many things they hold, a check
-of what a camera sees of a variant, rooms, and a scene for another simulator (USD, SDF); a scene reconstructed from
+A geom of a body and the `ground` of a spec of version 2 may have a `material`: `{ "texture": "<SHA-256>", "tile": 0.5,
+"roughness": 0.8, "metallic": 0 }`, each key optional. A texture is a picture of the asset store, made of a PNG or a
+JPEG by `python -m pi_embodied_services.scenes.picture --file wood.jpg --store <dir>` (it needs Pillow), and there it is
+always the same plain kind of PNG, which is checked chunk by chunk before MuJoCo is handed it. It repeats every `tile`
+metres or, without `tile`, covers each face once. What collides stays the primitive: a textured one gets a visual of
+its own shape with texture coordinates (`scenes/skin.py`). The job puts each picture beside `scene.xml` under its
+digest, since a texture is the one thing MuJoCo reads from a file only; the audit and the environments load the model without them. A variant can draw a
+texture like any other value.
+
+`floor_plan` gives such a spec rooms (`scenes/rooms.py`): rectangles that may touch, each with four walls of its own,
+with doors, open ways and windows cut into them and a look for the walls and each floor.
+
+```json
+"floor_plan": {
+	"height": 2.5, "thickness": 0.05,
+	"rooms": [{ "name": "kitchen", "center": [-1.5, 0], "size": [3, 4] }, { "name": "hall", "center": [1, 0], "size": [2, 4] }],
+	"openings": [
+		{ "name": "way_in", "type": "door", "room": "hall", "wall": "south", "at": 0.5 },
+		{ "name": "between", "type": "door", "room": "kitchen", "wall": "east", "at": 1.0, "width": 0.9 },
+		{ "name": "light", "type": "window", "room": "kitchen", "wall": "north", "at": 0.8 }]
+}
+```
+
+A door between two rooms goes through both walls. The walls are fixed bodies, in the way of everything as any other. Of a
+scene with rooms the audit also has `rooms`: what each holds, what each door joins, and as reasons to fail what stands
+before a door (0.8 m) or a window (0.5 m, from its sill up), what is held in a wall, and a room no door leads to. The
+scatter of a template takes `"room": "kitchen"`, there also `"against": "wall"`, which puts a thing's back (its -y side)
+to a wall, and with `height` hangs it there. Small things follow with `"on"` the furniture, which is placed first. The rectangles,
+the openings and the space kept free are as SceneSmith has them (MIT, 67cc408f), and that every room is reached is
+Holodeck's rule (Apache-2.0, 362b8ed9); both are written anew here. A scene without materials and rooms compiles to the
+same bytes as before.
+
+```bash
+node packages/embodied/src/scripts/asset-library.mjs export --assets <store> --to usd --out <dir> --scene <dir>/0/scene/scene.xml
+```
+
+writes a compiled scene, or with `--asset <SHA-256>` an asset of the store, as USD (`scene.usda`: UsdPhysics and
+UsdPreviewSurface) or as SDF 1.8 (`--to sdf`, with its meshes as OBJ), with the pictures beside it (`scenes/export.py`, no USD
+library needed). Kept are the bodies in their places, both kinds of shapes, masses, centres and inertias, sliding friction,
+joints with limits and damping, looks, cameras, lights and gravity. The job prints what is `lost`: in both, MuJoCo's soft
+contacts, its rule for two frictions, and twisting and rolling friction; in USD a joint's dry friction, the softness of
+its limits, a light's brightness, a light without a shadow, and the size in pixels of a camera's picture; in SDF the softness of the limits, which pairs of links must not
+touch, that neighbours touch, and a joint's own zero, which becomes where the asset rests. The tests hold frames,
+masses and joints of both against MuJoCo's model and read the USD with OpenUSD's library; no file was loaded into Isaac Sim, Drake or Gazebo.
+
+The module is `partial`. Not covered: variants that differ in how many things they hold, a check of what a camera sees
+of a variant, reading a USD or an SDF scene, rooms that are no rectangles, stairs, ceilings, door leaves and panes, maps
+other than the base colour (normals, roughness), and a floor plan or a room's furniture chosen by a model: the launcher's prompt
+does not offer rooms or materials. A scene reconstructed from
 views is `infra/real2sim`'s, below. A model is asked once per scene: the fixes of a failed one are not sent back to it. The launcher's `--model` path is tested with a stand-in for pi: no layout written by a model was
 generated or audited here.
 
@@ -1139,11 +1186,62 @@ a joint that moves only a weight) does not apply. No motor holds a joint in thes
 `opens_by_itself` and often `does_not_settle` are expected of one, and the sweeps and the pushes are what is to be read.
 A scene does not ask for a record's checks: whether to place one that failed is up to whoever places it.
 
+A single mesh file becomes a record too: GLB, OBJ with its material library, or STL.
+
+```bash
+python -m pi_embodied_services.scenes.mesh_import --file mug.glb --store <dir> --longest 0.12 --mass 0.3 --licence "CC BY 4.0"
+```
+
+What is seen is the mesh, a visual for each look it has, with its colour, base colour picture and texture coordinates
+(the store's kind of texture, above); what collides are convex pieces, as with the other imports. The size is the
+file's times `--scale`, or the longest edge or a box to fit into; the mass is given or a density's. `origin` says
+`estimated` for what the call said and `unstated` for the rest. The GLB reader takes a file's own bytes only: one that names another
+file for its numbers, needs Draco or meshopt, or has an offset past its end is refused, and a picture elsewhere is left
+out and listed. `asset_import.py --looks` reads a URDF's OBJ visuals in the same way, joining those that look the same.
+
+Assets the operator already has on disk are found through an index (`src/infra/asset-library.ts`, the services'
+`scenes/library.py`). Nothing is downloaded.
+
+```bash
+node packages/embodied/src/scripts/asset-library.mjs index <folder> --out index.json
+node packages/embodied/src/scripts/asset-library.mjs search index.json "a wooden office chair" --placement floor --size 0.6,0.6,1.0 --licensed --text
+node packages/embodied/src/scripts/asset-library.mjs take index.json <id> --assets <store>
+```
+
+The index knows the folders as the works lay them out: Objaverse as Holodeck annotates it (objathor) and as SceneSmith
+prepares it, HSSD as SceneSmith reads it, PartNet-Mobility as in GenSim2 (MIT, 4c3a5da3), YCB and Google Scanned Objects
+as in RoboCodeX (BSD-3-Clause, d5b3f198), EmbodiedGen's `dataset_index.csv` (Apache-2.0, f0124197), folders of ambientCG's
+surfaces, an asset store, any folder of mesh files and URDFs, and one with a `library.jsonl` that says for each file what the
+operator knows. No pickle is opened: an objathor asset without a GLB is skipped, and what is skipped is counted. Each asset has its `source` and its `licence`,
+which is what the asset's own description says, or `--licence`, the operator's word for the rest, or null: not known, and never guessed from the
+library's name. Both go into the record that `take` makes.
+
+`search` ranks by the words (`--retrieval lexical`, the default), by embeddings (`dense`) or by both (`hybrid`), with
+the ranking every library here has and the embedding server the operator names (`--embed`), among the assets that pass
+the filters: `--category`, `--placement`, `--min` and `--max` for the longest edge, `--licensed`, `--licences`. An asset whose size is not known
+passes no filter of size. With `--size` the best by the text are put in the order of how near their sorted edges are, SceneSmith's second stage.
+`take` prints the digest a spec's `assets` name (`gen-scene.mjs --assets`).
+
+```bash
+node packages/embodied/src/scripts/asset-library.mjs make --assets <store> --provider trellis --image chair.png --longest 0.9 \
+  --command '["/opt/trellis/python", "run.py", "--image", "{image}", "--out", "{out}"]'
+```
+
+has a model the operator runs make the mesh of a picture (with an optional `--mask`) or a `--text`
+(`scenes/generated.py`): a command, started without a shell in an empty folder and with only the environment variables
+`--env` names, or a service (`--url`), which gets one POST of JSON and answers with the file. Redirects and paths in
+the answer are not followed. The answer is imported as any mesh file is, and refused as any is; the size must be said, since such a
+model does not know it. The record's `source.made` has the provider's name, the model's and the SHA-256 of each input,
+and neither the text nor the address or a key. No such model is part of the platform and none was run: the tests use a
+script and a server that hand back a box.
+
 The module is `partial`. Of SimSure's method it has no refinement: SimSure repairs a failed asset (colliders, mass,
 rest pose, range, friction), while here the reasons go to the proposer and nothing changes a spec. Of Artisan's
 checks it has no sweep of two or more joints at once and no test of stability with a joint open, and it does not notice
-a geom that floats apart from the rest of its link. Textures, a URDF, USD or SDF writer, visual realism,
-priors from a vision-language model, and objects from text-to-3D or image-to-3D models are not covered. `gen-asset.mjs` proposes and stores specs of the first version only; the checks of a record with mesh files are run by
+a geom that floats apart from the rest of its link. Not covered: a URDF writer, visual realism, priors from a
+vision-language model, search by a picture (CLIP over renders, as Holodeck and SceneSmith rank), a model's choice among what was found, turning an
+object to its front, articulated objects from a generated mesh, USD, FBX and Collada files, a mesh of over 200,000 triangles, and materials beyond the
+base colour, roughness and metal. `gen-asset.mjs` proposes and stores specs of the first version only; the checks of a record with mesh files are run by
 the command above, and their report is no part of the record. The launcher's
 `--model` path is tested with a stand-in for pi: no asset written by a model was generated or checked here, and no
 policy was trained on opening one.
