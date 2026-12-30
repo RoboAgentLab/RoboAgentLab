@@ -23,6 +23,7 @@ from pi_embodied_services.scenes.real2sim import (
 from pi_embodied_services.scenes.real2sim.labels import Labels
 from pi_embodied_services.scenes.real2sim.placed import Placed, Shape
 from pi_embodied_services.scenes.real2sim.things import Thing
+from pi_embodied_services.scenes.real2sim.votes import HAND
 
 DRAWER = render.Cpu()
 
@@ -157,6 +158,36 @@ def test_a_hold_may_have_the_thing_a_little_off_and_a_wrong_one_is_left_out(benc
             moved = rigid.put(found.move(1), found.at) - found.at
             assert np.abs(moved - shift).max() < 0.002
         assert set(p.views.hold) == ({0} if lost else {0, 1})
+
+
+def test_what_is_seen_through_does_not_hide_the_finger_behind_it(bench):
+    rec, got = bench
+    points = rigid.put(made.CAN_AT, cylinder_mesh(*made.CAN, sides=48)[0])
+    # All around the things the pictures show the gripper.
+    labels = replace(got.labels, of={k: np.where(x == 0, np.uint8(HAND), x) for k, x in got.labels.of.items()})  # fmt: skip
+    for material, hides in (("metal", True), ("glass", False)):
+        thing = replace(got.guesses["can"].thing, material=material)
+        pictures = fit.Pictures(rec, labels, thing, got.ways["can"], DRAWER)
+        views = pictures.around(points)
+        # The pads still say how thick it is.
+        assert set(views.pads) == {1} and set(pictures.fingers) == {1}
+        own = views.finger[views.kind == fit.OWN]
+        assert np.isfinite(own).any() == hides
+
+
+def test_a_shape_that_stood_otherwise_at_first_starts_from_there(bench):
+    # The carton's shape comes lying on its long side, which is as good an outline from most sides.
+    _, got = bench
+    pictures = pictures_of(bench, "carton")
+    lying = rigid.motion(shift=made.CARTON_AT[:3, 3]) @ rigid.motion([np.pi / 2, 0, 0]) @ rigid.motion(made.CARTON_AT[:3, :3])  # fmt: skip
+    (v, f), _ = truth("carton")
+    c = shapes.Candidate(Shape(v, f, np.zeros((len(v), 3), np.uint8)), lying, "sam-3d-objects", 0.5, {})  # fmt: skip
+    thing = got.guesses["carton"].thing
+    wrong_way = place.fitted(c, thing, pictures, DRAWER)
+    known = replace(thing, first=(np.array([-np.pi / 2, 0, 0]), np.array([0.0, 0, 0.002])))  # fmt: skip
+    right_way = place.fitted(c, known, pictures, DRAWER)
+    assert right_way.score > wrong_way.score + 0.05
+    assert off_mm("carton", right_way.points) < 3
 
 
 def test_something_beside_a_thing_was_taken_for_it(bench):

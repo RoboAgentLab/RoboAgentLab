@@ -19,7 +19,7 @@ pytest.importorskip("mujoco")
 LIST = {
     "format": 1,
     "things": [
-        {"name": "can", "prompt": "can", "mass": 0.2},
+        {"name": "can", "prompt": "can"},
         {"name": "carton", "prompt": "carton"},
     ],
 }

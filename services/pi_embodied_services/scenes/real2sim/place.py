@@ -295,16 +295,19 @@ def _sized(p: Shaped, s: Stand) -> list[Stand]:
     return out[:STARTS]
 
 
-def _start(c: Candidate) -> tuple[np.ndarray, np.ndarray, np.ndarray, Stand]:
-    """A candidate about its middle, thinned, and where its own picture has it."""
+def _start(c: Candidate, thing: Thing) -> tuple[np.ndarray, np.ndarray, np.ndarray, Stand]:  # fmt: skip
+    """A candidate about its middle, thinned, and where its own picture has it, or what is known better has it."""
     v, f, _ = fewer(c.shape.vertices, c.shape.faces, fit.FACES)
     middle = (c.shape.vertices.min(axis=0) + c.shape.vertices.max(axis=0)) / 2
-    return middle, v - middle, f, Stand(c.pose[:3, :3], rigid.put(c.pose, middle))
+    s = Stand(c.pose[:3, :3], rigid.put(c.pose, middle))
+    if thing.first is not None:
+        s = s.moved(rigid.about(s.at, *thing.first))
+    return middle, v - middle, f, s
 
 
 def fitted(candidate: Candidate, thing: Thing, pictures: Pictures, drawer) -> Found | None:  # fmt: skip
     """A shape where its pictures agree with it best; None when none shows it."""
-    middle, own, faces, s = _start(candidate)
+    middle, own, faces, s = _start(candidate, thing)
     views = pictures.around(s.points(own))
     if not len(views):
         return None
@@ -587,7 +590,7 @@ def _best(recording: Recording, labels: Labels, thing: Thing, way: Way, candidat
     where it is. The boards of a door or a drawer were measured and stay where they are."""
     pictures = Pictures(recording, labels, thing, way, drawer)
     if thing.boards:
-        middle, own, faces, s = _start(candidates[0])
+        middle, own, faces, s = _start(candidates[0], thing)
         p = Shaped(own, faces, pictures.around(s.points(own)), drawer)
         said = _said(p, s)
         return Found(thing, candidates[0], middle, own, faces, s, pictures, p.views, 0, said["overlap_fair"], said)  # fmt: skip
@@ -598,6 +601,9 @@ def _best(recording: Recording, labels: Labels, thing: Thing, way: Way, candidat
 def _set_down(recording: Recording, labels: Labels, f: Found, foot: ground.Foot | None, under: Placed | None, surface: Surface, way: Way, drawer) -> Placed:  # fmt: skip
     """A thing of a levelled recording where it stands."""
     said = {"shape_by": f.candidate.how, **f.account}
+    if f.thing.first is not None:
+        turn, shift = f.thing.first
+        said["moved_first"] = {"deg": np.degrees(turn).round(1).tolist(), "mm": (1e3 * np.asarray(shift)).round(1).tolist()}  # fmt: skip
     if f.thing.boards:
         pose = f.stand.pose @ rigid.motion(shift=-f.middle)
         return Placed(f.thing, f.candidate.shape, pose, f.account["overlap"], way, account=said)  # fmt: skip

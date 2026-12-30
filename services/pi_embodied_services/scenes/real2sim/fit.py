@@ -183,7 +183,7 @@ class Pictures:
 
     def __init__(self, recording: Recording, labels: Labels, thing: Thing, way: Way, drawer, among: Container[int] | None = None):  # fmt: skip
         """``among`` are the indices of the pictures to go by, all that have outlines when left out."""
-        self.number, self.drawer = labels.number(thing.name), drawer
+        self.number, self.clear, self.drawer = labels.number(thing.name), thing.clear, drawer  # fmt: skip
         among = labels.of if among is None else among
         rows = []
         for p in recording.pictures:
@@ -284,7 +284,8 @@ class Pictures:
             unsure[i] = math.hypot(to, 0.8)
             z = max(float(rigid.put(r.eye, points.mean(axis=0))[2]), 0.05)
             metres[i] = z / K[i, 0, 0]
-            if r.kind == OWN and r.hold in self.fingers:
+            # A thing one sees through is before a finger that the picture shows.
+            if r.kind == OWN and r.hold in self.fingers and not self.clear:
                 before = self._before(self.fingers[r.hold], r.eye, K[i])
                 there = ndimage.binary_erosion(np.isfinite(before), np.ones((5, 5))) & hand  # fmt: skip
                 finger[i][there], counts[i][there] = before[there], 1.0

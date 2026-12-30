@@ -193,6 +193,9 @@ def test_things():
     assert things.material_of("glass bottle") == "glass"
     assert things.material_of("thing") == "other"
     assert things.material_of("canopy") == "other"
+    # A can of 330 ml weighs what is in it, not what as much metal would.
+    assert things.material_of("soda can") == things.material_of("steel can") == "tin" and things.MATERIALS["tin"][0] == 1000  # fmt: skip
+    assert [things.Thing("a", w, material=things.material_of(w)).clear for w in ("lab flask", "clear bottle", "test_tube", "bottle")] == [True, True, True, False]  # fmt: skip
 
 
 @pytest.mark.parametrize(

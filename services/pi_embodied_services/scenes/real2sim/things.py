@@ -48,10 +48,11 @@ ROOM = "room"
 KINDS = ("free", "sheet", "hinge", "slide", "fixed")
 #: What a thing may be made of: density (kg/m^3) and friction against a gripper's pad, and the words that say so. The
 #: numbers are the middle of what SimFoundry, DexAgent and Agentic Real2Sim have for the same words. A hollow thing's
-#: density is that of what it is filled with and its wall together.
+#: density is that of what it is filled with and its wall together, and a ``tin`` is a closed can.
 MATERIALS = {
-    "metal": (7800, 0.5, "metal steel iron screw bolt fitting scissors tongs spoon fork knife plier pliers wrench tool can"),
-    "glass": (2500, 0.45, "glass"),
+    "tin": (1000, 0.5, "can tin"),
+    "metal": (7800, 0.5, "metal steel iron screw bolt fitting scissors tongs spoon fork knife plier pliers wrench tool"),
+    "glass": (2500, 0.45, "glass flask beaker vial"),
     "ceramic": (2300, 0.5, "ceramic porcelain mug cup bowl plate dish saucer teapot"),
     "wood": (700, 0.5, "wood wooden block board tray"),
     "paper": (300, 0.5, "paper book notebook card carton cardboard box slip label envelope"),
@@ -61,6 +62,8 @@ MATERIALS = {
     "plastic": (600, 0.45, "plastic bottle jar tube container"),
     "other": (500, 0.5, ""),
 }  # fmt: skip
+#: Words for what may be seen through, beside all that is glass.
+CLEAR = frozenset("clear transparent translucent tube tubes".split())
 
 
 @dataclass(frozen=True)
@@ -107,6 +110,9 @@ class Thing:
     #: The door or drawer it goes with.
     inside: str | None = None
     mass: float | None = None
+    #: How it stood at first against where the picture its shape is from has it, when that is known to be wrong: a turn about its own
+    #: middle (a rotation vector), and a shift (m).
+    first: tuple[np.ndarray, np.ndarray] | None = None
 
     @property
     def density(self) -> float:
@@ -121,11 +127,20 @@ class Thing:
         """Whether a gripper can carry it about in one piece."""
         return self.kind in ("free", "sheet")
 
+    @property
+    def clear(self) -> bool:
+        """Whether what is behind it may show through it, as the finger on its far side does."""
+        return self.material == "glass" or bool(CLEAR & _words(f"{self.prompt} {self.name}"))  # fmt: skip
+
+
+def _words(said: str) -> set[str]:
+    return set(said.lower().replace("_", " ").replace("|", " ").split())
+
 
 def material_of(words: str) -> str:
     """The material the words of a name say, ``other`` when they say none. The first of the table that is named counts:
     a glass bottle is glass."""
-    said = set(words.lower().replace("_", " ").split())
+    said = _words(words)
     return next((m for m, (_, _, w) in MATERIALS.items() if said & set(w.split())), "other")  # fmt: skip
 
 
