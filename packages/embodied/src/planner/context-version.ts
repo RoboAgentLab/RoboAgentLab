@@ -31,6 +31,8 @@
  *                         than a template, for the reasons given above
  *   operator_answers_digest  the digest of the scripted operator's answers as the session's start read them
  *                         (--operator-answers, ../infra/operator-answers.ts). There only with the flag, as above
+ *   retrieval_digest      the embedding model's id and the episode store's texts as the session's start read them
+ *                         (--recall, --retrieval dense | hybrid, ../capabilities/recall.ts). There only with them
  *   code_api_digest       the primitive registry's digest (../primitives/registry.ts), or null
  *   git_commit            `git rev-parse HEAD` of the package's checkout, "unknown" outside one
  *   git_dirty             whether that checkout has uncommitted changes to tracked files (null outside one)

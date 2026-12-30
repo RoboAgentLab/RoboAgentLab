@@ -93,6 +93,8 @@ export const NON_MOTION: ReadonlySet<string> = new Set([
 	// A question to the operator (../capabilities/ask-operator.ts): it waits for a person and moves nothing. No
 	// observation either (OUTSIDE).
 	"ask_operator",
+	// A search of the run's libraries (../capabilities/recall.ts): records, not the scene. No observation either (OUTSIDE).
+	"recall",
 ]);
 
 /** Tools that restore the scene; ../robot.ts counts them as moving the robot next to its own. */

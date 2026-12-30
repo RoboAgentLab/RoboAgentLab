@@ -6,6 +6,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { ASK_OPERATOR_TOOL_SCHEMA } from "../src/capabilities/ask-operator.ts";
 import { SEARCH_TOOLS } from "../src/capabilities/memory/index.ts";
 import { PREFERENCE_TOOL_SCHEMA } from "../src/capabilities/preferences.ts";
+import { RECALL_TOOL_SCHEMA } from "../src/capabilities/recall.ts";
 import { MM_TOOL_SCHEMAS } from "../src/modes/motormind/index.ts";
 import { units } from "../src/modes/units/index.ts";
 import { LISTEN_TOOL_SCHEMA } from "../src/observation/listen.ts";
@@ -94,6 +95,9 @@ const ROBOTS: Record<string, (pi: ExtensionAPI) => unknown> = {
 	// --ask-operator's tool (../src/capabilities/ask-operator.ts), which every robot registers at start with it on.
 	ask_operator: (pi) =>
 		pi.registerTool({ ...ASK_OPERATOR_TOOL_SCHEMA, execute: async () => ({ content: [], details: {} }) } as never),
+	// --recall's tool (../src/capabilities/recall.ts), which every robot registers at start with it on.
+	recall: (pi) =>
+		pi.registerTool({ ...RECALL_TOOL_SCHEMA, execute: async () => ({ content: [], details: {} }) } as never),
 	// --preferences-write's tool (../src/capabilities/preferences.ts), which every robot registers at start with it on.
 	remember_preference: (pi) =>
 		pi.registerTool({ ...PREFERENCE_TOOL_SCHEMA, execute: async () => ({ content: [], details: {} }) } as never),

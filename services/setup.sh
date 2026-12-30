@@ -57,6 +57,10 @@
 #                   --serve-models asr (or name it as python.asr; only the robots that start their model servers
 #                   have --serve-models, the others attach to a server started by hand through services.asr); the
 #                   model is fetched from the Hugging Face Hub when the server first starts
+#   embed           [embed] py3.11, torch and transformers for pi's --retrieval dense | hybrid
+#                   (components/embed_server.py); its own venv, exported as PI_EMBODIED_EMBED_PYTHON for
+#                   --serve-models embed (or name it as python.embed); the model is fetched from the Hugging Face
+#                   Hub when the server first starts (EMBED_MODEL names a folder instead)
 #   graspnet1b      [graspnet1b] py3.11, graspnet-baseline + GSNet with their CUDA ops and MinkowskiEngine
 #                   (components/graspnet1b_install.sh; needs nvcc and libopenblas-dev; on sm_120 install a
 #                   cu128 torch into the venv first)   --weights: GSNet and graspnet-baseline checkpoints
@@ -114,6 +118,7 @@ robosuite) extra=robosuite py=3.11 ;;
 graspnet1b) extra=graspnet1b py=3.11 ;;
 flywheel) extra=flywheel py=3.11 ;;
 asr) extra=asr py=3.11 ;;
+embed) extra=embed py=3.11 ;;
 lerobot-policy) extra=lerobot-policy py=3.12 ;;
 franka | dual-franka) extra=franka,sam3 py=3.11 ;;
 franka-polymetis) extra=franka-polymetis py=3.10 ;;
@@ -147,7 +152,7 @@ export_env() { ENV_LINES+=("export $1=$(printf '%q' "$2")"); }
 # env_lines: the steps' lines, then the venv's own.
 env_lines() {
 	[ ${#ENV_LINES[@]} -eq 0 ] || printf '%s\n' "${ENV_LINES[@]}"
-	case $target in finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy | asr) ;; *) printf 'export PI_EMBODIED_PYTHON=%q\n' "$PY" ;; esac
+	case $target in finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy | asr | embed) ;; *) printf 'export PI_EMBODIED_PYTHON=%q\n' "$PY" ;; esac
 	printf 'export PI_EMBODIED_SERVICES=%q\n' "$SERVICES"
 }
 venv_ready=false
@@ -417,6 +422,11 @@ assert v == "v3.0", f"lerobot writes {v}, the Flywheel export needs v3.0 (lerobo
 		export_env PI_EMBODIED_ASR_PYTHON "$PY"
 		note "serve it: pi ... --listen <spool folder> --serve-models asr (the robots that start their model servers: behavior, genesis, libero, maniskill, metaworld, robocasa, robodojo, robolab, robosuite, robotwin), or by hand for the others (services.asr): $PY -m pi_embodied_services.components.asr_server --port 18900"
 		;;
+	embed)
+		$dry || "$PY" -c 'import torch, transformers' || die "torch or transformers does not import in $venv"
+		export_env PI_EMBODIED_EMBED_PYTHON "$PY"
+		note "serve it: pi ... --retrieval hybrid --serve-models embed (the robots that start their model servers), or by hand for the others (services.embed): $PY -m pi_embodied_services.components.embed_server --port 18910"
+		;;
 	nav-sim)
 		export_env PI_EMBODIED_NAV_PYTHON "$PY"
 		;;
@@ -466,7 +476,7 @@ nav-sim) robot=nav_sim ;;
 ros2-bridge) robot=ros2_bridge ;;
 isaaclab) robot="gym_bridge --gym-backend isaaclab" ;;
 libero-pro | libero-plus) robot=libero ;;
-finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy | asr) robot="" ;;
+finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy | asr | embed) robot="" ;;
 *) robot=$target ;;
 esac
 if [ -n "$robot" ] && [ -n "$PKG" ]; then

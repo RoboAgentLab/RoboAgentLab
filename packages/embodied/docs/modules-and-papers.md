@@ -1660,7 +1660,51 @@ does (below); a store that is empty or does not exist yet runs with no examples 
 store). A session is one episode by its file's digest, whatever the id, so a store holding one session under two ids
 shows it once. An episode stored before its `models` (the planner's models) were read from the result's context version
 keeps them empty: adding its session again does not refresh it; to refresh, move the robot's folder aside and add again.
-Embedding search and storing episodes as a run ends are not part of this.
+Storing episodes as a run ends is not part of this; search by embeddings follows.
+
+`mem/retrieval` also ranks by text embeddings, for the example picker above and for the planner itself
+(`src/infra/retrieval.ts`, `src/capabilities/recall.ts`), as the works do that keep their experience in a vector store:
+
+```bash
+services/setup.sh embed && source services/.venv-embed/pi-embodied.env      # E5, in its own venv
+pi -p -e packages/embodied/src/robots/libero --demos 3 --demos-dir <store> --retrieval hybrid --serve-models embed ...
+pi -p -e packages/embodied/src/robots/<robot> --recall --demos-dir <store> --retrieval hybrid ...
+```
+
+`--retrieval` is `lexical` (the TF-IDF above, the default, which needs no model), `dense` (the cosine of embeddings) or
+`hybrid` (both rankings fused by reciprocal rank with the constant 60; a text that shares no word with the query has no
+lexical rank). `--retrieval-min-score <x>` leaves out what is less similar than x: the embeddings' cosine, or the TF-IDF
+cosine with `lexical`. E5's cosines lie between about 0.7 and 1 even for unrelated texts, so pick x from the scores a run
+records. With embeddings an episode is searched by its task fields and finish summary, and the query is the run's task
+fields with the task in the robot's words; `lexical` compares what it always did.
+
+`--recall` gives the planner `recall(query, from, k?)`: the texts most like its own words, whole, from `lessons` (the
+notes in global/ and suite/ of the run's memory library), `episodes` (this robot's successful ones in the store, never
+the same task instance) or `skills` (the `--harness` folder's tools, by name and source). It works with every
+`--retrieval`. At most 12,000 characters a call. It is refused where no planner would call it (as `--ask-operator`), and
+when the run has none of the three.
+
+The embeddings come from `services.embed` (port 18910): `components/embed_server.py`, `intfloat/e5-base-v2` by default,
+whose id is its name and a digest of its weights. It reads English, and the first 512 tokens of a text. The robots that start their own model servers start it with
+`--serve-models embed`; the others attach to one started by hand. With `--embedding-model <name>`, `services.embed` is
+instead the base URL of an OpenAI-compatible API (`https://.../v1`), asked for that model with the key in
+`$PI_EMBODIED_EMBEDDING_KEY`: it is sent the texts (episodes, notes, tool sources, queries), and only its name
+identifies it. A server that does not answer stops the robot at the start, and an embedding that fails later is that
+`recall` call's error: a run never falls back to the words alone, since two episodes of one evaluation would then be
+ranked in two ways. `/robot-check` probes the local server.
+
+Vectors are kept beside the records (`<store>/<robot>.vectors/`, `<demos file>.vectors/`), a file per model and in it a
+vector per text by the text's SHA-256: a changed text is embedded again, and two models are never mixed. They can be
+deleted at any time. Where that folder cannot be written, and for memory notes and harness tools, they last for the session.
+
+The result's `retrieval` has the mode, the least score, the embedding model, how many texts were embedded and reused, and
+the number of `recall` calls and errors; each call is a `robot_recall` entry of the session; `demos.retrieved` has each
+example's similarities. `context_version.retrieval_digest` covers the model and the store's texts, and the evaluation
+report compares it. A resumed evaluation compares the flags only: another model behind the same address shows in the
+report, not in `params-match.mjs`.
+
+Not covered: embeddings of images or of robot states, a vector database server (Chroma, Milvus, FAISS), indexes of
+assets, landmarks or a manual's pages, a weighted sum of the two scores, and a second selection by a model.
 
 `loop/demos` (`src/capabilities/demos.ts`) gives the planner in-context examples, from the store above or from a demos
 file: a paper's few-shot block, or episodes frozen from a store so that later runs see the same ones.
@@ -2873,6 +2917,7 @@ memory's section was in the prompt;
 `mem/progress` with `--progress` (the planner keeps a subtask list with `update_progress`; the result's `progress` has
 the final list); `mem/preferences` with `--preferences` (the user's stored preferences were a section of the prompt,
 whether or not the file held any); `loop/human` with `--ask-operator`, whether or not the planner asked;
+`mem/retrieval` with `--recall`, and `mem/episodes` as well when it has an episode store, whether or not it was called;
 `obs/audio:asr` with `--listen`, and `loop/human` as well when the operator's words go into the session
 as corrections (`--listen-as correction`), whatever was said (the result's `heard` lists each utterance taken, `{text,
 clip, step, t}`: the text, the clip's file name, the robot's step and the Unix time when it was taken, and
