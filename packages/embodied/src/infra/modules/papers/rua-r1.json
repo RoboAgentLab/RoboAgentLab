@@ -14,7 +14,8 @@
 			"a Qwen3.8-27B trained by online reinforcement learning across seven simulators acts through typed tool calls: it looks, segments, back-projects a pixel to a position, and sends chunks of continuous end-effector actions to the simulator's own executor",
 			"the pinned branch (reproduce/rua-r1 of RLinf) is the training engine and the training-side agent loop; the tools, simulator pools, evaluation and real-robot code are in the paired RPent branch, and the trained checkpoint is public",
 			"here: on LIBERO the model plans as --model ruar1/<provider>/<id> with --ruar1 (src/modes/ruar1): the prompt, the four tools, the servo and the receipts of RPent's harness (robots/rl at b732f22) and its rollout's conversation and compaction, with the platform's SAM 3 service behind segment",
-			"not here: the other simulators and the real robot of its harness, the training engine, parallel read calls, its tokenizer-counted compaction trigger"
+			"its training engine is RLinf itself, which train.mjs --backend rlinf --stage planner_rl starts and records (infra/train): no training was run from here",
+			"not here: the other simulators and the real robot of its harness, parallel read calls, its tokenizer-counted compaction trigger"
 		]
 	},
 	"mode": "catalog",
@@ -53,7 +54,6 @@
 		],
 		"infra": [
 			"infra/train",
-			"infra/curriculum",
 			"infra/collect",
 			"infra/admit",
 			"infra/serve"

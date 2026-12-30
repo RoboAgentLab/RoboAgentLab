@@ -82,6 +82,7 @@ _READS = {
         "include_operator",
         "include_planner",
         "against",
+        "with_tasks",
         "score",
         "min_score",
         "top_share",
@@ -98,6 +99,7 @@ _READS = {
         "max_reversal_frac",
         "limits",
         "against",
+        "with_tasks",
         "score",
         "min_score",
         "top_share",
@@ -222,7 +224,9 @@ def build(args: argparse.Namespace) -> dict:
         )
     if not args.keep_duplicates:
         stages.append(pipeline.dedup_stage())
-    return pipeline.decide(args.source, items, stages)
+    return pipeline.decide(
+        args.source, items, stages, task_of if args.with_tasks else None
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -248,6 +252,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limits", type=Path, help="a limits file (components/limits.py)")
     ap.add_argument(
         "--against", type=Path, help="the task instances an evaluation holds"
+    )
+    ap.add_argument(
+        "--with-tasks",
+        action="store_true",
+        help="list each kept episode's task instance",
     )
     ap.add_argument("--score")
     ap.add_argument("--min-score", type=float)

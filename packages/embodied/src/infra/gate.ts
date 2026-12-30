@@ -76,6 +76,16 @@
  * a use that mattered: a program may call a tool and ignore what it returns. Both kinds change the one record a run
  * reads, so `current` follows the accepted revisions of both as one line.
  *
+ * `evo/weights`: a `weights` revision's candidate is a `checkpoint`. When the training front wrote it (./train.ts), two
+ * things more are read from the record. `validation` (`{name, better, threshold}`) holds the trainer's own validation
+ * number at the checkpoint's step to a threshold, or under `parent_vs_candidate` to an improvement on the parent's,
+ * beside whatever the reports say: both must pass. It decides nothing unless both numbers are of the same kind and
+ * were measured on the same data. A `parent_vs_candidate` gate that names a validation and nothing else reads no
+ * report: a lower loss alone, which says nothing of success. And the counted episodes of the candidate's report are
+ * compared with the task instances the checkpoint, and every checkpoint it started from, was trained on: under
+ * `held_out`, or with `disjoint`, one episode in common decides nothing, and so does an episode or a training whose
+ * instances are not known. The other gates state in the reason how many there are, or that it is not known.
+ *
  * A report evaluated the record its `parents` name (eval-report.mjs --parent); for a memory or skill revision it must
  * also have run with that record's library (./libraries.ts: its composition names the record's digest, which the run
  * recorded at its start). A report with an invalid episode,
@@ -91,8 +101,10 @@ import { isBodyAsset } from "./asset.ts";
 import { COMPARED, compositionDiff, type EvalReport, reportRate } from "./eval-report.ts";
 import { isSceneTask } from "./gen-env.ts";
 import { changedFlags, changedTools, type Harness, readHarnessRecord } from "./harness.ts";
+import { overlap } from "./instances.ts";
 import { GATES } from "./modules/index.ts";
 import { canonical, hasArtifact, type Kind, kindOfId, readArtifact } from "./records.ts";
+import { readTrained, trainedOn } from "./train.ts";
 
 export const REVISION_KINDS = [
 	"memory",
@@ -193,6 +205,10 @@ export type Gate = {
 	metric?: Metric;
 	/** Only when given: the most episodes the parent solved and the candidate did not that a parent_vs_candidate gate accepts. */
 	max_lost?: number;
+	/** Only when given (`weights`): the trainer's validation number the checkpoint must hold beside the reports. */
+	validation?: Metric & { threshold: number };
+	/** Only when given (`weights`): no counted episode may be one the checkpoint was trained on, whatever the gate's type. */
+	disjoint?: true;
 };
 
 export type Metric = { name: string; better: "higher" | "lower" };
@@ -234,6 +250,14 @@ const pathOf = (store: string, id: string) => {
 
 const METRIC_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 
+/** A `parent_vs_candidate` gate that names a validation and nothing an eval report decides: it reads no report. */
+const validationAlone = (g: Omit<Partial<Gate>, "type"> & { type: string }) =>
+	g.type === "parent_vs_candidate" &&
+	!!g.validation &&
+	(
+		["suite", "episodes", "threshold", "regressions_suite", "max_chance", "metric", "max_lost", "disjoint"] as const
+	).every((k) => g[k] === undefined || g[k] === null);
+
 /** What is wrong with a gate for a revision with or without a parent, or undefined. */
 export function gateError(
 	g: Omit<Partial<Gate>, "type"> & { type: string },
@@ -244,7 +268,17 @@ export function gateError(
 	const given = (k: keyof Gate) => g[k] !== undefined && g[k] !== null;
 	if (g.type === "none" || g.type === "human") {
 		const extra = (
-			["suite", "episodes", "threshold", "regressions_suite", "max_chance", "metric", "max_lost"] as const
+			[
+				"suite",
+				"episodes",
+				"threshold",
+				"regressions_suite",
+				"max_chance",
+				"metric",
+				"max_lost",
+				"validation",
+				"disjoint",
+			] as const
 		).filter(given);
 		return extra.length ? `a ${g.type} gate takes no ${extra.join(", ")}` : undefined;
 	}
@@ -255,6 +289,19 @@ export function gateError(
 	for (const s of [g.suite, g.regressions_suite])
 		if (s !== undefined && s !== null && suites && !suites.includes(s))
 			return `suite ${s} is not one of ${suites.join(", ")}`;
+	if (given("disjoint") && g.disjoint !== true) return "disjoint is true or not given";
+	if (given("validation")) {
+		const v = g.validation as unknown;
+		if (typeof v !== "object" || Array.isArray(v)) return "validation is {name, better, threshold}";
+		const { name, better, threshold, ...rest } = v as Record<string, unknown>;
+		if (typeof name !== "string" || !METRIC_NAME.test(name)) return "validation.name is not a metric's name";
+		if (better !== "higher" && better !== "lower") return "validation.better is higher or lower";
+		if (typeof threshold !== "number" || !Number.isFinite(threshold))
+			return `validation.threshold is a number${g.type === "parent_vs_candidate" ? " (how much better the candidate's must be than the parent's)" : " (what the candidate's must reach)"}`;
+		if (Object.keys(rest).length)
+			return `validation takes name, better and threshold, not ${Object.keys(rest).join(", ")}`;
+		if (validationAlone(g)) return undefined;
+	}
 	if (!Number.isInteger(g.episodes) || (g.episodes as number) < 1)
 		return `a ${g.type} gate needs episodes, a whole number of at least 1`;
 	const t = g.threshold;
@@ -379,11 +426,15 @@ export function propose(store: string, p: Proposal, o: { suites?: string[]; now?
 		...(p.gate.max_chance === undefined || p.gate.max_chance === null ? {} : { max_chance: p.gate.max_chance }),
 		...(p.gate.metric === undefined || p.gate.metric === null ? {} : { metric: p.gate.metric }),
 		...(p.gate.max_lost === undefined || p.gate.max_lost === null ? {} : { max_lost: p.gate.max_lost }),
+		...(p.gate.validation === undefined || p.gate.validation === null ? {} : { validation: p.gate.validation }),
+		...(p.gate.disjoint === undefined || p.gate.disjoint === null ? {} : { disjoint: p.gate.disjoint }),
 	};
 	const bad = gateError(gate, parent !== null, o.suites);
 	if (bad) throw new Error(bad);
 	// Stored with its two fields alone and in one order, so the same metric always gives the same revision.
 	if (gate.metric) gate.metric = { name: gate.metric.name, better: gate.metric.better };
+	if ((gate.validation || gate.disjoint) && kind !== "weights")
+		throw new Error(`a ${kind} revision takes no validation or disjoint: they read a checkpoint's record`);
 	const allowed = [...new Set(p.allowed_diff ?? [])].sort();
 	const unknown = allowed.filter((f) => !FIELDS.includes(f));
 	if (unknown.length)
@@ -407,7 +458,7 @@ export function propose(store: string, p: Proposal, o: { suites?: string[]; now?
 	return r;
 }
 
-type Report = { id: string; report: EvalReport; evaluated: string };
+export type Report = { id: string; report: EvalReport; evaluated: string };
 
 /** The evidence's reports, each with the one record of the revision it evaluated. */
 function evidenceOf(store: string, r: Revision, ids: string[]): Report[] {
@@ -684,6 +735,73 @@ function numbersOf(x: Report, m: Metric, role: string): Map<string, number> {
 	return out;
 }
 
+/**
+ * The trainer's validation numbers of a weights revision's checkpoints against the gate's `validation`: whether it is
+ * held, and the clause that says so. Throws when a record has none or the two do not compare.
+ */
+function validated(store: string, r: Revision): { held: boolean; reason: string } {
+	const want = r.gate.validation as NonNullable<Gate["validation"]>;
+	const read = (id: string, role: string) => {
+		const v = readTrained(store, id)?.body.validation;
+		if (!v) throw new Error(`the ${role} ${id} holds no validation number of its training (infra/train)`);
+		if (v.metric !== want.name || v.better !== want.better)
+			throw new Error(
+				`the ${role} ${id} was validated on ${v.metric} (${v.better} is better), not on ${want.name} (${want.better})`,
+			);
+		return v;
+	};
+	const cand = read(r.candidate, "candidate");
+	const what = `validation ${want.name} (${want.better} is better) candidate ${shown(cand.value)}`;
+	if (r.gate.type !== "parent_vs_candidate") {
+		const held = want.better === "lower" ? cand.value <= want.threshold : cand.value >= want.threshold;
+		return { held, reason: `${what}, ${held ? "within" : "short of"} the threshold ${shown(want.threshold)}` };
+	}
+	const par = read(r.parent as string, "parent");
+	if (par.of !== cand.of)
+		throw new Error(`the validations are of two kinds, ${par.of} and ${cand.of}: they do not compare`);
+	if (par.data_sha256 !== cand.data_sha256)
+		throw new Error(`${r.parent} and ${r.candidate} were validated on different data`);
+	const gain = want.better === "lower" ? par.value - cand.value : cand.value - par.value;
+	const held = gain >= want.threshold - 1e-12;
+	return {
+		held,
+		reason: `${what} vs parent ${shown(par.value)}, ${held ? "at least" : "less than"} ${shown(want.threshold)} better`,
+	};
+}
+
+/**
+ * Whether the counted episodes of a checkpoint's report are ones it was trained on, as a clause of the reason. `must`
+ * (a held-out gate, or `disjoint`): one in common throws, and so does an episode or a training whose instances are not
+ * known, since a check that could not be made is no result. A checkpoint the training front did not write says
+ * nothing of its data: null, and a refusal only when the gate asked for the check itself (`asked`).
+ */
+export function apart(store: string, x: Report, must: boolean, asked = false): string | null {
+	if (kindOfId(x.evaluated) !== "checkpoint" || !readTrained(store, x.evaluated)) {
+		if (asked)
+			throw new Error(`${x.evaluated} was not written by the training front: what it was trained on is not known`);
+		return null;
+	}
+	const { instances, unknown } = trainedOn(store, x.evaluated);
+	const episodes = counted(x);
+	const hit = overlap(instances, episodes);
+	const some = (ids: string[]) => `${ids.slice(0, 3).join(", ")}${ids.length > 3 ? ", ..." : ""}`;
+	if (hit.same.length) {
+		const what = `${hit.same.length} of the ${episodes.length} episodes are ones ${x.evaluated} was trained on (${some(hit.same)})`;
+		if (must) throw new Error(`${x.id}: ${what}`);
+		return what;
+	}
+	const why =
+		unknown ??
+		(hit.unknown.length
+			? `the task of ${hit.unknown.length} of the ${episodes.length} episodes (${some(hit.unknown)}) cannot be compared with them (eval-report.mjs --instances)`
+			: null);
+	if (why && must)
+		throw new Error(`${x.id}: whether an episode is one the checkpoint was trained on is not known: ${why}`);
+	return why
+		? `whether an episode is one it was trained on is not known: ${why}`
+		: `none of the ${episodes.length} episodes is one it was trained on`;
+}
+
 const meanOf = (v: Map<string, number>) => [...v.values()].reduce((a, b) => a + b, 0) / v.size;
 
 /** A metric's value as a reason shows it: six significant digits. */
@@ -704,6 +822,7 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 		const reasons: string[] = [];
 		const used: string[] = [];
 		if (g.type === "none") reasons.push("gate none: accepted without evaluation");
+		else if (validationAlone(g)) reasons.push("no episode was run for this decision");
 		else {
 			const reports = evidenceOf(store, r, evidence);
 			const n = g.episodes as number;
@@ -734,6 +853,8 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 			const judge = ownJudge(store, r, cand, g.type === "parent_vs_candidate");
 			const body = ownBody(store, cand, "candidate");
 			const judged = judge ?? body;
+			const trained =
+				r.kind === "weights" ? apart(store, cand, g.type === "held_out" || g.disjoint === true, g.disjoint) : null;
 			// Before anything is decided: a tool revision whose changed tools no scored episode called stays pending.
 			const tools = to && (from || r.parent === null) ? toolChange(from, to, cand, r.kind === "tool") : undefined;
 			const cr = reportRate(cand.report) as number;
@@ -845,6 +966,12 @@ export function decide(store: string, id: string, evidence: string[], o: { now?:
 				if (pair) reasons.push(`the reports differ in ${[...differ].join(", ") || "nothing"}`);
 			}
 			if (tools) reasons.push(tools);
+			if (trained) reasons.push(trained);
+		}
+		if (g.validation) {
+			const { held, reason } = validated(store, r);
+			accepted &&= held;
+			reasons.push(reason);
 		}
 		const done: Revision = {
 			...r,

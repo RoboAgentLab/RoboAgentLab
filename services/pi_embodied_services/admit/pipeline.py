@@ -44,9 +44,14 @@ def sha256_files(paths: Iterable[Path]) -> str:
 
 
 def decide(
-    source: str, items: Sequence[dict[str, Any]], stages: Sequence[Stage]
+    source: str,
+    items: Sequence[dict[str, Any]],
+    stages: Sequence[Stage],
+    task_of: Callable[[dict[str, Any]], dict] | None = None,
 ) -> dict:
-    """Run ``stages`` in order over ``items`` and give the decisions: the body of the dataset record."""
+    """Run ``stages`` in order over ``items`` and give the decisions: the body of the dataset record. With
+    ``task_of`` every kept episode also holds its task instance (``task``: the fields it recorded), which a later
+    evaluation of what is trained on it is compared with."""
     if source not in SOURCES:
         raise ValueError(f"source is one of {SOURCES}, not {source!r}")
     ids = [it["id"] for it in items]
@@ -84,6 +89,7 @@ def decide(
                 why.get(it["id"])
                 or {"stage": None, "provider": None, "reason": None, "detail": None}
             ),
+            **({"task": _task(task_of(it))} if task_of and it["id"] not in why else {}),
         }
         for it in items
     ]
@@ -105,6 +111,13 @@ def decide(
             "excluded": dict(sorted(counts.items())),
         },
     }
+
+
+def _task(fields: dict[str, Any]) -> dict[str, Any] | None:
+    """The recorded task fields, or None when the episode recorded none."""
+    return {
+        k: v for k, v in fields.items() if isinstance(v, (str, int, float, bool))
+    } or None
 
 
 def kept(body: dict) -> list[str]:

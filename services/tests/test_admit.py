@@ -348,6 +348,26 @@ def test_sessions_of_an_evaluation_s_instances_are_left_out(tmp_path, capsys):
     assert "a list of task instances" in capsys.readouterr().err
 
 
+def test_with_tasks_lists_the_kept_sessions_instances_and_nothing_else_changes(
+    tmp_path, capsys
+):
+    runs = tmp_path / "runs"
+    runs_of_every_kind(runs)
+    assert main(["sessions", str(runs)]) == 0
+    plain = json.loads(capsys.readouterr().out)
+    assert main(["sessions", str(runs), "--with-tasks"]) == 0
+    named = json.loads(capsys.readouterr().out)
+    assert not any("task" in e for e in plain["episodes"])
+    kept = [e for e in named["episodes"] if e["decision"] == "kept"]
+    assert kept and all({"suite", "task", "seed"} <= set(e["task"]) for e in kept)
+    for e in named["episodes"]:
+        assert ("task" in e) == (e["decision"] == "kept")
+        e.pop("task", None)
+    assert named == plain
+    assert main(["units", str(runs), "--with-tasks"]) == 1
+    assert "with-tasks" in capsys.readouterr().err
+
+
 def test_a_session_score_selects_by_threshold_and_share(tmp_path, capsys):
     runs = tmp_path / "runs"
     for name, reward in (("a", 0.2), ("b", 0.6), ("c", 0.9), ("d", None)):

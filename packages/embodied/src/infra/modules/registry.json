@@ -539,7 +539,7 @@
 		{
 			"id": "infra/train",
 			"state": "partial",
-			"title": "training runs"
+			"title": "training runs by the trainer a user installed, each a checkpoint record with its data, recipe and file digests (train.mjs: planner fine-tuning by LLaMA-Factory, planner and VLA reinforcement learning and VLA fine-tuning by RLinf, imitation policies and VLAs by LeRobot; tested against stand-ins for the three; world and video models, residual policies, a provider's fine-tuning API and other trainers not yet)"
 		},
 		{
 			"id": "infra/annotate",
@@ -614,7 +614,7 @@
 		{
 			"id": "evo/weights",
 			"state": "partial",
-			"title": "retains model weights"
+			"title": "retains model weights (a checkpoint record is kept by the gate on its eval reports, on its validation loss, or both, and not on episodes it was trained on; weights-rounds.mjs runs rounds of collecting, training, evaluating and that gate; no round has trained a real model here)"
 		},
 		{
 			"id": "evo/harness",
