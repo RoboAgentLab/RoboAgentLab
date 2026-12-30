@@ -1255,8 +1255,12 @@ class CodeRunner:
         peer: Callable[[], str | None] | None = None,
         snapshot: Callable[[], Any] | None = None,
         restore: Callable[[Any], None] | None = None,
+        steps: Callable[[], int | None] | None = None,
     ) -> None:
         self._primitives = list(primitives)
+        # The env steps the running program has taken, by the facade's own count (None: it keeps
+        # none): ``run``'s ``max_steps`` needs it, and ``preflight`` says whether it is there.
+        self._steps = steps
         # A simulator's facade that can put its episode back (utils/sim_snapshot.py) gives both:
         # ``run``'s ``rehearse`` needs them, and ``preflight`` says whether they are there.
         self._snapshot = snapshot
@@ -1407,11 +1411,19 @@ class CodeRunner:
         refusal does not apply to this caller (:meth:`remote_waiver`). ``remote`` is what older pi
         said about itself; it is ignored -- the server decides from the call's peer address.
         Only a server that can rehearse a program (:meth:`run`'s ``rehearse``) adds
-        ``rehearse`` true."""
+        ``rehearse`` true, and only one that counts a program's env steps (``max_steps``)
+        ``max_steps`` true."""
         out = self._preflight()
         if self.can_rehearse:
             out["rehearse"] = True
+        if self.counts_steps:
+            out["max_steps"] = True
         return out
+
+    @property
+    def counts_steps(self) -> bool:
+        """Whether the facade counts the env steps of a program."""
+        return self._steps is not None and self._steps() is not None
 
     @property
     def can_rehearse(self) -> bool:
@@ -1455,6 +1467,7 @@ class CodeRunner:
         tools: list[dict] | None = None,
         value_map: bool = False,
         rehearse: bool = False,
+        max_steps: int | None = None,
     ) -> dict:
         """Run ``code`` (:meth:`_run`), or with ``rehearse`` run it and put the simulator back.
 
@@ -1468,9 +1481,21 @@ class CodeRunner:
         """
         if rehearse is not True and rehearse is not False:
             raise ValueError("rehearse must be true or false")
+        if max_steps is not None:
+            if (
+                isinstance(max_steps, bool)
+                or not isinstance(max_steps, int)
+                or max_steps < 1
+            ):
+                raise ValueError("max_steps must be a whole number of at least 1")
+            if not self.counts_steps:
+                raise ValueError(
+                    "max_steps: this env server does not count the env steps of a program"
+                )
         args = (code, timeout_s, tier, max_calls, max_move_m, helpers, privileged)
+        extra = {"tools": tools, "value_map": value_map, "max_steps": max_steps}
         if not rehearse:
-            return self._run(*args, tools=tools, value_map=value_map)
+            return self._run(*args, **extra)
         if not self.can_rehearse:
             raise ValueError(
                 "rehearse: this env server cannot put its simulator back where it was "
@@ -1479,7 +1504,7 @@ class CodeRunner:
         token = self._snapshot()
         restored = False
         try:
-            result = self._run(*args, tools=tools, value_map=value_map)
+            result = self._run(*args, **extra)
         finally:
             if self.wedged is None:
                 self._restore(token)
@@ -1501,9 +1526,12 @@ class CodeRunner:
         privileged: bool = False,
         tools: list[dict] | None = None,
         value_map: bool = False,
+        max_steps: int | None = None,
     ) -> dict:
         """Run ``code`` in a fresh subprocess; see the module docstring for the limits.
 
+        ``max_steps`` (pi's ``--replan-every steps:N``) refuses every primitive call once the
+        program has taken that many env steps: the primitive that reaches it runs to its end.
         ``value_map`` binds :data:`VALUE_MAP_HELPERS` as ``helpers`` binds CaP-X's nine.
         ``tools`` are a harness's (``[{name, source, sha256}]``, see :meth:`tools`): checked again
         here, before anything starts, and bound in the program's globals beside the primitives.
@@ -1552,6 +1580,7 @@ class CodeRunner:
             max_calls=int(max_calls),
             max_move_m=max_move_m,
             deadline=started + timeout_s,
+            max_steps=max_steps,
         )
         uid = sandbox_uid()
         _prctl_dumpable_off()
@@ -1857,6 +1886,15 @@ class CodeRunner:
                 f"call budget exhausted: at most {state.max_calls} primitive calls per run_code"
             )
             return ("limit", entry["error"])
+        if state.max_steps is not None and self._steps is not None:
+            taken = self._steps() or 0
+            if taken >= state.max_steps:
+                state.limit = "max_steps"
+                entry["error"] = entry["refused"] = (
+                    f"step budget exhausted: {taken} env steps taken, the planner decides again "
+                    f"after {state.max_steps}"
+                )
+                return ("limit", entry["error"])
         # Before any accounting: a NaN would pass every budget comparison (and poison the
         # accumulated translation, so that every later move passed the cap too).
         if _nonfinite(args) or _nonfinite(kwargs):
@@ -1931,9 +1969,15 @@ class _Run:
     """One run's budget and log."""
 
     def __init__(
-        self, *, max_calls: int, max_move_m: float | None, deadline: float
+        self,
+        *,
+        max_calls: int,
+        max_move_m: float | None,
+        deadline: float,
+        max_steps: int | None = None,
     ) -> None:
         self.max_calls = max_calls
+        self.max_steps = max_steps
         self.max_move_m = None if max_move_m is None else float(max_move_m)
         self.deadline = deadline
         self.calls = 0
@@ -1994,6 +2038,7 @@ class CodeRunMixin:
             peer=lambda: getattr(self, "active_peer", None),
             snapshot=snapshot,
             restore=restore,
+            steps=self._code_steps,
         )
         self._rpc["code.run"] = self._code.run
         self._rpc["code.preflight"] = self._code.preflight
@@ -2002,6 +2047,16 @@ class CodeRunMixin:
         self._rpc["code.helpers"] = describe_helpers
         self._readonly_methods.update({"code.helpers", "code.tools"})
         return self._code
+
+    def _code_steps(self) -> int | None:
+        """The env steps of the running program (``code.run``'s ``max_steps``): the facade's own
+        count since its ``begin`` hook, ``_run_steps`` or ``_steps`` from ``_run_start``; None
+        for a facade that keeps neither (a real arm counts no steps)."""
+        own = getattr(self, "_run_steps", None)
+        if own is not None:
+            return int(own)
+        steps, start = getattr(self, "_steps", None), getattr(self, "_run_start", None)
+        return None if steps is None or start is None else int(steps) - int(start)
 
     def _halt_for_abandoned(self, name: str) -> None:
         # The abandoned primitive keeps running and would otherwise see no stop once code.run

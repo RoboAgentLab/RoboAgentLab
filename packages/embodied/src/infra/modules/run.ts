@@ -98,8 +98,9 @@ export type RunFacts = {
 	/** `--critic` was on. */
 	critic?: boolean;
 	/**
-	 * `--mm-monitor` was on (../../modes/motormind/monitor.ts): a model looked at the frames while a subgoal ran, whether
-	 * or not it saw one or stopped anything, so every episode of one configuration lists the same modules.
+	 * `--mm-monitor` (../../modes/motormind/monitor.ts) or `--replan-on` (../../planner/replan.ts) was on: a model or a
+	 * rule watched the actions while they ran, whether or not it saw one or stopped anything, so every episode of one
+	 * configuration lists the same modules.
 	 */
 	monitor?: boolean;
 	/** Code mode rehearsed a program (`--code-rehearse`, ../../modes/code): one that was allowed and never used does not count. */

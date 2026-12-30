@@ -11,6 +11,7 @@ import {
 	gripperCommand,
 	parseAction,
 	poseDelta,
+	robotState,
 	toWxyz,
 	toXyzw,
 	wireObs,
@@ -456,4 +457,57 @@ test("xpolicy_act is activated as far as the robot's manifest entry allows", asy
 	assert.ok(on.active().includes("xpolicy_act"));
 	const off = await toy(flags, {}, { manifest: "dual_franka", capabilities: () => false });
 	assert.equal(off.active().includes("xpolicy_act"), false, "an unmet `requires` keeps it off");
+});
+
+test("--replan-every ends xpolicy_act inside a chunk; a watched run observes no more often than the policy needs", async (t) => {
+	const three = () => [joint(0.1), joint(0.2), joint(0.3)];
+	const run = async (values: Record<string, unknown>, extra: Partial<RobotSpec> = {}) => {
+		const bridge = await fakeBridge([three(), three(), three()]);
+		t.after(bridge.close);
+		const s = await toy({ xpolicy: "ws://p", "xpolicy-bridge": bridge.url, ...values }, {}, extra);
+		const r = await s.tools.get("xpolicy_act").execute("1", { chunks: 3 }, undefined, undefined, {});
+		return {
+			...s,
+			run: r.details.xpolicy,
+			gets: bridge.calls.filter((c) => c.method === "xpolicy.get_action").length,
+		};
+	};
+	const off = await run({});
+	assert.deepEqual([off.acted.length, off.run.stop_reason], [9, "completed"]);
+	const steps = await run({ "replan-every": "steps:5" });
+	assert.deepEqual([steps.acted.length, steps.gets, steps.run.stop_reason], [5, 2, "replan"]);
+	assert.deepEqual(steps.run.replan, {
+		trigger: "steps",
+		reason: "5 env steps of this call have run (--replan-every steps:5)",
+		env_steps: 5,
+		chunks: 1,
+	});
+	const chunks = await run({ "replan-every": "chunks:2" });
+	assert.deepEqual([chunks.acted.length, chunks.run.replan.trigger], [6, "chunks"]);
+	// The last step the call would take anyway is no stop.
+	const whole = await run({ "replan-every": "steps:9" });
+	assert.deepEqual([whole.acted.length, whole.run.stop_reason, "replan" in whole.run], [9, "completed", false]);
+	// Each observation went to the policy: none was taken for the count alone.
+	assert.equal(chunks.log.filter((l) => l.startsWith("obs")).length, 6);
+	// The toy's observation has joints and no pose.
+	await assert.rejects(run({ "replan-on": "stall" }), /needs the end effector's pose/);
+});
+
+test("the stall rule reads the arms' poses and grippers out of an XPolicyLab observation", () => {
+	assert.deepEqual(
+		robotState({
+			right_ee_pose: [4, 5, 6, 1, 0, 0, 0],
+			left_ee_pose: [1, 2, 3, 0, 1, 0, 0],
+			left_arm_joint_state: [9],
+			left_ee_joint_state: [0.1],
+			right_ee_joint_state: [0.2],
+		}),
+		{
+			poses: [
+				{ xyz: [1, 2, 3], quat: [0, 1, 0, 0] },
+				{ xyz: [4, 5, 6], quat: [1, 0, 0, 0] },
+			],
+			grippers: [0.1, 0.2],
+		},
+	);
 });

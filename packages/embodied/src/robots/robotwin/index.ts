@@ -35,6 +35,7 @@ import { norm as flagValue } from "../../infra/tiers.ts";
 import type { Move } from "../../modes/units/index.ts";
 import type { ObservationDecl } from "../../observation/path.ts";
 import { template } from "../../planner/context-version.ts";
+import { EVERY_SIGNAL, type RunWatch } from "../../planner/replan.ts";
 import { vlaAlone } from "../../planner/vla-alone.ts";
 import { vlaSeeds } from "../../planner/vla-seed.ts";
 import {
@@ -519,6 +520,7 @@ export default function robotwin(pi: ExtensionAPI) {
 		budget: { turns: 100, seconds: 4800 },
 		// Observations carry the head, left wrist and right wrist images.
 		vdm: { views: VIEWS.length, wrist: [1, 2] },
+		replan: { lingbot_act: EVERY_SIGNAL },
 		// XPolicyLab policies (--xpolicy): the observation and case meta of RoboTwin's own XPolicyLab client.
 		xpolicy: {
 			envCfgType: "aloha_agilex",
@@ -1117,7 +1119,7 @@ export default function robotwin(pi: ExtensionAPI) {
 	 * (env.chunk_step, ee actions); every native action's head frame goes to the video and, while the
 	 * Flywheel records, its transition to the recorder. Returns the actions executed and the prompt.
 	 */
-	async function lingbotChunk(policy: LingBot, limit = USE_LENGTH) {
+	async function lingbotChunk(policy: LingBot, limit = USE_LENGTH, watch?: RunWatch) {
 		if (robot.signal?.aborted) throw new Error("interrupted");
 		const prompt = await env.call<string>("env.get_task_language", {}, READ_MS);
 		const views: NdArray[] = [];
@@ -1144,13 +1146,17 @@ export default function robotwin(pi: ExtensionAPI) {
 		const vlaId = fly.proposal(prompt, chunk);
 		// Record the head frame after every native action for the episode video (and, for the
 		// Flywheel, what the policy reads after it).
-		const ret = await env.call<StepReturn>(
-			"env.chunk_step",
-			{ action_type: "ee", return_all_frames: true, return_policy_frames: recording },
-			MUTATE_MS,
-			[chunk],
-			robot.signal,
-		);
+		// The monitor's stop came while the policy was asked: nothing of its answer is run.
+		if (watch?.halted()) return { executed: 0, prompt, seed: seed ?? null };
+		const step = () =>
+			env.call<StepReturn>(
+				"env.chunk_step",
+				{ action_type: "ee", return_all_frames: true, return_policy_frames: recording },
+				MUTATE_MS,
+				[chunk],
+				robot.signal,
+			);
+		const ret = await (watch ? watch.running(env, step) : step());
 		info = ret[4];
 		const returned = ret[0] as Frames | null;
 		for (const frame of returned?.frames ?? []) robot.video.frame(u8(frame));
@@ -1183,11 +1189,36 @@ export default function robotwin(pi: ExtensionAPI) {
 			let executed = 0;
 			let nativePrompt: string | null = null;
 			const vla_seeds: (number | null)[] = [];
-			for (let i = 0; i < chunks && !success() && !exhausted(); i++) {
-				const r = await lingbotChunk(policy);
-				executed += r.executed;
-				nativePrompt = r.prompt;
-				vla_seeds.push(r.seed);
+			const watch = await robot.replan.watch("lingbot_act", {
+				instruction: language,
+				state: () => ({
+					poses: (["left", "right"] as const).map((a) => ({
+						xyz: pose(a).slice(0, 3),
+						quat: pose(a).slice(3, 7),
+					})),
+					grippers: [grip("left"), grip("right")],
+				}),
+				views: async () => {
+					const seen: { name: string; image: NdArray }[] = [];
+					for (const v of VIEWS)
+						seen.push({
+							name: v,
+							image: u8(await env.call<NdArray>("env.render_camera", { camera_name: v, depth: false }, READ_MS)),
+						});
+					return seen;
+				},
+			});
+			try {
+				for (let i = 0; i < chunks && !success() && !exhausted(); i++) {
+					const r = await lingbotChunk(policy, watch?.left(), watch);
+					executed += r.executed;
+					nativePrompt = r.prompt;
+					vla_seeds.push(r.seed);
+					if (success() || exhausted()) break;
+					if ((i < chunks - 1 || watch?.halted()) && (await watch?.after(executed, true))) break;
+				}
+			} finally {
+				await watch?.end();
 			}
 			return {
 				...completion(chunks * USE_LENGTH, executed),
@@ -1196,6 +1227,7 @@ export default function robotwin(pi: ExtensionAPI) {
 				agent_prompt_ignored: prompt !== undefined,
 				ignored_agent_prompt: prompt ?? null,
 				vla_seeds,
+				...watch?.fields(),
 			};
 		},
 	);

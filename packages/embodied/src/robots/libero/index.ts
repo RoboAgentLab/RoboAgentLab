@@ -39,6 +39,7 @@ import { finishMove, type Move, type UnitsSpec } from "../../modes/units/index.t
 import { POINT_PROVIDES } from "../../modes/units/vocabulary.ts";
 import { flipRows, type ObservationDecl } from "../../observation/path.ts";
 import { template } from "../../planner/context-version.ts";
+import { EVERY_SIGNAL, quatOf, type RunWatch } from "../../planner/replan.ts";
 import { vlaAlone } from "../../planner/vla-alone.ts";
 import { vlaSeeds } from "../../planner/vla-seed.ts";
 import { graspAdvisorTool } from "../../primitives/advisor.ts";
@@ -554,8 +555,7 @@ export default function libero(pi: ExtensionAPI) {
 	pi.registerFlag("libero-msp", {
 		type: "string",
 		default: "",
-		description:
-			"Take the simulator from an Open X-Simulation MSP service: the launcher's path (libero/msp_env.py)",
+		description: "Take the simulator from an Open X-Simulation MSP service: the launcher's path (libero/msp_env.py)",
 	});
 	pi.registerFlag("libero-prompt", {
 		type: "string",
@@ -766,6 +766,9 @@ export default function libero(pi: ExtensionAPI) {
 		groundTruth: (names) => call(env, "env.ground_truth_poses", { names: names ?? null }),
 		// Observations carry the agentview, then the wrist view.
 		vdm: { views: 2, wrist: 1, observe: ["view_env_state"] },
+		replan: Object.fromEntries(
+			["pi0_pick", "pi0_doubled", ...adaptersFor("libero").map((a) => a.tool)].map((t) => [t, EVERY_SIGNAL]),
+		),
 		// --viser: the env server's views (agentview and wrist, with depth and calibration) in 3D.
 		viser: { source: "libero", env: () => env },
 		flash: liberoFlash(pi, () => ({
@@ -1045,7 +1048,7 @@ export default function libero(pi: ExtensionAPI) {
 	 * tool records which VLA answered, and refuses an adapter whose checkpoint is another suite's
 	 * fine-tune (it stays unrecorded, so every call refuses until the right server is up).
 	 */
-	async function vlaChunk(prompt: string, client = vla, toolName = "pi0", limit = Infinity) {
+	async function vlaChunk(prompt: string, client = vla, toolName = "pi0", limit = Infinity, run?: Run) {
 		if (!(toolName in vlaUsed)) {
 			const info = await vlaInfo(client).catch(() => undefined);
 			const why = info && suiteMismatch(info, robot.task.suite);
@@ -1074,21 +1077,50 @@ export default function libero(pi: ExtensionAPI) {
 						[rows, ...proposed.shape.slice(1)],
 						proposed.data.subarray(0, (rows * proposed.data.length) / proposed.shape[0]),
 					);
-		op.check();
-		const [frames, rew, term, trunc, info] = await call<ChunkReturn>(
-			env,
-			"env.chunk_step",
-			{ return_all_frames: true },
-			120_000,
-			[chunk],
-		);
-		const [a, r, te, tr] = [chunk.toArray(), rew.toArray(), term.toArray(), trunc.toArray()];
 		const width = chunk.shape[1];
-		frames.forEach((o, i) => {
-			record(a.slice(i * width, (i + 1) * width), o, r[i], Boolean(te[i]), Boolean(tr[i]), vlaId, i);
-		});
-		absorb([frames[frames.length - 1], rew, term, trunc, info], chunk.shape[0]);
+		const send = async (part: NdArray, from: number) => {
+			op.check();
+			const [frames, rew, term, trunc, info] = await call<ChunkReturn>(
+				env,
+				"env.chunk_step",
+				{ return_all_frames: true },
+				120_000,
+				[part],
+			);
+			const [a, r, te, tr] = [part.toArray(), rew.toArray(), term.toArray(), trunc.toArray()];
+			frames.forEach((o, i) => {
+				record(a.slice(i * width, (i + 1) * width), o, r[i], Boolean(te[i]), Boolean(tr[i]), vlaId, from + i);
+			});
+			absorb([frames[frames.length - 1], rew, term, trunc, info], part.shape[0]);
+		};
+		if (!run?.watch.everyStep) {
+			await send(chunk, 0);
+			return seed;
+		}
+		// RLinf's env takes a chunk whole and cannot be stopped inside it: under the monitor it goes one action a call.
+		const row = chunk.data.length / rows;
+		for (let i = 0; i < rows && !run.watch.halted(); i++) {
+			await send(new NdArray(chunk.dtype, [1, width], chunk.data.subarray(i * row, (i + 1) * row)), i);
+			if (terminated || truncated) break;
+			if (i < rows - 1 && (await run.watch.after(envStep - run.from))) break;
+		}
 		return seed;
+	}
+	/** A tool's watched run (--replan-every, --replan-on) and the env step it began at. */
+	type Run = { watch: RunWatch; from: number };
+	async function watched(toolName: string, instruction: string): Promise<Run | undefined> {
+		const watch = await robot.replan.watch(toolName, {
+			instruction,
+			state: () => ({
+				poses: [{ xyz: eef(), quat: quatOf(states().slice(3, 6)) }],
+				grippers: states().slice(6, 8),
+			}),
+			views: () => [
+				{ name: "agentview", image: obs.main_images },
+				...(obs.wrist_images ? [{ name: "wrist", image: obs.wrist_images }] : []),
+			],
+		});
+		return watch && { watch, from: envStep };
 	}
 
 	/** raw/libero/<suite>/task_NN/seed_NNN, as the services' LIBERO spec reads it. */
@@ -1564,23 +1596,29 @@ export default function libero(pi: ExtensionAPI) {
 	);
 
 	/** A closed-loop grasp with `client`'s VLA: chunks until the pick heuristics (../vla-adapters.ts) say lifted, the episode ends, or the budget runs out. */
-	async function pick(client: RpcClient, toolName: string, p: PickParams) {
+	async function pick(client: RpcClient, toolName: string, p: PickParams, tool = toolName) {
 		const track = pickTracker(eef()[2], gripper(), p);
 		const max_chunks = p.max_chunks ?? 24;
 		let success = false;
 		let chunks = 0;
 		const vla_seeds: (number | null)[] = [];
-		while (chunks < max_chunks) {
-			vla_seeds.push((await vlaChunk(p.prompt, client, toolName)) ?? null);
-			chunks++;
-			if (track.update(eef()[2], gripper())) {
-				success = true;
-				break;
+		const run = await watched(tool, p.prompt);
+		try {
+			while (chunks < max_chunks) {
+				vla_seeds.push((await vlaChunk(p.prompt, client, toolName, run?.watch.left(), run)) ?? null);
+				chunks++;
+				if (track.update(eef()[2], gripper())) {
+					success = true;
+					break;
+				}
+				if (terminated || truncated) {
+					success = terminated;
+					break;
+				}
+				if (chunks < max_chunks && (await run?.watch.after(envStep - run.from, true))) break;
 			}
-			if (terminated || truncated) {
-				success = terminated;
-				break;
-			}
+		} finally {
+			await run?.watch.end();
 		}
 		const motion = track.summary();
 		return {
@@ -1593,6 +1631,7 @@ export default function libero(pi: ExtensionAPI) {
 			min_gripper_opening: round(motion.min_gripper_opening),
 			final_gripper_opening: round(gripper()),
 			vla_seeds,
+			...run?.watch.fields(),
 		};
 	}
 
@@ -1600,7 +1639,7 @@ export default function libero(pi: ExtensionAPI) {
 		"pi0_pick",
 		"Pi0.5 closed-loop grasp. Use it only for the grasp; you do every move_to and release. Success needs a descent then a lift with the gripper partly closed; it is a hint, confirm from gripper opening and the wrist image.",
 		PICK_PARAMETERS,
-		(p) => pick(vla, "pi0", p),
+		(p) => pick(vla, "pi0", p, "pi0_pick"),
 	);
 
 	// The same grasp tool per third-party VLA (`--vla-adapter openvla` etc.): registered always, because pi sets
@@ -1612,11 +1651,25 @@ export default function libero(pi: ExtensionAPI) {
 	tool("pi0_doubled", "", Type.Object({}), async ({ prompt, max_chunks = 20 }: Json) => {
 		let chunks = 0;
 		const vla_seeds: (number | null)[] = [];
-		while (chunks < max_chunks && !terminated && !truncated) {
-			vla_seeds.push((await vlaChunk(prompt)) ?? null);
-			chunks++;
+		const run = await watched("pi0_doubled", prompt);
+		try {
+			while (chunks < max_chunks && !terminated && !truncated) {
+				vla_seeds.push((await vlaChunk(prompt, vla, "pi0", run?.watch.left(), run)) ?? null);
+				chunks++;
+				if (terminated || truncated || chunks >= max_chunks) break;
+				if (await run?.watch.after(envStep - run.from, true)) break;
+			}
+		} finally {
+			await run?.watch.end();
 		}
-		return { name: "pi0_doubled", instruction: prompt, success: terminated, chunks_used: chunks, vla_seeds };
+		return {
+			name: "pi0_doubled",
+			instruction: prompt,
+			success: terminated,
+			chunks_used: chunks,
+			vla_seeds,
+			...run?.watch.fields(),
+		};
 	});
 
 	/**

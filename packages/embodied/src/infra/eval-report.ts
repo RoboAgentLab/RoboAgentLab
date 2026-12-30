@@ -227,8 +227,8 @@ export function readResults(out: string): { id: string; result: Record<string, u
 /**
  * The experiment flags of a result without the cell's own, pi's and the deployment's, and without --harness and
  * --operator-answers: their values are paths, and the digest of what is there is compared in its place. --ask-operator,
- * --text-actions and --calls-per-turn are named only where they are not at their defaults. So a result written before
- * these flags existed has the same `params` as a later one without them.
+ * --text-actions, --calls-per-turn, --replan-every and --replan-on are named only where they are not at their defaults.
+ * So a result written before these flags existed has the same `params` as a later one without them.
  */
 function experimentParams(r: Record<string, unknown>): Record<string, unknown> | null {
 	const p = r.params;
@@ -241,6 +241,8 @@ function experimentParams(r: Record<string, unknown>): Record<string, unknown> |
 				!(k === "ask-operator" && v !== true && v !== "true") &&
 				!(k === "text-actions" && String(v ?? "").trim() === "") &&
 				!(k === "calls-per-turn" && v === "many") &&
+				!(k === "replan-every" && ["", "result"].includes(String(v ?? "").trim())) &&
+				!(k === "replan-on" && String(v ?? "").trim() === "") &&
 				!CELL_FLAGS.has(k) &&
 				!PI_FLAGS.has(k) &&
 				!DEPLOYMENT.has(k),

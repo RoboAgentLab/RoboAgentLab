@@ -590,3 +590,33 @@ test("RLDX-1 is optional: without it the rldx tools stay inactive and the result
 	assert.deepEqual(r.active(), [], "a run that needs RLDX-1 does not start without it");
 	await r.emit("session_shutdown");
 });
+
+test("--replan-every and --replan-on end an RLDX run inside a chunk, as its status says", async (t) => {
+	const memory = mkdtempSync(join(tmpdir(), "robocasa-replan-"));
+	t.after(() => rmSync(memory, { recursive: true, force: true }));
+	writeFileSync(join(memory, "MEMORY.md"), "# RoboCasa\n");
+	const own = { "memory-profile": "local", "memory-dir": memory };
+	const run = async (tool: string, values: Record<string, unknown>) => {
+		const env = await fakeEnv();
+		t.after(env.close);
+		const s = stubPi({ "env-url": env.url, rldx: env.url, services: SERVICES, ...own, ...values });
+		robocasa(s.pi);
+		await s.emit("session_start");
+		process.exitCode = undefined;
+		assert.ok(s.active().includes(tool));
+		const r = await s.run(tool, { prompt: "open the drawer", max_chunks: 3 });
+		return { text: r.content[0].text as string, steps: env.calls.filter((c) => c.method === "env.step").length };
+	};
+	const off = await run("rldx_skill", {});
+	assert.equal(off.steps, 24);
+	assert.match(off.text, /"status": ?"cap"/);
+	const steps = await run("rldx_skill", { "replan-every": "steps:11" });
+	assert.equal(steps.steps, 11);
+	assert.match(steps.text, /"status": ?"replan"/);
+	assert.match(steps.text, /11 env steps of this call have run/);
+	const chunks = await run("rldx_arm", { "replan-every": "chunks:2" });
+	assert.equal(chunks.steps, 16);
+	const stall = await run("rldx_arm", { "replan-on": "stall:5" });
+	assert.equal(stall.steps, 5);
+	assert.match(stall.text, /has not moved for 5 env steps/);
+});

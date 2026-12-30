@@ -641,3 +641,24 @@ test("LeRobot's Python: its own setting, else the venv setup.sh made, before the
 	rmSync(join(dir, LEROBOT_VENV), { recursive: true });
 	assert.equal(await which(), "generic", "without that venv, the generic Python");
 });
+
+test("--replan-every steps ends lerobot_act; chunks and the signals do not start", async (t) => {
+	const env = await fakeBridge({});
+	t.after(env.close);
+	const policy = await fakePolicy();
+	t.after(policy.close);
+	const urls = { "env-url": env.url, "lerobot-url": policy.url };
+	const { s } = await start({ ...urls, "replan-every": "steps:3" });
+	process.exitCode = undefined;
+	const r = (await s.run("lerobot_act", { steps: 5 })).details.result.lerobot;
+	assert.deepEqual([r.executed_steps, r.stop_reason, r.replan.trigger], [3, "replan", "steps"]);
+	// A call that spends its own budget on that step was not cut.
+	const whole = (await s.run("lerobot_act", { steps: 3 })).details.result.lerobot;
+	assert.deepEqual([whole.stop_reason, "replan" in whole], ["budget", false]);
+	for (const bad of [{ "replan-every": "chunks:3" }, { "replan-on": "stall" }, { "replan-on": "monitor" }]) {
+		const { s: off, lines } = await start({ ...urls, ...bad });
+		process.exitCode = undefined;
+		assert.ok(!off.active().includes("lerobot_act"));
+		assert.match(lines.join(" "), /cannot stop lerobot_act while it runs/);
+	}
+});

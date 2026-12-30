@@ -37,6 +37,7 @@ import { norm as flagValue } from "../../infra/tiers.ts";
 import type { Move } from "../../modes/units/index.ts";
 import { flipRows, type ObservationDecl } from "../../observation/path.ts";
 import { template } from "../../planner/context-version.ts";
+import { EVERY_SIGNAL } from "../../planner/replan.ts";
 import { vlaAlone } from "../../planner/vla-alone.ts";
 import { vlaSeeds } from "../../planner/vla-seed.ts";
 import {
@@ -317,6 +318,7 @@ export default function robocasa(pi: ExtensionAPI) {
 		budget: { turns: 0, seconds: 0 },
 		// Observations carry the agentview, navview and wrist images.
 		vdm: { views: 3, wrist: 2 },
+		replan: { rldx_skill: EVERY_SIGNAL, rldx_arm: EVERY_SIGNAL },
 		flywheel: { spec: FLYWHEEL, select: () => `${cell().split}/${cell().task}` },
 		flash: recipeFlash(pi, {
 			// This cell's program, else the task's seed-0 reference (local and HF memory name it differently).
@@ -750,6 +752,8 @@ export default function robocasa(pi: ExtensionAPI) {
 			settle_eps?: number;
 		},
 		maxSteps = Infinity,
+		/** The tool that asked, watched for --replan-every and --replan-on (none: a run without the planner). */
+		toolName?: string,
 	) {
 		const maxChunks = envInt("RLDX_MAX_CHUNKS", p.max_chunks ?? 70);
 		const nSteps = envInt("RLDX_ACTION_STEPS_PER_CHUNK", p.n_action_steps ?? 8);
@@ -794,84 +798,115 @@ export default function robocasa(pi: ExtensionAPI) {
 		let lastClose = false;
 		let chunks = 0;
 		const vla_seeds: (number | null)[] = [];
-		while (chunks < maxChunks && applied < maxSteps) {
-			chunks++;
-			if (robot.signal?.aborted) throw new Error("interrupted");
-			const seed = seeds.next();
-			vla_seeds.push(seed ?? null);
-			const actions = await vla.call<Record<string, NdArray>>(
-				"vla.predict",
-				{},
-				120_000,
-				[rldxObs(prompt, vdi), { reset_memory: [fresh], ...(seed === undefined ? {} : { seed }) }],
-				robot.signal,
-			);
-			fresh = false;
-			const col = (key: string) => {
-				const arr = actions[key];
-				const d = arr.shape[2] ?? 1;
-				const v = arr.toArray();
-				return (i: number) => v.slice(i * d, (i + 1) * d);
-			};
-			const [pos, rot, close, base, mode] = [
-				"action.end_effector_position",
-				"action.end_effector_rotation",
-				"action.gripper_close",
-				"action.base_motion",
-				"action.control_mode",
-			].map(col);
-			const horizon = actions["action.gripper_close"].shape[1];
-			// The chunk as proposed (base unclipped) in the env's 12-D layout, for the Flywheel.
-			flyVla = fly.proposal(
-				prompt,
-				Array.from({ length: horizon }, (_, i) => [
-					...pos(i),
-					...rot(i),
-					close(i)[0] >= 0.5 ? 1 : -1,
-					...base(i).slice(0, 4),
-					mode(i)[0] < 0.5 ? -1 : 1,
-				]),
-			);
-			for (let i = 0; i < Math.min(nSteps, horizon) && applied < maxSteps; i++) {
-				flyIndex = i;
-				let motion = base(i);
-				const bc = p.base_clip;
-				if (bc !== null) motion = motion.map((v) => clip(v, -bc, bc));
-				lastClose = close(i)[0] >= 0.5;
-				// robocasa365's PandaOmronKeyConverter.unmap_action, assembled by the env's own controller layout
-				const unmapped = {
-					robot0_right_gripper: lastClose ? 1 : -1,
-					robot0_right: [...pos(i), ...rot(i)],
-					robot0_base: motion.slice(0, 3),
-					robot0_torso: motion.slice(3, 4),
-					robot0_base_mode: mode(i)[0] < 0.5 ? -1 : 1,
+		const watch =
+			toolName === undefined
+				? undefined
+				: await robot.replan.watch(toolName, {
+						instruction: prompt,
+						state: () => ({
+							poses: [
+								{ xyz: eef(), quat: vec("robot0_base_to_eef_quat") },
+								{ xyz: basePos(), quat: vec("robot0_base_quat") },
+							],
+							grippers: vec("robot0_gripper_qpos"),
+						}),
+						views: () =>
+							VLA_CAMERAS.map((c) => ({
+								name: c,
+								image: { data: hist[hist.length - 1].video[`video.${c}`], shape: [SIZE, SIZE, 3] },
+							})),
+					});
+		try {
+			while (chunks < maxChunks && applied < maxSteps) {
+				chunks++;
+				if (robot.signal?.aborted) throw new Error("interrupted");
+				const seed = seeds.next();
+				vla_seeds.push(seed ?? null);
+				const actions = await vla.call<Record<string, NdArray>>(
+					"vla.predict",
+					{},
+					120_000,
+					[rldxObs(prompt, vdi), { reset_memory: [fresh], ...(seed === undefined ? {} : { seed }) }],
+					robot.signal,
+				);
+				fresh = false;
+				const col = (key: string) => {
+					const arr = actions[key];
+					const d = arr.shape[2] ?? 1;
+					const v = arr.toArray();
+					return (i: number) => v.slice(i * d, (i + 1) * d);
 				};
-				const a = await env.call<NdArray>("env.reassemble_env_action", {}, 30_000, [unmapped], robot.signal);
-				await step(a.toArray());
-				applied++;
-				await push();
-			}
-			const [grasping, obj] = await env.call<[boolean, string | null]>("env.grasp_contact", {}, 10_000);
-			if (grasping) {
-				graspEver = true;
-				graspObj ??= obj;
-			}
-			if (await env.call<boolean>("env.check_success")) {
-				status = "success";
-				break;
-			}
-			const eefNow = eef();
-			const gripNow = finger();
-			minZ = Math.min(minZ, eefNow[2]);
-			peakLift = Math.max(peakLift, eefNow[2] - minZ);
-			if (norm(eefNow.map((v, k) => v - eefPrev[k])) < eps && Math.abs(gripNow - gripPrev) < 0.003) {
-				if (++settled >= patience) {
-					status = "settled";
+				const [pos, rot, close, base, mode] = [
+					"action.end_effector_position",
+					"action.end_effector_rotation",
+					"action.gripper_close",
+					"action.base_motion",
+					"action.control_mode",
+				].map(col);
+				const horizon = actions["action.gripper_close"].shape[1];
+				// The chunk as proposed (base unclipped) in the env's 12-D layout, for the Flywheel.
+				flyVla = fly.proposal(
+					prompt,
+					Array.from({ length: horizon }, (_, i) => [
+						...pos(i),
+						...rot(i),
+						close(i)[0] >= 0.5 ? 1 : -1,
+						...base(i).slice(0, 4),
+						mode(i)[0] < 0.5 ? -1 : 1,
+					]),
+				);
+				for (let i = 0; i < Math.min(nSteps, horizon) && applied < maxSteps; i++) {
+					flyIndex = i;
+					let motion = base(i);
+					const bc = p.base_clip;
+					if (bc !== null) motion = motion.map((v) => clip(v, -bc, bc));
+					lastClose = close(i)[0] >= 0.5;
+					// robocasa365's PandaOmronKeyConverter.unmap_action, assembled by the env's own controller layout
+					const unmapped = {
+						robot0_right_gripper: lastClose ? 1 : -1,
+						robot0_right: [...pos(i), ...rot(i)],
+						robot0_base: motion.slice(0, 3),
+						robot0_torso: motion.slice(3, 4),
+						robot0_base_mode: mode(i)[0] < 0.5 ? -1 : 1,
+					};
+					const a = await env.call<NdArray>("env.reassemble_env_action", {}, 30_000, [unmapped], robot.signal);
+					await step(a.toArray());
+					applied++;
+					await push();
+					if (i < Math.min(nSteps, horizon) - 1 && (await watch?.after(applied))) {
+						status = "replan";
+						break;
+					}
+				}
+				const [grasping, obj] = await env.call<[boolean, string | null]>("env.grasp_contact", {}, 10_000);
+				if (grasping) {
+					graspEver = true;
+					graspObj ??= obj;
+				}
+				if (await env.call<boolean>("env.check_success")) {
+					status = "success";
 					break;
 				}
-			} else settled = 0;
-			eefPrev = eefNow;
-			gripPrev = gripNow;
+				const eefNow = eef();
+				const gripNow = finger();
+				minZ = Math.min(minZ, eefNow[2]);
+				peakLift = Math.max(peakLift, eefNow[2] - minZ);
+				if (norm(eefNow.map((v, k) => v - eefPrev[k])) < eps && Math.abs(gripNow - gripPrev) < 0.003) {
+					if (++settled >= patience) {
+						status = "settled";
+						break;
+					}
+				} else settled = 0;
+				eefPrev = eefNow;
+				gripPrev = gripNow;
+				if (status === "replan") break;
+				if (chunks < maxChunks && (await watch?.after(applied, true))) {
+					status = "replan";
+					break;
+				}
+			}
+		} finally {
+			await watch?.end();
 		}
 		flyVla = flyIndex = -1;
 		const g = finger();
@@ -901,6 +936,7 @@ export default function robocasa(pi: ExtensionAPI) {
 			prompt_overridden: requested !== prompt,
 			...(requested !== prompt ? { requested_prompt: requested } : {}),
 			vla_seeds,
+			...watch?.fields(),
 		};
 	}
 
@@ -938,14 +974,24 @@ export default function robocasa(pi: ExtensionAPI) {
 		"rldx_skill",
 		"RLDX-1 VLA closed-loop skill with FULL base motion: the VLA drives both arm and mobile base. Use for full-body tasks where the base must reposition. Pass the complete live task_language verbatim; the runtime always uses that environment language. Do NOT interrupt consecutive VLA calls with manual primitives: that breaks VLA frame history continuity (sets vla_desync).",
 		rldxParams("default: no clamp"),
-		(p) => rldx({ ...p, base_clip: p.base_clip === undefined || p.base_clip < 0 ? null : p.base_clip }),
+		(p) =>
+			rldx(
+				{ ...p, base_clip: p.base_clip === undefined || p.base_clip < 0 ? null : p.base_clip },
+				Infinity,
+				"rldx_skill",
+			),
 	);
 
 	tool(
 		"rldx_arm",
 		"RLDX-1 VLA closed-loop skill with the base CLAMPED to small motions (base_clip 0.1): the VLA drives the arm for precise micro-alignment but cannot drive the base away. Pass the complete live task_language verbatim. Do NOT interrupt consecutive VLA calls with manual primitives.",
 		rldxParams("default 0.1 = small"),
-		(p) => rldx({ ...p, base_clip: p.base_clip === undefined ? 0.1 : p.base_clip < 0 ? null : p.base_clip }),
+		(p) =>
+			rldx(
+				{ ...p, base_clip: p.base_clip === undefined ? 0.1 : p.base_clip < 0 ? null : p.base_clip },
+				Infinity,
+				"rldx_arm",
+			),
 	);
 
 	/**

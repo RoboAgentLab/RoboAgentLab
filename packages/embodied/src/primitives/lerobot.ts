@@ -32,6 +32,7 @@ import { Type } from "typebox";
 import { cudaDevice, deployment, python, servicesDir } from "../infra/config.ts";
 import { NdArray, RpcClient } from "../infra/rpc.ts";
 import { startService } from "../infra/service-process.ts";
+import type { RunInput, RunWatch } from "../planner/replan.ts";
 import { type Json, servicesEnv, shutdown } from "../robot.ts";
 import type { RobotTool } from "./xpolicy.ts";
 
@@ -80,7 +81,7 @@ export type LeRobotInfo = {
 export type LeRobotRun = {
 	requested_steps: number;
 	executed_steps: number;
-	stop_reason: "success" | "episode_over" | "budget";
+	stop_reason: "success" | "episode_over" | "budget" | "replan";
 	policy_ms: number;
 	/** The seed `policy.reset` got (null: none). */
 	seed: number | null;
@@ -133,7 +134,13 @@ export function actionValues(raw: unknown, size: number): number[] {
 const sameRename = (a: Record<string, string>, b: Record<string, string>) =>
 	JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
 
-export function lerobot(pi: ExtensionAPI, spec: LeRobotSpec | (() => LeRobotSpec | undefined), tool: RobotTool) {
+export function lerobot(
+	pi: ExtensionAPI,
+	spec: LeRobotSpec | (() => LeRobotSpec | undefined),
+	tool: RobotTool,
+	/** --replan-every (../planner/replan.ts): watch one `lerobot_act`. */
+	watchRun?: (tool: string, input: RunInput) => Promise<RunWatch | undefined>,
+) {
 	pi.registerFlag("lerobot-policy", {
 		type: "string",
 		default: "",
@@ -221,7 +228,7 @@ export function lerobot(pi: ExtensionAPI, spec: LeRobotSpec | (() => LeRobotSpec
 	 * The tool bounds `steps` by MAX_STEPS; a run without the planner (the robot's handle) may pass any budget, so the
 	 * policy runs a long episode in one go, never reset in between.
 	 */
-	async function run(steps?: number, signal?: AbortSignal): Promise<LeRobotRun> {
+	async function run(steps?: number, signal?: AbortSignal, watched = false): Promise<LeRobotRun> {
 		const s = current();
 		const rpc = server?.rpc;
 		if (!session || !s || !rpc) throw new Error("lerobot_act needs --lerobot-policy (see the session start)");
@@ -239,6 +246,7 @@ export function lerobot(pi: ExtensionAPI, spec: LeRobotSpec | (() => LeRobotSpec
 		let stop: LeRobotRun["stop_reason"] = "budget";
 		let policyMs = 0;
 		let error: string | undefined;
+		const w = watched ? await watchRun?.("lerobot_act", { instruction: task }) : undefined;
 		try {
 			while (executed < budget) {
 				const why = s.over();
@@ -253,6 +261,10 @@ export function lerobot(pi: ExtensionAPI, spec: LeRobotSpec | (() => LeRobotSpec
 				policyMs += performance.now() - t0;
 				await s.act(actionValues(raw, size), signal);
 				executed++;
+				if (executed < budget && !s.over() && (await w?.after(executed))) {
+					stop = "replan";
+					break;
+				}
 			}
 			if (stop === "budget" && s.over()) stop = s.over() as LeRobotRun["stop_reason"];
 		} catch (err) {
@@ -278,6 +290,7 @@ export function lerobot(pi: ExtensionAPI, spec: LeRobotSpec | (() => LeRobotSpec
 			stop_reason: stop,
 			policy_ms: Math.round(policyMs),
 			seed,
+			...w?.fields(),
 		};
 	}
 
@@ -303,7 +316,7 @@ export function lerobot(pi: ExtensionAPI, spec: LeRobotSpec | (() => LeRobotSpec
 				// The robot's own refusal (a solved or ended episode) answers as its motion tools do.
 				const why = s?.refuse?.();
 				if (s && why) return s.present({ error: why });
-				const done = await run(steps, signal);
+				const done = await run(steps, signal, true);
 				// `run` throws without a spec: one is there.
 				return (current() as LeRobotSpec).present({ lerobot: done });
 			},

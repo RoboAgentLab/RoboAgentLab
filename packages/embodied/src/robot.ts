@@ -67,6 +67,7 @@ import { ensemble } from "./planner/ensemble.ts";
 import { fallback } from "./planner/fallback.ts";
 import { human } from "./planner/human.ts";
 import { type Planner, plannerOf } from "./planner/kind.ts";
+import { type RunInput, replan, type Signals } from "./planner/replan.ts";
 import {
 	dropReplayedThinking,
 	keepThinkingFrom,
@@ -269,6 +270,11 @@ export type RobotSpec = {
 	 * the task's success there).
 	 */
 	failedCall?: (details: Record<string, unknown>) => boolean;
+	/**
+	 * The robot's policy skills whose run can be stopped at an env step for the planner to decide again (--replan-every,
+	 * --replan-on: ./planner/replan.ts), each with the signals its loop reads; the loop asks `robot.replan`.
+	 */
+	replan?: Record<string, Signals>;
 	/**
 	 * Whether, under --ik, the env server plans the robot's moves through the ik service (the services'
 	 * utils/motion.py): the run then lists that service's planner, `exec/planner:<backend>` (./infra/modules/run.ts).
@@ -960,6 +966,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				vars: () => spec.vars?.() ?? {},
 				// The harness's tools (--harness, mounted below): what the start read.
 				harnessTools: () => ha.tools(),
+				replan: { steps: () => rp.programSteps(), stopped: (t, steps) => rp.programStopped(t, steps) },
 			})
 		: undefined;
 	/** `spec.motormind`'s callbacks as the mode gets them: they refuse to run outside the robot lock. */
@@ -1002,8 +1009,9 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						.join(", "),
 			)
 		: undefined;
-	const xp = spec.xpolicy ? xpolicy(pi, spec.xpolicy, tool, name, () => task) : undefined;
-	const lr = spec.lerobot ? lerobot(pi, spec.lerobot, tool) : undefined;
+	const watchRun = (tool: string, input: RunInput) => rp.watch(tool, input);
+	const xp = spec.xpolicy ? xpolicy(pi, spec.xpolicy, tool, name, () => task, watchRun) : undefined;
+	const lr = spec.lerobot ? lerobot(pi, spec.lerobot, tool, watchRun) : undefined;
 	// --verify: a success finish is judged from the latest camera views first (./planner/verify.ts). Units mode has
 	// its own check.
 	const vf = verify(pi, {
@@ -1033,6 +1041,25 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			Object.entries(task)
 				.map(([k, v]) => `${k} ${v}`)
 				.join(", "),
+	});
+	// --replan-every, --replan-on: when a policy skill or a program that runs is stopped for the planner to decide again
+	// (./planner/replan.ts).
+	const rp = replan(pi, {
+		tools: () => ({
+			...spec.replan,
+			...(spec.xpolicy ? { xpolicy_act: { chunks: true, stall: true, monitor: true } } : {}),
+			// One observation and one action per step: it has no chunk to count, and its observation is the environment's
+			// own, in which the platform finds neither a pose nor a camera.
+			...(spec.lerobot ? { lerobot_act: {} } : {}),
+		}),
+		program: () => (co ? { tool: "run_code", counted: co.countsSteps() } : undefined),
+		motormind: () => mm?.on() === true,
+		task: () =>
+			spec.status?.().language ||
+			Object.entries(task)
+				.map(([k, v]) => `${k} ${v}`)
+				.join(", "),
+		ctx: () => sessionCtx,
 	});
 	// --ask-image: the planner's question about the latest camera views (./observation/ask-image.ts).
 	const ask = askImage(pi, {
@@ -1096,6 +1123,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				ask.configError() ??
 				qu.configError() ??
 				cr.configError() ??
+				rp.configError() ??
 				ta.configError(ctx.model?.provider) ??
 				cpt.configError(ctx.model?.provider) ??
 				only.configError() ??
@@ -1181,6 +1209,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 							...(mode === "pure" ? [] : lis.tools()),
 						]),
 					];
+			const unstoppable = rp.startError(activated);
+			if (unstoppable) throw new Error(unstoppable);
 			pi.setActiveTools(activated);
 			// One more look at the spool before the robot is up: what was said while it started is never heard.
 			await lis.poll();
@@ -1611,6 +1641,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...ta.result(),
 						...cpt.result(),
 						...cr.result(),
+						...rp.result(),
 						...lis.result(),
 						...pf.result(),
 						...ha.result(),
@@ -1680,7 +1711,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				demos: dm.use(),
 				critic: cr.on(),
 				hierarchy: ro?.hierarchy() === true,
-				monitor: mp?.monitoring() === true,
+				monitor: mp?.monitoring() === true || rp.monitoring(),
 				rehearsed: co?.rehearsed() === true,
 				skills: only.on(),
 				listen: lis.mode(),
@@ -1827,6 +1858,11 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 		get signal() {
 			return signal;
 		},
+		/**
+		 * Watch one call of a policy skill (`replan` in the spec) for --replan-every and --replan-on; undefined without
+		 * them. The loop asks it after each chunk or env step, ends when it says so, and adds its `fields` to the result.
+		 */
+		replan: { watch: rp.watch },
 		/** Register a sequential robot tool; its result terminates the batch when the batch also calls `finish`. */
 		tool,
 		/** Register a manifest tool (`manifest` in the spec): schema and description from the manifest, `run` hand-written. */

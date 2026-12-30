@@ -27,6 +27,7 @@ import type { UnitsSpec } from "../src/modes/units/index.ts";
 import { FLAG as CACHE_BREAKPOINTS } from "../src/planner/cache-breakpoints.ts";
 import { CALLS_PER_TURN } from "../src/planner/calls-per-turn.ts";
 import { CONTEXT_VERSION_ENTRY } from "../src/planner/context-version.ts";
+import { REPLAN_EVERY, REPLAN_ON } from "../src/planner/replan.ts";
 import { FLAG as REPLAY_THINKING } from "../src/planner/replay-thinking.ts";
 import { TEXT_ACTIONS } from "../src/planner/text-actions.ts";
 import { EXTRAS, sectionUnread } from "../src/primitives/optional.ts";
@@ -262,7 +263,7 @@ const DECLARABLE = [
 	"keep-images", "lerobot-policy", "lerobot-rename", "lerobot-revision", "libero-prompt", "libero-side-camera",
 	"max-cost", "max-tokens", "max-tool-calls", "max-turns", "memory-profile", "mm", "mm-budget", "mm-monitor", "mm-role-models",
 	"mm-step-timeout", "molmo-set", "nav-back-project", "nav-map", "nav-scan", "object-memory", "only-tools", "place", "point",
-	"preferences", "preferences-write", "prime", "probe-axes", "progress", "replay", "replay-thinking", "require-skills",
+	"preferences", "preferences-write", "prime", "probe-axes", "progress", "replan-every", "replan-on", "replay", "replay-thinking", "require-skills",
 	"robotwin-mm-arm", "roles", "roles-timeout", "ros-limits-mode", "ruar1", "ruar1-openai", "score-by", "score-context", "score-models",
 	"score-n", "score-temperature", "score-timeout", "score-when", "scripted", "segment", "setpoints", "stateless", "step-history",
 	"text-actions", "time-limit", "touch", "unit-tol", "units", "units-ablation", "units-coarse-step", "units-plugins",
@@ -274,7 +275,9 @@ const DECLARABLE = [
 
 test("every flag the platform registers is sorted: a harness may declare it, or it is refused by name", () => {
 	/** The flags registered under a constant's name. */
-	const constants = new Map(Object.entries({ CACHE_BREAKPOINTS, CALLS_PER_TURN, REPLAY_THINKING, TEXT_ACTIONS }));
+	const constants = new Map(
+		Object.entries({ CACHE_BREAKPOINTS, CALLS_PER_TURN, REPLAN_EVERY, REPLAN_ON, REPLAY_THINKING, TEXT_ACTIONS }),
+	);
 	const all = new Set<string>();
 	for (const file of readdirSync(SRC, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts")))
 		for (const [call, literal, word] of readFileSync(join(SRC, file), "utf8").matchAll(

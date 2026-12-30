@@ -425,3 +425,37 @@ test("LingBot is optional: without it lingbot_act stays inactive and the result 
 	assert.deepEqual(r.active(), [], "a run that needs LingBot does not start without it");
 	await r.emit("session_shutdown");
 });
+
+test("--replan-every and --replan-on end lingbot_act: the chunk is cut to the steps left, the arms' stillness is a stall", async (t) => {
+	const base = mkdtempSync(join(tmpdir(), "robotwin-replan-"));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	const memory = join(base, "robotwin");
+	mkdirSync(memory);
+	writeFileSync(join(memory, "MEMORY.md"), "# RoboTwin\n");
+	const run = async (values: Record<string, unknown>) => {
+		const env = await fakeEnv();
+		t.after(env.close);
+		const s = stubPi({
+			"env-url": env.url,
+			lingbot: env.ws,
+			"memory-profile": "local",
+			"memory-dir": memory,
+			"output-dir": join(base, "out"),
+			...values,
+		});
+		robotwin(s.pi);
+		await s.emit("session_start");
+		process.exitCode = undefined;
+		const r = await s.run("lingbot_act", { chunks: 4 });
+		await s.emit("session_shutdown");
+		const chunks = env.calls.filter((c) => c.method === "env.chunk_step").map((c) => (c.args[0] as any).shape[0]);
+		return { text: r.content[0].text as string, chunks };
+	};
+	assert.deepEqual((await run({})).chunks, [50, 50, 50, 50]);
+	const steps = await run({ "replan-every": "steps:70" });
+	assert.deepEqual(steps.chunks, [50, 20]);
+	assert.match(steps.text, /70 env steps of this call have run \(--replan-every steps:70\)/);
+	const stall = await run({ "replan-on": "stall:60" });
+	assert.deepEqual(stall.chunks, [50, 50]);
+	assert.match(stall.text, /has not moved for 100 env steps/);
+});

@@ -19,6 +19,7 @@ import {
 	type ToolDoc,
 } from "../src/modes/code/index.ts";
 import type { UnitsSpec } from "../src/modes/units/index.ts";
+import { failed } from "../src/planner/critic.ts";
 import { codeApiReply } from "./helpers/code-api.ts";
 
 // The toy robot's primitive manifest (./fixtures/manifests/toy.json).
@@ -61,7 +62,7 @@ function fakePi(flagValues: Record<string, unknown> = {}, hasUI = true, confirm 
 	const ctx = {
 		hasUI,
 		ui: {
-			notify: () => {},
+			notify: (m: string) => stderr.push(m),
 			confirm: async (_title: string, message: string) => {
 				confirmed.push(message);
 				return confirm();
@@ -1198,4 +1199,42 @@ test("several --code-oracle programs are rehearsed in turn, up to the first that
 	writeFileSync(odd, "A = 1\n");
 	assert.deepEqual(oracleRefs(odd), [odd]);
 	assert.deepEqual(oracleRefs(" a , b,"), ["a", "b"]);
+});
+
+test("--replan-every steps sends max_steps with a program; one the server stopped says so and is no failure", async () => {
+	const counts = { isolated: true, error: null, max_steps: true };
+	const plain = await toyRobot({ code: "true" }, { preflight: counts });
+	await plain.run("run_code", { code: "move()" });
+	assert.equal("max_steps" in plain.env.calls.find((c) => c.method === "code.run")!.kwargs, false);
+
+	const stopped = {
+		status: "error" as const,
+		limit: "max_steps",
+		error: "CodeLimitError: step budget exhausted",
+		steps: 34,
+	};
+	const s = await toyRobot({ code: "true", "replan-every": "steps:30" }, { preflight: counts, answer: () => stopped });
+	const r = await s.run("run_code", { code: "move()" });
+	assert.equal(s.env.calls.find((c) => c.method === "code.run")!.kwargs.max_steps, 30);
+	assert.deepEqual(r.details.run.replan, {
+		trigger: "steps",
+		reason: "34 env steps of this call have run (--replan-every steps:30)",
+		env_steps: 34,
+		chunks: 0,
+	});
+	assert.equal(failed({ isError: false, details: { run: r.details.run } }), false);
+	assert.equal(failed({ isError: false, details: { run: { status: "error" } } }), true);
+	// A program that ended before its steps were spent was not stopped.
+	const whole = await toyRobot({ code: "true", "replan-every": "steps:30" }, { preflight: counts });
+	assert.equal("replan" in (await whole.run("run_code", { code: "move()" })).details.run, false);
+	// A server that does not count them, and what a program cannot be stopped on.
+	for (const [flags, preflight, why] of [
+		[{ "replan-every": "steps:30" }, { isolated: true, error: null }, /does not count the env steps of a program/],
+		[{ "replan-every": "chunks:3" }, counts, /chunks cannot stop run_code/],
+		[{ "replan-on": "stall" }, counts, /stall cannot stop run_code/],
+	] as const) {
+		const off = await toyRobot({ code: "true", ...flags }, { preflight });
+		assert.deepEqual(off.active(), []);
+		assert.match(off.stderr.join(" "), why);
+	}
 });
