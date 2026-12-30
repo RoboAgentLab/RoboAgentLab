@@ -555,6 +555,41 @@ test("mem/preferences is partial with its provider, and TidyBot's declaration cl
 			assert.doesNotMatch(said, /\(mem\/preferences\),? is not on the platform/, p.id);
 });
 
+test("infra/real2sim says of every catalogued work of its kind what it takes from it, and the document's table says the same", () => {
+	const m = registry.find((x) => x.id === "infra/real2sim");
+	const taken = Object.values(m?.merges ?? {}).flat();
+	const apart = Object.values(m?.apart ?? {}).flat();
+	assert.equal(new Set([...taken, ...apart]).size, 44);
+	assert.equal(apart.length, new Set(apart).size);
+	assert.deepEqual(
+		apart.filter((w) => taken.includes(w)),
+		[],
+	);
+	const doc = readFileSync(fileURLToPath(new URL("../docs/modules-and-papers.md", import.meta.url)), "utf8");
+	const section = doc.slice(
+		doc.indexOf("`infra/real2sim` (the services' `scenes/real2sim/`)"),
+		doc.indexOf("`infra/curriculum` (`src/infra/curriculum.ts`)"),
+	);
+	const rows = [...section.matchAll(/^\| `(\w+)` \| .* \| ?(.*?) ?\|$/gm)].map(([, stage, works]) => [
+		stage,
+		works ? works.split(", ") : [],
+	]);
+	assert.deepEqual(Object.fromEntries(rows.filter(([, works]) => works.length)), m?.merges);
+	for (const w of apart) assert.ok(section.includes(w), w);
+	// The stages are the job's.
+	const job = readFileSync(
+		fileURLToPath(new URL("../../../services/pi_embodied_services/scenes/real2sim/cli.py", import.meta.url)),
+		"utf8",
+	);
+	const names = [...job.matchAll(/^(?:ROUND|AFTER) = \((.*)\)$/gm)].flatMap(([, l]) =>
+		[...l.matchAll(/"(\w+)"/g)].map((x) => x[1]),
+	);
+	assert.deepEqual(
+		rows.map(([stage]) => stage),
+		names,
+	);
+});
+
 test("infra/gen_scene is partial with its provider; Text2MuJoCo claims no run, and no sentence still calls a present module planned", () => {
 	const state = new Map(registry.map((m) => [m.id, m.state]));
 	// The title names what makes a scene, and what does not yet.

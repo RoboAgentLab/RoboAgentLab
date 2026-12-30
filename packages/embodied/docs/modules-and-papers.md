@@ -1249,15 +1249,63 @@ policy was trained on opening one.
 `infra/real2sim` (the services' `scenes/real2sim/`) starts from the other end: a recording of things on a table becomes
 a scene of their meshes, which the scene job above compiles and audits as it does any spec.
 
+```bash
+services/setup.sh real2sim          # the job's own venv (CoACD, fast-simplification, MuJoCo)
+services/setup.sh sam3d --weights   # SAM 3D Objects, on a GPU; the outlines are by the SAM 3 of the robots
+node packages/embodied/src/scripts/real2sim.mjs <dir> --recording <dir> --things things.json --assets <store> \
+  --sam3 http://127.0.0.1:18300 --sam3d http://127.0.0.1:18930 --store <records> --text
+```
+
 A **recording** is a folder with a `recording.json` (`scenes/real2sim/capture.py` states the format and is the authority
 on it): pinhole cameras, worn, standing or carried by a gripper; pictures with the time and the pose of their camera and,
 where there is one, a metric depth, a map of how much of it was measured, and a mask of the person and the grippers; and for
 each gripper its track, the opening of its jaw, the force on its pads and where its two pads are. It can come from anywhere, so
 every file is looked for below the folder and never through a link, every array's header is held to its bytes, nothing
 is unpickled, and a refusal names the field. `capture.write` makes one of arrays, for whoever turns another format into
-this one. What the scene should hold is a **list of things** (`scenes/real2sim/things.py`): a name, the words a segmenter
-is asked for, the material, and for a door or a drawer its joint and its measured boards. When a gripper had something
-in it is read from its pads and its jaw (`scenes/real2sim/holds.py`), unless the recording says it itself.
+this one. Its z is up and its 0 about the height of the board; a recording that only guesses these says `"up": "guessed"`,
+and the board is looked for farther off. When a gripper had something in it is read from the force on its pads and its
+opening (`scenes/real2sim/holds.py`), unless the recording lists its holds itself. What the scene should hold is a **list of
+things** (`scenes/real2sim/things.py`): a name, the words a segmenter is asked for, the material, and for a door or a
+drawer its joint and its measured boards.
+
+The job is one pipeline put together from what the catalogued works of this kind do: a part for each function and no
+second way to do it. The code is written here; the works' methods are what it follows (the registry's entry lists them too):
+
+| stage | what it does | after |
+| --- | --- | --- |
+| `outlines` | SAM 3 names every thing's pixels in every picture by the words of the list. The answers of all pictures are one thing where they lie in one place, like things are told apart by where they are, and what a gripper took hold of that the list does not name becomes a thing of its own | Agentic Real2Sim, SceneMosaic |
+| `shapes` | SAM 3D Objects gives several shapes from several pictures, with the recording's own depth as its point map. Each is held against all the pictures, and only the best are worked out as meshes. A door or a drawer is its measured boards on its joint, a paper its own outline | RoboSkills (OpenRoboKit), SceneRig, Agentic Real2Sim, SIMPACT, StageCraft, LiteReality-Agent, RoboShadow, EmbodiedSWE |
+| `place` | One fit gives the size, the place, the shape and each hold's own small move together: the outlines of all pictures with what hides them left out, the depth, and the opening of the pads that closed on the thing. The feet of all the things say where the board is, and each is set down on what is under it | RoboSkills (OpenRoboKit), RoboShadow, SceneRig, SimFoundry, GALATEA, Agentic Real2Sim, SIMPACT, SceneMosaic, DexAgent |
+| `track` | A thing goes with the gripper that has it and rests otherwise. Its own way through the pictures is not followed yet | |
+| `colliders` | One hull where that is the shape, else convex pieces by CoACD from coarse to fine, until the hollows stay open, nothing sticks out and nothing is missed; flat sides are made flat | SceneRig, SimFoundry, EmbodiedSWE, EnRealWorld, LiteReality-Agent, RoboShadow, InSpatio-R2S2R, DexAgent |
+| `room` | The depth of all pictures without the things is one surface. What is flat in it becomes slabs, the rest convex pieces, and what a picture looks through stays open | EmbodiedSWE, StageCraft, LiteReality-Agent, HomeBody, SceneRig, RoboSkills (OpenRoboKit) |
+| `scene` | The pictures become textures, the material gives density and friction, overlaps are parted, and everything comes to rest before it is written as asset records and a scene spec | RoboSkills (OpenRoboKit), SceneRig, LiteReality-Agent, SimFoundry, DexAgent, Agentic Real2Sim, InSpatio-R2S2R |
+| `replay` | The recorded grippers go their ways through the scene twice, with what they carried tied to them and by friction alone. It counts the seconds a thing went with its gripper and how far each was from where the pictures have it | RoboSimStudio, DexAgent, RoboShadow, RoboSkills (OpenRoboKit), Real2SimLab, Video2World |
+
+Of the other catalogued works of this kind ABot-N1, EmbodiVerse, Gemini Robotics Plugin for Antigravity, Nebius Physical AI, Recova, RoboUniverse-10K, RobotAgentBench, RobotArena Infinity, RobotArena∞ 360 and SkillWeaver publish no code that rebuilds a scene; BART (Berkeley Agentic Robotics Toolkit) rebuilds a scene by RoboSimStudio, which is above; Code2RSI, DemoFoundry, Genie Sim, PyRUA-DataFarm, RoboBuilder and STRING have an agent write the scene as a program, which leaves no function to take over; Articulate-Anything, DiagGen and RoboSimGS have a model name the parts, the joints or the materials of one object: here the list of things does; EMPIRIC, LLMPhy and Swim2Real fit a simulator's numbers to a motion: not in the module yet; IKER writes a reward in a scene it is given; ChatSim and DrivingBench are about driving.
+
+Every stage leaves its result in `<dir>/reconstruction/stages`, so a run goes on where it was stopped, `--until <stage>` ends
+one early and `--again <stage>` makes one and all after it anew. The job writes `spec.json`, `reconstruction.json` (for each
+thing how well it fills its outlines, what its collider's gates say, what it stands on, its mass and where that is from) and
+`replay.json`. The launcher then has the scene audited. It is `passed` when nothing came out badly, and `partial`, kept
+only with `--keep-partial`, when a thing is left out, fills less than 75% of its outlines, has a collider that fails its gates
+or is lost by a gripper it was tied to; what friction alone holds is said and decides nothing. A stored `scene` record has a
+`recording` block with these numbers.
+
+Without `--gripper` a recorded gripper is its two pads in the replay. With `--gripper <name>=<file>` it is a MuJoCo model
+of the user's own (`scenes/real2sim/verify.py` states the file: the model, the body the track is of, the joint of each
+finger with its places by opening). Each finger's collision mesh is cut into slices, because the hull of a whole finger
+fills the opening behind its pad.
+
+The job runs on the CPU. `--device cuda` draws through nvdiffrast instead, which NVIDIA licenses for non-commercial use
+only; SAM 3D Objects uses it too. That model's code and weights are under the SAM License, and the weights are gated: ask for
+them with your own account. CoACD and fast-simplification are MIT.
+
+The module is `partial`. A thing that moves without a gripper is not followed, and a lid does not come off its jar. Without
+depth every thing of the list needs its `rough` place, and the scene has no room. Not covered: cloth and liquids, depth
+estimated from the pictures, mass and friction measured from the motion, and light (a texture keeps that of the recording, and
+the scene lights it once more). The tests hold each part against made-up recordings whose truth is known, and run all
+stages once with stand-ins for the two models; no recording of a real place has been run through this code yet.
 
 `infra/curriculum` (`src/infra/curriculum.ts`) teaches a target task in stages, as CurricuLLM and Eurekaverse do. A
 proposer splits the task into stages of rising difficulty, the last being the task itself, and writes each stage's
