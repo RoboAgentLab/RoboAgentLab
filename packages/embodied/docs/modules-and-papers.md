@@ -188,8 +188,42 @@ finished with failure), `no_verdict` (the run ended without a finish). An episod
 as its cause. Signals stand beside the cause: `at_turn_limit`, and from the episode's session file `repeated_call`
 (the same call with the same arguments three or more times in a row) and `tool_errors` (at least half of four or more
 tool results were errors). Each entry keeps its evidence: what the planner claimed, its summary, steps, turns, and the
-session's counts. The record does not say why the planner acted as it did; that reading is made over it
-(Proposing a harness, below).
+session's counts. By itself the record does not say why.
+
+Where a failure began, and whose it was, is asked for:
+
+```bash
+node packages/embodied/src/scripts/diagnose.mjs <out dir> --locate --text                        # rules alone
+node packages/embodied/src/scripts/diagnose.mjs <out dir> --model <provider/id> --keep <dir>     # and a model on the rest
+```
+
+`--locate` adds `origins` to the diagnosis (`src/infra/failure-origin.ts`). Rules read each failure's session, with its
+calls numbered from 1, and point at a call: where the errors, the refused arguments or the motions that moved
+nothing began that lasted to the end, the first of a run of the same call, the finish that claimed a success that was none, the first error.
+They name the responsible part only where the record leaves no other: `environment` for an environment error, `plan` for a
+run that never acted or that made one same call to its end, `call_arguments` for arguments refused to the end. A call the end of the run cut off says
+nothing. Failures with the same cause, part, rule and tool are one group, counted, most first; `parts` counts the
+parts and `tasks` the failures per task. Rules settle few failures: they see that a call ended badly, not that it
+went well at the wrong place.
+
+`--model` asks a model about the scored failures the rules did not settle (`--settled`: about all). It gets the task, the
+calls with their arguments and results (as many as fit one argument of a command) and at most `--pictures` (12) camera pictures
+of the results, picked by rule: around the calls the rules point at, the last and the first, where the gripper changed
+or a subgoal was checked, then evenly spaced. It answers as data: whether the episode failed, the earliest call that
+went wrong, the part (`perception`, `plan`, `call_arguments`, `execution`, `checker`, `environment`), what happened, the
+calls and pictures that show it, and a suggestion; with `--taxonomy <file>` (`{"<name>": "<meaning>", ...}`) also one
+of your own kinds of failure. An answer that names a call or a picture it was not given, or that breaks the form, is refused
+and asked again with the reason, `--tries` (3) times in all; an episode without an answer keeps the reason instead.
+The references are checked, the judgement is not: score it first (Agreement, below). `--blind` does not tell the model
+that the episode failed, and asks about the successes too. The text and the pictures go to the model's
+provider. `--keep` keeps each question, picture and reply, and `--replies <dir>` answers from such a folder without a
+model. A harness proposer reads the origins with `propose-harness.mjs --diagnosis <record>` (Proposing a harness, below).
+
+The methods are those of several catalogued works: a failure explained and placed in time from a summary and frames
+(REFLECT, ViFailback), the earliest divergence read from tool traces and sampled frames (RACaP), a taxonomy
+that can be replaced (RAPT), failures grouped (SERA, Zetta). None of their code or trained models is here. What
+is missing: a diagnosis while the episode runs beyond the critic's (`--critic`), probes that act to find out, and models
+trained to diagnose.
 
 `infra/annotate` (`src/infra/annotate.ts`) turns recorded episodes into language-labelled segments, an
 `annotations` record:
@@ -204,7 +238,61 @@ planner wrote in that turn (300 characters at most; none when it wrote none), th
 (`ok` or `error`), the environment's step counter before and after where the robot's results carry one, and how many
 reading calls came before it. Each episode carries its robot, task, the instruction where a result gave one, and what
 its result said. Only successful episodes are kept unless `--include-failures`; the record lists what was left out
-and why. Relabelling by a model (captions, finer subtasks) is a later provider over the same record.
+and why.
+
+That is the provider `planner`. Two others cut an episode into subtasks (`src/infra/subtasks.ts`), of a session or of a
+raw episode (`--robot`, a directory of `episode_*`; read by the services' `pi_embodied_services/annotate/`):
+
+```bash
+node packages/embodied/src/scripts/annotate.mjs <out dir> --provider rules
+node packages/embodied/src/scripts/annotate.mjs <raw episodes dir> --provider rules --robot libero --parent <record> --store <dir>
+node packages/embodied/src/scripts/annotate.mjs <raw episodes dir> --provider model --model <provider/id> --robot libero --wordings 3
+```
+
+Their segments cover the whole episode in order, each from its `start` to its `end`, both inside: calls from 1 for a session, steps from 0
+for a raw episode. Each has what ended it, a label and a caption; beside them stand the keyframes, other wordings of the instruction and the
+digest of the file they are of. The episodes are only read.
+
+- `rules` cuts where the gripper closed or opened: in a session at the call after which its results say so, in a raw
+  episode once the fingers settled after the command changed (three steps at least; which way the command closes is
+  taken from the fingers). A raw episode is also cut where the recorded primitive changed and in the middle of a pause (the tool under 5% of its usual speed for
+  `--pause` steps, a quarter of a second by default). Segments are at least `--min-length` steps (half a second); of two cuts closer than that
+  the gripper's stays, then the primitive's. Labels are the planner's sentence or the primitive's name, else null. The keyframes are the ends of the segments
+  and the start. RoboDojo's motors are not named, so its grippers are not found.
+- `model` shows a model the rules' cuts, the calls or the measured state, and at most `--pictures` (16) camera pictures, and
+  takes its segments, labels, captions, keyframes and `--wordings` rewritten instructions. `--keep-cuts` has it name the
+  rules' segments. An answer whose segments overlap, leave a gap or leave the episode, whose keyframes are outside it, or whose
+  wordings are too few or repeat is refused and asked again. `--tries`, `--keep` and `--replies` are `diagnose.mjs`'s.
+
+Of the catalogued works, InSight starts its segments at gripper-velocity boundaries and names them with a vision-language
+model, NILS lets several heuristics vote on the boundaries and has a model write each segment's instruction, AtomicVLA segments
+demonstrations into atomic skills, V2D_Ingestion_Agent has rejected clips annotated again, and ETP-R1 and RoboTwin_2.0
+have a model write several instructions per episode. Their code, detectors and prompts are not here.
+Labels of regions, rewards or progress, and a tool for a person to label with, are missing.
+
+An export takes the labels as the language of its frames:
+
+```bash
+python -m pi_embodied_services.flywheel.cli export-lerobot --robot libero --select <path> --annotations <record.json>
+```
+
+Each frame's `task` is then the label of the subtask it is in (the episode's instruction where a segment has none), or
+with `--annotation-use rewrite` one of the episode's wordings, taken in turn over the episodes. The record must hold every exported
+episode as it is now (by digest), and cover it; the dataset's `meta/flywheel.json` names it. Which episodes are exported is still the admission's.
+
+**Agreement.** `agree.mjs` scores an annotator against given labels before what it wrote is used
+(`src/infra/agreement.ts`):
+
+```bash
+node packages/embodied/src/scripts/agree.mjs <annotations record> <reference record> --tolerance 10 --text
+node packages/embodied/src/scripts/agree.mjs <diagnosis record> <labels.json> --tolerance 2 --text
+```
+
+For subtasks: precision, recall and F1 of the cuts (each matched once, within the tolerance) and of the keyframes, the mean best overlap of
+the reference's segments, and the share of positions with the same label with Cohen's kappa. For readings of failures, against
+`{"labels": [{"id", "failed"?, "began"?, "part"?, "kind"?}, ...]}`: the share that agree and kappa for each field, and how far the call is off;
+without a labels file, `failed` of a `--blind` reading against the environment's verdicts. It sets no
+threshold. Kappa is null when both sides use one same name throughout.
 
 `infra/admit` (`src/infra/admit.ts`, the services' `pi_embodied_services/admit/`) decides which recorded episodes
 may become training data and keeps the decision as a `dataset` record:
@@ -2587,7 +2675,9 @@ The eval dir must hold runs with `--harness <that folder>`, unchanged since; fai
 about this one. The proposer gets the current section, the declared flags, the names of the tools, and up to 8 failed
 episodes, one of each cause in turn: the request and the task, the last 10 calls with their results as text, the planner's closing
 words, and the diagnosis's cause and signals. It gets no images and none of the planner's thinking. This text goes to the
-model's provider. The reply is a reading of the failures and a whole new section of at most 8 KiB; one without both, or
+model's provider. With `--diagnosis <record.json>`, what `diagnose.mjs --locate` or `--model` printed for this eval dir, each episode also
+says where it went wrong, by the rule or in the other model's words; a diagnosis that is not of the eval dir as it is now is refused.
+The reply is a reading of the failures and a whole new section of at most 8 KiB; one without both, or
 with the parent's own section, is refused with the reason.
 
 A candidate (`<dir>/<k>/harness/`) is the parent with the new section. Its flags and its tools are the parent's, so a

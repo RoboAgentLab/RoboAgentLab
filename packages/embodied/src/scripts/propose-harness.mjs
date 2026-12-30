@@ -2,6 +2,7 @@
 /**
  * propose-harness.mjs <eval dir> --harness <folder> --out <dir> (--model <provider/id> | --replies <dir>)
  *                     [--samples 1] [--thinking <level>] [--pi <exe>] [--suite <id>] [--store <dir>] [--text]
+ *                     [--diagnosis <file>]
  *
  * Harness candidates from failed episodes (src/infra/propose-harness.ts). <eval dir> holds the episodes of runs with
  * --harness <folder>; the proposer reads the failed ones and writes why they failed and a new prompt section, --samples
@@ -9,6 +10,9 @@
  * context files: --pi, else $PI_EMBODIED_PI, else pi), or a folder of replies (--replies: `<k>.md`; for a replay, or a
  * run without a model). Every candidate is `<out>/<k>/harness/`, the parent's flags and tools with the new section; its
  * prompt and reply stand beside it. The episodes' text goes to the model's provider.
+ *
+ * --diagnosis is a record diagnose.mjs printed of the same eval dir, with --model or --locate: the prompt then also says
+ * where each episode failed and whose failure it was. Without it the diagnosis is made here, without either.
  *
  * <out> must not hold a propose.json yet. That account is printed at the end (--text: a few lines). With a record store
  * (--store, else $PI_EMBODIED_DIRS_RECORDS) the parent harness, the dir's eval_report (--suite: the suite's), its
@@ -26,6 +30,7 @@ import { readHarness } from "../infra/harness.ts";
 import { snapshotLibrary } from "../infra/libraries.ts";
 import { loadSuites } from "../infra/modules/suites.ts";
 import {
+	givenDiagnosis,
 	parseReply,
 	promptDigest,
 	proposePrompt,
@@ -51,6 +56,7 @@ try {
 			thinking: { type: "string" },
 			pi: { type: "string" },
 			suite: { type: "string" },
+			diagnosis: { type: "string" },
 			store: { type: "string" },
 			text: { type: "boolean" },
 		},
@@ -76,7 +82,9 @@ try {
 
 	const parent = readHarness(values.harness);
 	requireParent(readResults(evalDir), parent);
-	const body = diagnose(evalDir);
+	const fresh = diagnose(evalDir);
+	const given = values.diagnosis === undefined ? null : givenDiagnosis(values.diagnosis, fresh);
+	const body = given?.body ?? fresh;
 	const { prompt, shown } = proposePrompt(evalDir, body, parent);
 	let from = null;
 	if (store) {
@@ -84,7 +92,8 @@ try {
 		const { record } = snapshotLibrary(store, "harness", parent.dir);
 		if (record.digest !== parent.digest) throw new Error(`${parent.dir} changed while it was read`);
 		const evaluated = writeArtifact(store, reportRecord(evalDir, report, [record.id]));
-		from = { parent: record.id, diagnosis: writeArtifact(store, diagnosisRecord(evalDir, body, [evaluated.record.id])).record.id };
+		const diagnosis = writeArtifact(store, diagnosisRecord(evalDir, body, [evaluated.record.id], given?.produced_by.params.origins));
+		from = { parent: record.id, diagnosis: diagnosis.record.id };
 	}
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, "prompt.md"), `${prompt}\n`);

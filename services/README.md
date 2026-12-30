@@ -260,6 +260,9 @@ python -m pi_embodied_services.flywheel.cli export-lerobot --data-root ~/.pi/emb
 # RoboTwin for XPolicyLab's training scripts (datasets/lerobot-joint/robotwin/<select>/<id>)
 python -m pi_embodied_services.flywheel.cli export-lerobot --data-root ~/.pi/embodied/datacollection \
   --robot robotwin --select demo_randomized/beat_block_hammer --space joint
+# Each frame's task from an annotations record (packages/embodied/src/scripts/annotate.mjs --provider rules|model --robot libero)
+python -m pi_embodied_services.flywheel.cli export-lerobot --data-root ~/.pi/embodied/datacollection \
+  --robot libero --select libero_object/task_00 --annotations annotations.json
 # GUMI teleop / DAgger runs of one task
 python -m pi_embodied_services.flywheel.cli export-gumi <gumi-record>/<MMDD>/task_<id> --output-root runs/lerobot
 # A LeRobot v2.1 dataset exported before (lerobot 0.3) converts in place

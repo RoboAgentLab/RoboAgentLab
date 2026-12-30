@@ -14,8 +14,8 @@
  *   observations  how many reading calls came between the previous segment and this one
  *
  * and the episode carries its robot, task, the instruction where a result gave one, and what the run's result said
- * (success, the planner's claim, the environment's steps). Nothing here is judged or rewritten: relabelling by a
- * model (captions, finer subtasks, corrected instructions) is a later provider over the same record.
+ * (success, the planner's claim, the environment's steps). Nothing here is judged or rewritten: this is the provider
+ * `planner`; ./subtasks.ts has the ones that cut an episode into subtasks, by rules and by a model.
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";

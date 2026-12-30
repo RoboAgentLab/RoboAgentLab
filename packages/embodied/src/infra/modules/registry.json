@@ -544,12 +544,12 @@
 		{
 			"id": "infra/annotate",
 			"state": "partial",
-			"title": "annotation or relabelling (subtask segments labelled with the planner's own sentences; relabelling by a model is planned)"
+			"title": "annotation or relabelling (the planner's own sentences per call; subtasks, keyframes and captions by rules or a model, scored against given labels with agree.mjs; no grounding, reward or human labelling tool)"
 		},
 		{
 			"id": "infra/diagnose",
 			"state": "partial",
-			"title": "failure diagnosis (causes and signals from the run's own records; a model's reading of why comes with a harness proposal, propose-harness.mjs, and is in no diagnosis record)"
+			"title": "failure diagnosis (causes and signals from the run's own records; with --locate and --model where each failure began and whose it was, by rules and by a model on the calls and camera pictures; after the episode only)"
 		},
 		{
 			"id": "infra/dashboard",
