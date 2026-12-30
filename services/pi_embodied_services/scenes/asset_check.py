@@ -775,7 +775,13 @@ def _motion(asset: Asset, held: _Held, tests: _Tests) -> list[str]:
 
 def check(asset: Asset) -> dict:
     """The report of one validated asset: the versions, the thresholds, every test and the verdict. SpecError when
-    it has more contacts than the checks have memory for."""
+    it has more contacts than the checks have memory for, or mesh files (``asset_record.py``): a scene's audit is what
+    there is for one of those."""
+    if asset.spec["version"] != asset_spec.FORMAT:
+        raise SpecError(
+            f"{asset.name} is of format {asset.spec['version']}, and the checks take format {asset_spec.FORMAT}: "
+            "put it in a scene (scenes.gen), whose audit looks at it at rest"
+        )
     import mujoco
 
     tests = _Tests()

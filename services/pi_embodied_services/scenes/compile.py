@@ -20,14 +20,20 @@ filter a door would pass through the case of a standing cabinet and not through 
 since MuJoCo lifts it for a parent that is fixed to the world. A scene without assets has no such
 line, and compiles to the bytes it always did.
 
+A version 2 scene (``spec.WIDE``) says so in its format number, and may have more: meshes, visuals, a link's
+own inertia, links held fixed, joints without an end, cameras, and pairs of links that do not touch. A mesh
+is written as numbers, read from the asset store by its digest and checked before (``asset_record.py``): a
+piece that collides as its vertices, whose hull MuJoCo makes itself, and one that is only seen with its
+triangles too. So the model still names no file, and is whole without the store.
+
 The spec's validation is what keeps a model's text out of the simulator; the writer escapes every
 attribute as well, so a name that got past validation would still be an attribute's value and not
 markup.
 
 :func:`read_scene` is the other direction, for whoever is handed a ``scene.xml`` (the audit, the
 environment): it takes only a file made of the elements and attributes this compiler writes, in the
-shape it writes them, and refuses anything else, so a hand-edited scene cannot bring in a file, a
-mesh or a plugin either.
+shape it writes them, and refuses anything else, so a hand-edited scene cannot bring in a file or a
+plugin either, and a mesh only as numbers in a scene of version 2.
 """
 
 from __future__ import annotations
@@ -37,7 +43,7 @@ import re
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import quoteattr
 
-from pi_embodied_services.scenes import asset_spec
+from pi_embodied_services.scenes import asset_record, asset_spec
 from pi_embodied_services.scenes.asset_spec import Asset
 from pi_embodied_services.scenes.spec import (
     DEFAULT_FRICTION,
@@ -47,8 +53,11 @@ from pi_embodied_services.scenes.spec import (
     IDENTITY,
     MAX_ASSETS,
     MAX_BODIES,
+    MAX_CAMERAS,
     MAX_GEOMS,
+    WIDE,
     Scene,
+    SpecError,
 )
 
 #: The simulation step of every compiled scene, in seconds.
@@ -71,8 +80,12 @@ _FIRM_FRICTION = (0.999, 0.999, 0.001)
 SEPARATOR = "/"
 #: Torsional and rolling friction of every geom (MuJoCo's defaults): the spec gives the sliding one.
 _OTHER_FRICTION = (0.005, 0.0001)
-#: The longest scene file read back.
-SCENE_BYTES = 4 << 20
+#: The longest scene file read back; the compiler writes none that is longer.
+SCENE_BYTES = 32 << 20
+#: The custom text that names the robot among a scene's assets.
+ROBOT_KEY = "pi_scene_robot"
+#: The geom groups of a link that has visuals: MuJoCo's viewer shows the first and hides the second.
+SEEN, HIDDEN = "2", "3"
 
 
 #: What MuJoCo may take for the contacts of an asset that is held (``asset_mjcf``). The checks turn its ``noslip`` solver
@@ -109,14 +122,86 @@ def _size(geom: dict) -> list[float]:
     raise ValueError(f"no such geom type: {str(geom['type'])[:40]!r}")
 
 
-def _geom_tag(name: str, geom: dict) -> str:
+class _Meshes:
+    """The meshes of one model, each written once: by its digest, its scale and whether it is seen."""
+
+    def __init__(self):
+        self.names: dict[tuple, str] = {}
+        self.lines: list[str] = []
+
+    def name(self, shape: dict) -> str:
+        key = (shape["mesh"], tuple(shape["scale"]), "faces" in shape)
+        if key not in self.names:
+            self.names[key] = f"{shape['mesh']}_{len(self.names)}"
+            attrs = {
+                "name": self.names[key],
+                # A visual need not be closed: MuJoCo is not asked for the volume of one, which it would refuse.
+                "inertia": "shell" if "faces" in shape else "convex",
+                "vertex": _nums(c for p in shape["points"] for c in p),
+            }
+            if "faces" in shape:
+                attrs["face"] = " ".join(str(i) for f in shape["faces"] for i in f)
+            self.lines.append("\t\t" + _tag("mesh", attrs))
+        return self.names[key]
+
+    def block(self) -> list[str]:
+        return ["\t<asset>", *self.lines, "\t</asset>"] if self.lines else []
+
+
+def _apart_lines(pairs) -> list[str]:
+    """What keeps pairs of bodies from touching, by their names."""
+    tags = ["\t\t" + _tag("exclude", {"body1": a, "body2": b}) for a, b in pairs]
+    return ["\t<contact>", *tags, "\t</contact>"] if tags else []
+
+
+def _visual_tag(name: str, shape: dict, meshes: _Meshes) -> str:
+    return _tag(
+        "geom",
+        {
+            "name": name,
+            "type": "mesh",
+            "mesh": meshes.name(shape),
+            "pos": _nums(shape["pos"]),
+            "quat": _nums(shape["quat"]),
+            "mass": _num(0),
+            "contype": "0",
+            "conaffinity": "0",
+            "group": SEEN,
+            "rgba": _nums(shape["rgba"]),
+        },
+    )
+
+
+def _camera_tag(camera: dict) -> str:
+    return _tag(
+        "camera",
+        {
+            "name": camera["name"],
+            "pos": _nums(camera["pos"]),
+            "quat": _nums(camera["quat"]),
+            # Degrees, whatever the compiler's angles are.
+            "fovy": _num(camera["fovy"]),
+            "resolution": " ".join(map(str, camera["size"])),
+        },
+    )
+
+
+def _geom_tag(
+    name: str, geom: dict, meshes: _Meshes | None = None, hidden: bool = False
+) -> str:
     weight = "mass" if "mass" in geom else "density"
+    shape = (
+        {"mesh": meshes.name(geom)}
+        if meshes is not None and geom["type"] == "mesh"
+        else {"size": _nums(_size(geom))}
+    )
     return _tag(
         "geom",
         {
             "name": name,
             "type": geom["type"],
-            "size": _nums(_size(geom)),
+            **shape,
+            **({"group": HIDDEN} if hidden else {}),
             "pos": _nums(geom["pos"]),
             "quat": _nums(geom["quat"]),
             weight: _num(geom[weight]),
@@ -140,19 +225,35 @@ def _ground_tag(size, ground: dict) -> str:
     )
 
 
-def _option_lines(gravity, assets: bool) -> list[str]:
+def _meets_as_mesh(asset: dict) -> bool:
+    return any(g["type"] == "mesh" for link in asset["links"] for g in link["geoms"])
+
+
+def _option_lines(gravity, assets: bool, meshes: bool = False) -> list[str]:
+    """``meshes``: something collides as a mesh. MuJoCo gives such a pair one contact point unless it is told
+    otherwise, and a tray that stands on one point sinks into its table."""
     attrs = {"timestep": _num(TIMESTEP), "gravity": _nums(gravity)}
     if not assets:
         return ["\t" + _tag("option", attrs)]
+    flag = {"filterparent": "disable", **({"multiccd": "enable"} if meshes else {})}
     return [
         "\t" + _tag("option", attrs, close=False),
-        "\t\t" + _tag("flag", {"filterparent": "disable"}),
+        "\t\t" + _tag("flag", flag),
         "\t</option>",
     ]
 
 
-def _asset_lines(asset: dict, prefix: str, pos, quat, free: bool) -> list[str]:
-    """The bodies of a normal-form asset with its root at ``pos`` and ``quat``, names behind ``prefix``."""
+def _asset_lines(
+    asset: dict,
+    prefix: str,
+    pos,
+    quat,
+    free: bool,
+    meshes: _Meshes | None = None,
+    cameras: list[dict] | tuple = (),
+) -> list[str]:
+    """The bodies of a normal-form asset with its root at ``pos`` and ``quat``, names behind ``prefix``. ``cameras``
+    are those on its links."""
     lines, open_at = [], []
     for link, joint, depth in asset_spec.walk(asset):
         while len(open_at) > depth:
@@ -173,7 +274,8 @@ def _asset_lines(asset: dict, prefix: str, pos, quat, free: bool) -> list[str]:
             )
         )
         open_at.append(link["name"])
-        if joint is not None:
+        if joint is not None and joint["type"] != "fixed":
+            span = joint["range"]
             lines.append(
                 pad
                 + "\t"
@@ -183,8 +285,8 @@ def _asset_lines(asset: dict, prefix: str, pos, quat, free: bool) -> list[str]:
                         "name": prefix + joint["name"],
                         "type": joint["type"],
                         "axis": _nums(joint["axis"]),
-                        "limited": "true",
-                        "range": _nums(joint["range"]),
+                        "limited": "true" if span else "false",
+                        "range": _nums(span or (0, 0)),
                         "ref": _num(joint["rest"]),
                         "damping": _num(joint["damping"]),
                         "frictionloss": _num(joint["friction_loss"]),
@@ -193,10 +295,23 @@ def _asset_lines(asset: dict, prefix: str, pos, quat, free: bool) -> list[str]:
                     },
                 )
             )
-        elif free:
+        elif joint is None and free:
             lines.append(pad + "\t" + _tag("freejoint", {"name": prefix + ASSET_ROOT}))
+        if inertial := link.get("inertial"):
+            of = {
+                "pos": _nums(inertial["pos"]),
+                "mass": _num(inertial["mass"]),
+                "fullinertia": _nums(inertial["inertia"]),
+            }
+            lines.append(pad + "\t" + _tag("inertial", of))
+        seen = link.get("visuals", [])
         for i, geom in enumerate(link["geoms"]):
-            lines.append(pad + "\t" + _geom_tag(f"{prefix}{link['name']}_{i}", geom))
+            name = f"{prefix}{link['name']}_{i}"
+            lines.append(pad + "\t" + _geom_tag(name, geom, meshes, bool(seen)))
+        for i, shape in enumerate(seen):
+            name = f"{prefix}{link['name']}{SEPARATOR}{i}"
+            lines.append(pad + "\t" + _visual_tag(name, shape, meshes))
+        lines += [pad + "\t" + _camera_tag(c) for c in cameras if c["on"][1] == link["name"]]  # fmt: skip
     while open_at:
         lines.append("\t" * (1 + len(open_at)) + "</body>")
         open_at.pop()
@@ -207,12 +322,14 @@ def asset_mjcf(asset: Asset, hold: bool = False) -> str:
     """The MJCF text of a validated asset by itself, at rest. A standing asset is free on a ground plane
     with its lowest point on the ground; a mounted one is fixed with its root at the origin, and there
     is no ground. With ``hold`` a standing one is fixed where it stands, for a check that pushes its
-    joints and not the whole, and MuJoCo gets :data:`HELD_MEMORY`. TypeError for anything that is not ``asset_spec.validate``'s result."""
+    joints and not the whole, and MuJoCo gets :data:`HELD_MEMORY`. TypeError for anything that is not ``asset_spec.validate``'s result.
+    Of an asset with mesh files it is the model for another MuJoCo program: the checks do not take one."""
     if not isinstance(asset, Asset):
         raise TypeError(
             "asset_mjcf takes a validated asset (asset_spec.validate or asset_spec.load)"
         )
     s = asset.spec
+    meshes = _Meshes()
     pos = (0.0, 0.0, 0.0)
     ground = []
     if asset.standing:
@@ -221,18 +338,21 @@ def asset_mjcf(asset: Asset, hold: bool = False) -> str:
         side = 2.0 + 4 * max(abs(c) for c in (*low[:2], *high[:2]))
         plain = {"friction": DEFAULT_FRICTION, "rgba": DEFAULT_GROUND_RGBA}
         ground = ["\t\t" + _ground_tag((side, side), plain)]
+    links = _asset_lines(s, "", pos, IDENTITY, asset.standing and not hold, meshes)
     lines = [
         _tag("mujoco", {"model": s["name"]}, close=False),
         "\t" + _tag("compiler", {"angle": "radian"}),
         *(["\t" + _tag("size", {"memory": HELD_MEMORY})] if hold else []),
-        *_option_lines(DEFAULT_GRAVITY, True),
+        *_option_lines(DEFAULT_GRAVITY, True, _meets_as_mesh(s)),
         "\t<custom>",
-        "\t\t" + _tag("numeric", {"name": ASSET_KEY, "data": _num(asset_spec.FORMAT)}),
+        "\t\t" + _tag("numeric", {"name": ASSET_KEY, "data": _num(s["version"])}),
         "\t</custom>",
+        *meshes.block(),
         "\t<worldbody>",
         *ground,
-        *_asset_lines(s, "", pos, IDENTITY, asset.standing and not hold),
+        *links,
         "\t</worldbody>",
+        *_apart_lines(s.get("contact_free", [])),
         "</mujoco>",
         "",
     ]
@@ -248,22 +368,37 @@ def check_asset_file(raw: bytes, asset: Asset) -> None:
 
 
 def to_mjcf(scene: Scene) -> str:
-    """The MJCF text of a validated spec. TypeError for anything that is not ``spec.validate``'s result."""
+    """The MJCF text of a validated spec. TypeError for anything that is not ``spec.validate``'s result, SpecError
+    when a scene with meshes comes out longer than a compiled scene is read."""
     if not isinstance(scene, Scene):
         raise TypeError("to_mjcf takes a validated spec (spec.validate or spec.load)")
     s = scene.spec
     x, y, z = s["world"]["size"]
+    wide, robot = s["version"] == WIDE, scene.robot
+    placed = [*s["assets"], *([robot] if robot else [])]
+    meshes = _Meshes()
     lines = [
         _tag("mujoco", {"model": s["name"]}, close=False),
         "\t" + _tag("compiler", {"angle": "radian"}),
-        *_option_lines(s["world"]["gravity"], bool(s["assets"])),
+        *_option_lines(
+            s["world"]["gravity"],
+            bool(placed),
+            any(_meets_as_mesh(a["spec"]) for a in placed),
+        ),
         "\t<custom>",
-        "\t\t" + _tag("numeric", {"name": FORMAT_KEY, "data": _num(FORMAT)}),
+        "\t\t" + _tag("numeric", {"name": FORMAT_KEY, "data": _num(s["version"])}),
         "\t\t" + _tag("numeric", {"name": WORLD_KEY, "data": _nums((x, y, z))}),
+        *(
+            ["\t\t" + _tag("text", {"name": ROBOT_KEY, "data": robot["name"]})]
+            if robot
+            else []
+        ),
         "\t</custom>",
         "\t<worldbody>",
         "\t\t" + _ground_tag((x, y), s["ground"]),
+        *("\t\t" + _camera_tag(c) for c in scene.cameras if c["on"] is None),
     ]
+    at = lines.index("\t<worldbody>")
     for body in s["bodies"]:
         lines.append(
             "\t\t"
@@ -282,16 +417,31 @@ def to_mjcf(scene: Scene) -> str:
         for i, geom in enumerate(body["geoms"]):
             lines.append("\t\t\t" + _geom_tag(f"{body['name']}_{i}", geom))
         lines.append("\t\t</body>")
-    for asset in s["assets"]:
+    for asset in placed:
         lines += _asset_lines(
             asset["spec"],
             asset["name"] + SEPARATOR,
             asset["pos"],
             asset["quat"],
             asset["spec"]["mount"] == "standing",
+            meshes,
+            [c for c in scene.cameras if c["on"] and c["on"][0] == asset["name"]],
         )
-    lines += ["\t</worldbody>", "</mujoco>", ""]
-    return "\n".join(lines)
+    lines.append("\t</worldbody>")
+    apart = [
+        [asset["name"] + SEPARATOR + link for link in pair]
+        for asset in placed
+        for pair in asset["spec"].get("contact_free", [])
+    ]
+    lines += _apart_lines(apart)
+    lines[at:at] = meshes.block()
+    lines += ["</mujoco>", ""]
+    text = "\n".join(lines)
+    if wide and len(text) > SCENE_BYTES:
+        raise SpecError(
+            f"the compiled scene is {len(text)} bytes, over {SCENE_BYTES}: its meshes have too many triangles together"
+        )
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -341,6 +491,80 @@ def _children(el, n: int | None = None) -> list:
     return kids
 
 
+#: A mesh's name in a model: its file's digest, and its place among the model's.
+_MESH_NAME = re.compile(r"[0-9a-f]{64}_(0|[1-9]\d{0,4})\Z")
+_WHOLE = re.compile(r"\d{1,6}\Z")
+#: An asset's visual: its link's name in the model, the separator, its number.
+_VISUAL = ("name", "type", "mesh", "pos", "quat", "mass", "contype", "conaffinity", "group", "rgba")  # fmt: skip
+
+
+def _meshes_of(el) -> dict[str, bool]:
+    """The meshes of a version 2 scene: each one's name, and whether it is one that is only seen."""
+    from pi_embodied_services.scenes import mesh
+
+    _element(el, "asset", ())
+    out: dict[str, bool] = {}
+    for k, one in enumerate(_children(el)):
+        _children(_element(one, "mesh", ("name", "inertia", "vertex"), ("face",)), 0)
+        name, seen = one.attrib["name"], "face" in one.attrib
+        m = _MESH_NAME.match(name)
+        if not m or int(m[1]) != k:
+            raise SceneError("a mesh's name is not one the compiler writes")
+        if one.attrib["inertia"] != ("shell" if seen else "convex"):
+            raise SceneError("a mesh's inertia is not the compiler's")
+        most = 3 * mesh.MAX_TRIANGLES if seen else mesh.PIECE_VERTICES
+        n = one.attrib["vertex"].count(" ") + 1
+        if n % 3 or not 4 * 3 <= n + (3 if seen else 0) <= most * 3:
+            raise SceneError(f"a mesh has {n} coordinates, not three for each of its vertices")  # fmt: skip
+        _floats(one.attrib["vertex"], n, "a mesh's vertices")
+        if seen:
+            corners = one.attrib["face"].split(" ")
+            whole = all(_WHOLE.match(c) and int(c) < n // 3 for c in corners)
+            if not whole or len(corners) % 3 or len(corners) > 3 * mesh.MAX_TRIANGLES:
+                raise SceneError("a mesh's triangles are not three of its vertices each")  # fmt: skip
+        out[name] = seen
+    if not out:
+        raise SceneError("the scene has an <asset> with no mesh")
+    return out
+
+
+def _camera_of(el) -> str:
+    _children(_element(el, "camera", ("name", "pos", "quat", "fovy", "resolution")), 0)
+    if not _NAME.match(el.attrib["name"]):
+        raise SceneError("a camera's name is not one the compiler writes")
+    for key, n in (("pos", 3), ("quat", 4), ("fovy", 1)):
+        _floats(el.attrib[key], n, f"a camera's {key}")
+    size = el.attrib["resolution"].split(" ")
+    if len(size) != 2 or not all(_WHOLE.match(s) for s in size):
+        raise SceneError("a camera's resolution is not two whole numbers")
+    return el.attrib["name"]
+
+
+def _visual_of(el, name: str, meshes: dict[str, bool]) -> None:
+    _children(_element(el, "geom", _VISUAL), 0)
+    a = el.attrib
+    if a["name"] != name or a["type"] != "mesh" or not meshes.get(a["mesh"]):
+        raise SceneError("a visual is not named after its link, or shows no mesh of the scene")  # fmt: skip
+    if (a["mass"], a["contype"], a["conaffinity"], a["group"]) != ("0.0", "0", "0", SEEN):  # fmt: skip
+        raise SceneError("a visual has a weight or touches something")
+    for key, n in (("pos", 3), ("quat", 4), ("rgba", 4)):
+        _floats(a[key], n, f"a visual's {key}")
+
+
+def _mesh_geom_of(el, meshes: dict[str, bool]) -> None:
+    """The geom of a link of a version 2 scene that collides, when it is a mesh."""
+    _element(el, "geom", ("name", "type", "mesh", "pos", "quat", "friction", "rgba"), ("mass", "density", "group"))  # fmt: skip
+    if meshes.get(el.attrib["mesh"], True):
+        raise SceneError("a geom collides as a mesh the scene does not have, or one that is only seen")  # fmt: skip
+    for key, n in (("pos", 3), ("quat", 4), ("friction", 3), ("rgba", 4)):
+        _floats(el.attrib[key], n, f"a geom's {key}")
+    if ("mass" in el.attrib) == ("density" in el.attrib):
+        raise SceneError("a geom has not exactly one of mass and density")
+    for key in ("mass", "density"):
+        if key in el.attrib:
+            _floats(el.attrib[key], 1, f"a geom's {key}")
+
+
 def _geom_of(el, plane: bool, names: re.Pattern = _NAME) -> None:
     _element(el, "geom", _GEOM if not plane else ("name", "type", "size", "friction", "rgba"),
              () if plane else ("mass", "density"))  # fmt: skip
@@ -362,9 +586,44 @@ def _geom_of(el, plane: bool, names: re.Pattern = _NAME) -> None:
                 _floats(el.attrib[key], 1, f"a geom's {key}")
 
 
-def _asset_of(root, seen: set) -> dict:
+def _wide_link_of(own: str, kids: list, meshes: dict[str, bool], cameras: list) -> list:
+    """Check what a link of a version 2 scene holds after its joint; what is left are its links."""
+    if kids and kids[0].tag == "inertial":
+        el = kids.pop(0)
+        _children(_element(el, "inertial", ("pos", "mass", "fullinertia")), 0)
+        for key, n in (("pos", 3), ("mass", 1), ("fullinertia", 6)):
+            _floats(el.attrib[key], n, f"a link's {key}")
+    geoms = []
+    while kids and kids[0].tag == "geom":
+        geoms.append(kids.pop(0))
+    shown = [g for g in geoms if "contype" in g.attrib]
+    hard = geoms[: len(geoms) - len(shown)]
+    if len(hard) > asset_record.MAX_GEOMS or len(shown) > asset_record.MAX_VISUALS:
+        raise SceneError(f"the link {own} has more shapes than the compiler writes")
+    for i, geom in enumerate(hard):
+        if geom.attrib.get("group", HIDDEN) != HIDDEN or ("group" in geom.attrib) != bool(shown):  # fmt: skip
+            raise SceneError("a geom's group is not the compiler's")
+        if geom.attrib.get("type") == "mesh":
+            _mesh_geom_of(geom, meshes)
+        else:
+            plain = ET.Element("geom", {k: v for k, v in geom.attrib.items() if k != "group"})  # fmt: skip
+            _geom_of(plain, plane=False, names=_ASSET_NAME)
+        _children(geom, 0)
+        if geom.attrib["name"] != f"{own}_{i}":
+            raise SceneError("a geom is not named after its link")
+    for i, geom in enumerate(geoms[len(hard) :]):
+        _visual_of(geom, f"{own}{SEPARATOR}{i}", meshes)
+    while kids and kids[0].tag == "camera":
+        cameras.append(_camera_of(kids.pop(0)))
+    return kids
+
+
+def _asset_of(root, seen: set, meshes: dict[str, bool] | None = None, cameras: list | None = None) -> dict:  # fmt: skip
     """What an asset's root body says of it: ``{name, root, links, joints, free}``, with every link and
-    joint by its name in the model. ``seen`` are the names placed so far."""
+    joint by its name in the model. ``seen`` are the names placed so far. ``meshes`` are the scene's, None for a
+    scene of version 1, and ``cameras`` gets the names of the asset's."""
+    wide = meshes is not None
+    most = asset_record.MAX_LINKS if wide else asset_spec.MAX_LINKS
     m = _ASSET_NAME.match(root.attrib.get("name", ""))
     if not m or m[1] in seen:
         raise SceneError("an asset's name is not one the compiler writes, or is there twice")  # fmt: skip
@@ -381,8 +640,8 @@ def _asset_of(root, seen: set) -> dict:
         if not own or own[1] != name or own[0] in links:
             raise SceneError(f"a link of the asset {name} is not named after it, or is there twice")  # fmt: skip
         links.append(own[0])
-        if len(links) > asset_spec.MAX_LINKS:
-            raise SceneError(f"the asset {name} has more than {asset_spec.MAX_LINKS} links")  # fmt: skip
+        if len(links) > most:
+            raise SceneError(f"the asset {name} has more than {most} links")
         _floats(body.attrib["pos"], 3, "a link's pos")
         _floats(body.attrib["quat"], 4, "a link's quat")
         kids = _children(body)
@@ -393,7 +652,7 @@ def _asset_of(root, seen: set) -> dict:
                 _children(joint, 0)
                 if joint.attrib["name"] != f"{name}{SEPARATOR}{ASSET_ROOT}":
                     raise SceneError(f"the free joint of the asset {name} is not its root's")  # fmt: skip
-        else:
+        elif not wide or (kids and kids[0].tag == "joint"):
             if not kids:
                 raise SceneError(f"the link {own[0]} has no joint")
             joint = _element(
@@ -405,11 +664,14 @@ def _asset_of(root, seen: set) -> dict:
             named = _ASSET_NAME.match(joint.attrib["name"])
             if not named or named[1] != name or named[0] in joints:
                 raise SceneError(f"a joint of the asset {name} is not named after it, or is there twice")  # fmt: skip
-            if joint.attrib["type"] not in asset_spec.JOINTS or joint.attrib["limited"] != "true":  # fmt: skip
+            if joint.attrib["type"] not in asset_spec.JOINTS or joint.attrib["limited"] not in (("true", "false") if wide else ("true",)):  # fmt: skip
                 raise SceneError(f"the joint {named[0]} is not a limited hinge or slide")  # fmt: skip
             for key, n in (("axis", 3), ("range", 2), ("ref", 1), ("damping", 1), ("frictionloss", 1), ("solimplimit", 3), ("solimpfriction", 3)):  # fmt: skip
                 _floats(joint.attrib[key], n, f"a joint's {key}")
             joints.append(named[0])
+        if wide:
+            front += _wide_link_of(own[0], kids, meshes, cameras)
+            continue
         geoms = [k for k in kids if k.tag == "geom"]
         if kids[: len(geoms)] != geoms or not 1 <= len(geoms) <= MAX_GEOMS:
             raise SceneError(f"the link {own[0]} has not 1 to {MAX_GEOMS} geoms before its links")  # fmt: skip
@@ -419,15 +681,32 @@ def _asset_of(root, seen: set) -> dict:
             if geom.attrib["name"] != f"{own[0]}_{i}":
                 raise SceneError("a geom is not named after its link")
         front += kids[len(geoms) :]
-    if not joints:
+    if not joints and not wide:
         raise SceneError(f"the asset {name} has no joint")
     return {"name": name, "root": links[0], "links": links, "joints": joints, "free": free}  # fmt: skip
+
+
+def _apart_of(el, assets: list[dict]) -> list[list[str]]:
+    """The pairs of links of one asset that never touch, by their names in the model."""
+    _element(el, "contact", ())
+    out = []
+    for one in _children(el):
+        _children(_element(one, "exclude", ("body1", "body2")), 0)
+        pair = [one.attrib["body1"], one.attrib["body2"]]
+        if pair[0] == pair[1] or not any(set(pair) <= set(a["links"]) for a in assets):
+            raise SceneError("a pair that does not touch is not two links of one asset")
+        out.append(pair)
+    if not out:
+        raise SceneError("the scene has a <contact> with no pair")
+    return out
 
 
 def read_scene(text: str | bytes) -> tuple[ET.Element, dict]:
     """A compiled scene's root element, and what it says of itself: ``{name, world, gravity, bodies, assets}``
     with ``world`` the three sizes, ``bodies`` each body's name and whether it is free, in order, and
-    ``assets`` each articulated asset's name, root, links and joints (their names in the model).
+    ``assets`` each articulated asset's name, root, links and joints (their names in the model). Of a scene of
+    version 2 also ``robot``, the name of the asset that is it or None, ``cameras``, their names, and ``apart``,
+    the pairs of links that never touch.
     SceneError when the text is not a scene this compiler wrote."""
     raw = text.encode("utf-8") if isinstance(text, str) else text
     if len(raw) > SCENE_BYTES:
@@ -445,7 +724,16 @@ def read_scene(text: str | bytes) -> tuple[ET.Element, dict]:
     _element(root, "mujoco", ("model",))
     if not _NAME.match(root.attrib["model"]):
         raise SceneError("the scene's name is not one the compiler writes")
-    compiler, option, custom, worldbody = _children(root, 4)
+    # Before anything else, the scene says its format: only one of version 2 has more than these four.
+    version = root.find(f"custom/numeric[@name='{FORMAT_KEY}']")
+    wide = version is not None and version.attrib.get("data") == _num(WIDE)
+    kids = _children(root, None if wide else 4)
+    held = kids.pop(3) if wide and len(kids) > 4 and kids[3].tag == "asset" else None
+    apart = kids.pop() if wide and len(kids) == 5 else None
+    if len(kids) != 4:
+        raise SceneError("<mujoco> has other elements than the compiler writes")
+    compiler, option, custom, worldbody = kids
+    meshes = None if not wide else {} if held is None else _meshes_of(held)
     if _element(compiler, "compiler", ("angle",)).attrib["angle"] != "radian":
         raise SceneError("the scene's angles are not radians")
     _children(compiler, 0)
@@ -454,12 +742,21 @@ def read_scene(text: str | bytes) -> tuple[ET.Element, dict]:
         raise SceneError(f"the scene's timestep is not the compiler's {TIMESTEP}")
     gravity = _floats(option.attrib["gravity"], 3, "the gravity")
     _element(custom, "custom", ())
-    form, world = _children(custom, 2)
+    said, robot = _children(custom, None if wide else 2), None
+    if wide and len(said) == 3:
+        el = _element(said.pop(), "text", ("name", "data"))
+        _children(el, 0)
+        if el.attrib["name"] != ROBOT_KEY:
+            raise SceneError(f"the scene's custom text is not {ROBOT_KEY}")
+        robot = el.attrib["data"]
+    if len(said) != 2:
+        raise SceneError("<custom> has other elements than the compiler writes")
+    form, world = said
     for el, key in ((form, FORMAT_KEY), (world, WORLD_KEY)):
         _children(_element(el, "numeric", ("name", "data")), 0)
         if el.attrib["name"] != key:
             raise SceneError(f"the scene's custom numbers are not {FORMAT_KEY} and {WORLD_KEY}")  # fmt: skip
-    if _floats(form.attrib["data"], 1, FORMAT_KEY) != [float(FORMAT)]:
+    if _floats(form.attrib["data"], 1, FORMAT_KEY) != [float(WIDE if wide else FORMAT)]:
         raise SceneError(f"the scene is not of format {FORMAT}")
     size = _floats(world.attrib["data"], 3, WORLD_KEY)
     _element(worldbody, "worldbody", ())
@@ -470,17 +767,21 @@ def read_scene(text: str | bytes) -> tuple[ET.Element, dict]:
     _children(ground, 0)
     if ground.attrib["name"] != GROUND:
         raise SceneError("the scene's first geom is not the ground")
+    cameras = []
+    while wide and rest and rest[0].tag == "camera":
+        cameras.append(_camera_of(rest.pop(0)))
     # The spec's bodies come first, then the assets, whose names alone hold a separator.
     first = next((i for i, b in enumerate(rest) if SEPARATOR in b.attrib.get("name", "")), len(rest))  # fmt: skip
     rest, placed = rest[:first], rest[first:]
-    if len(placed) > MAX_ASSETS:
+    if len(placed) > MAX_ASSETS + (robot is not None):
         raise SceneError(f"the scene has {len(placed)} assets, not at most {MAX_ASSETS}")  # fmt: skip
     # The contact flag goes with assets: a scene with none has no such element.
     for flag in _children(option, 1 if placed else 0):
-        _children(_element(flag, "flag", ("filterparent",)), 0)
-        if flag.attrib["filterparent"] != "disable":
+        more = {"multiccd": "enable"} if False in (meshes or {}).values() else {}
+        _children(_element(flag, "flag", ("filterparent", *more)), 0)
+        if flag.attrib != {"filterparent": "disable", **more}:
             raise SceneError("the scene's contact flag is not the compiler's")
-    if not 1 <= len(rest) <= MAX_BODIES:
+    if not (0 if wide and placed else 1) <= len(rest) <= MAX_BODIES:
         raise SceneError(f"the scene has {len(rest)} bodies, not 1 to {MAX_BODIES}")
     bodies, seen = [], set()
     for body in rest:
@@ -506,11 +807,21 @@ def read_scene(text: str | bytes) -> tuple[ET.Element, dict]:
             if geom.attrib["name"] != f"{name}_{i}":
                 raise SceneError("a geom is not named after its body")
         bodies.append({"name": name, "free": free})
-    assets = [_asset_of(el, seen) for el in placed]
+    assets = [_asset_of(el, seen, meshes, cameras) for el in placed]
+    facts = {}
+    if wide:
+        # The compiler writes the robot last.
+        if robot is not None and robot not in [a["name"] for a in assets[-1:]]:
+            raise SceneError("the scene's robot is not the last of its assets")
+        if len(cameras) > MAX_CAMERAS or len(set(cameras)) != len(cameras):
+            raise SceneError("the scene has too many cameras, or two of one name")
+        pairs = [] if apart is None else _apart_of(apart, assets)
+        facts = {"robot": robot, "cameras": cameras, "apart": pairs}
     return root, {
         "name": root.attrib["model"],
         "world": size,
         "gravity": gravity,
         "bodies": bodies,
         "assets": assets,
+        **facts,
     }

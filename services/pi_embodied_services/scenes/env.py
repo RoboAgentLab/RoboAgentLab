@@ -6,7 +6,7 @@ Importing this module registers the environment; a job names it with ``--import`
 job thereby imports it, MuJoCo with it, before its child drops to the sandbox uid. ``scene`` is the
 path of a ``scene.xml`` the scene job wrote. It is read once, in the constructor, through
 ``compile.read_scene``: a file that is not made of what the compiler writes is refused, so the
-environment loads no include, mesh or plugin whatever the file says.
+environment loads no include, no mesh file and no plugin whatever the file says.
 
 The scene brings the bodies; the environment brings the agent and the goal, and the spec has no
 say in either. The agent is a puck (a short cylinder just above the ground) on two slide joints
@@ -20,7 +20,7 @@ for :data:`FRAME_SKIP` simulation steps. The other keyword arguments name the go
 - ``start``: the agent's ``[x, y]`` at a reset; left out, the free spot nearest the world's centre.
   A start where the agent would overlap a body is refused.
 
-A scene's articulated assets (``infra/gen_asset``) are furniture here: they stand where the scene puts
+A scene's articulated assets (``infra/gen_asset``) are furniture here, and so is the robot of one that has it: they stand where the scene puts
 them with their joints at rest at every reset, the agent may bump into them and move their joints, no
 task names one (``body`` is one of the scene's free bodies), and nothing of them is observed, a
 joint's position included. A task that opens a door is not one of this environment's.

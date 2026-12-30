@@ -2,7 +2,7 @@
 /**
  * gen-scene.mjs <dir> (--model <provider/id> --task <text> [--samples 1] | --proposals <dir> [--task <text>])
  *               [--settle <s>] [--penetration <m>] [--timeout <s>] [--python <exe>] [--pi <exe>] [--thinking <level>]
- *               [--store <dir>] [--text]
+ *               [--store <dir>] [--assets <dir>] [--text]
  *
  * `infra/gen_scene` (src/infra/gen-scene.ts): a proposer writes scenes as JSON specs of primitive bodies (the format:
  * services/pi_embodied_services/scenes/spec.py), and the scene job (`python -m pi_embodied_services.scenes.gen`)
@@ -17,6 +17,9 @@
  * by the `record` a store keeps it under (gen-asset.mjs --store prints the id; needs --store) or, in a folder's spec, by
  * a `file` below the folder. A named one is put into the spec whole before the job sees it, so `proposal.json` and the
  * record need nothing else; the record of a scene names the asset records it was given as its parents.
+ *
+ * --assets is the store of mesh files and asset records a spec of version 2 names by SHA-256; `python -m
+ * pi_embodied_services.scenes.asset_import` fills it from a URDF or an MJCF. It is not the record store, and only read here.
  *
  * A proposer's text reaches MuJoCo only as a validated spec through the compiler. A spec that is refused (here, by
  * the checks that need no interpreter, or by the job's validation) or whose scene fails the audit is in the account
@@ -78,6 +81,7 @@ try {
 			pi: { type: "string" },
 			thinking: { type: "string" },
 			store: { type: "string" },
+			assets: { type: "string" },
 			text: { type: "boolean" },
 		},
 	});
@@ -92,6 +96,9 @@ try {
 		throw new Error(`--samples must be a whole number >= 1, not ${values.samples}`);
 	// Checked before a directory is made or a proposer asked.
 	const audit = settleArgs(values);
+	const assets = values.assets === undefined ? undefined : resolve(values.assets);
+	if (assets !== undefined && !(existsSync(assets) && statSync(assets).isDirectory()))
+		throw new Error(`--assets ${values.assets} is not a directory`);
 	const timeout = jobSeconds(values.timeout);
 	const dir = resolve(positionals[0]);
 	if (existsSync(join(dir, "gen.json"))) throw new Error(`${join(dir, "gen.json")} already exists: a run never overwrites another's`);
@@ -158,7 +165,7 @@ try {
 		if (proposal !== undefined && sample.error === null) {
 			writeFileSync(join(here, "proposal.json"), proposal);
 			const out = join(here, "scene");
-			const job = ["-m", "pi_embodied_services.scenes.gen", "--spec", join(here, "proposal.json"), "--out", out, ...audit];
+			const job = ["-m", "pi_embodied_services.scenes.gen", "--spec", join(here, "proposal.json"), "--out", out, ...audit, ...(assets ? ["--store", assets] : [])];
 			// In the proposal's directory: the audit steps physics, and MuJoCo logs an unstable simulation into the working
 			// directory (MUJOCO_LOG.TXT). That belongs with the scene it is of, not where this was started. The paths are absolute.
 			const ran = runJob(python, job, here, env, timeout);

@@ -518,12 +518,43 @@ its three edge lengths as `size`, a `sphere` with a `radius`, a `cylinder` or a 
 so are a name that is not lower-case letters, digits and underscores, a duplicate name or key, a number that is not
 finite or is outside its bounds, more than 64 bodies, and a geom that reaches outside the world (rotations counted).
 `version` is 1. `assets` places articulated objects (`infra/gen_asset`, below) and may be left out; meshes and
-textures are not part of the format.
+textures are not part of this version.
+
+A spec of `version` 2 may say more; one of the first version is read and compiled as before.
+
+```json
+{
+	"version": 2, "name": "tray_on_table", "world": { "size": [3, 3, 2] },
+	"bodies": [
+		{ "name": "table", "fixed": true, "pos": [0, 0, 0.2], "geoms": [{ "type": "box", "size": [1, 0.8, 0.4] }] },
+		{ "name": "cup", "place": { "in": "tray", "at": [0.05, 0] }, "geoms": [{ "type": "cylinder", "radius": 0.03, "length": 0.08 }] }
+	],
+	"assets": [{ "name": "tray", "asset": "<SHA-256>", "place": { "on": "table", "yaw": 0.3 }, "joints": { "lid": 1.2 } }],
+	"robot": { "name": "arm", "asset": "<SHA-256>", "pos": [-1, 0, 0] },
+	"cameras": [{ "name": "front", "pos": [1, 0, 1], "look_at": [0, 0, 0.4], "fovy": 60, "size": [640, 480] }]
+}
+```
+
+- `asset` names a record of an asset store by its SHA-256 (`infra/gen_asset`, below; the launcher's `--assets <dir>`
+  is the store); `spec` still holds an asset whole. `joints` puts its joints somewhere else than at their rest.
+- `place` stands a body, an asset or the robot `on` or `in` another one, or `on` the `world`: `at` an offset along the
+  parent's own x and y, turned by `yaw`, and on one link (`part`) when that is named. The thing is let down to the
+  highest shape of the parent under it, by the boxes around their shapes, parents first. What would stand on nothing, is
+  said to be `in` something and sticks out, or `on` it and sinks below its middle, and places that go in a circle are
+  refused. With a `pos` as well the pose is kept, and refused when it is over 5 mm too high or too low. A support that
+  is tilted or round counts as its box, so what is on it starts above it, and the audit says how far it then moved.
+- `robot` is an asset too, at most one. Nothing drives its joints: a scene has no actuator. The platform's list of
+  embodiments holds no robot models, so the robot is a record like any other.
+- `cameras` stand in the world (`look_at` or `quat`) or on a link of an asset or the robot (`"on": "arm/hand"`, with
+  `quat`). They are in the model for a renderer to use; nothing here renders one.
+
+Seating an object on its support by half-size arithmetic is what Text2MuJoCo's scenes do too; none of its code is used.
+The places are computed, not searched for.
 
 The compiler (`scenes/compile.py`) takes a validated spec only and writes every element and attribute of the model
-itself, from the spec's numbers and names. No text of the spec is passed through, and the model has no include, mesh,
-texture, plugin, actuator or sensor: a ground plane, one body per spec body with its geoms, the gravity and a fixed
-timestep. The same spec gives the same bytes. The spec is therefore the only thing of a proposer's that reaches
+itself, from the spec's numbers and names. No text of the spec is passed through, and the model has no include,
+texture, plugin, actuator or sensor, and a mesh only in version 2, as numbers and never as a file: a ground plane,
+one body per spec body with its geoms, the gravity and a fixed timestep. The same spec gives the same bytes. The spec is therefore the only thing of a proposer's that reaches
 MuJoCo, and validation is what stands between the two; the writer also escapes every attribute, and the reader of a
 compiled scene (`read_scene`, which the audit and the environment load a file through) takes only the elements the
 compiler writes, so a scene file edited by hand brings in no file or plugin either.
@@ -585,7 +616,8 @@ becomes a `scene` record: the spec, the two digests, MuJoCo's version and the au
 trained on the scene names it by digest: its `assets.scene.sha256` is the record's `xml_sha256`; the record does not
 hold the model, which the compiler writes again from the record's spec.
 
-The module is `partial`. Meshes and textures are not covered, nor is a scene for another simulator; a scene
+The module is `partial`. Textures are not covered, nor are free poses sampled with a seed, a suggested fix for a
+collision, variants of a scene, rooms, and a scene for another simulator (USD, SDF); a scene
 reconstructed from views is `infra/real2sim`'s, below. The launcher's `--model` path is tested with a stand-in for pi: no layout written by a model was
 generated or audited here.
 
@@ -725,10 +757,33 @@ fail the scene, and the scene job does not run the asset checks again. `PiScene-
 as furniture: they can be bumped into, their joints return to rest at a reset, and no task or observation names them.
 A scene without assets compiles to the same bytes as before.
 
+An asset with mesh files is a record of `version` 2 (`scenes/asset_record.py`). The files and the records are in an
+asset store (`scenes/asset_store.py`), each under the SHA-256 of its bytes and asked for by that alone: no text of a
+spec is a path, a file is read up to a limit, and a symbolic link or a file whose bytes changed is refused. A
+geom of such a record may be a `mesh`, one convex piece that collides (at most 64 vertices; one that is not convex is
+refused, since MuJoCo would collide with its hull), and `visuals` are meshes that are only seen. A link may have its
+own `inertial`, a joint may be `fixed`, turned (`quat`) or without an end (`"range": null`), and `contact_free` names the
+links that never touch. `origin` says of the scale, the mass and the friction each whether it was `measured`,
+`estimated`, a `prior` for the kind of thing, or is `unstated`. The compiler writes a mesh into the model as numbers, so
+the model names no file and is whole without the store.
+
+```bash
+python -m pi_embodied_services.scenes.asset_import --file arm.urdf --store <dir> --root <folder of the meshes>
+```
+
+makes a record of a URDF or of one body of an MJCF, prints its SHA-256, and says what it renamed, what it left out
+(mimic joints, effort and velocity limits, actuators, visuals that are neither STL nor OBJ, and so on) and how far each
+mesh's farthest corner is outside of its colliders. A mesh that collides becomes its convex hull, or the pieces CoACD
+cuts it into with `--colliders coacd`, where that package is installed. The XML may have no document type and includes
+nothing, and a mesh is looked for only below `--root`. What the format cannot hold (ball, planar and floating joints,
+two joints between the same bodies, height fields, ellipsoids) is a refusal. Links next to each other are written as
+`contact_free`, as the two formats mean it, and so are pairs named with `--free <link>:<link>`. Such a record is placed in a scene, whose audit looks at it at rest; the
+checks above take the first version only, so its joints are not tried. The interpreter needs numpy and scipy.
+
 The module is `partial`. Of SimSure's method it has no refinement: SimSure repairs a failed asset (colliders, mass,
 rest pose, range, friction), while here the reasons go to the proposer and nothing changes a spec. Of Artisan's
 checks it has no sweep of two or more joints at once and no test of stability with a joint open, and it does not notice
-a geom that floats apart from the rest of its link. Meshes, textures, colliders by decomposition, visual realism,
+a geom that floats apart from the rest of its link. Textures, a URDF, USD or SDF writer, visual realism,
 priors from a vision-language model, and objects from text-to-3D or image-to-3D models are not covered. The launcher's
 `--model` path is tested with a stand-in for pi: no asset written by a model was generated or checked here, and no
 policy was trained on opening one.
