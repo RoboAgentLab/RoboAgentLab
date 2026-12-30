@@ -410,11 +410,25 @@ def overlap_stage(against: Path, task_of: Callable[[dict[str, Any]], dict]) -> S
     digest = hashlib.sha256(
         json.dumps(held, sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
+
+    def each(it: dict[str, Any]) -> rules.Refusal | None:
+        task = task_of(it)
+        # An instance that names a field the episode did not record can never match it: an episode no instance can
+        # be compared with was not checked, which must not read as "no overlap".
+        known = {k for k, v in task.items() if v is not None}
+        if not any(set(inst) <= known for inst in held):
+            raise ValueError(
+                f"{it['id']}: no instance of {against} can be compared with it: the episode records "
+                f"{', '.join(sorted(known)) or 'no task field'}, the instances name "
+                f"{', '.join(sorted({k for i in held for k in i}))}"
+            )
+        return rules.overlap(task, held)
+
     return {
         "stage": "hygiene",
         "provider": "eval_overlap",
         "params": {"instances": len(held), "instances_sha256": digest},
-        "each": lambda it: rules.overlap(task_of(it), held),
+        "each": each,
     }
 
 

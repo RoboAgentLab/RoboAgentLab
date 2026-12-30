@@ -232,6 +232,9 @@ decisions without a record), in stages; an episode a stage excluded is not looke
 | selection | `score_threshold`, `top_share` | a score below `--min-score`, or outside the best `--top-share` (`--score`: a number of a session's result, a trajectory's `return`) | Hermes_Embodied keeps total reward of 0.5 or more, SPARC a score of 0.95 or more, InSight the top 70% of successful demonstrations; no default here |
 | dedup | `content_digest` | a second episode with the same bytes (`--keep-duplicates`) | |
 
+A check that did not run must not look as if it had: an option the source does not read is refused, and so is
+`--against` when no instance can be compared with an episode (the instances name fields the episode did not record).
+
 The exporters keep what they kept before and read the same rules: the planner export
 (`export-planner`) and the LeRobot export call them, the session converter (`sessions_to_sft.ts`) and `infra/annotate`
 use the TypeScript outcome rules of `src/infra/admit.ts`, which a fixture written by the services

@@ -654,3 +654,44 @@ def test_out_writes_the_decisions_to_a_file(tmp_path, capsys):
         "kept": 1,
         "excluded": {},
     }
+
+
+def test_an_episode_no_instance_can_be_compared_with_stops_the_step(tmp_path):
+    held = tmp_path / "held.json"
+    held.write_text(json.dumps([{"suite": "s", "layout": 3}, {"suite": "t"}]))
+
+    def each(task):
+        return pipeline.overlap_stage(held, lambda it: task)["each"]({"id": "a"})
+
+    # One comparable instance is enough: the other names a field the episode does not record.
+    assert each({"suite": "s"}) is None
+    assert each({"suite": "t"})[0] == "eval_overlap"
+    for task in ({"robot": "toy"}, {"suite": None}, {}):
+        with pytest.raises(ValueError, match="can be compared with it"):
+            each(task)
+
+
+@pytest.mark.parametrize(
+    "argv, message",
+    [
+        (["sessions", ".", "--limits", "l.json"], "sessions takes no --limits"),
+        (["sessions", ".", "--joints", "states"], "sessions takes no --joints"),
+        (
+            ["trajectories", ".", "--robot", "libero", "--include-operator"],
+            "trajectories takes no --include-operator",
+        ),
+        (["units", ".", "--include-failures"], "units takes no --include-failures"),
+        (
+            ["trajectories", ".", "--robot", "libero", "--max-reversal-frac", "0.5"],
+            "--max-reversal-frac needs --joints",
+        ),
+        (["sessions", ".", "--score", "reward"], "--score needs"),
+        (
+            ["sessions", ".", "--score", "reward", "--min-score", "nan"],
+            "--min-score is a finite number",
+        ),
+    ],
+)
+def test_an_option_that_would_do_nothing_is_refused(argv, message, capsys):
+    assert main(argv) == 1
+    assert message in capsys.readouterr().err

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -69,6 +70,62 @@ def _result_score(key: str):
         )
 
     return score
+
+
+#: The options each source reads; one given to another source is refused, since a filter that did not run must not
+#: look as if it had.
+_READS = {
+    "sessions": {
+        "include_failures",
+        "include_privileged",
+        "include_operator",
+        "include_planner",
+        "against",
+        "score",
+        "min_score",
+        "top_share",
+    },
+    "trajectories": {
+        "include_failures",
+        "robot",
+        "space",
+        "joints",
+        "joint_columns",
+        "joint_unit",
+        "max_joint_jump_deg",
+        "max_reversal_frac",
+        "limits",
+        "against",
+        "score",
+        "min_score",
+        "top_share",
+    },
+    "units": set(),
+}
+
+
+def _check_options(args: argparse.Namespace, defaults: dict[str, Any]) -> None:
+    given = {k for k, v in defaults.items() if getattr(args, k) != v}
+    flag = lambda k: "--" + k.replace("_", "-")  # noqa: E731
+    stray = sorted(
+        given - _READS[args.source] - {"paths", "source", "keep_duplicates", "out"}
+    )
+    if stray:
+        raise ValueError(f"{args.source} takes no {', '.join(map(flag, stray))}")
+    motion = given & {
+        "joint_columns",
+        "joint_unit",
+        "max_joint_jump_deg",
+        "max_reversal_frac",
+    }
+    if motion and not args.joints:
+        raise ValueError(f"{', '.join(map(flag, sorted(motion)))} needs --joints")
+    if args.score and args.min_score is None and args.top_share is None:
+        raise ValueError("--score needs --min-score or --top-share")
+    for k in ("max_joint_jump_deg", "max_reversal_frac", "min_score", "top_share"):
+        v = getattr(args, k)
+        if v is not None and not math.isfinite(v):
+            raise ValueError(f"{flag(k)} is a finite number")
 
 
 def build(args: argparse.Namespace) -> dict:
@@ -192,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path)
     args = ap.parse_args(argv)
     try:
+        _check_options(args, vars(ap.parse_args([args.source, "-"])))
         if args.source == "trajectories" and not args.robot:
             raise ValueError("trajectories needs --robot")
         body = build(args)
