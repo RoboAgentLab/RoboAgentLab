@@ -24,6 +24,7 @@ import json
 import re
 from pathlib import Path
 
+from pi_embodied_services.annotate.labels import USES, Labels
 from pi_embodied_services.flywheel.planner_export import MODEL_PLANNERS
 from pi_embodied_services.flywheel.specs import ROBOTS, select, spec
 
@@ -68,6 +69,18 @@ def main(argv: list[str] | None = None) -> int:
         "--videos",
         action="store_true",
         help="store the cameras as mp4 instead of images",
+    )
+    export.add_argument(
+        "--annotations",
+        type=Path,
+        help="an annotations record of these episodes (annotate.mjs --provider rules or model): each frame's task is "
+        "then its subtask's label (the episode's instruction where a segment has none)",
+    )
+    export.add_argument(
+        "--annotation-use",
+        choices=USES,
+        help="with --annotations: subtask (default), or rewrite: one of the episode's rewritten instructions, taken "
+        "in turn over the episodes",
     )
 
     gumi = commands.add_parser(
@@ -217,6 +230,8 @@ def main(argv: list[str] | None = None) -> int:
 
         root = args.data_root.expanduser().resolve()
         space = f"-{args.space}" if args.space else ""
+        if args.annotation_use and not args.annotations:
+            parser.error("--annotation-use needs --annotations")
         result = export_lerobot(
             select(root, args.robot, args.select),
             spec=rules,
@@ -225,6 +240,9 @@ def main(argv: list[str] | None = None) -> int:
             or root / "datasets" / f"lerobot{space}" / args.robot / args.select,
             dataset_id=args.dataset_id,
             videos=args.videos,
+            labels=Labels(args.annotations, args.annotation_use or "subtask")
+            if args.annotations
+            else None,
         )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0

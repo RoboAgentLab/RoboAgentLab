@@ -19,12 +19,15 @@
  * ./session-files.ts) `repeated_call` (the same call with the same arguments at least REPEATS times in a row) and
  * `tool_errors` (at least half of at least MIN_RESULTS tool results were errors).
  *
- * Why the planner did what it did is not in here: that reading is a person's or a model's, made over this record.
+ * Why the planner did what it did is not in here. With --locate, --model or --replies a diagnosis also has `origins`
+ * (./failure-origin.ts): the call each failure began at and the part responsible, by rule and then by a model's reading of
+ * the calls and pictures. A record without them is what it always was.
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { readResults } from "./eval-report.ts";
+import type { Origins } from "./failure-origin.ts";
 import { type Artifact, canonical, makeArtifact } from "./records.ts";
 import { sessionFiles } from "./session-files.ts";
 
@@ -82,6 +85,8 @@ export type Diagnosis = {
 	causes: Record<string, number>;
 	signals: Record<string, number>;
 	diagnosed: Diagnosed[];
+	/** Where the failures began and whose they are; absent unless asked for (./failure-origin.ts). */
+	origins?: Origins;
 };
 
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -208,10 +213,16 @@ export function diagnose(out: string): Diagnosis {
 }
 
 /** The diagnosis as a `diagnosis` record of the pipeline `infra/diagnose`; `parents` name the eval_report it reads. */
-export function diagnosisRecord(out: string, body: Diagnosis, parents: string[] = []): Artifact<Diagnosis> {
+export function diagnosisRecord(
+	out: string,
+	body: Diagnosis,
+	parents: string[] = [],
+	/** How the origins were made (the reader's model, its pictures and tries, the taxonomy's digest). */
+	origins?: Record<string, unknown>,
+): Artifact<Diagnosis> {
 	return makeArtifact("diagnosis", body, {
 		pipeline: "infra/diagnose",
-		params: { repeats: REPEATS, min_results: MIN_RESULTS },
+		params: { repeats: REPEATS, min_results: MIN_RESULTS, ...(origins ? { origins } : {}) },
 		run: resolve(out),
 		parents,
 	});

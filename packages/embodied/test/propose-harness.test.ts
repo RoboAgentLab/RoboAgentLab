@@ -5,13 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { type Diagnosed, diagnose } from "../src/infra/diagnose.ts";
+import { type Diagnosed, diagnose, diagnosisRecord } from "../src/infra/diagnose.ts";
+import { type Origin, origins } from "../src/infra/failure-origin.ts";
 import { propose } from "../src/infra/gate.ts";
 import { readHarness } from "../src/infra/harness.ts";
 import { readLibraryRecord } from "../src/infra/libraries.ts";
 import {
 	chosen,
 	excerpt,
+	givenDiagnosis,
 	MAX_CALLS,
 	MAX_EPISODES,
 	PROMPT_BYTES,
@@ -22,7 +24,7 @@ import {
 	SYSTEM_PROMPT,
 	writeCandidate,
 } from "../src/infra/propose-harness.ts";
-import { readArtifact } from "../src/infra/records.ts";
+import { makeArtifact, readArtifact } from "../src/infra/records.ts";
 import { result } from "./helpers/results.ts";
 
 const SCRIPT = fileURLToPath(new URL("../src/scripts/propose-harness.mjs", import.meta.url));
@@ -340,4 +342,81 @@ test("propose-harness.mjs: candidates as folders and records the gate takes, fro
 		assert.equal(r.status, 1);
 		assert.match(r.stderr, why);
 	}
+});
+
+test("a diagnosis given with its origins says where each failure began, and must be of these episodes", (t) => {
+	const dir = temp(t);
+	const h = harness(join(dir, "h"));
+	const same = call("1", "move_to", { x: 1 });
+	const out = evaluation(join(dir, "eval"), h.digest, {
+		a: { messages: [user("pick"), call("1", "move_to", { x: 1 }), answer("1", "ok")] },
+		b: { messages: [user("pick"), same, answer("1", "ok"), same, answer("1", "ok"), same, answer("1", "ok")] },
+		c: { messages: [user("pick"), call("1", "move_to", { x: 1 }), answer("1", "ok")] },
+	});
+	const plain = diagnose(out);
+	const read = { ...plain, origins: origins(out, plain) };
+	const reading = {
+		failed: true,
+		began: 1,
+		step: null,
+		tool: "move_to",
+		part: "perception",
+		kind: "wrong_object",
+		what: "It went to the other cube.",
+		evidence: { calls: [1], pictures: [] },
+		suggestion: "Look again.",
+	} as const;
+	const set = (id: string, o: Partial<Origin>) =>
+		Object.assign(read.origins.episodes.find((e) => e.id === id) ?? {}, o);
+	set("a", { reading: { ...reading, evidence: { calls: [1], pictures: [] } } });
+	set("c", { reading: { ...reading, failed: false, began: null, evidence: { calls: [1], pictures: [] } } });
+	const { prompt } = proposePrompt(out, read, h);
+	assert.equal(prompt.match(/Another model's reading/g)?.length, 1);
+	assert.match(
+		prompt,
+		/it began at call 1 \(move_to\), perception, wrong_object\. It went to the other cube\.\nIts suggestion: Look again\.\n/,
+	);
+	assert.match(prompt, /By rule \(repeated_call\): plan, from call 1 \(move_to\)\n/);
+	// Without origins the prompt is what it was.
+	assert.doesNotMatch(proposePrompt(out, plain, h).prompt, /By rule|Another model/);
+
+	const file = join(dir, "d.json");
+	const save = (x: unknown) => writeFileSync(file, JSON.stringify(x));
+	const record = diagnosisRecord(out, read, [], { by: null });
+	save(record);
+	assert.deepEqual(givenDiagnosis(file, plain), record);
+	assert.throws(
+		() => givenDiagnosis(file, { ...plain, episodes: 9 }),
+		/not a diagnosis of this eval dir as it is now/,
+	);
+	save({ ...record, digest: "0" });
+	assert.throws(() => givenDiagnosis(file, plain), /digest 0/);
+	save(makeArtifact("eval_report", {}, { pipeline: "x" }));
+	assert.throws(() => givenDiagnosis(file, plain), /its kind is eval_report/);
+
+	save(record);
+	const replies = join(dir, "replies");
+	mkdirSync(replies);
+	writeFileSync(join(replies, "0.md"), reply("Look twice."));
+	const store = join(dir, "store");
+	const args = [
+		SCRIPT,
+		out,
+		"--harness",
+		h.dir,
+		"--out",
+		join(dir, "p"),
+		"--replies",
+		replies,
+		"--store",
+		store,
+		"--diagnosis",
+		file,
+	];
+	const ran = spawnSync(process.execPath, args, { encoding: "utf8" });
+	assert.equal(ran.status, 0, ran.stderr);
+	assert.match(readFileSync(join(dir, "p", "prompt.md"), "utf8"), /It went to the other cube/);
+	const kept = readArtifact(store, JSON.parse(ran.stdout).diagnosis);
+	assert.deepEqual(kept.produced_by.params, { repeats: 3, min_results: 4, origins: { by: null } });
+	assert.deepEqual(kept.body, record.body);
 });
