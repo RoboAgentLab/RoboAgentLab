@@ -270,7 +270,8 @@ const DECLARABLE = [
 	"score-n", "score-temperature", "score-timeout", "score-when", "scripted", "segment", "setpoints", "stateless", "step-history",
 	"text-actions", "time-limit", "touch", "unit-tol", "units", "units-ablation", "units-coarse-step", "units-plugins",
 	"units-point-verify", "units-rt", "units-stage-steps", "units-verify", "units-video-ref", "units-video-ref-frames",
-	"vdm", "vdm-timeout", "vdm-video", "vdm-video-frames", "vdm-wrist", "verify", "video-overlay", "view-select", "vla",
+	"vdm", "vdm-timeout", "vdm-video", "vdm-video-frames", "vdm-wrist", "verify", "verify-evidence", "verify-refusals",
+	"verify-subgoals", "video-overlay", "view-select", "vla",
 	"vla-adapter", "vla-alone", "vla-seed", "waypoints", "web-tools", "xpolicy-action", "xpolicy-connect-timeout",
 	"xpolicy-encode-images", "xpolicy-precision", "xpolicy-timeout",
 ]; // biome-ignore format: several a line

@@ -161,3 +161,34 @@ test("--progress is an extra: recorded, refused where only a mode's own tools ar
 	assert.ok(runModules({ ...facts, progress: true }).includes("mem/progress"));
 	assert.ok(!runModules(facts).includes("mem/progress"));
 });
+
+test("a check of the items newly marked done: one refused stays doing, one done before is not checked again", async () => {
+	const f = fakePi({ progress: true });
+	const asked: string[] = [];
+	let on = true;
+	const p = progress(f.pi, () =>
+		on
+			? async (text) => {
+					asked.push(text);
+					return { refused: text.startsWith("put"), says: `seen ${text}` };
+				}
+			: undefined,
+	);
+	f.start();
+	p.tools();
+	const tool = f.tools.get("update_progress");
+	assert.match(tool.description, /one judged not complete stays doing\.$/);
+	const all = LIST.map((s) => ({ ...s, status: s.status === "pending" ? "pending" : "done" }));
+	const r = await tool.execute("1", { subtasks: all });
+	assert.equal(
+		r.content[0].text,
+		"Progress 1/3 done:\n[x] 1. open the drawer\n[>] 2. put the bowl in the drawer\n[ ] 3. close the drawer\n" +
+			"Marked done: 1. seen open the drawer\nNot marked done: 2. seen put the bowl in the drawer",
+	);
+	assert.deepEqual(f.entries.at(-1)?.data, { subtasks: LIST });
+	assert.deepEqual(p.result().progress?.done, 1);
+	await tool.execute("2", { subtasks: all });
+	assert.deepEqual(asked, ["open the drawer", "put the bowl in the drawer", "put the bowl in the drawer"]);
+	on = false;
+	assert.match((await tool.execute("3", { subtasks: all })).content[0].text, /^Progress 2\/3 done:[^M]*$/);
+});

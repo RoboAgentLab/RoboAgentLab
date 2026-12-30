@@ -22,6 +22,7 @@ import { readHarness } from "../infra/harness.ts";
 import { readOperatorAnswers } from "../infra/operator-answers.ts";
 import { argvFlags, CELL_FLAGS as CELL, DEPLOYMENT, INTRODUCED, PI_FLAGS as PI, providerDefault } from "../infra/params.ts";
 import { choose } from "../infra/tiers.ts";
+import { readVerifyChecks } from "../infra/verify-checks.ts";
 
 const limitsFile = {
 	what: "a file of sha256",
@@ -45,6 +46,11 @@ const DIGESTS = {
 		what: "answers of digest",
 		of: (res) => res.context_version?.operator_answers_digest,
 		read: (path) => readOperatorAnswers(path).digest,
+	},
+	"verify-checks": {
+		what: "checks of digest",
+		of: (res) => res.context_version?.verify_checks_digest,
+		read: (path) => readVerifyChecks(path).digest,
 	},
 };
 

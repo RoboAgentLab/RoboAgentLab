@@ -170,7 +170,8 @@ A report written before `assets` existed lacks the field and compares as one wit
 with, so it still composes with a later report that names none, and not with one that names a file. A report written
 before `preferences` existed lacks that field and compares as null: its runs read no user's preferences. So does one
 written before `harness` existed. The scripted operator's answers (`operator_answers`: `--operator-answers`, below) are
-compared by digest too, and the field is in a report only when its runs had the flag.
+compared by digest too, and the field is in a report only when its runs had the flag; so are the checks of
+`--verify-checks` (`verify_checks`).
 
 `infra/diagnose` (`src/infra/diagnose.ts`) turns the same dir into a `diagnosis`: every episode that did not
 succeed, with the cause its own records show.
@@ -1570,7 +1571,8 @@ ends the episode, not the subgoal, so the last role's first call to it is held b
 turn whether the task is over; called again after that answer, it runs. The result's `roles.subgoals` counts why the
 upper role spoke, and the run's modules carry `loop/hierarchy`. The upper role sees the lower one's whole transcript and
 a list of its own subgoals so far with how each ended; it
-does not itself act or check that a report is true, beyond what it sees in the pictures. A lower level that is a policy
+does not itself act or check that a report is true, beyond what it sees in the pictures; `--verify-subgoals` adds that
+check (Checking a finish or a subgoal, below). A lower level that is a policy
 rather than a model, and levels at control rates of their own, are not part of this.
 
 `loop/search:sample_and_score` (`src/planner/score.ts`) samples several candidate turns from the same state and keeps
@@ -2847,9 +2849,103 @@ result already is. The method, not the code, is theirs, and none of their number
 Not covered: a stall or a monitor for a program; the scripted motions, and the calls of runtimes with a loop of their
 own (`ruar1_call`, `prime_exec`, ETA-0); a runtime's or a skill's own signals; wires the model sets; a timer that wakes
 the planner while a call runs on; an observation of a call that is not stopped; looks inside a chunk that is one RPC,
-so a fast simulator may finish a call before a look answers. The progress list is not consulted: a check of its current
-step between calls is separate work. The triggers are tested against stand-in servers; no real robot, simulator or
+so a fast simulator may finish a call before a look answers. The progress list is not consulted between calls: its
+items are checked when the planner marks them done (`--verify-subgoals`, below). The triggers are tested against stand-in servers; no real robot, simulator or
 monitor model has run with them yet.
+
+## Checking a finish or a subgoal
+
+A planner that says it is done is not always right. `src/planner/verify.ts` checks the claim before it counts. Tool and
+code runs, units mode, the progress list and the hierarchy share it:
+
+```bash
+pi -p -e packages/embodied/src/robots/<robot> --verify --aux-model <provider>/<model> "Put the mug in the sink."
+pi -p -e packages/embodied/src/robots/<robot> --progress --verify-subgoals --verify-checks checks.json "Clear the table."
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--verify` | a `finish` with status success is judged on the latest camera views first (tool and code runs) |
+| `--units-verify true\|false\|auto` | the same in units mode, which first lifts the open grippers out of the view; `auto` is on for two arms |
+| `--verify-subgoals` | a subgoal reported done is judged too: an item of `--progress` newly marked `done`, and `SUBGOAL DONE` of a hierarchy |
+| `--verify-refusals <N>` | how often NOT complete refuses a finish in an episode, and each subgoal (default 1, at most 20; 0 records the verdict and refuses nothing) |
+| `--verify-checks <file>` | predicates that a program evaluates before the vision model is asked |
+| `--verify-evidence` | each verdict's entry names the pictures it was made on |
+
+All but `--units-verify` are off by default, and without them requests, results and entries are what they were. The
+judge is `--aux-model`, else the deployment's `aux.verify`, else the session's model; its cost counts towards
+`--max-cost`. A claim judged not complete is refused with the reason, up to `--verify-refusals` times, and then goes
+through with the verdict on record. A check that cannot run refuses twice, which is not counted as a verdict, and then
+lets the claim through as unverified. A claim made before any camera view is let through and recorded as not checked.
+
+**Subgoals.** A refused item of the progress list stays `doing`, and the reply of `update_progress` says why. An item
+that was done already is not judged again. A refused `SUBGOAL DONE` goes back to the last role in the same turn, or on
+the next one when the reply also called a tool; the upper role is not asked, since its subgoal stands. A report that is
+taken, that is repeated with nothing done in between, or that leaves the turn no other pass goes to the upper role with
+what the check said. Refusals are counted by the subgoal's text. A `finish` is judged on its own, only with `--verify`
+or `--units-verify`. MotorMind has a verifier of its own, and no run starts with
+that mode and `--verify` or `--verify-subgoals`.
+
+**Checks by a program.** The first check whose `claim`, `task` fields and, for a subgoal, `pattern` (a regular
+expression, in any case) fit is used:
+
+```json
+{"checks": [
+  {"claim": "subgoal", "pattern": "open the gripper", "all": [{"value": "gripper_width", "min": 0.04}]},
+  {"claim": "finish", "task": {"task": "3"}, "settles": "refusal", "all": [
+    {"name": "the mug is in the sink", "object": "mug", "inside": {"min": [0.4, -0.2, 0.0], "max": [0.7, 0.2, 0.3]}}]}
+]}
+```
+
+A predicate that does not hold settles the claim as not complete. When all hold the claim is complete, or with
+`"settles": "refusal"` the vision model still decides. When one cannot be read, the vision model decides. What a
+predicate reads decides who may use it:
+
+| Predicate | Reads | Allowed |
+| --- | --- | --- |
+| `{"value": "a.b.0", "tool"?, "min"?, "max"?, "equals"?}` | a field of the JSON text of a robot tool's result since the robot last moved: what the planner was shown | always |
+| `{"object", "inside": {"min", "max"}}`, `{"object", "near", "within"}`, `{"object", "on", "xy", "above"}` | an object's position in the simulator (tier O3), metres in the world frame | with `--privileged` |
+| `{"environment": "success"}`, and a `value` whose path names a verdict (`success`, `reward`, `terminated`, `done`, ...) | the environment's own verdict (tier O3) | with `--privileged` |
+
+A refusal is information: one that comes from the simulator tells the planner what the simulator knows. So a file with
+such a predicate does not start without `--privileged`, the result is marked `privileged`, a file that reads the verdict
+also adds `obs/success_query` to the run's modules, and training exports leave both out by default (`services/`,
+`admit/rules.py`). The planner reads the predicate's name, never a number of the simulator's; the entry keeps the
+numbers. Without `--privileged` a robot's own success signal never reaches the check. The path test goes by the
+field's name: an environment that reports its verdict under another word is not recognised, so look at what the
+robot's results hold before you write a `value`.
+
+**Records.** Each check is a session entry: `robot_verify`, `units_verify` or `subgoal_verify`, with the verdict, its
+reason, the model and its raw reply, and `refused`. With a check that fits, `check` is its index in the file, `readings`
+is what each predicate read and from which call, and `judge` is `checks` or `model`. `views` (always for a subgoal, with
+`--verify-evidence` for a finish) lists each picture's SHA-256, size, tool call and place among that call's images; the
+picture itself stays where the session has it. A picture of the units' lift is in no tool result, so only its digest is
+kept. The result has `finish_verified`, `verifier_complete`, `verifier_reason`, `verifier_refusals` and
+`verifier_error` for the finish, and `verifier_subgoals` with counts for the subgoals. The checks' digest is
+`context_version.verify_checks_digest`; the eval report compares it as `verify_checks` and leaves the path out of
+`params`. A resumed eval compares every flag, and a result from before them counts as one without them. A harness may
+declare all of them but `--verify-checks`, which is part of how a run is judged.
+
+**With other flags.** A call that `--replan-every` or `--replan-on` ended is an observation like any other; why it ended
+is no verdict. An answer to `--ask-operator` is neither. With `--operator` the person is asked about the finish first,
+and the check runs after. No admission rule for training data reads a verifier field: an episode is admitted by the
+environment's or the operator's verdict. `--model replay/session` answers no side request, so it needs an
+`--aux-model`; so does `--verify-subgoals` with a `roles/` model.
+
+What the works do differs, and this takes what several share. For a subgoal: Agentic Robot's verifier decides from recent
+image pairs when the current subgoal is complete; RoboClaw judges a subtask's `success_check` from the picture after the
+rollout and counts one that fails as a failed attempt; MotorMind judges every subgoal and settles some by measured
+readings. For the finish: TinyAstral evaluates `done(checks)` by geometric predicates from its cameras and
+rejects at most two; AtomHarness measures every goal predicate again, in up to three rounds; SCOPER's stop gate
+intercepts at most twice. TinyAstral and AtomHarness never show the simulator's success. In RoboHarness-Zero a finish
+does need the environment's own success, which is `{"environment": "success"}` here. The method, not the code, is
+theirs, except for units mode's check, which is ported from Show-Harness; none of their numbers is reproduced by this.
+
+Not covered: object positions measured by perception, as TinyAstral and AtomHarness have them; predicates on contact,
+on a joint's fraction or on how long something held; the success functions that `infra/gen_checker` writes for a gym
+environment, which run in training and not in a session; `value` on a tool whose text is not JSON, `run_code` among
+them; a check while the robot moves (that is `--replan-on monitor`); more than one judge. The checks are tested against
+stand-in robots and models; no real robot, simulator or vision model has run with the new flags yet.
 
 ## The check
 
@@ -2976,7 +3072,7 @@ model looks at the frames its actions leave behind, and its `stop` ends the atte
 renders its pictures once, at its end, so a look that runs during an action judges the frame taken before it, never the
 move itself; the result's `motormind.monitor` has the counts), and with `--replan-on` (When the planner decides again,
 above), a signal or none;
-`loop/verifier` when a finish check is on (`--verify` on tool and code runs, `--units-verify` in units mode), whether or
+`loop/verifier` when a finish check is on (`--verify` on tool and code runs, `--units-verify` in units mode) or `--verify-subgoals`, whether or
 not the episode reached `finish`, so every episode of one configuration lists the same modules; `mem/lessons` when
 memory's section was in the prompt;
 `mem/progress` with `--progress` (the planner keeps a subtask list with `update_progress`; the result's `progress` has
