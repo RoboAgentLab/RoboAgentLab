@@ -118,6 +118,7 @@ const REFUSED: Readonly<Record<string, string>> = {
 	"max-api-concurrency": "it says how many model calls a machine makes at once, which is the deployment's",
 	"policy-store": KEPT,
 	"skill-inbox": KEPT,
+	"map-save": KEPT,
 	"object-memory-dir": KEPT,
 	"gumi-record": KEPT,
 	"record-dir": KEPT,

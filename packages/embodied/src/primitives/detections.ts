@@ -24,6 +24,7 @@ import { type Json, message, rgbOf, round } from "../robot.ts";
 import { StringEnum } from "../string-enum.ts";
 import { checkDetector, type DetectorCaps, detectorArgs, mountDetector, registerDetectorFlag } from "./detector.ts";
 import { DETECTIONS_EXPIRED_ENTRY, type GraspToolDef } from "./grasp.ts";
+import { checkSpatial, registerSpatialFlags, type SpatialCaps, spatialArgs } from "./spatial.ts";
 
 export const MASK_TOOLS = ["detect", "select_detection", "reject_detection"] as const;
 export const DEPTH_TOOLS = ["enhance_depth"] as const;
@@ -36,7 +37,12 @@ export const METHODS = {
 } as const;
 
 /** What the env server reports in `get_env_meta().capabilities.perception`. */
-export type PerceptionCaps = { segment?: boolean; enhance_depth?: boolean; detector?: DetectorCaps };
+export type PerceptionCaps = {
+	segment?: boolean;
+	enhance_depth?: boolean;
+	detector?: DetectorCaps;
+	spatial?: SpatialCaps;
+};
 
 /** What differs per robot. */
 export type DetectionRig = {
@@ -55,7 +61,7 @@ export type DetectionRig = {
 	onDepth?: (camera: string, depth: NdArray) => Promise<Json | undefined> | Json | undefined;
 };
 
-/** `--detections`, `--detector` (./detector.ts) and `--depth` (`registerDepthFlag`). */
+/** `--detections`, `--detector` (./detector.ts), `--depth` (`registerDepthFlag`), and `--spatial` and its own (./spatial.ts). */
 export function registerDetectionFlags(pi: ExtensionAPI) {
 	pi.registerFlag("detections", {
 		type: "boolean",
@@ -65,6 +71,7 @@ export function registerDetectionFlags(pi: ExtensionAPI) {
 	});
 	registerDetectorFlag(pi);
 	registerDepthFlag(pi);
+	registerSpatialFlags(pi);
 }
 
 /** `--depth unidepth`: the env server's enhance_depth through services.unidepth (off when empty). */
@@ -89,7 +96,8 @@ export function depthUrl(pi: ExtensionAPI): string {
 
 /**
  * The env server arguments: `--sam3 <url>` with --detections (unless the robot passes SAM3 itself:
- * `sam3: false`), `--unidepth <url>` with --depth unidepth, `--detector <...>` with --detector (./detector.ts).
+ * `sam3: false`), `--unidepth <url>` with --depth unidepth, `--detector <...>` with --detector (./detector.ts),
+ * `--spatial <parts>` and its own with --spatial (./spatial.ts).
  */
 export function detectionArgs(pi: ExtensionAPI, o: { sam3: boolean }): string[] {
 	const depth = depthUrl(pi);
@@ -98,15 +106,17 @@ export function detectionArgs(pi: ExtensionAPI, o: { sam3: boolean }): string[] 
 		...(sam3 ? ["--sam3", service(pi, "sam3")] : []),
 		...(depth ? ["--unidepth", depth] : []),
 		...detectorArgs(pi, { sam3: o.sam3 && !sam3 }),
+		...spatialArgs(pi),
 	];
 }
 
 /**
- * The tools to activate: what the flags ask for and the env server serves. Throws when its detector is not --detector's;
- * that flag's own tools are the robot base's (./detector.ts), beside which the ids of masks are chosen and ruled out.
+ * The tools to activate: what the flags ask for and the env server serves. Throws when its detector is not --detector's
+ * or it does not keep what --spatial names; those flags' own tools are the robot base's (./detector.ts, ./spatial.ts), beside which the ids of masks are chosen and ruled out.
  */
 export function detectionActive(pi: ExtensionAPI, caps: PerceptionCaps | undefined): string[] {
 	const masks = checkDetector(pi, caps?.detector);
+	checkSpatial(pi, caps?.spatial);
 	const detections = pi.getFlag("detections") === true;
 	return [
 		...(caps?.segment ? (detections ? MASK_TOOLS : masks ? MASK_TOOLS.slice(1) : []) : []),

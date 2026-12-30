@@ -184,8 +184,8 @@
 		},
 		{
 			"id": "obs/map",
-			"state": "exists",
-			"title": "map query (a floor map from depth on nav_sim; semantic and topological maps planned)",
+			"state": "partial",
+			"title": "map query (a floor map from depth on nav_sim; with --spatial map a voxel map of posed depth views: free, occupied and unseen space, the detections' names; open-vocabulary features per place and topological maps not yet)",
 			"tier": "O2"
 		},
 		{
@@ -196,8 +196,8 @@
 		},
 		{
 			"id": "obs/tracker",
-			"state": "planned",
-			"title": "masks tracked over frames",
+			"state": "partial",
+			"title": "things followed over views (--spatial points: image points by optical flow, lost and found again; --spatial graph: objects by name over their detections; masks over video by a model not yet)",
 			"tier": "O2"
 		},
 		{
@@ -208,8 +208,8 @@
 		},
 		{
 			"id": "obs/scene_graph",
-			"state": "planned",
-			"title": "scene graph from perception",
+			"state": "partial",
+			"title": "scene graph from perception (--spatial graph: detections with depth joined over views, on / in / near by geometry; rooms, articulation, object states and relations a model names not yet)",
 			"tier": "O2"
 		},
 		{
@@ -220,8 +220,8 @@
 		},
 		{
 			"id": "obs/pose6d",
-			"state": "planned",
-			"title": "object 6-D pose",
+			"state": "partial",
+			"title": "object 6-D pose (--spatial pose: a known shape registered to a mask's depth, refused when the fit is poor or ambiguous; learned estimators not yet)",
 			"tier": "O2"
 		},
 		{
@@ -503,8 +503,8 @@
 		},
 		{
 			"id": "mem/map",
-			"state": "exists",
-			"title": "map kept across steps (nav_sim's floor map and its scene graph of what the camera showed)"
+			"state": "partial",
+			"title": "map kept across steps (nav_sim's floor map and its scene graph of what the camera showed; the voxel map of --spatial map, which a file carries to later sessions; no localisation: the camera poses are the robot's)"
 		},
 		{
 			"id": "mem/preferences",

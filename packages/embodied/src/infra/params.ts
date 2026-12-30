@@ -241,6 +241,21 @@ export const DEPLOYMENT: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The flags of ../primitives/spatial.ts, with their defaults: ./eval-report.ts leaves them out of a run's params where they
+ * are at these.
+ */
+export const SPATIAL_OFF: Readonly<Record<string, string>> = {
+	spatial: "",
+	"map-voxel": "0.02",
+	"map-bounds": "",
+	"map-load": "",
+	"map-save": "",
+	"object-models": "",
+};
+/** The flags that are paths: their contents are compared by digest, or (--map-save) are what a run writes. */
+export const SPATIAL_PATHS: readonly string[] = ["map-load", "map-save", "object-models"];
+
+/**
  * Defaults that depend on the planner's provider: flag values by provider, read in place of the
  * registered default when the flag is not given (the tracker's `getFlag`, with `Tracked.provider`),
  * and by ../scripts/params-match.mjs for the provider `--model` / `--provider` names (`providerDefault`).
@@ -298,6 +313,13 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	recall: { introduced: "false", default: "false" },
 	// Nor one with another --detector: before the flag SAM 3's detect was the only one.
 	detector: { introduced: "sam3", default: "sam3" },
+	// Nor one with --spatial: before the flags nothing was kept of the camera views (../primitives/spatial.ts).
+	spatial: { introduced: "", default: "" },
+	"map-voxel": { introduced: "0.02", default: "0.02" },
+	"map-bounds": { introduced: "", default: "" },
+	"map-load": { introduced: "", default: "" },
+	"map-save": { introduced: "", default: "" },
+	"object-models": { introduced: "", default: "" },
 	// Nor one with --text-actions or --calls-per-turn one: before them every call was native, and every one of a reply ran.
 	"text-actions": { introduced: "", default: "" },
 	"calls-per-turn": { introduced: "many", default: "many" },

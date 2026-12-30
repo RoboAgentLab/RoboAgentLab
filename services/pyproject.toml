@@ -63,6 +63,13 @@ unidepth = [
     "torchvision",
     "pillow>=10",
 ]
+spatial = [
+    # What pi's --spatial keeps of the camera views (spatial/): the registration of a known shape (small_gicp, MIT)
+    # and the optical flow of the followed points (OpenCV, Apache-2.0), both on the CPU. Installed into the robot's own
+    # venv, beside its extra. The voxel map and the object graph need neither.
+    "small-gicp>=1.0",
+    "opencv-python-headless",
+]
 graspnet1b = [
     # GraspNet-1Billion grasp detectors (components/graspnet1b_server.py --model baseline|gsnet):
     # services/setup.sh graspnet1b then builds their pointnet2 / knn CUDA ops and MinkowskiEngine

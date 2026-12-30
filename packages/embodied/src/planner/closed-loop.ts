@@ -73,6 +73,12 @@ export const NON_MOTION: ReadonlySet<string> = new Set([
 	// --detector's (../primitives/detector.ts).
 	"detect_objects",
 	"segment_at",
+	// --spatial's (../primitives/spatial.ts).
+	"update_spatial",
+	"query_voxel_map",
+	"view_objects",
+	"estimate_pose",
+	"track_points",
 	"enhance_depth",
 	"plan",
 	"plan_grasp",

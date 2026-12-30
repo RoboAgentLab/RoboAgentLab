@@ -249,6 +249,8 @@ class Perception:
         #: the facade's own env.get_observation (install), for a fresh capture per call
         self._capture: Callable[[], Any] | None = None
         self._intr: dict[str, np.ndarray | None] = {}
+        #: the camera poses the view gave with its frames (``posed``)
+        self._cam2world: dict[str, np.ndarray | None] = {}
         self._enhanced: dict[str, dict[str, Any]] = {}
         if view is not None:
             # No observation call rebinds the book: the current one is, until the next motion.
@@ -258,6 +260,7 @@ class Perception:
     def _forget(self) -> None:
         self._frames = {}
         self._intr = {}
+        self._cam2world = {}
         self._enhanced = {}
 
     @classmethod
@@ -456,6 +459,7 @@ class Perception:
                 if K is not None and K.shape == (3, 3) and np.all(np.isfinite(K))
                 else None
             )
+            self._cam2world[camera] = v.get("extrinsic_cam2world")
             self._frames[camera] = (rgb[..., :3], depth)
         if camera not in self._frames:
             raise ValueError(
@@ -467,6 +471,21 @@ class Perception:
                 )
             )
         return self._frames[camera]
+
+    @property
+    def cameras(self) -> list[str]:
+        return list(self._cameras)
+
+    def posed(self, camera: str) -> dict[str, Any]:
+        """The frame the ids are cut from, with its calibration and the camera's pose in the world where the server
+        gives them (None where it does not): what ``spatial`` fuses."""
+        rgb, depth = self.frame(camera)
+        return {
+            "rgb": rgb,
+            "depth": depth,
+            "intrinsic_K": self._K(camera),
+            "extrinsic_cam2world": self._cam2world.get(camera),
+        }
 
     def _K(self, camera: str) -> np.ndarray | None:
         if self._view is not None:
@@ -901,12 +920,26 @@ def install_perception(
         names=SIM_NAMES if names is None else names,
         epoch=grasp.epoch if grasp is not None else None,
     )
+    spatial = getattr(args, "spatial", "") or ""
+    if perception is None and spatial:
+        # The map needs the cameras and the observation clock, not the detector.
+        perception = Perception(
+            cameras=cameras,
+            intrinsics=intrinsics,
+            view=view,
+            names=SIM_NAMES if names is None else names,
+            epoch=grasp.epoch if grasp is not None else None,
+        )
     if perception is not None:
         perception.install(facade, mutating=MOTION_METHODS + tuple(mutating))
         # Named on the facade for a rehearsal, which puts its ids back (utils/sim_snapshot.py).
         facade._perception = perception
         if grasp is not None:
             grasp.attach_masks(perception.book)
+        if spatial:
+            from pi_embodied_services.spatial.service import install_spatial
+
+            install_spatial(facade, perception, args)
     return perception
 
 
@@ -929,6 +962,9 @@ def add_perception_arguments(parser: Any, *, sam3: bool = False) -> None:
         help="open-vocabulary detector server URL: adds env.detect_objects, and with --sam3 "
         "env.segment_at; 'sam3' adds only the latter, 'given' takes the caller's boxes",
     )
+    from pi_embodied_services.spatial.options import add_spatial_arguments
+
+    add_spatial_arguments(parser)
 
 
 __all__ = [

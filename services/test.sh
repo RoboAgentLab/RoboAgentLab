@@ -20,7 +20,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 uv run -q --no-project --with numpy --with pytest --with pytest-timeout --with pyyaml --with scipy --with omegaconf \
-	--with msgpack --with pillow --with pyarrow --with gymnasium python -m pytest -q "${@:-tests}"
+	--with msgpack --with pillow --with pyarrow --with gymnasium --with small_gicp --with opencv-python-headless \
+	python -m pytest -q "${@:-tests}"
 if [ "$#" -eq 0 ]; then
 	MUJOCO_GL=disable uv run -q --no-project --python 3.12 --with mujoco==3.3.0 --with numpy --with pytest \
 		--with pytest-timeout --with pyyaml --with scipy --with omegaconf --with msgpack --with pillow --with pyarrow \

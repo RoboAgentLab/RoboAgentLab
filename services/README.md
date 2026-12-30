@@ -173,6 +173,10 @@ services/setup.sh embed && source services/.venv-embed/pi-embodied.env
 # and used the same way (PI_EMBODIED_DETECTOR_PYTHON, --serve-models detector, or python.detector and services.detector)
 services/setup.sh detector && source services/.venv-detector/pi-embodied.env
 
+# The pose of known shapes and the followed points of pi's --spatial (spatial/): two CPU libraries in the robot's own venv.
+# A venv that has cv2 already needs small_gicp only (two OpenCV packages overwrite each other's files)
+uv pip install -e "services[spatial]"
+
 # Flywheel LeRobot export: its own venv, Python >= 3.10 (lerobot 0.4 pins numpy 2 /
 # huggingface-hub). `services/setup.sh flywheel` builds it, checks that its lerobot writes
 # LeRobot v3.0 (lerobot 0.3 writes v2.1) and exports PI_EMBODIED_FLYWHEEL_PYTHON, which pi's

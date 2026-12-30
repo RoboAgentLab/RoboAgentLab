@@ -98,6 +98,7 @@ import {
 import { onlyTools } from "./primitives/only-tools.ts";
 import { EXTRAS, extraOn, extrasInPureMode } from "./primitives/optional.ts";
 import { CODE_API_ENTRY, CODE_API_EVENT, type CodeApi, fetchCodeApi } from "./primitives/registry.ts";
+import { spatial } from "./primitives/spatial.ts";
 import { type XPolicySpec, xpolicy } from "./primitives/xpolicy.ts";
 
 export type Json = Record<string, any>;
@@ -1130,6 +1131,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	});
 	// --detector: what finds the objects the planner names (./primitives/detector.ts), over the robot's detection rig.
 	const dt = detector(pi, { exclusive, report: (rig) => detectionReport(pi, rig) });
+	// --spatial: what is kept of the camera views (./primitives/spatial.ts), over the same frames.
+	const sp = spatial(pi, { robot: name, exclusive, report: (rig) => detectionReport(pi, rig) });
 	let groundTruthRegistered = false;
 	/** `--privileged`: register `ground_truth_poses` at the first start that asks for it (off registers nothing), and name it. */
 	function groundTruth(): string[] {
@@ -1189,6 +1192,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				dm.configError() ??
 				rc.configError() ??
 				dt.configError() ??
+				sp.configError() ??
 				lis.configError() ??
 				pf.configError(ctx.model?.provider) ??
 				extrasInPureMode(pi, ctx.model?.provider);
@@ -1271,6 +1275,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 							...qu.tools(),
 							...rc.tools(),
 							...dt.tools(),
+							...sp.tools(),
 							...pf.tools(),
 							// A library's code outside code mode: use_skill, which code mode's start registered.
 							...(co?.mode() ? [] : coded),
@@ -1679,7 +1684,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			memory_digest: mem?.digest() ?? null,
 			flash_plans_digest: fl?.plansDigest() ?? null,
 			demos_digest: dm.digest(),
-			// Only with --preferences, --harness, --operator-answers, --recall, --retrieval or --detector: a run without the flag keeps the record it had before its field existed.
+			// Only with --preferences, --harness, --operator-answers, --recall, --retrieval, --detector or --spatial: a run without the flag keeps the record it had before its field existed.
 			...(pf.on() ? { preferences_digest: pf.digest() } : {}),
 			...(ha.on() ? { harness_digest: ha.digest() } : {}),
 			...(ls.on() ? { skills_digest: ls.digest() } : {}),
@@ -1687,6 +1692,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			...(vf.digest() ? { verify_checks_digest: vf.digest() } : {}),
 			...(rc.digest() ? { retrieval_digest: rc.digest() } : {}),
 			...(dt.digest() ? { detector_digest: dt.digest() } : {}),
+			...(sp.digest() ? { spatial_digest: sp.digest() } : {}),
 			...(ro?.digest() ? { roles_digest: ro.digest() } : {}),
 			code_api_digest: api?.digest ?? null,
 			git_commit: gitCommit(),
@@ -1744,6 +1750,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...qu.result(),
 						...rc.result(),
 						...dt.result(),
+						...sp.result(),
 						...ta.result(),
 						...cpt.result(),
 						...cr.result(),
@@ -1834,7 +1841,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				provides: [...exposed.flatMap((e) => (available(e, has) ? (e.provides ?? []) : [])), ...pointed],
 				ikPlanner: spec.ikPlansMoves ? ikService : undefined,
 				env: spec.envModules?.() ?? [],
-				observes: [...(spec.observes?.() ?? []), ...dt.modules()],
+				observes: [...(spec.observes?.() ?? []), ...dt.modules(), ...sp.modules()],
 				safety: spec.safety?.() === true,
 				tools: activated,
 			});

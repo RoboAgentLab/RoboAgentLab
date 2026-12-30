@@ -3237,9 +3237,87 @@ models and thresholds are this service's, not each work's own.
 
 Not covered: SAM 3's box prompt, labelled points and corrected text have run against stand-ins only, not yet on a GPU;
 masks of everything in a frame; a detector of fixed classes; Florence-2, YOLO-World and YOLOE, GLIP, Detic; SAM 2;
-two detectors combined; ids that last from one observation to the next, and tracking (`obs/tracker`); programs (`--code`,
+two detectors combined; ids that last from one observation to the next, and tracking (both with `--spatial`, below); programs (`--code`,
 where the tools are not among the primitives) and the pure `--units`, `--mm` and `--code` modes; the Franka robots, whose
 `segment` has its own flag.
+
+## What is kept of the camera views
+
+`--spatial` keeps what the cameras showed, over the views the planner chooses (`src/primitives/spatial.ts`, services
+`spatial/`):
+
+```bash
+uv pip install -e "services[spatial]"   # for pose and points; map and graph need nothing more
+pi -e packages/embodied/src/robots/libero --detector grounding-dino+sam3 --serve-models detector,sam3 \
+  --spatial map,graph --map-save /data/maps/kitchen.npz
+```
+
+| part | tools | module |
+|---|---|---|
+| `map` | `update_spatial`, `query_voxel_map` | `obs/map:voxels`, `mem/map:voxels` |
+| `graph` | `update_spatial`, `view_objects` | `obs/scene_graph:detections` |
+| `pose` | `estimate_pose` | `obs/pose6d:registration` |
+| `points` | `update_spatial`, `track_points` | `obs/tracker:optical-flow` |
+
+Nothing is taken in by itself: `update_spatial(cameras?, ids?, ignore_ids?)` looks with the cameras it is given, now, and
+the current detections that have a mask name what is seen. `ignore_ids` leaves pixels out, the robot's own hand for one.
+Every answer is computed from pictures, depth and masks and says so (`source`: `camera`, `perceived`); none reads the
+simulator's state, so the modules are O2, and the graph is never mixed with nav_sim's `view_scene_graph`, which is O3.
+
+**The map** is a grid of voxels (`--map-voxel`, 2 cm) that are free, occupied or not seen yet, with a colour and the
+name most views gave. A view fills the voxels its points fall in and clears those it sees through, so a thing that left
+is cleared by the next look at its place, and not before. `query_voxel_map` answers `summary`, `at` a point, `where` a
+name is, what is `unseen` (its share, and where to look: the unseen voxels that border free ones) and the `nearest_free`
+place for a box of a given size, `supported` for one on top of something; unseen space is never called free. The map
+grows with the views, or covers `--map-bounds` only. `--map-save` writes it after each update, the graph with it, and
+`--map-load` starts every episode with a saved one. Cells of an evaluation that run side by side need a file each. The
+env server also gives the map as boxes, `env.map_obstacles`, in the form the ik service's calls take as `obstacles`; no
+motion planner reads them by itself yet, and the planner has no tool for them.
+
+**The graph** has the objects of the detections, joined over views when they overlap or stand where one of the same name
+stood: name, type, position, size, confidence, when last seen, and `on`, `in`, `near` between them, all by geometry. The
+form is `view_scene_graph`'s, with `source: "perceived"`. An object is `gone` when a view saw through its place,
+`hidden` when something stands before it, `unnamed` when something is still there and no detection names it. One that
+turns up elsewhere keeps its name (`found_again`) when size and colour fit. `view_objects(name=...)` gives where it was,
+view by view, and whether it is lost.
+
+**The pose** is that of a known shape: a file of `--object-models` (`.stl`, `.obj`, or `.npy` points, in metres), fitted
+to the depth of one mask from 72 starting turns by small_gicp. `fit` is the share of the seen points that lie on the
+shape's sides that face the camera, `clash` the share of the shape that would stand where the camera saw through. It refuses, with the reason:
+`few_points`, `poor_fit`, `symmetric` (the turns look the same; `any_of_symmetric` takes one) or `ambiguous` (the seen
+side fits in several ways).
+
+**The points** are followed by OpenCV's optical flow, checked by following them back, and looked for again when lost.
+
+Measured on LIBERO's own object meshes, ray-cast at known poses (256 x 256, half of the views with 1 mm of depth noise,
+the table's height given; the masks are the true ones, and no simulator or detector ran). Eight poses each: the basket
+is found in all, at most 0.31 degrees and 0.6 mm off; the mug in seven, at most 2.0 degrees and 1.0 mm off, and refused
+as `ambiguous` in the one where its handle did not tell. Ketchup, milk, cream cheese, barbecue sauce, the bowl, the plate
+and the storage box are refused as `symmetric` in all: their shape is the same after a half turn or any turn, and only
+the print would tell, which is not looked at. No shape was taken for another one, but a shape that agrees with the seen
+side can be: a 12 x 7 x 6 cm bracket was accepted for a box of that size. One pose takes 1 to 4 s on two processor
+cores. In a graph of six of the objects from four views the boxes were 1 to 2 mm off, and a mug on a plate and a bottle
+in a basket were related so; the bottle, seen only in parts over the basket's rim, was 14 mm off and became two objects
+at the fourth view. No voxel of the 1 cm map was filled more than 15 mm from an object or the table.
+
+It runs on the robots whose env server hands the camera's pose to its perception: LIBERO, robosuite, Metaworld, Genesis,
+RoboDojo and RoboLab (where the frame is the robot's base). The others refuse the start, as do the pure `--units`,
+`--mm` and `--code` modes, a flag of a part that is not on, and an env server that keeps something else. The result has
+`spatial`: the parts, the voxel, the sha256 of the loaded map and of each shape, the counts of calls and errors.
+`context_version.spatial_digest` is the same without the counts; the evaluation report compares it, and not the paths.
+
+These are functions of the catalogued works. The map: volumes from posed depth with free, occupied and unseen space and
+their frontiers (3D-Mem, CommCP), clearing along free rays (Uni-StereoX), names in the map (VLMaps), the map as a
+collision volume (DimOS, MAESTRO). The graph: objects joined over views (ConceptGraphs, 3D-Mem), relations by geometry
+from depth (REFLECT, X-Harness), names that last over segmentations (RoboHarn-Evo, StreamRUA). The pose: SIMPACT, GALATEA
+and OpenArm_Handoffs use a learned estimator for it. The points: optical flow and template matching (Kinesis). The code is
+the platform's own over scipy, small_gicp (MIT) and OpenCV (Apache-2.0); the parameters are not each work's.
+
+Not covered: localisation (the camera poses are taken as the robot gives them); a feature per voxel for words the
+detector was not asked (VLMaps, DynaMem); rooms and groups, articulation, object states, and relations a model names
+(MoMa-SG, SG-Nav, ConceptGraphs); learned pose estimators (FoundationPose, BundleSDF) and learned tracks of points or
+masks (CoTracker, SAM 2 and 3 over video), which need weights and a GPU; fiducial markers; programs (`--code`), whose
+primitives do not include these; the Franka, UR5e, PiPER, RoboCasa, RoboTwin, ManiSkill and BEHAVIOR robots.
 
 ## Asking a person
 
@@ -3618,7 +3696,7 @@ entry `provides` (every robot's back-projection tools provide `obs/back_project`
 `get_success_criteria_text` `obs/env_source`, the shared SAM 3 `detect` `obs/detector:sam3` (`--detector` adds its own: `obs/detector:<provider>`, and `obs/segmenter:sam3` where SAM 3 cuts the masks), the shared Molmo `point`
 and `molmo_point` `obs/pointing:molmo`, the scripted `push`, `pull`, `pick` and `place` of `--scripted` (LIBERO, ManiSkill, Metaworld, robosuite)
 `exec/primitive`, the `follow_waypoints` of `--waypoints` (LIBERO, Franka, Metaworld, ManiSkill, robosuite) `act/waypoint`,
-nav_sim's `view_scene_graph` `obs/gt_scene_graph` and `mem/map` and its `view_scan`
+nav_sim's `view_scene_graph` `obs/gt_scene_graph` and `mem/map`, the parts of `--spatial` theirs (What is kept of the camera views, above), nav_sim's `view_scan`
 `obs/lidar:depth_scan`, LIBERO's and robosuite's `touch_state` `obs/tactile:mujoco_contact` (its privileged twin, which
 names what each finger pad touches, also `obs/sim_state`); `papers-check.mjs` refuses one the registry lacks or marks
 planned);

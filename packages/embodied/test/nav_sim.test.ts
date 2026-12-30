@@ -726,9 +726,9 @@ test("--nav-scene-graph: view_scene_graph lists what the camera has shown; a run
 	// The graph is kept across steps, so the run keeps a map too, without --nav-map.
 	assert.ok(result.modules.includes("mem/map"), String(result.modules));
 	assert.equal(cellOf(result.modules, loadRegistry()).o, "O3");
-	// The registry says the same: ground truth exists on nav_sim, a graph from perception does not yet.
+	// The registry keeps the two apart: ground truth on nav_sim, and the graph from perception of --spatial.
 	const state = (id: string) => loadRegistry().find((m) => m.id === id)?.state;
-	assert.deepEqual([state("obs/gt_scene_graph"), state("obs/scene_graph")], ["partial", "planned"]);
+	assert.deepEqual([state("obs/gt_scene_graph"), state("obs/scene_graph")], ["partial", "partial"]);
 
 	// Without the flag: no tool, no module, no line in the prompt.
 	const plainEnv = await fakeNav();
