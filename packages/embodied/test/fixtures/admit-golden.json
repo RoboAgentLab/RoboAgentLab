@@ -1,0 +1,4168 @@
+{
+	"note": "Written by services/tests/test_admit_golden.py; do not edit by hand.",
+	"stages": [
+		"validity",
+		"outcome",
+		"quality",
+		"hygiene",
+		"selection",
+		"dedup"
+	],
+	"cases": [
+		{
+			"result": {},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"success": null
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"success": "true"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "failure"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": null
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": "true"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": null
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": null
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": "true"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": null
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": "true"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"success": true,
+				"success_known": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"success_known": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"success_known": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"success_known": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"success_known": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"success_known": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"success_known": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"success_known": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"terminated": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"terminated": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"terminated": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"terminated": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"terminated": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"terminated": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"terminated": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"terminated": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"operator_verdict": "success"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"operator_verdict": "failure"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"operator_verdict": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"operator_verdict": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "success"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "failure"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"operator_verdict": "success"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"operator_verdict": "failure"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"operator_verdict": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"operator_verdict": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"operator_verdict": "success"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"operator_verdict": "failure"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"operator_verdict": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"operator_verdict": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"operator_verdict": "success"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"operator_verdict": "failure"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"operator_verdict": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"operator_verdict": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success": true,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "failure",
+				"success": true,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": null,
+				"success": true,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": true,
+				"success": true,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success_known": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success_known": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"success_known": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"success_known": true
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"success_known": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"success_known": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"success_known": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"success_known": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"terminated": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"terminated": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"terminated": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"terminated": true
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"terminated": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"terminated": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"terminated": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"terminated": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"operator_verdict": "success"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"operator_verdict": "failure"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"operator_verdict": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"operator_verdict": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"operator_verdict": "success"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"operator_verdict": "failure"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"operator_verdict": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"operator_verdict": true
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"operator_verdict": "success"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"operator_verdict": "failure"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"operator_verdict": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"operator_verdict": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"operator_verdict": "success"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"operator_verdict": "failure"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"operator_verdict": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"operator_verdict": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"env_error": true
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"env_error": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"env_error": "yes"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"planner_error": "boom"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"planner_error": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"planner_error": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"planner_error": 0
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"planner_error": 1
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"planner_error": []
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"planner_error": {}
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": false,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": null,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": "true",
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": false
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"terminated": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"terminated": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"terminated": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"terminated": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"operator_verdict": "success"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"operator_verdict": "failure"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"operator_verdict": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"operator_verdict": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"operator_verdict": "success"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"operator_verdict": "failure"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"operator_verdict": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"operator_verdict": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": false,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"success_known": true,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"operator_verdict": "success"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"operator_verdict": "failure"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"operator_verdict": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"operator_verdict": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"operator_verdict": "success"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"operator_verdict": "failure"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"operator_verdict": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"operator_verdict": true
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": false,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"terminated": true,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "success",
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "success",
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "success",
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "failure",
+				"env_error": true
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "failure",
+				"env_error": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "failure",
+				"env_error": "yes"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "",
+				"env_error": true
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "",
+				"env_error": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "",
+				"env_error": "yes"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": true,
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": true,
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": true,
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "success",
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "success",
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "success",
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "success",
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "success",
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "success",
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "success",
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "failure",
+				"planner_error": "boom"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "failure",
+				"planner_error": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "failure",
+				"planner_error": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "failure",
+				"planner_error": 0
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "failure",
+				"planner_error": 1
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "failure",
+				"planner_error": []
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "failure",
+				"planner_error": {}
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "",
+				"planner_error": "boom"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "",
+				"planner_error": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "",
+				"planner_error": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "",
+				"planner_error": 0
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "",
+				"planner_error": 1
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "",
+				"planner_error": []
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "",
+				"planner_error": {}
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": true,
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": true,
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": true,
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": true,
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": true,
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": true,
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": true,
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "success",
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "success",
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "success",
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "failure",
+				"planner_unparsed_call": true
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "failure",
+				"planner_unparsed_call": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "failure",
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "",
+				"planner_unparsed_call": true
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "",
+				"planner_unparsed_call": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": "",
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": true,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": true,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"operator_verdict": true,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": true,
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": true,
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": true,
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": true,
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": true,
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": true,
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": true,
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": false,
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": false,
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": false,
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": false,
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": false,
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": false,
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": false,
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": "yes",
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": "yes",
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": "yes",
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": "yes",
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": "yes",
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": "yes",
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": "yes",
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": true,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": true,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": true,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": false,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": false,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": false,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": "yes",
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": "yes",
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"env_error": "yes",
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": "boom",
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": "boom",
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": "boom",
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": "",
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": "",
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": "",
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": false,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": false,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": false,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": 0,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": 0,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": 0,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": true,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": 1,
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": 1,
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": 1,
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": [],
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": [],
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": [],
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": {},
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": {},
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"claimed": "success",
+				"success": true,
+				"planner_error": {},
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": true
+		},
+		{
+			"result": {
+				"success_known": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"success_known": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"terminated": false
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"terminated": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"operator_verdict": "success"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"operator_verdict": "failure"
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"operator_verdict": ""
+			},
+			"judged_failed": true,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"operator_verdict": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"env_error": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"env_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"env_error": "yes"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"planner_error": "boom"
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"planner_error": ""
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"planner_error": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"planner_error": 0
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"planner_error": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"planner_error": []
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"planner_error": {}
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"planner_unparsed_call": true
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"planner_unparsed_call": false
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		},
+		{
+			"result": {
+				"planner_unparsed_call": 1
+			},
+			"judged_failed": false,
+			"claimed_success": false,
+			"result_success": false
+		}
+	]
+}
