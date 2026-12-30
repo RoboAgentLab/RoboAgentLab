@@ -404,7 +404,7 @@
 		{
 			"id": "loop/turns",
 			"state": "exists",
-			"title": "single-shot or multi-turn budget"
+			"title": "single-shot or multi-turn budget; --replan-every ends a policy skill's or a program's call after N env steps, or a policy skill's after N chunks, for the planner to decide again"
 		},
 		{
 			"id": "loop/react",
@@ -464,7 +464,7 @@
 		{
 			"id": "loop/monitor",
 			"state": "partial",
-			"title": "a check during execution (MotorMind mode only: a vision model judges the frames the actions leave behind and can stop the attempt between two segments; judging a move while it runs, and the other modes, not yet)"
+			"title": "a check during execution: a vision model judges the frames an action leaves behind and can stop it (a MotorMind attempt between two segments under --mm-monitor, a policy skill at an env step under --replan-on monitor), or the robot has not moved for K env steps (--replan-on stall); a program, the scripted motions and a runtime's own signals, not yet"
 		},
 		{
 			"id": "mem/history",

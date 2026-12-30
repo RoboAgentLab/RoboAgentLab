@@ -281,6 +281,11 @@ export function code(
 		confirmed?: (code: string) => boolean;
 		/** The tools of the run's harness (../../capabilities/harness.ts), as the session's start read them. */
 		harnessTools?: () => HarnessTool[];
+		/**
+		 * --replan-every steps:<N> (../../planner/replan.ts): the env steps a program may take before it is stopped at its
+		 * next primitive call, and what the result of one that was says.
+		 */
+		replan?: { steps: () => number | undefined; stopped: (tool: string, steps: number) => Json };
 	} = { unitsOn: () => false, privileged: () => false },
 ) {
 	pi.registerFlag("code", {
@@ -398,6 +403,8 @@ export function code(
 	let registered = "";
 	/** Whether the server can rehearse a program, as its preflight said. */
 	let canRehearse = false;
+	/** Whether the server counts a program's env steps, as its preflight said. */
+	let countsSteps = false;
 	/** The episode's rehearsals: how many ran, the simulator steps they took, how many ended with the task solved. */
 	let rehearsed = { used: 0, steps: 0, solved: 0 };
 	/** With several --code-oracle files: what each one's rehearsal gave, and the one that was run. */
@@ -465,6 +472,7 @@ export function code(
 			if (!sent) unsent.abort();
 		};
 		signal?.addEventListener("abort", onAbort, { once: true });
+		const maxSteps = base.replan?.steps();
 		let r: RunResult;
 		try {
 			r = await rpc.call<RunResult>(
@@ -482,6 +490,8 @@ export function code(
 					...(harnessTools.length ? { tools: harnessTools } : {}),
 					// Only for a rehearsal: a server that cannot put its simulator back refuses the keyword.
 					...(rehearse ? { rehearse: true } : {}),
+					// Only with --replan-every steps:<N>, which the start refused for a server that does not count them.
+					...(maxSteps === undefined ? {} : { max_steps: maxSteps }),
 				},
 				(timeout_s + 60) * 1000,
 				[],
@@ -559,6 +569,9 @@ export function code(
 				? `${REHEARSE_TOOL}: the server could not put the simulator back (a primitive is still running): this was a run, and the episode goes on from where it ended`
 				: `${REHEARSE_TOOL}: the server ran the program without rehearsing it: this was a run, and the episode goes on from where it ended`
 			: undefined;
+		// Stopped for the planner to decide again; a rehearsal that ran on the episode is that, too.
+		if (r.limit === "max_steps" && base.replan)
+			Object.assign(report, base.replan.stopped(name, Number(r.steps) || 0));
 		if (stuck) report.error = report.error ? `${stuck}; ${String(report.error)}` : stuck;
 		const details = (observed.details ?? {}) as Json;
 		return {
@@ -586,6 +599,7 @@ export function code(
 		preflighted = false;
 		isolated = null;
 		canRehearse = false;
+		countsSteps = false;
 		rehearsed = { used: 0, steps: 0, solved: 0 };
 		candidates = [];
 		resetToolCalls();
@@ -601,13 +615,16 @@ export function code(
 	 */
 	async function preflight(client: Pick<RpcClient, "call">): Promise<void> {
 		if (!mode() || preflighted) return;
-		let pre: { error?: string | null; isolated?: unknown; uid?: unknown; rehearse?: unknown };
+		type Preflight = {
+			error?: string | null;
+			isolated?: unknown;
+			uid?: unknown;
+			rehearse?: unknown;
+			max_steps?: unknown;
+		};
+		let pre: Preflight;
 		try {
-			pre = await client.call<{ error?: string | null; isolated?: unknown; uid?: unknown; rehearse?: unknown }>(
-				"code.preflight",
-				{},
-				30_000,
-			);
+			pre = await client.call<Preflight>("code.preflight", {}, 30_000);
 		} catch (err) {
 			// Only a server without the method (older, or a stand-in) is let through: its code.run still
 			// refuses on its own. A token refusal, a busy server or a timeout is the server's answer.
@@ -618,6 +635,7 @@ export function code(
 		// True only with the sandbox uid named: a server before this answered isolated true whenever it refused nothing.
 		isolated = pre.isolated === false ? false : pre.isolated === true && typeof pre.uid === "number" ? true : null;
 		canRehearse = pre.rehearse === true;
+		countsSteps = pre.max_steps === true;
 		preflighted = true;
 	}
 	// --code-oracle: the first prompt runs the reference program once, as run_code would; the model is never asked.
@@ -747,6 +765,8 @@ export function code(
 				return "code mode on a real robot needs both --code-real and --operator (every program is then confirmed by the operator)";
 			return rehearseError() ?? oracleError();
 		},
+		/** Whether the env server counts a program's env steps (`max_steps`), once the preflight ran. */
+		countsSteps: () => countsSteps,
 		/** The env server's `code.preflight`, once per session; a real robot calls it before it confirms or resets. */
 		preflight,
 		/**

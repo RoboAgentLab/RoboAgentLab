@@ -68,6 +68,7 @@ function stubPi(values: Record<string, unknown>, cwd: string) {
 			getSessionFile: () => undefined,
 			getSessionId: () => "s",
 		},
+		...(values.ctx as object | undefined),
 	};
 	async function emit(name: string, event: Record<string, unknown> = {}) {
 		let result: any;
@@ -954,4 +955,78 @@ test("--record-dir is refused for a server pi did not start: that one records by
 	assert.deepEqual(s.active(), []);
 	assert.ok(s.notices.some((n) => n.includes("start that one with its own --record-dir")));
 	assert.equal(existsSync(dir), false);
+});
+
+/** A vision model for --replan-on monitor that answers every look with `level`. */
+const eyes = (level: string) => ({
+	model: { provider: "p", id: "eyes", reasoning: false, input: ["text", "image"] },
+	modelRegistry: {
+		streamSimple: () => ({
+			result: async () => ({
+				content: [
+					{
+						type: "text",
+						text: JSON.stringify({ level, finding: "wrong_object", because: "it holds the plate" }),
+					},
+				],
+				stopReason: "stop",
+			}),
+		}),
+	},
+});
+
+test("--replan-every and --replan-on end pi0_pick between env steps, and nothing is sent after the stop", async (t) => {
+	const run = async (values: Record<string, unknown>, fake: Parameters<typeof fakeEnv>[0] = {}) => {
+		const s = await session(t, { vla: "env", ...values }, fake);
+		assert.deepEqual(
+			s.notices.filter((n) => /unavailable/.test(n)),
+			[],
+		);
+		const r = await s.run("pi0_pick", { prompt: "pick up the bowl", max_chunks: 6 });
+		return { s, out: text(r).result, chunks: s.env.calls.filter((c) => c === "env.chunk_step").length };
+	};
+	const off = await run({});
+	assert.deepEqual([off.out.chunks_used, off.chunks, off.s.env.state.steps], [6, 6, 30]);
+	assert.equal("replan" in off.out, false);
+	// The third chunk is sent no longer than what is left of the twelve steps.
+	const steps = await run({ "replan-every": "steps:12" });
+	assert.deepEqual([steps.chunks, steps.s.env.state.steps], [3, 12]);
+	assert.equal(steps.out.success, false);
+	assert.deepEqual(steps.out.replan, {
+		trigger: "steps",
+		reason: "12 env steps of this call have run (--replan-every steps:12)",
+		env_steps: 12,
+		chunks: 3,
+	});
+	const chunks = await run({ "replan-every": "chunks:2" });
+	assert.deepEqual([chunks.chunks, chunks.out.replan.trigger], [2, "chunks"]);
+	// The fake arm never moves under Pi0.5's zero actions.
+	const stall = await run({ "replan-on": "stall:8" });
+	assert.deepEqual([stall.s.env.state.steps, stall.out.replan.trigger], [10, "stall"]);
+	// Under the monitor a chunk goes one action a call, so a stop leaves the rest of it unsent.
+	const seen = await run({ "replan-on": "monitor", ctx: eyes("stop") });
+	assert.equal(seen.out.replan.trigger, "monitor");
+	assert.match(seen.out.replan.reason, /^the monitor stopped the policy \(wrong object\): it holds the plate$/);
+	assert.equal(seen.chunks, seen.s.env.state.steps, "one env step a call");
+	assert.equal(seen.s.env.state.steps, seen.out.replan.env_steps);
+	assert.ok(seen.s.env.state.steps < 30, `${seen.s.env.state.steps} of 30 steps`);
+	await seen.s.emit("agent_start");
+	await seen.s.run("finish", { status: "failure", summary: "stop" });
+	await seen.s.emit("agent_end", { messages: [] });
+	const result = seen.s.entries.find((e) => e.type === RESULT_ENTRY)?.data;
+	assert.equal(result.replan_stops.monitor, 1);
+	assert.ok(result.modules.includes("loop/monitor"));
+	// A task solved on the way is a success, whatever would have fired next.
+	const solved = await run({ "replan-every": "steps:10" }, { successAt: 10 });
+	assert.deepEqual([solved.out.success, "replan" in solved.out], [true, false]);
+	// The doubled tool is the same loop.
+	const d = await session(t, { vla: "env", "replan-every": "steps:7" });
+	assert.equal(text(await d.run("pi0_doubled", { prompt: "both", max_chunks: 3 })).result.replan.env_steps, 7);
+});
+
+test("--replan-every does not start a LIBERO run whose policy tools are left out, nor a VLA-alone one", async (t) => {
+	const none = await session(t, { vla: "off", "replan-every": "steps:5" });
+	assert.match(none.notices.join(" "), /no tool of this run can be stopped while it runs/);
+	const alone = await session(t, { vla: "env", "vla-alone": "pi0", "replan-every": "steps:5" });
+	assert.match(alone.notices.join(" "), /--replan-every cannot run with --vla-alone/);
 });

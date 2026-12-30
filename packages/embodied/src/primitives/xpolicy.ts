@@ -38,6 +38,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { type Static, type TSchema, Type } from "typebox";
 import { python, servicesDir } from "../infra/config.ts";
 import { NdArray, RpcClient } from "../infra/rpc.ts";
+import type { RobotState, RunInput, RunWatch } from "../planner/replan.ts";
 import { frameOf, type Json, message, quatMat, servicesEnv, shutdown } from "../robot.ts";
 
 /** Session entry per connect and per `xpolicy_act`. */
@@ -94,6 +95,19 @@ export type RobotTool = <P extends TSchema>(
 		ctx: ExtensionContext,
 	) => Promise<AgentToolResult<unknown>>,
 ) => void;
+
+/** The arms' poses and grippers of an observation, for the stall rule (../planner/replan.ts). */
+export function robotState(state: Record<string, number[]>): RobotState {
+	const of = (end: string) =>
+		Object.keys(state)
+			.filter((k) => k.endsWith(end))
+			.sort()
+			.map((k) => state[k]);
+	return {
+		poses: of("ee_pose").map((p) => ({ xyz: p.slice(0, 3), quat: p.slice(3, 7) })),
+		grippers: of("ee_joint_state").flat(),
+	};
+}
 
 /** Tools that restore the scene: the policy is prepared and reset again before its next chunk. */
 const RESETS = ["reset", "request_scene_reset"];
@@ -305,6 +319,8 @@ export function xpolicy(
 	tool: RobotTool,
 	name: string,
 	task: () => Record<string, string>,
+	/** --replan-every / --replan-on (../planner/replan.ts): watch one `xpolicy_act`. */
+	watchRun?: (tool: string, input: RunInput) => Promise<RunWatch | undefined>,
 ) {
 	pi.registerFlag("xpolicy", {
 		type: "string",
@@ -392,17 +408,24 @@ export function xpolicy(
 	 * XPolicyLab's deploy loop for `chunks` action chunks, at most `limit` actions (a chunk is cut there):
 	 * what `xpolicy_act` does, and what a VLA-alone run (../planner/vla-alone.ts) repeats. Returns the run.
 	 */
-	async function run(chunks: number, signal?: AbortSignal, limit = Number.POSITIVE_INFINITY) {
+	async function run(chunks: number, signal?: AbortSignal, limit = Number.POSITIVE_INFINITY, watched = false) {
 		const s = current();
 		const rpc = bridge?.rpc;
 		if (!session || !s || !rpc) throw new Error("xpolicy_act needs --xpolicy <ws url> (see the session start)");
 		const live = session;
 		const call = <T = Json>(method: string, kwargs: Json) => rpc.call<T>(method, kwargs, callMs(), [], signal);
 		let policyMs = 0;
+		/** The observation after the last action, when the watch below read it before the policy did. */
+		let seen: XPolicyObs | undefined;
+		const look = async () => {
+			seen ??= await s.observe(signal);
+			return seen;
+		};
 		const update = async () => {
 			const r = await call<{ ms: number }>("xpolicy.update_obs", {
-				obs: wireObs(await s.observe(signal), live.dims),
+				obs: wireObs(await look(), live.dims),
 			});
+			seen = undefined;
 			policyMs += r.ms;
 		};
 		if (live.fresh) {
@@ -415,44 +438,67 @@ export function xpolicy(
 		const sizes: number[] = [];
 		let executed = 0;
 		let stop = "completed";
-		for (let c = 0; c < chunks; c++) {
-			if (s.over()) {
-				stop = "episode_over";
-				break;
-			}
-			await update();
-			const got = await call<{ actions: unknown[]; ms: number }>("xpolicy.get_action", {});
-			policyMs += got.ms;
-			if (!Array.isArray(got.actions) || !got.actions.length)
-				throw new Error("the policy returned an empty action chunk");
-			// The whole chunk is checked before its first action moves the robot.
-			const actions = got.actions.map((a, i) => {
-				try {
-					const parsed = parseAction(a, live.dims, live.type);
-					if (!s.actions.includes(parsed.type))
-						throw new Error(`this robot executes ${s.actions.join(" or ")} actions, not ${parsed.type}`);
-					return parsed;
-				} catch (err) {
-					throw new Error(`action ${i} of the chunk: ${message(err)}`);
+		let instruction = "";
+		const w = watched
+			? await watchRun?.("xpolicy_act", {
+					instruction: () => instruction,
+					state: async () => robotState((await look()).state),
+					views: async () => {
+						const now = await look();
+						instruction = now.instruction;
+						return Object.entries(now.vision).map(([view, v]) => ({ name: view, image: v.color }));
+					},
+				})
+			: undefined;
+		try {
+			for (let c = 0; c < chunks; c++) {
+				if (s.over()) {
+					stop = "episode_over";
+					break;
 				}
-			});
-			sizes.push(actions.length);
-			for (let j = 0; j < actions.length; j++) {
-				if (signal?.aborted) throw new Error("xpolicy_act interrupted");
-				await s.act(actions[j], signal);
-				executed++;
-				if (s.over() || executed >= limit) break;
-				if (j < actions.length - 1) await update();
+				await update();
+				const got = await call<{ actions: unknown[]; ms: number }>("xpolicy.get_action", {});
+				policyMs += got.ms;
+				if (!Array.isArray(got.actions) || !got.actions.length)
+					throw new Error("the policy returned an empty action chunk");
+				// The whole chunk is checked before its first action moves the robot.
+				const actions = got.actions.map((a, i) => {
+					try {
+						const parsed = parseAction(a, live.dims, live.type);
+						if (!s.actions.includes(parsed.type))
+							throw new Error(`this robot executes ${s.actions.join(" or ")} actions, not ${parsed.type}`);
+						return parsed;
+					} catch (err) {
+						throw new Error(`action ${i} of the chunk: ${message(err)}`);
+					}
+				});
+				sizes.push(actions.length);
+				for (let j = 0; j < actions.length; j++) {
+					if (signal?.aborted) throw new Error("xpolicy_act interrupted");
+					await s.act(actions[j], signal);
+					seen = undefined;
+					executed++;
+					if (s.over() || executed >= limit) break;
+					const last = j === actions.length - 1;
+					if (!(last && c === chunks - 1) && (await w?.after(executed, last))) {
+						stop = "replan";
+						break;
+					}
+					if (!last) await update();
+				}
+				live.chunks++;
+				if (stop === "replan") break;
+				if (s.over()) {
+					stop = "episode_over";
+					break;
+				}
+				if (executed >= limit) {
+					stop = "budget";
+					break;
+				}
 			}
-			live.chunks++;
-			if (s.over()) {
-				stop = "episode_over";
-				break;
-			}
-			if (executed >= limit) {
-				stop = "budget";
-				break;
-			}
+		} finally {
+			await w?.end();
 		}
 		live.actions += executed;
 		const done = {
@@ -462,6 +508,7 @@ export function xpolicy(
 			action_type: live.type,
 			policy_ms: Math.round(policyMs),
 			stop_reason: stop,
+			...w?.fields(),
 		};
 		pi.appendEntry(XPOLICY_ENTRY, { kind: "act", requested_chunks: chunks, ...done });
 		return done;
@@ -475,7 +522,7 @@ export function xpolicy(
 			DESCRIPTION,
 			Type.Object({ chunks: Type.Optional(Type.Integer({ minimum: 1, maximum: 200, description: "Default 1" })) }),
 			async ({ chunks = 1 }, signal) => {
-				const done = await run(chunks, signal);
+				const done = await run(chunks, signal, undefined, true);
 				// `run` throws without a spec: one is there.
 				return (current() as XPolicySpec).present({ xpolicy: done });
 			},

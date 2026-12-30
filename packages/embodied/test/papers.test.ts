@@ -637,8 +637,8 @@ test("loop/monitor is partial with its provider: a run lists it with the flag, a
 	const monitor = registry.find((m) => m.id === "loop/monitor");
 	assert.equal(monitor?.state, "partial");
 	// The title names where it runs and what it judges, and what it does not yet.
-	assert.match(monitor?.title ?? "", /MotorMind mode only: a vision model judges the frames the actions leave behind/);
-	assert.match(monitor?.title ?? "", /judging a move while it runs, and the other modes, not yet/);
+	assert.match(monitor?.title ?? "", /a MotorMind attempt between two segments under --mm-monitor, a policy skill/);
+	assert.match(monitor?.title ?? "", /a program, the scripted motions and a runtime's own signals, not yet/);
 	assert.ok(runModules(facts({ motormind: true, monitor: true })).includes("loop/monitor"));
 	assert.ok(!runModules(facts({ motormind: true })).includes("loop/monitor"));
 	// The original runs its monitor and the declared setting does not: the declaration has to say it.

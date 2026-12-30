@@ -31,6 +31,7 @@ import { type Static, type TSchema, Type } from "typebox";
 import { encodePng } from "../../infra/png.ts";
 import { NdArray, type RpcClient } from "../../infra/rpc.ts";
 import type { Move } from "../../modes/units/index.ts";
+import { EVERY_SIGNAL } from "../../planner/replan.ts";
 import { graspAdvisorTool } from "../../primitives/advisor.ts";
 import { depthUrl, registerDepthFlag } from "../../primitives/detections.ts";
 import { eulerXyz, geometryArgs, geometryTools, planRotation, splitImages } from "../../primitives/geometry.ts";
@@ -364,6 +365,7 @@ export default function franka(pi: ExtensionAPI) {
 		video: true,
 		// Observations carry the external camera then the wrist image.
 		vdm: { views: 2, wrist: 1 },
+		replan: { vla_grasp: EVERY_SIGNAL },
 		// --viser: wrist and third-person RGB-D placed by the hand-eye calibration, and the TCP.
 		viser: { source: "franka", env: () => env },
 		// Exploration writes the memory; the robot base ends the evaluation prompt with its section. The guard also opens the step artifacts.
@@ -1246,40 +1248,80 @@ export default function franka(pi: ExtensionAPI) {
 			if (!(max_chunks >= 1 && max_chunks <= 20)) throw new Error("max_chunks must be between 1 and 20");
 			const chunks: Json[] = [];
 			let obs: Json | undefined;
-			for (let i = 0; i < max_chunks; i++) {
-				check(signal);
-				obs ??= await observation();
-				const main = obs.main_images;
-				const states = obs.states;
-				if (!(main instanceof NdArray) || main.shape.length !== 3)
-					throw new Error(`expected [H,W,3] image, got shape [${main?.shape}]`);
-				if (!(states instanceof NdArray) || states.shape.length !== 1)
-					throw new Error(`states must be single-env shape [state_dim]; got [${states?.shape}]`);
-				const wire = {
-					main_images: u8(main).batched(),
-					wrist_images: null,
-					extra_view_images: batchViews(obs.extra_view_images),
-					states: f32(states).batched(),
-					task_descriptions: [prompt || setup?.task.instruction],
-				};
-				const actions = await vla.call<NdArray>("vla.predict", {}, 120_000, [wire, { mode: "eval" }], signal);
-				const chunk = f32(new NdArray(actions.dtype, actions.shape.slice(1), actions.data));
-				if (chunk.shape.length !== 2 || chunk.shape[0] < 1)
-					throw new Error(`vla_grasp expected [chunk, action_dim] actions, got [${chunk.shape}]`);
-				if (!numbers(chunk).every(Number.isFinite)) throw new Error("vla_grasp received non-finite VLA actions");
-				check(signal);
-				const result = await call("env.chunk_step", { actions: chunk, return_all_frames: false }, 300_000, signal);
-				const next = result.observation;
-				remember(Array.isArray(next) ? next.at(-1)?.states : next?.states);
-				chunks.push(result);
-				if (result.terminated || result.truncated) break;
-				obs = next && !Array.isArray(next) && typeof next === "object" ? { ...next } : undefined;
+			let ran = 0;
+			const watch = await robot.replan.watch("vla_grasp", {
+				instruction: prompt,
+				state: async () => {
+					const base = (await call<Json>("env.get_robot_state", {}, 30_000, signal)).raw_base_state as Json;
+					const tcp = vec(base.tcp_pose);
+					return {
+						poses: [{ xyz: tcp.slice(0, 3), quat: tcp.slice(3, 7) }],
+						grippers: base.gripper_position === undefined ? [] : vec(base.gripper_position).slice(0, 1),
+					};
+				},
+				views: async () => {
+					obs ??= await observation();
+					return obs.main_images instanceof NdArray ? [{ name: "main", image: u8(obs.main_images) }] : [];
+				},
+			});
+			try {
+				for (let i = 0; i < max_chunks; i++) {
+					check(signal);
+					obs ??= await observation();
+					const main = obs.main_images;
+					const states = obs.states;
+					if (!(main instanceof NdArray) || main.shape.length !== 3)
+						throw new Error(`expected [H,W,3] image, got shape [${main?.shape}]`);
+					if (!(states instanceof NdArray) || states.shape.length !== 1)
+						throw new Error(`states must be single-env shape [state_dim]; got [${states?.shape}]`);
+					const wire = {
+						main_images: u8(main).batched(),
+						wrist_images: null,
+						extra_view_images: batchViews(obs.extra_view_images),
+						states: f32(states).batched(),
+						task_descriptions: [prompt || setup?.task.instruction],
+					};
+					const actions = await vla.call<NdArray>("vla.predict", {}, 120_000, [wire, { mode: "eval" }], signal);
+					let chunk = f32(new NdArray(actions.dtype, actions.shape.slice(1), actions.data));
+					if (chunk.shape.length !== 2 || chunk.shape[0] < 1)
+						throw new Error(`vla_grasp expected [chunk, action_dim] actions, got [${chunk.shape}]`);
+					if (!numbers(chunk).every(Number.isFinite)) throw new Error("vla_grasp received non-finite VLA actions");
+					check(signal);
+					let result: Json;
+					if (watch) {
+						// The monitor's stop came while the policy was asked: nothing of its answer is run.
+						if (watch.halted()) {
+							await watch.after(ran);
+							break;
+						}
+						const rows = Math.min(chunk.shape[0], watch.left());
+						chunk = f32(NdArray.f32(numbers(chunk).slice(0, rows * chunk.shape[1]), [rows, chunk.shape[1]]));
+						const actions = chunk;
+						// Every frame comes back, so the steps a stopped chunk took are known; the last one is kept.
+						result = await watch.running(env as RpcClient, () =>
+							call("env.chunk_step", { actions, return_all_frames: true }, 300_000, signal),
+						);
+						const frames = result.observation as Json[];
+						ran += frames.length;
+						result = { ...result, observation: frames.at(-1) };
+					} else
+						result = await call("env.chunk_step", { actions: chunk, return_all_frames: false }, 300_000, signal);
+					const next = result.observation;
+					remember(Array.isArray(next) ? next.at(-1)?.states : next?.states);
+					chunks.push(result);
+					if (result.terminated || result.truncated) break;
+					obs = next && !Array.isArray(next) && typeof next === "object" ? { ...next } : undefined;
+					if ((i < max_chunks - 1 || watch?.halted()) && (await watch?.after(ran, true))) break;
+				}
+			} finally {
+				await watch?.end();
 			}
 			return {
 				ok: true,
 				chunks_executed: chunks.length,
 				last_chunk: chunks.at(-1) ?? null,
 				robot_state: await robotState(),
+				...watch?.fields(),
 			};
 		},
 	);

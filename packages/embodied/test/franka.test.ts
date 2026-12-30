@@ -133,12 +133,19 @@ const LIMITS = { max_move_m: 0.04, max_rotate_rad: 0.5, z_floor_m: 0.14, workspa
 async function fakeFranka(
 	limits: Record<string, unknown> = LIMITS,
 	preflight: Record<string, unknown> = { isolated: true, error: null },
+	/** It answers as a VLA server too, and its observations carry the state vector one takes. */
+	vla = false,
 ) {
 	const calls: { method: string; kwargs: Record<string, any> }[] = [];
 	const nd = (shape: number[]) => ({
 		__ndarray__: Buffer.alloc(shape.reduce((a, b) => a * b, 1)).toString("base64"),
 		dtype: "uint8",
 		shape,
+	});
+	const f32 = (v: number[]) => ({
+		__ndarray__: Buffer.from(Float32Array.from(v).buffer).toString("base64"),
+		dtype: "float32",
+		shape: [v.length],
 	});
 	const server = createServer((req, res) => {
 		let body = "";
@@ -153,10 +160,25 @@ async function fakeFranka(
 				result = { ok: true, capabilities: { backend: "rlinf", has_vla: true }, motion_limits: limits };
 			else if (method === "env.reset") result = { ok: true, states: [1, 2] };
 			else if (method === "env.get_observation")
-				result = { main_images: nd([2, 2, 3]), extra_view_images: nd([1, 2, 2, 3]) };
+				result = {
+					main_images: nd([2, 2, 3]),
+					extra_view_images: nd([1, 2, 2, 3]),
+					...(vla ? { states: f32([1, 2]) } : {}),
+				};
 			else if (method === "env.get_robot_state")
 				result = { raw_base_state: { tcp_pose: [0.5, 0, 0.3, 1, 0, 0, 0], gripper_open: true } };
-			else if (method === "env.get_camera_meta") result = null;
+			else if (method === "vla.predict")
+				result = { __ndarray__: Buffer.alloc(4 * 7 * 4).toString("base64"), dtype: "float32", shape: [1, 4, 7] };
+			else if (method === "env.chunk_step") {
+				const n = (kwargs.actions as { shape: number[] }).shape[0];
+				const obs = { main_images: nd([2, 2, 3]), states: f32([1, 2]) };
+				result = {
+					observation: kwargs.return_all_frames ? Array(n).fill(obs) : obs,
+					terminated: false,
+					truncated: false,
+					info: null,
+				};
+			} else if (method === "env.get_camera_meta") result = null;
 			else if (method === "code.api") result = codeApiReply("franka", kwargs.tier);
 			else if (method === "code.preflight") result = preflight;
 			else if (method === "code.run")
@@ -326,4 +348,46 @@ test("franka's tools take their schemas from the manifest; the motion tools call
 		sent.map((c) => c.method),
 		["env.move_delta", "env.close_gripper"],
 	);
+});
+
+test("--replan-every and --replan-on end vla_grasp: the chunk is cut to the steps left, and its frames are counted", async (t) => {
+	const run = async (values: Record<string, unknown>) => {
+		const env = await fakeFranka(LIMITS, undefined, true);
+		t.after(env.close);
+		const dir = mkdtempSync(join(tmpdir(), "franka-py-"));
+		writeFileSync(join(dir, "MEMORY.md"), "# Franka\n");
+		const f = operatorPi(
+			{
+				task: "1",
+				operator: true,
+				"z-floor": "0.14",
+				"env-url": env.url,
+				"robot-vla": env.url,
+				python: fakePython(dir),
+				out: dir,
+				"memory-profile": "local",
+				"memory-dir": dir,
+				...values,
+			},
+			[true],
+		);
+		franka(f.pi);
+		await f.emit("session_start");
+		process.exitCode = undefined;
+		assert.ok(f.active().includes("vla_grasp"), f.notes.join(" "));
+		await f.emit("agent_start");
+		const r = await f.run("vla_grasp", { prompt: "grasp the cup", max_chunks: 4 });
+		const sent = env.calls.filter((c) => c.method === "env.chunk_step").map((c) => c.kwargs);
+		return { text: r.content[0].text as string, sent, rows: sent.map((k) => k.actions.shape[0]) };
+	};
+	const off = await run({});
+	assert.deepEqual(off.rows, [4, 4, 4, 4]);
+	assert.equal(off.sent[0].return_all_frames, false);
+	const steps = await run({ "replan-every": "steps:6" });
+	assert.deepEqual(steps.rows, [4, 2]);
+	assert.equal(steps.sent[0].return_all_frames, true);
+	assert.match(steps.text, /6 env steps of this call have run/);
+	const stall = await run({ "replan-on": "stall:8" });
+	assert.deepEqual(stall.rows, [4, 4]);
+	assert.match(stall.text, /has not moved for 8 env steps/);
 });

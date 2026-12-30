@@ -281,6 +281,53 @@ def test_the_call_budget_and_the_move_cap_refuse():
     assert out["move_m"] == pytest.approx(0.06)
 
 
+def test_max_steps_ends_a_program_at_its_next_call_once_the_env_steps_are_spent():
+    toy = Toy()
+    code = "for i in range(5):\n    move([0.01, 0, 0])\nRESULT = 'all of it'\n"
+    # Each move takes four env steps by the facade's count.
+    r = runner(toy, steps=lambda: 4 * toy.calls.count("move"))
+    out = r.run(code, timeout_s=20, max_steps=6)
+    # The call that crosses the budget runs to its end; the next one is refused.
+    assert toy.calls == ["move", "move"]
+    assert out["status"] == "error" and out["limit"] == "max_steps", out
+    assert "step budget exhausted: 8 env steps taken" in out["error"]
+    assert out["n_calls"] == 2 and out["calls"][2]["refused"]
+    toy.calls.clear()
+    # Four of the five moves spend it exactly: the fifth is refused.
+    assert r.run(code, timeout_s=20, max_steps=16)["n_calls"] == 4
+    toy.calls.clear()
+    whole = r.run(code, timeout_s=20, max_steps=20)
+    assert whole["result"] == "all of it" and "limit" not in whole
+    toy.calls.clear()
+    assert "limit" not in r.run(code, timeout_s=20)
+
+
+def test_max_steps_needs_a_server_that_counts_them():
+    for r in (runner(Toy()), runner(Toy(), steps=lambda: None)):
+        assert "max_steps" not in r.preflight()
+        with pytest.raises(ValueError, match="does not count the env steps"):
+            r.run("look()", max_steps=5)
+    counting = runner(Toy(), steps=lambda: 0)
+    assert counting.preflight()["max_steps"] is True
+    for bad in (0, -1, True, 2.5, "5"):
+        with pytest.raises(ValueError, match="whole number"):
+            counting.run("look()", max_steps=bad)
+
+
+def test_the_facades_step_count_is_what_its_run_hooks_keep():
+    from pi_embodied_services.utils.code_exec import CodeRunMixin
+
+    class Bare(CodeRunMixin):
+        pass
+
+    f = Bare()
+    assert f._code_steps() is None
+    f._steps, f._run_start = 12, 5
+    assert f._code_steps() == 7
+    f._run_steps = 3
+    assert f._code_steps() == 3
+
+
 def test_stdout_and_stderr_are_capped_and_the_result_is_json_able():
     out = runner(Toy()).run(
         "import sys\nprint('x' * 20000)\nprint('e' * 20000, file=sys.stderr)\n"
