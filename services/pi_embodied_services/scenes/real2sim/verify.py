@@ -11,7 +11,8 @@ a hold that needs no tie: RoboSkills, DexAgent, RoboShadow.)
 
 The gripper is the user's own MuJoCo model (:func:`load`), whose fingers collide as slices, since the hull of a whole finger fills the
 opening behind its pad. Without one it is what the recording says of it: two pads that stand where they stood, with nothing
-behind them.
+behind them. Either goes its way as strongly as an arm and no more: where something stands in its way it stays behind. The contacts
+are firmer than in the scene as it is compiled, whose are MuJoCo's defaults: by those a light thing sinks into what it is pressed on.
 
 Needs MuJoCo.
 """
@@ -24,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+from scipy import ndimage
+from scipy.spatial.transform import Rotation
 
 from pi_embodied_services.scenes import compile as compiler
 from pi_embodied_services.scenes import export
@@ -52,13 +55,19 @@ SHUTS, SMOOTH = 0.020, 0.08
 STIFF, DAMPED = 1000.0, 15.0
 #: What pads are to a contact, which no recording measures: sliding, spinning and rolling friction, and the time a contact takes.
 PAD_FRICTION, PAD_SOLREF = (1.5, 0.05, 0.001), (0.004, 1.0)
+#: What everything else is to a contact: the time one takes, and how little it gives. By MuJoCo's defaults 20 N press a carton of 150 g
+#: through a board of 3 cm.
+FIRM = (0.006, 1.0), (0.95, 0.99, 0.001)
 #: Bare pads: their thickness and their weight (m, kg).
 PLATE, PLATE_MASS = 0.006, 0.05
 PADS = ("pad_0", "pad_1")
-#: What a gripper hangs on: its weight and its moment about any axis (kg, kg m2). A light one would be drawn along softly.
-CARRIER = (0.5, 1e-3)
-#: The time a tie takes (s). One drawn along at a steady speed stays behind by twice that, so it is aimed as far ahead.
-DRAWN, HELD = 0.004, 0.006
+#: What a gripper hangs on, as on the end of an arm: its weight and its moment about any axis (kg, kg m2). What it takes up has to be light
+#: beside it, or draws it off its way.
+CARRIER = (1.0, 0.01)
+#: The most it pushes and turns with (N, N m), and how stiffly it follows its way (1/s), whose speed is evened over so many steps.
+PUSHES, TWISTS, FOLLOWS, EVENED = 80.0, 8.0, 150.0, 20
+#: The time the gear between the fingers takes, and a tie (s).
+GEARED, HELD = 0.004, 0.006
 #: The radius of the point distances are measured from (m).
 PROBE = 0.0005
 FILE_BYTES = 1 << 20
@@ -238,7 +247,9 @@ class _Grip:
     """A gripper's places in the compiled model."""
 
     body: int
-    goal: int
+    #: Where its place and turn begin among the scene's, and their speeds.
+    qpos: int
+    dof: int
     drives: list[int]
     #: The bodies of bare pads.
     plates: list[int]
@@ -250,11 +261,12 @@ def _nothing(geom) -> None:
     geom.rgba = [0, 0, 0, 0]
 
 
-def _tie(spec, name: str, kind, a: str, b: str, on: bool) -> None:
+def _tie(spec, name: str, kind, a: str, b: str) -> None:
+    """A tie between two bodies that is off."""
     import mujoco
 
     tie = spec.add_equality(name=name, type=kind, objtype=mujoco.mjtObj.mjOBJ_BODY, name1=a, name2=b)  # fmt: skip
-    tie.active, tie.solref = on, [DRAWN if on else HELD, 1.0]
+    tie.active, tie.solref = False, [HELD, 1.0]
     # Both at one place, in one frame, and a turn weighed as a shift of a metre.
     tie.data = [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1] if kind == mujoco.mjtEq.mjEQ_WELD else [0.0] * 11  # fmt: skip
 
@@ -283,8 +295,8 @@ def _fitted(hand: Hand, gripper: Gripper):
 
 
 class _World:
-    """The compiled scene with every gripper of the recording in it. Each hangs on a body that goes its recorded way, and is
-    tied to every thing by a tie that is off until it is needed."""
+    """The compiled scene with every gripper of the recording in it. Each hangs on a body that is pushed along its recorded way, and
+    is tied to every thing by a tie that is off until it is needed."""
 
     def __init__(self, scene: Scene, recording: Recording, hands: Mapping[str, Hand], start_s: float):  # fmt: skip
         import mujoco
@@ -295,6 +307,8 @@ class _World:
         # A grasp by friction needs contacts that hold sideways as hard as they press.
         spec.option.cone, spec.option.impratio = mujoco.mjtCone.mjCONE_ELLIPTIC, 10
         spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+        for geom in spec.geoms:
+            geom.solref, geom.solimp[:3] = FIRM
         plain = spec.copy().compile()
         # The body of each thing: free, or on the joint of the room that has its name.
         bodies = {}
@@ -315,14 +329,12 @@ class _World:
             own, fit = _fitted(hand, gripper)
             frame = carrier.add_frame(pos=fit[:3, 3], quat=export.quaternion(fit[:3, :3]))  # fmt: skip
             spec.attach(own, prefix=f"pi_{name}/", frame=frame)
-            spec.worldbody.add_body(name=f"pi_{name}_goal", mocap=True, **place)
-            _tie(spec, f"pi_{name}_goal", kinds.mjEQ_WELD, f"pi_{name}", f"pi_{name}_goal", True)  # fmt: skip
             # The fingers are geared together: what stands between them is centred, and neither gives way alone.
             first, second = hand.jaws
             way = [0.0, 1.0] if hand.bare else np.polyfit(first.where(second.at[:, 0]), second.at[:, 1], 1)[::-1]  # fmt: skip
             ends = {"name1": f"pi_{name}/{second.joint}", "name2": f"pi_{name}/{first.joint}"}  # fmt: skip
             gear = spec.add_equality(name=f"pi_{name}_gear", type=kinds.mjEQ_JOINT, objtype=objects.mjOBJ_JOINT, **ends)  # fmt: skip
-            gear.solref, gear.data = [DRAWN, 1.0], [*way, *[0.0] * 9]
+            gear.solref, gear.data = [GEARED, 1.0], [*way, *[0.0] * 9]
             for jaw in hand.jaws:
                 at = f"pi_{name}/{jaw.joint}"
                 drive = spec.add_actuator(name=at, target=at, trntype=mujoco.mjtTrn.mjTRN_JOINT)  # fmt: skip
@@ -331,7 +343,7 @@ class _World:
                 drive.biasprm[1], drive.biasprm[2] = -stiff, -damped
                 drive.forcelimited, drive.forcerange = True, [-1.0, 1.0]
             for thing, (body, kind) in bodies.items():
-                _tie(spec, f"pi_{name}_has_{thing}", kind, f"pi_{name}", body, False)  # fmt: skip
+                _tie(spec, f"pi_{name}_has_{thing}", kind, f"pi_{name}", body)  # fmt: skip
         try:
             self.model = model = spec.compile()
         except ValueError as e:
@@ -344,7 +356,8 @@ class _World:
         self.grips = {
             name: _Grip(
                 int(model.body(f"pi_{name}").id),
-                int(model.body(f"pi_{name}_goal").mocapid[0]),
+                int(model.jnt_qposadr[model.body(f"pi_{name}").jntadr[0]]),
+                int(model.body(f"pi_{name}").dofadr[0]),
                 [int(model.actuator(f"pi_{name}/{j.joint}").id) for j in hands[name].jaws],
                 [int(model.body(f"pi_{name}/{n}").id) for n in PADS] if hands[name].bare else [],
             )
@@ -363,12 +376,35 @@ class _World:
     def pose(self, body: int) -> np.ndarray:
         return rigid.motion(self.data.xmat[body].reshape(3, 3), self.data.xpos[body])
 
-    def aim(self, name: str, base_at: np.ndarray, width: float, shut: float, most: float) -> None:  # fmt: skip
-        """Where a gripper is drawn to, how wide it stands, by how much further shut its fingers want to be (m, each), and
-        the newtons each may use for it."""
+    def push(self, ways: Mapping[str, tuple[np.ndarray, np.ndarray]]) -> list[str]:
+        """Pushes each gripper to where it is to be now, at the speed it has there (m/s, and rad/s about its own axes). Those that
+        would need more than they have."""
+        model, data = self.model, self.data
+        want, force = np.zeros(model.nv), np.zeros(model.nv)
+        for name, (at, speed) in ways.items():
+            grip, turn = self.grips[name], np.zeros(9)
+            place, k = data.qpos[grip.qpos :][:7], slice(grip.dof, grip.dof + 6)
+            self.mujoco.mju_quat2Mat(turn, place[3:])
+            off = Rotation.from_matrix(turn.reshape(3, 3).T @ at[:3, :3]).as_rotvec()
+            off = np.concatenate([at[:3, 3] - place[:3], off])
+            want[k] = FOLLOWS**2 * off + 2 * FOLLOWS * (speed - data.qvel[k])
+        self.mujoco.mj_mulM(model, data, force, want)
+        short = []
+        for name in ways:
+            k = self.grips[name].dof
+            for part, most in ((slice(k, k + 3), PUSHES), (slice(k + 3, k + 6), TWISTS)):  # fmt: skip
+                needs = float(np.linalg.norm(force[part]))
+                if needs > most:
+                    force[part] *= most / needs
+                    short.append(name)
+                # What holds it up against its own weight is not part of that.
+                data.qfrc_applied[part] = force[part] + data.qfrc_bias[part]
+        return short
+
+    def grip(self, name: str, width: float, shut: float, most: float) -> None:
+        """How wide a gripper stands, by how much further shut its fingers want to be (m, each), and the newtons each may use
+        for it."""
         grip, model, data = self.grips[name], self.model, self.data
-        data.mocap_pos[grip.goal] = base_at[:3, 3]
-        self.mujoco.mju_mat2Quat(data.mocap_quat[grip.goal], base_at[:3, :3].ravel())
         if grip.plates:
             for body, face in zip(grip.plates, self.grippers[name].pads.faces(width)):
                 model.body_pos[body] = face[:3, 3]
@@ -472,6 +508,13 @@ def _pressing(gripper: Gripper, times: np.ndarray, spans: list[tuple[float, floa
     return SHUTS * on, np.where(on > 0, np.minimum((1 - on) * FREE + press, FREE), FREE)
 
 
+def _speeds(at: np.ndarray, dt: float) -> np.ndarray:
+    """How fast something goes that is at ``at`` (N, 4, 4) one step after the other: m/s, and rad/s about its own axes."""
+    turns = Rotation.from_matrix((rigid.inverse(at[:-1]) @ at[1:])[:, :3, :3]).as_rotvec() / dt  # fmt: skip
+    out = np.concatenate([np.gradient(at[:, :3, 3], dt, axis=0), np.concatenate([turns, turns[-1:]])], axis=1)  # fmt: skip
+    return ndimage.uniform_filter1d(out, EVENED, axis=0, mode="nearest")
+
+
 def _onto(now: np.ndarray, want: np.ndarray, since: np.ndarray, middle: np.ndarray) -> np.ndarray:  # fmt: skip
     """The places a held thing is led through, so long after the hold began (s): from where it is, ``now``, to where it is to be."""
     far = float(np.linalg.norm(rigid.put(now, middle) - rigid.put(want[0], middle)))
@@ -490,8 +533,11 @@ def replay(scene: Scene, recording: Recording, track: Track, *, hands: Mapping[s
     first = {n: world.pose(k) for n, k in world.things.items()}
     ways = guide.Guide(track, recording.grippers, {n: data.xipos[k].copy() for n, k in world.things.items()})  # fmt: skip
     dt = float(model.opt.timestep)
-    times = start + np.arange(max(round((end - start) / dt), 1)) * dt
-    ahead = {n: g.at(times + 2 * DRAWN) for n, g in recording.grippers.items()}
+    times = start + np.arange(max(round((end - start) / dt), 2)) * dt
+    base = {n: g.at(times) for n, g in recording.grippers.items()}
+    speed = {n: _speeds(at, dt) for n, at in base.items()}
+    for n, grip in world.grips.items():
+        data.qvel[grip.dof :][:6] = speed[n][0]
     width = {n: g.width_at(times) for n, g in recording.grippers.items()}
     press = {n: _pressing(g, times, [(h.from_s, h.to_s) for h in track.holds.get(n, [])], tied) for n, g in recording.grippers.items()}  # fmt: skip
     #: What begins and ends when.
@@ -506,10 +552,11 @@ def replay(scene: Scene, recording: Recording, track: Track, *, hands: Mapping[s
     leads: dict[str, tuple[int, np.ndarray]] = {}
     rows = {"time": [], **{n: [] for n in (*world.things, *world.grips)}}
     lag = {n: [] for n in world.grips}
+    held_up = dict.fromkeys(world.grips, 0.0)
     whole = True
     for i, now in enumerate(times):
         for n in world.grips:
-            world.aim(n, ahead[n][i], float(width[n][i]), float(press[n][0][i]), float(press[n][1][i]))  # fmt: skip
+            world.grip(n, float(width[n][i]), float(press[n][0][i]), float(press[n][1][i]))  # fmt: skip
         for n in [n for n, until in open_until.items() if until <= now]:
             world.let_go(n)
             del open_until[n]
@@ -543,6 +590,8 @@ def replay(scene: Scene, recording: Recording, track: Track, *, hands: Mapping[s
             for n, grip in world.grips.items():
                 rows[n].append(world.pose(grip.body))
                 lag[n].append(float(np.linalg.norm(data.xpos[grip.body] - recording.grippers[n].at(now)[:3, 3])))  # fmt: skip
+        for n in set(world.push({n: (base[n][i], speed[n][i]) for n in base})):
+            held_up[n] += dt
         mujoco.mj_step(model, data)
         a, b = data.contact.geom[: data.ncon].T if data.ncon else (np.zeros(0, int),) * 2  # fmt: skip
         for x, y in ((a, b), (b, a)):
@@ -556,6 +605,7 @@ def replay(scene: Scene, recording: Recording, track: Track, *, hands: Mapping[s
         "whole": whole,
         "hands": {n: h.of for n, h in hands.items()},
         "behind_mm": {n: round(float(np.percentile(x, 95)) * 1000, 1) for n, x in lag.items()},
+        "held_up_s": {n: round(s, 2) for n, s in held_up.items()},
         "on_the_room_s": {n: round(float(s), 2) for n, s in zip(recording.grippers, on_room)},
     }  # fmt: skip
     stack = lambda names: {n: np.array(rows[n]) for n in names}  # noqa: E731

@@ -1287,7 +1287,7 @@ second way to do it. The code is written here; the works' methods are what it fo
 | `colliders` | One hull where that is the shape, else convex pieces by CoACD from coarse to fine, until the hollows stay open, nothing sticks out and nothing is missed; flat sides are made flat | SceneRig, SimFoundry, EmbodiedSWE, EnRealWorld, LiteReality-Agent, RoboShadow, InSpatio-R2S2R, DexAgent |
 | `room` | The depth of all pictures without the things is one surface. What is flat in it becomes slabs, the rest convex pieces, and what a picture looks through stays open | EmbodiedSWE, StageCraft, LiteReality-Agent, HomeBody, SceneRig, RoboSkills (OpenRoboKit) |
 | `scene` | The pictures become textures, the material gives density and friction, overlaps are parted, and everything comes to rest before it is written as asset records and a scene spec | RoboSkills (OpenRoboKit), SceneRig, LiteReality-Agent, SimFoundry, DexAgent, Agentic Real2Sim, InSpatio-R2S2R |
-| `replay` | The recorded grippers go their ways through the scene twice. First what they carried is tied to them and led along its recorded way until they let it go; then friction alone has to hold it. For either it counts the seconds a thing went with its gripper, those it was within 3 cm and 30 degrees of its recorded way, and how far it was from that in the end | RoboSimStudio, DexAgent, RoboShadow, RoboSkills (OpenRoboKit), Real2SimLab, Video2World |
+| `replay` | The recorded grippers go their ways through the scene twice, with the strength of an arm (80 N), so that they stay behind where something is in their way. First what they carried is tied to them and led along its recorded way until they let it go; then friction alone has to hold it. For either it counts the seconds a thing went with its gripper, those it was within 3 cm and 30 degrees of its recorded way, and how far it was from that in the end | RoboSimStudio, DexAgent, RoboShadow, RoboSkills (OpenRoboKit), Real2SimLab, Video2World |
 
 Of the other catalogued works of this kind ABot-N1, EmbodiVerse, Gemini Robotics Plugin for Antigravity, Nebius Physical AI, Recova, RoboUniverse-10K, RobotAgentBench, RobotArena Infinity, RobotArena∞ 360 and SkillWeaver publish no code that rebuilds a scene; BART (Berkeley Agentic Robotics Toolkit) rebuilds a scene by RoboSimStudio, which is above; Code2RSI, DemoFoundry, Genie Sim, PyRUA-DataFarm, RoboBuilder and STRING have an agent write the scene as a program, which leaves no function to take over; Articulate-Anything, DiagGen and RoboSimGS have a model name the parts, the joints or the materials of one object: here the list of things does; EMPIRIC, LLMPhy and Swim2Real fit a simulator's numbers to a motion: not in the module yet; IKER writes a reward in a scene it is given; ChatSim and DrivingBench are about driving.
 
@@ -1303,7 +1303,8 @@ nothing. A stored `scene` record has a
 Without `--gripper` a recorded gripper is its two pads in the replay. With `--gripper <name>=<file>` it is a MuJoCo model
 of the user's own (`scenes/real2sim/verify.py` states the file: the model, the body the track is of, the joint of each
 finger with its places by opening). Each finger's collision mesh is cut into slices, because the hull of a whole finger
-fills the opening behind its pad.
+fills the opening behind its pad. The contacts of the replay are firmer than those of the scene as it is compiled, which are MuJoCo's
+defaults as in every scene here: by those 20 N press a carton of 150 g through a board of 3 cm.
 
 The job runs on the CPU. `--device cuda` draws through nvdiffrast instead, which NVIDIA licenses for non-commercial use
 only; SAM 3D Objects uses it too. That model's code and weights are under the SAM License, and the weights are gated: ask for

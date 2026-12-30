@@ -62,7 +62,7 @@ def test_a_tied_thing_goes_where_the_recording_took_it(bench):
     assert np.allclose(end[:2, 3], made.CAN_LATER[:2, 3], atol=1e-3)
     assert end[2, 2] > 0.9999
     # The gripper is where the recording has it at every moment, not behind.
-    assert max(got["behind_mm"].values()) < 1
+    assert max(got["behind_mm"].values()) < 1 and got["held_up_s"] == {"right": 0.0}
 
 
 def test_friction_alone_carries_it_too(bench):
@@ -158,6 +158,27 @@ def test_a_drawer_is_pulled_open_with_what_lies_in_it(parts, tmp_path):
         way = run.things[name][:, 0, 3] - run.things[name][0, 0, 3]
         assert way[-1] == pytest.approx(0.15, abs=most / 1000), name
     assert {p["thing"]: p["moved"] for p in said["places"]} == {"tray": True, "block": True}  # fmt: skip
+
+
+def test_a_gripper_does_not_press_a_thing_through_the_board(bench):
+    whole, rec, followed, shift = bench
+    # It comes down on the carton from above, and its way goes on through that for another 4 cm and more.
+    top = (shift @ made.CARTON_AT)[:3, 3] + [0, 0, made.CARTON[2] / 2]
+    down = rigid.motion(np.diag([1.0, -1.0, -1.0])) @ rigid.motion(shift=[0, 0, -0.12])
+    at = lambda z: rigid.motion(shift=top + [0, 0, z]) @ down  # noqa: E731
+    t = np.arange(0, 2.01, 0.02)
+    base = rigid.between(np.array([0.0, 1.0]), np.array([at(0.04), at(-0.04)]), t)
+    moved = rec.moved(np.eye(4))
+    moved.grippers = {"right": replace(rec.grippers["right"], time_s=t, base=base, width=np.full(len(t), 0.05), force=np.zeros(len(t)))}  # fmt: skip
+    alone = replace(followed, holds={"right": []}, span=(0.0, 2.0))
+    run = verify.replay(whole, moved, alone)
+    got = verify.report(run, alone)
+    assert got["whole"] and got["held_up_s"]["right"] > 0.8
+    # The tips of the pads are 1.5 cm below their middles, which were to be 4 cm below the top.
+    assert got["behind_mm"]["right"] == pytest.approx(55, abs=8)
+    # The carton gives, as things do in MuJoCo, and is not pressed through the board, which is 3 cm thick.
+    carton = run.things[made.STAYS][:, 2, 3]
+    assert (carton - carton[0]).min() > -0.022
 
 
 def test_what_the_fingers_miss_is_not_carried(bench):
