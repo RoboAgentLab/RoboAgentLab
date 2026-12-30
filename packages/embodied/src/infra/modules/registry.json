@@ -559,12 +559,12 @@
 		{
 			"id": "infra/gen_task",
 			"state": "partial",
-			"title": "task generation"
+			"title": "task generation (an instruction, a checker and an expert for a gymnasium environment that exists, admitted when they agree; or a task with its scene of infra/gen_scene, the PiTask-v0 environment: a goal and rules as data over the scene's things, optional reward, success, observation and reset functions run in a process under a uid of their own, admitted gate by gate: the scene stands, a seed repeats, the goal is unmet at the start, by nobody acting and by a random policy, and met by the expert; a model's proposals on a scene not yet run, curricula, novelty beyond an exact repetition, retrieval of earlier tasks, terrains and other simulators not yet)"
 		},
 		{
 			"id": "infra/gen_checker",
 			"state": "partial",
-			"title": "success-checker generation"
+			"title": "success-checker generation (a check(observations, actions, infos) over an episode; or a goal as data over a generated scene: relations of contact, containment, distance, joints, motion and rest, put together by all, any, not, order and time, with rules that must never be broken; graded scores, rubrics and a model as the judge not yet)"
 		},
 		{
 			"id": "infra/gen_scene",

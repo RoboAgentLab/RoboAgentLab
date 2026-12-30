@@ -89,6 +89,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { join } from "node:path";
 import { isBodyAsset } from "./asset.ts";
 import { COMPARED, compositionDiff, type EvalReport, reportRate } from "./eval-report.ts";
+import { isSceneTask } from "./gen-env.ts";
 import { changedFlags, changedTools, type Harness, readHarnessRecord } from "./harness.ts";
 import { GATES } from "./modules/index.ts";
 import { canonical, hasArtifact, type Kind, kindOfId, readArtifact } from "./records.ts";
@@ -460,7 +461,8 @@ function ranWith(store: string, r: Revision, x: Report, role: string) {
 /**
  * Who judged the report of an `environment` revision's generated candidate, as a clause of the decision's reason. A
  * training's report names its judge among its params (./rl-report.ts): for a `task` it must be the task's own checker,
- * for a `scene` the environment's own success flag, and a report judged otherwise decides nothing. Null for any other
+ * for a `scene`, and for a `task` on a scene, whose goal its environment holds (./gen-env.ts), the environment's own
+ * success flag, and a report judged otherwise decides nothing. Null for any other
  * candidate (only an `environment` revision takes a task or a scene: CANDIDATE_KINDS).
  *
  * A report that names no judge is of episodes an agent ran, stored by eval-report.mjs, whose --parent is taken on
@@ -479,13 +481,13 @@ function ownJudge(store: string, r: Revision, x: Report, compared: boolean): str
 			`${x.id} (the candidate) names no judge: nothing checked that its episodes ran in the ${kind}. A ${kind} is decided on the report of a policy trained on it, which rl-report.mjs --parent ${r.candidate} writes once the job's account is that ${kind}'s`,
 		);
 	}
+	const body = readArtifact<{ checker_sha256: string }>(store, r.candidate).body;
 	const [want, what] =
-		kind === "task"
-			? [
-					`checker:${readArtifact<{ checker_sha256: string }>(store, r.candidate).body.checker_sha256}`,
-					"the task's own checker",
-				]
-			: ["env", "the environment's own success flag"];
+		kind === "scene"
+			? ["env", "the environment's own success flag"]
+			: isSceneTask(body)
+				? ["env", "the task's own goal"]
+				: [`checker:${body.checker_sha256}`, "the task's own checker"];
 	if (judge !== want) throw new Error(`${x.id} (the candidate) was judged by ${judge}, not by ${what} (${want})`);
 	return `judged by ${what} (${want}): it shows the ${kind} can be solved, not that it is a good one`;
 }

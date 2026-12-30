@@ -850,6 +850,16 @@ def sandbox_uid() -> int | None:
             return None
         _sandbox_uid = uid
         return _sandbox_uid
+    taken = take_uid()
+    if taken is None:
+        return None
+    _sandbox_lock, _sandbox_uid = taken
+    return _sandbox_uid
+
+
+def take_uid() -> tuple[int, int] | None:
+    """A uid of the sandbox's range that no server holds and no process has, with the lock that holds it: a file
+    descriptor, and the uid is free again once it is closed. None when there is none. For a root server on Linux."""
     import fcntl
 
     lock_dir = "/run/lock" if os.path.isdir("/run/lock") else tempfile.gettempdir()
@@ -866,8 +876,7 @@ def sandbox_uid() -> int | None:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
             continue
-        _sandbox_lock, _sandbox_uid = fd, uid
-        return uid
+        return fd, uid
     return None
 
 

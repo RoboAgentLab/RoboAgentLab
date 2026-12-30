@@ -11,7 +11,7 @@
 # model (tests/test_scenes.py's audit, PiScene-v0 and job half, tests/test_asset_check.py's checks and job,
 # tests/test_capture.py, two of tests/test_touch.py, tests/test_bodies.py's body job, PiSwimmer-v0 and training half,
 # tests/test_libero_msp_env.py's planning world, grip and touch, the MuJoCo halves of tests/test_asset_record.py,
-# tests/test_asset_import.py and tests/test_variants.py) skip there. The second run is those nine files again on an
+# tests/test_asset_import.py, tests/test_variants.py and tests/test_scene_task.py) skip there. The second run is those ten files again on an
 # interpreter the pin has wheels for (uv fetches Python 3.12 when the runner has none), so the audit, the checks of an articulated asset, the capture of a scene and its way back,
 # the body job and the environments are exercised wherever this script runs. They step physics or cast rays and render
 # nothing, and MUJOCO_GL=disable says so to MuJoCo: tests/test_touch.py imports the robots' env servers, which default
@@ -26,7 +26,7 @@ if [ "$#" -eq 0 ]; then
 		--with pytest-timeout --with pyyaml --with scipy --with omegaconf --with msgpack --with pillow --with pyarrow \
 		--with gymnasium python -m pytest -q tests/test_scenes.py tests/test_asset_check.py \
 		tests/test_capture.py tests/test_touch.py tests/test_bodies.py tests/test_libero_msp_env.py \
-		tests/test_asset_record.py tests/test_asset_import.py tests/test_variants.py
+		tests/test_asset_record.py tests/test_asset_import.py tests/test_variants.py tests/test_scene_task.py
 fi
 uvx ruff check .
 uvx ruff format --check .

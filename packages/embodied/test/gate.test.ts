@@ -970,6 +970,28 @@ test("an environment revision keeps a task or scene when the policy trained on i
 	assert.equal(s.decision, "accepted");
 });
 
+test("a task on a scene is judged by its environment, which holds the task's goal", () => {
+	const { dir } = environments();
+	const made = makeArtifact("task", { env: "PiTask-v0", assets: { task: "d".repeat(64) }, instruction: "Lift.", horizon: 50, scene_sha256: "e".repeat(64) }, { pipeline: "infra/gen_task" }); // biome-ignore format: one line
+	const task = writeArtifact(dir, made).record.id;
+	const rev = (threshold: number) =>
+		propose(dir, { kind: "environment", candidate: task, gate: { type: "train_success", episodes: 5, threshold } });
+	const kept = decide(dir, rev(0.8).id, [trained(dir, [task], W(8))]);
+	assert.deepEqual(
+		[kept.decision, kept.reason],
+		[
+			"accepted",
+			"without a suite (train_success): candidate 80.0%, at least the threshold 80.0%; judged by the task's own goal (env): it shows the task can be solved, not that it is a good one",
+		],
+	);
+	const by = rev(0.7).id;
+	assert.throws(
+		() => decide(dir, by, [trained(dir, [task], W(10), CHECKER)]),
+		new RegExp(`was judged by checker:${CHECKER}, not by the task's own goal \\(env\\)$`),
+	);
+	assert.equal(readRevision(dir, by).decision, "pending");
+});
+
 test("the judge's clause is an environment revision's alone: other decisions read as they did", () => {
 	// A reward revision on a training's report (which names a judge): no clause.
 	const { dir, ids } = store("reward", 2);
