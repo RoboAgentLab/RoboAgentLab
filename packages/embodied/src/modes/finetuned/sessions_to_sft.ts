@@ -39,6 +39,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parseSessionEntries, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { claimedSuccess } from "../../infra/admit.ts";
 import { hasSessionHeader, isSessionFile } from "../../infra/session-files.ts";
 import {
 	loadManifest,
@@ -104,29 +105,12 @@ const custom = (entries: SessionEntry[], type: string): Json[] =>
 	entries.flatMap((e) => (e.type === "custom" && e.customType === type ? [(e.data ?? {}) as Json] : []));
 
 /**
- * Whether the environment or the operator judged the run a failure: `success` (not where the row says it is not known),
- * `terminated` where a robot reports its success so (LIBERO), or an operator's verdict. A row without any is not judged.
- */
-function judgedFailed(r: Json): boolean {
-	const known = r.success_known !== false && typeof r.success === "boolean";
-	if (known ? r.success === false : r.success === undefined && r.terminated === false) return true;
-	return typeof r.operator_verdict === "string" && r.operator_verdict !== "success";
-}
-
-/**
- * Whether the run succeeded: its result claims success, is not judged a failure and has no env or planner error, and
- * its planner's last reply held no tool call left unparsed in its text (such a reply is no sample to learn from).
+ * Whether the run succeeded: the teacher-session rule of the admission module (../../infra/admit.ts
+ * `claimedSuccess`: its result claims success, is not judged a failure by the environment or the operator, has no
+ * env or planner error, and its planner's last reply held no tool call left unparsed in its text).
  */
 export function succeeded(entries: SessionEntry[]): boolean {
-	const r = custom(entries, RESULT_ENTRY).pop();
-	return (
-		!!r &&
-		r.claimed === "success" &&
-		!judgedFailed(r) &&
-		r.env_error !== true &&
-		!r.planner_error &&
-		r.planner_unparsed_call !== true
-	);
+	return claimedSuccess(custom(entries, RESULT_ENTRY).pop());
 }
 
 /** The task text as the provider words it: the robot_task entry's fields, `key value, ...`. */
