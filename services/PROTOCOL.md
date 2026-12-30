@@ -69,7 +69,7 @@ Every service except the LingBot-VLA launcher speaks the same JSON-over-HTTP RPC
 
 Service names: `libero-env`, `robocasa-env`, `maniskill-env`, `metaworld-env`, `genesis-env`, `rldx-vla`,
 `robotwin-env`, `robolab-env`, `robodojo-env`, `behavior-env`, `humanclaw-env`, `franka-env`, `dual-franka-env`, `franka-polymetis-env`, `ur5e-env`, `pi05-vla`, `sam3`, `molmo`,
-`unidepth`, `openvla`, `openvla-oft`, `gr00t`, `ik`, `asr`, `embed`, `xpolicy-bridge` (`xpolicy.*`, see
+`unidepth`, `openvla`, `openvla-oft`, `gr00t`, `ik`, `asr`, `embed`, `detector`, `xpolicy-bridge` (`xpolicy.*`, see
 `components/xpolicy_bridge.py`).
 
 ### `stop` semantics
@@ -1042,6 +1042,17 @@ dropped since the previous one. Ids are never reused within a server process.
 filled with the UniDepth estimate scaled to their overlap; a camera without depth takes the
 estimate as-is), so later `env.segment` calls project through it.
 
+With `--detector` (the env servers that serve `env.detect`; not the Franka ones) there are three more, whose ids and
+results are `env.detect`'s. Its value is the URL of a detector server, `given` (the caller finds the boxes) or `sam3`
+(`env.segment_at` only). `capabilities.perception.detector` then has the detector's `detect.info` (or `{"provider":
+"given" | "sam3"}`) and `sam3_model`, or `error` / `sam3_error` where a server does not answer.
+
+| method | args | result |
+|---|---|---|
+| `env.detect_objects` | `camera`, kw `phrases` [str], `min_score=null` (the detector's own), `all=false` (the best of each phrase), `masks=false`; with `given`: `boxes` `[{"box" [x0, y0, x1, y1] pixels, "phrase", "score"?}]` and the `observation` they were found on, instead of `phrases` | as `env.detect`, a detection with `phrase`, `text`? and `region`: `mask` (`masks=true`: cut out of the box by SAM 3's box prompt, `mask_score`) or `box` (no mask; `centroid_rc` is the box's centre, `depth_m` the median over its middle third; `plan_grasp` refuses it). `left_out`: boxes past the best 24; `unsegmented`: boxes SAM 3 cut nothing out of |
+| `env.segment_at` | `camera`, kw `points` `[[row, col], ...]`, `labels` (1 / 0), `box`, `prompt` (with points: its best mask, corrected), `min_score=0.2`; needs `--sam3` | as `env.detect`, one detection |
+| `env.detector_frame` | `camera`; only with `given` | `{"observation", "rgb" uint8[H,W,3], "invalidated"}` |
+
 Every other env server (the simulators, Piper, UR5e) serves the same primitives with the same
 `--sam3` / `--unidepth` flags, the segmentation under the name `env.detect` (their own
 `env.segment`, where they have one, is the code-mode primitive). The simulators render the
@@ -1128,13 +1139,16 @@ Same method names; poses are reported in the `right_base` frame. `arm` is `"left
 | rldx-vla | `vla.get_modality_config` | - | `{"video_delta_indices": [int], "hist_maxlen": int}` |
 | rldx-vla | `vla.predict` | `obs_dict`, `options` (must not contain `session_ids`; optional `"seed": int`) | dict of action arrays |
 | rldx-vla | `vla.reset_session` | - | `{"ok": true}` |
-| sam3 | `sam3.segment` | `image_base64` (PNG/JPEG bytes), exactly one of kw `text_prompt` str or `point` `[row, col]`, `min_score=0.2`, `all=false` | `{"found", "score"?, "box"?, "mask_png_base64"?, "mask_shape"? [H,W], "reason"?}`; with `all=true`: `{"found", "count", "detections": [{"index", "score", "box"?, "area_px", "mask_png_base64", "mask_shape"}], "reason"?}`, best first, every non-empty mask at or above `min_score` (a point prompt gives SAM3's three multimask candidates) |
+| sam3 | `sam3.segment` | `image_base64` (PNG/JPEG bytes), one prompt: kw `text_prompt` str; `point` `[row, col]`; `points` `[[row, col], ...]` with `labels` (1 on the object, 0 off it; all 1 without); `box` `[x0, y0, x1, y1]` pixels, with or without `points`; or `text_prompt` with `points`, which correct the best text mask; `min_score=0.2`, `all=false` | `{"found", "score"?, "box"?, "mask_png_base64"?, "mask_shape"? [H,W], "reason"?}`; with `all=true`: `{"found", "count", "detections": [{"index", "score", "box"?, "area_px", "mask_png_base64", "mask_shape"}], "reason"?}`, best first, every non-empty mask at or above `min_score` (a point prompt gives SAM3's three multimask candidates; `points` and `box` one mask without `all`, those three with it) |
+| sam3 | `sam3.info` | - | `{"model", "prompts"}`: `model` is the checkpoint's file name and the first 16 hex of its SHA-256, computed at the first call (as long as reading the file takes) |
 | molmo | `molmo.ground` | `image_base64`, `query` str | `{"point_xy"? [x, y] pixels, "answer", "image_size" [W, H]}` (byte-identical on both backends) |
 | molmo (`--model molmopoint`) | `molmo.ground_set` | `images_base64` list of 1-4 base64 PNG/JPEG (Image 1, 2, ... in the prompt), `query` str (the pointing prompt as authored) | `{"points": [{"id", "image_index" (0-based), "pixel_x", "pixel_y"}], "point_count", "answer", "image_sizes" [[W, H], ...], "coordinate_convention"}` |
 | unidepth | `depth.estimate` | `rgb` uint8[H,W,3] (or base64 PNG/JPEG), kw `K` 3x3 pinhole intrinsics of that image or null | `{"depth" float32[H,W] metres (0 = none), "confidence"? float32[H,W], "model", "resolution_level", "used_intrinsics", "valid_ratio", "depth_range_m", "inference_s"}` |
 | asr | `asr.transcribe` | exactly one of kw `wav_base64` (the WAV file's bytes) or `path` (a WAV on the server's host), kw `language=null` (a code such as `en`; null: the model's own) | `{"text", "segments": [{"start_s", "end_s", "text"}], "language", "duration_s", "gated", "model"}`: 16-bit PCM, mono or stereo (mixed to mono), any rate (resampled to 16 kHz); another encoding, sample width or channel count is an error, so is a data chunk shorter than its header says; a clip whose loudest 20 ms is below `--silence-dbfs` (-50) is gated: the model does not run, and the reply has `gated` true, `model` null and empty `text` and `segments`; a clip the model ran on and found no words in has empty `text` with `gated` false and its `model` |
 | embed | `embed.info` | - | `{"model", "dim", "max_tokens"}`: `model` is the model's name and the first 16 hex of a SHA-256 over its weights |
 | embed | `embed.encode` | `texts` (1 to 256 non-empty strings), `kind` `query` \| `passage` | `{"vectors" float32[texts, dim] (each of length 1), "model", "cut"}`: `cut` counts the texts longer than the 512 tokens the model reads |
+| detector | `detect.info` | - | `{"provider" (`grounding-dino` \| `owlv2`), "model" (its name and the first 16 hex of a SHA-256 over its weights), "box_threshold", "text_threshold" (null for owlv2), "nms_iou"}`: what a call without its own thresholds uses |
+| detector | `detect.boxes` | `image_base64` (PNG/JPEG bytes), `phrases` (1 to 32 different strings), kw `box_threshold=null`, `text_threshold=null` (grounding-dino), `all=true` | `{"detections": [{"box" [x0, y0, x1, y1] (pixels of the image sent, clipped to it), "score", "phrase", "phrase_index", "text"? (grounding-dino: the phrase's words at or above the text threshold)}], "provider", "model", "image_size" [W, H], "reason"?}`, best first; `all=false` keeps the best box of each phrase |
 | ik | `ik.robots` | - | `{"backend": "pyroki" \| "curobo", "robots": {name: {"description", "ee_link", "tool_offset_xyz", "arm_joints", "fixed_joints", "home_q", "note", "loaded"[, "lower", "upper"][, "curobo_config", "supported"]}}}` |
 | ik | `ik.solve` | `robot` str, `target_pose` (`{"pos": [x, y, z], "quat_xyzw": [...]}` or flat `[x, y, z, qx, qy, qz, qw]`, TCP in the robot base frame, m), kw `seed_q=null` (arm joints, rad) | `{"robot", "q": [arm joints] \| null, "ok", "error" str \| null, "position_err" m, "orientation_err" rad, "solve_ms"}` plus `seeds_tried` (pyroki) or `self_collision_checked` (curobo); `ok` needs both errors within `--pos-tol` (5 mm) / `--ori-tol` (0.05 rad) and the joints within limits; `q` on failure is the best attempt |
 | ik | `ik.check` | `robot`, exactly one of kw `q` / `path`, kw `obstacles=null` (as `ik.plan`), `margin=0.0` (m) | `{"robot", "backend", "checked", "obstacles", "collision_free", "min_clearance_m" \| null, "clearances", "worst_index", "nearest", "check_ms"}`: PyRoKi's collision capsules or cuRobo's collision spheres against the obstacles |
@@ -1179,6 +1193,14 @@ averaged over its tokens and the mean is scaled to length 1. Its port is 18910 (
 their own model servers start it with `--serve-models embed` (`EMBED_MODEL` and `EMBED_DEVICE` pass `--model` and
 `--device`; `--serve-models all` includes it only when the run ranks by embeddings), and every other robot attaches to
 one started by hand.
+
+`detector` (`components/detector_server.py`) finds boxes for phrases with Grounding DINO or OWLv2 (`--provider`; `--model`
+names another model of that family by folder or Hub id) in its own venv (`services/setup.sh detector`), on `--device auto`.
+Grounding DINO gets the phrases as one caption, lower case and each ended by a full stop, and a box belongs to the phrase
+that holds its highest token, whose probability is the score; OWLv2 gets one query per phrase, `a photo of a <phrase>`.
+Two boxes of one phrase that overlap by more than `--nms-iou` (0.5) are one. Its port is 18920 (`services.detector`); the
+robots that start their own model servers start it with `--serve-models detector` (`DETECTOR_MODEL` and `DETECTOR_DEVICE`
+pass `--model` and `--device`), and the env servers ask it (`--detector`, above).
 
 `ik` (`components/ik_server.py`) is an internal dependency of the env servers (`env.preview_reach`,
 their motion primitives' reach check and collision-free moves, a Robosuite `move_to`), not an

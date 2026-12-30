@@ -292,6 +292,8 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	"retrieval-min-score": { introduced: "", default: "" },
 	"embedding-model": { introduced: "", default: "" },
 	recall: { introduced: "false", default: "false" },
+	// Nor one with another --detector: before the flag SAM 3's detect was the only one.
+	detector: { introduced: "sam3", default: "sam3" },
 	// Nor one with --text-actions or --calls-per-turn one: before them every call was native, and every one of a reply ran.
 	"text-actions": { introduced: "", default: "" },
 	"calls-per-turn": { introduced: "many", default: "many" },

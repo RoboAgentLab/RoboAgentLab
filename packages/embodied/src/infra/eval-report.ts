@@ -92,6 +92,11 @@ export type Composition = {
 	 * with, by digest (`context_version.retrieval_digest`, ../capabilities/recall.ts).
 	 */
 	retrieval?: string;
+	/**
+	 * Only for runs with --detector: the provider, the models and the thresholds that found the objects
+	 * (`context_version.detector_digest`, ../primitives/detector.ts).
+	 */
+	detector?: string;
 	/** The code versions the episodes ran (`<commit>` or `<commit>+dirty`), sorted; listed, not compared. */
 	code: string[];
 };
@@ -117,6 +122,7 @@ export const COMPARED = [
 	"harness",
 	"operator_answers",
 	"retrieval",
+	"detector",
 ] as const;
 
 /**
@@ -233,8 +239,9 @@ export function readResults(out: string): { id: string; result: Record<string, u
 /**
  * The experiment flags of a result without the cell's own, pi's and the deployment's, and without --harness and
  * --operator-answers: their values are paths, and the digest of what is there is compared in its place. --ask-operator,
- * --text-actions, --calls-per-turn, --replan-every, --replan-on and the retrieval flags are named only where they are
- * not at their defaults. So a result written before these flags existed has the same `params` as a later one without them.
+ * --text-actions, --calls-per-turn, --replan-every, --replan-on, --detector and the retrieval flags are named only where
+ * they are not at their defaults. So a result written before these flags existed has the same `params` as a later one
+ * without them.
  */
 function experimentParams(r: Record<string, unknown>): Record<string, unknown> | null {
 	const p = r.params;
@@ -248,6 +255,7 @@ function experimentParams(r: Record<string, unknown>): Record<string, unknown> |
 				!(Object.hasOwn(RETRIEVAL_OFF, k) && String(v ?? "") === RETRIEVAL_OFF[k]) &&
 				!(k === "text-actions" && String(v ?? "").trim() === "") &&
 				!(k === "calls-per-turn" && v === "many") &&
+				!(k === "detector" && ["", "sam3"].includes(String(v ?? "").trim())) &&
 				!(k === "replan-every" && ["", "result"].includes(String(v ?? "").trim())) &&
 				!(k === "replan-on" && String(v ?? "").trim() === "") &&
 				!CELL_FLAGS.has(k) &&
@@ -272,6 +280,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 	const profile = str(r.profile_sha256);
 	const answers = str(cv.operator_answers_digest);
 	const retrieval = str(cv.retrieval_digest);
+	const detector = str(cv.detector_digest);
 	const limits = str((r.limits as { sha256?: unknown } | null | undefined)?.sha256);
 	return {
 		robot: str(r.robot) ?? "",
@@ -297,6 +306,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		harness: str(cv.harness_digest),
 		...(answers ? { operator_answers: answers } : {}),
 		...(retrieval ? { retrieval } : {}),
+		...(detector ? { detector } : {}),
 		code: [commit ? `${commit}${cv.git_dirty === true ? "+dirty" : ""}` : "unknown"],
 	};
 }

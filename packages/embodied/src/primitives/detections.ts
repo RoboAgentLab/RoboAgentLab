@@ -22,6 +22,7 @@ import { encodePng } from "../infra/png.ts";
 import { NdArray } from "../infra/rpc.ts";
 import { type Json, message, rgbOf, round } from "../robot.ts";
 import { StringEnum } from "../string-enum.ts";
+import { checkDetector, type DetectorCaps, detectorArgs, mountDetector, registerDetectorFlag } from "./detector.ts";
 import { DETECTIONS_EXPIRED_ENTRY, type GraspToolDef } from "./grasp.ts";
 
 export const MASK_TOOLS = ["detect", "select_detection", "reject_detection"] as const;
@@ -35,7 +36,7 @@ export const METHODS = {
 } as const;
 
 /** What the env server reports in `get_env_meta().capabilities.perception`. */
-export type PerceptionCaps = { segment?: boolean; enhance_depth?: boolean };
+export type PerceptionCaps = { segment?: boolean; enhance_depth?: boolean; detector?: DetectorCaps };
 
 /** What differs per robot. */
 export type DetectionRig = {
@@ -54,7 +55,7 @@ export type DetectionRig = {
 	onDepth?: (camera: string, depth: NdArray) => Promise<Json | undefined> | Json | undefined;
 };
 
-/** `--detections` and `--depth` (`registerDepthFlag`). */
+/** `--detections`, `--detector` (./detector.ts) and `--depth` (`registerDepthFlag`). */
 export function registerDetectionFlags(pi: ExtensionAPI) {
 	pi.registerFlag("detections", {
 		type: "boolean",
@@ -62,6 +63,7 @@ export function registerDetectionFlags(pi: ExtensionAPI) {
 		description:
 			"SAM3 masks with ids on the env server (detect, select_detection, reject_detection), through services.sam3",
 	});
+	registerDetectorFlag(pi);
 	registerDepthFlag(pi);
 }
 
@@ -87,36 +89,35 @@ export function depthUrl(pi: ExtensionAPI): string {
 
 /**
  * The env server arguments: `--sam3 <url>` with --detections (unless the robot passes SAM3 itself:
- * `sam3: false`), `--unidepth <url>` with --depth unidepth.
+ * `sam3: false`), `--unidepth <url>` with --depth unidepth, `--detector <...>` with --detector (./detector.ts).
  */
 export function detectionArgs(pi: ExtensionAPI, o: { sam3: boolean }): string[] {
 	const depth = depthUrl(pi);
+	const sam3 = pi.getFlag("detections") === true && o.sam3;
 	return [
-		...(pi.getFlag("detections") === true && o.sam3 ? ["--sam3", service(pi, "sam3")] : []),
+		...(sam3 ? ["--sam3", service(pi, "sam3")] : []),
 		...(depth ? ["--unidepth", depth] : []),
+		...detectorArgs(pi, { sam3: o.sam3 && !sam3 }),
 	];
 }
 
-/** The tools to activate: what the flags ask for and the env server serves. */
+/**
+ * The tools to activate: what the flags ask for and the env server serves. Throws when its detector is not --detector's;
+ * that flag's own tools are the robot base's (./detector.ts), beside which the ids of masks are chosen and ruled out.
+ */
 export function detectionActive(pi: ExtensionAPI, caps: PerceptionCaps | undefined): string[] {
+	const masks = checkDetector(pi, caps?.detector);
+	const detections = pi.getFlag("detections") === true;
 	return [
-		...(pi.getFlag("detections") === true && caps?.segment ? MASK_TOOLS : []),
+		...(caps?.segment ? (detections ? MASK_TOOLS : masks ? MASK_TOOLS.slice(1) : []) : []),
 		...(String(pi.getFlag("depth") ?? "").trim() && caps?.enhance_depth ? DEPTH_TOOLS : []),
 	];
 }
 
 const r3 = (v: unknown) => (typeof v === "number" ? round(v, 3) : (v ?? null));
 
-/** Build the four tools for one robot (mount them read-only, e.g. with ./grasp.ts `mountGraspTool`). */
-export function detectionTools(pi: ExtensionAPI, rig: DetectionRig): GraspToolDef[] {
-	const fixed = rig.cameras.length > 0;
-	const defaultCamera = () => (fixed ? rig.cameras[0] : (rig.defaultCamera?.() ?? ""));
-	const camera = Type.Optional(
-		fixed
-			? StringEnum(rig.cameras as unknown as [string, ...string[]], { description: `Default ${rig.cameras[0]}` })
-			: Type.String({ description: "Camera name (default: the main camera)" }),
-	);
-	const id = Type.String({ description: "A detection id of the current observation (d3)" });
+/** How a detection reaches the planner, and the record of the ids that expired, for one robot. */
+export function detectionReport(pi: ExtensionAPI, rig: DetectionRig) {
 	/** Ids the server dropped since the last perception call, and a refused stale id, as session entries. */
 	const expired = (tool: string, res: Json, error?: string) => {
 		const ids: string[] = Array.isArray(res.invalidated) ? res.invalidated.map(String) : [];
@@ -128,7 +129,7 @@ export function detectionTools(pi: ExtensionAPI, rig: DetectionRig): GraspToolDe
 			...(error ? { error } : {}),
 		});
 	};
-	const plainDetection = async (cam: string, d: Json) => {
+	const plain = async (cam: string, d: Json) => {
 		const { mask_png_base64: _mask, mask: _m, ...rest } = d;
 		return {
 			id: rest.id,
@@ -141,6 +142,21 @@ export function detectionTools(pi: ExtensionAPI, rig: DetectionRig): GraspToolDe
 			...(rig.locate ? await rig.locate(cam, d).catch((err: unknown) => ({ locate_error: message(err) })) : {}),
 		};
 	};
+	return { expired, plain };
+}
+
+/** Build the four tools for one robot (mount them read-only, e.g. with ./grasp.ts `mountGraspTool`). */
+export function detectionTools(pi: ExtensionAPI, rig: DetectionRig): GraspToolDef[] {
+	const fixed = rig.cameras.length > 0;
+	const defaultCamera = () => (fixed ? rig.cameras[0] : (rig.defaultCamera?.() ?? ""));
+	const camera = Type.Optional(
+		fixed
+			? StringEnum(rig.cameras as unknown as [string, ...string[]], { description: `Default ${rig.cameras[0]}` })
+			: Type.String({ description: "Camera name (default: the main camera)" }),
+	);
+	const id = Type.String({ description: "A detection id of the current observation (d3)" });
+	const { expired, plain: plainDetection } = detectionReport(pi, rig);
+	mountDetector(pi, rig);
 	const detect: GraspToolDef = {
 		name: "detect",
 		description:

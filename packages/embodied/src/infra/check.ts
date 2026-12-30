@@ -636,6 +636,18 @@ async function endpointRows(spec: RobotCheckSpec, flags: Flags): Promise<Row[]> 
 					},
 				]
 			: []),
+		// And --detector grounding-dino | owlv2 of services.detector (../primitives/detector.ts).
+		...(["grounding-dino", "owlv2"].includes((str(flags.detector) ?? "").trim().split("+")[0])
+			? [
+					{
+						flag: "services.detector",
+						why: "open-vocabulary boxes (--detector)",
+						url: service(configPi(flags), "detector") || undefined,
+						toolsOnly: false,
+						expect: "detector",
+					},
+				]
+			: []),
 		...(str(flags["env-url"])
 			? [
 					{

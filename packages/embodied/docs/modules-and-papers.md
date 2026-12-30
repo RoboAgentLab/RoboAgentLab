@@ -2691,6 +2691,60 @@ robot is that user or may read that file, so the store is for a deployment whose
 it. Summarising a session into the store is not here either, and the benchmark's summary is scored and not kept. Nor is tidying up with a real robot, TidyBot's detector, classifier
 and primitives, or its baselines.
 
+## Finding the named things
+
+`--detections` gives the planner SAM 3's `detect`: one phrase, masks with ids. `--detector` adds other ways to find what
+it names (`src/primitives/detector.ts`), on the robots that have `--detections`:
+
+```bash
+services/setup.sh detector && source services/.venv-detector/pi-embodied.env
+pi -e packages/embodied/src/robots/libero --detector grounding-dino+sam3 --serve-models detector,sam3
+pi -e packages/embodied/src/robots/libero --detector aux-model --aux-model <provider>/<model>
+```
+
+| `--detector` | tools | what finds the boxes |
+|---|---|---|
+| `sam3` (default) | none beyond `--detections` | |
+| `sam3-prompts` | `segment_at` | |
+| `grounding-dino`, `owlv2` | `detect_objects` | the model behind `services.detector` (port 18920) |
+| `aux-model` | `detect_objects` | a vision-language model: `--aux-model`, its `vdm` role if it names roles, else the session's |
+| one of these three with `+sam3` | `detect_objects`, `segment_at` | the same; SAM 3 cuts a mask out of each box |
+
+`detect_objects(phrases, camera?, min_score?, all?)` takes up to 32 phrases at once and returns the best box of each, or
+with `all` every one, at most 24 a call (`left_out` counts the rest). `segment_at(points?, labels?, box?, prompt?, camera?,
+min_score?)` returns one SAM 3 mask from points on (1) and off (0) the object, a box, or both; with a `prompt` and points,
+the points correct the best mask of the text. The ids are `detect`'s: they die with the observation, `select_detection`
+and `reject_detection` take them, and `plan_grasp` one that has a mask. A box without a mask (`region: "box"`) has its
+centre as `centroid_pixel` and the median depth of its middle third as `depth_m`; `plan_grasp` refuses it.
+
+The thresholds are those of the models' cards: Grounding DINO 0.4 for a box and 0.3 for its words, OWLv2 0.1. They are
+the server's (`--box-threshold`, `--text-threshold`), and `min_score` replaces the first for one call. The scores of two
+providers do not compare. Of two boxes of one phrase that overlap by more than 0.5 the better one stays. Both models give
+a box to the phrase that scores highest on it, so two phrases for much the same thing compete, and a wrong phrase can win:
+on frames of a LIBERO wrist camera Grounding DINO called a pack of butter `cream cheese box`, and OWLv2 a pack of cream
+cheese `butter box`. The model asked with `aux-model` gives no score; it is asked for boxes from 0 to 1000, the
+convention of MotorMind's `locate`, whose reading of the reply this uses, and a label that is not one of the phrases is
+dropped and counted (`boxes_not_asked_for`). Boxes for an observation that has passed meanwhile are refused.
+
+The start is refused when the env server finds with another provider than the flag names, or when the detector or the
+SAM 3 the flag needs does not answer: a run never goes on with another detector. The env server also refuses a detector
+whose model changed since the start. The result has `detector`: the provider, the model (its name and a digest of its
+weights), the thresholds, the SAM 3 checkpoint that cut the masks, and the counts of calls and errors.
+`context_version.detector_digest` is the same without the counts, and the evaluation report compares it. Each question of
+`aux-model` is a `robot_detector_model` entry. A run without the flag has none of this.
+
+These are the functions of the catalogued works that find objects by name: boxes from text with Grounding DINO (VERITAS,
+one phrase per object; SIMPACT; Goal-VLA) or OWLv2 (Teach-and-Grow; X-Harness and RUIBench choose between the two),
+several classes in one question (ITP, RoBridge), a vision-language model as the detector (MotorMind, SCOPE, AnchorVLN),
+a box turned into a mask (MOKA, RoBridge, X-Harness), and masks from words, points or a box (Fast-RUA, HexaShell). The
+models and thresholds are this service's, not each work's own.
+
+Not covered: SAM 3's box prompt, labelled points and corrected text have run against stand-ins only, not yet on a GPU;
+masks of everything in a frame; a detector of fixed classes; Florence-2, YOLO-World and YOLOE, GLIP, Detic; SAM 2;
+two detectors combined; ids that last from one observation to the next, and tracking (`obs/tracker`); programs (`--code`,
+where the tools are not among the primitives) and the pure `--units`, `--mm` and `--code` modes; the Franka robots, whose
+`segment` has its own flag.
+
 ## Asking a person
 
 `loop/human` has several ways in: a person confirms motions (`--approval`), judges and resets (`--operator`), corrects
@@ -2971,7 +3025,7 @@ anchor image is on, `obs/vqa` with VDM or `--ask-image` (the planner's own quest
 an exposed manifest entry requires (an activated tool, or a code primitive of the run's tier), and the modules such an
 entry `provides` (every robot's back-projection tools provide `obs/back_project`, RoboTwin's cuRobo motions
 `exec/planner:curobo`, RoboCasa's `check_success` and `get_task_progress` `obs/success_query` and its
-`get_success_criteria_text` `obs/env_source`, the shared SAM 3 `detect` `obs/detector:sam3`, the shared Molmo `point`
+`get_success_criteria_text` `obs/env_source`, the shared SAM 3 `detect` `obs/detector:sam3` (`--detector` adds its own: `obs/detector:<provider>`, and `obs/segmenter:sam3` where SAM 3 cuts the masks), the shared Molmo `point`
 and `molmo_point` `obs/pointing:molmo`, the scripted `push`, `pull`, `pick` and `place` of `--scripted` (LIBERO, ManiSkill, Metaworld, robosuite)
 `exec/primitive`, the `follow_waypoints` of `--waypoints` (LIBERO, Franka, Metaworld, ManiSkill, robosuite) `act/waypoint`,
 nav_sim's `view_scene_graph` `obs/gt_scene_graph` and `mem/map` and its `view_scan`

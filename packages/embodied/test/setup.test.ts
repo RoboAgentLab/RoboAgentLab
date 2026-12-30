@@ -673,6 +673,19 @@ test("setup.sh embed installs the embedding server's own venv and names it for -
 	assert.doesNotMatch(out, /preflight:|does not import/);
 });
 
+test("setup.sh detector installs the detector's own venv and names it for --serve-models detector", () => {
+	const script = join(PKG, "../../services/setup.sh");
+	const home = mkdtempSync(join(tmpdir(), "pi-embodied-home-"));
+	const out = execFileSync("bash", [script, "detector", "--dry-run", "--venv", join(home, "detector")], {
+		env: { ...process.env, HOME: home, PI_EMBODIED_WEIGHTS: join(home, "w") },
+		encoding: "utf8",
+	});
+	assert.match(out, /pip install .*services\\\[detector\\\]/);
+	assert.match(out, /export PI_EMBODIED_DETECTOR_PYTHON=/);
+	assert.doesNotMatch(out, /export PI_EMBODIED_PYTHON=/);
+	assert.doesNotMatch(out, /preflight:|does not import/);
+});
+
 test("setup.sh behavior builds the Isaac Sim 6.1 stack unless B1K_STACK=isaac51 asks for OmniGibson's own", () => {
 	const script = join(PKG, "../../services/setup.sh");
 	const home = mkdtempSync(join(tmpdir(), "pi-embodied-home-"));

@@ -149,9 +149,9 @@ test("the result records the extras that were on, every experiment flag (params)
 	assert.equal(r.params_default["object-memory"], false);
 	// INTRODUCED names the registered default now: a flipped default must be recorded there too. Only MotorMind's
 	// provider registers --mm-monitor, and none is mounted here: motormind-monitor.test.ts checks its default. The robots
-	// that have --back-project and --scripted register them: the test below checks theirs.
+	// that have --back-project, --scripted and --detector register them: the tests below and detector.test.ts check theirs.
 	for (const [name, { default: now }] of Object.entries(INTRODUCED))
-		if (!["mm-monitor", "back-project", "scripted"].includes(name))
+		if (!["mm-monitor", "back-project", "scripted", "detector"].includes(name))
 			assert.equal(String(r.params_default[name]), now, name);
 });
 

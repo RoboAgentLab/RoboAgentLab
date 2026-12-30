@@ -23,8 +23,9 @@ Run manually with::
         python -m pi_embodied_services.components.sam3_server \
         --transport http --host 127.0.0.1 --port 8114
 
-pi-embodied normally starts this process automatically. The service exposes a
-``sam3.segment`` RPC method over HTTP.
+pi-embodied normally starts this process automatically. The service exposes
+``sam3.segment`` (masks from a text prompt, a point, several labelled points, a box, or a
+text prompt corrected by points) and ``sam3.info`` (the checkpoint's id) over HTTP.
 """
 
 from __future__ import annotations
@@ -49,6 +50,9 @@ from pi_embodied_services.utils.rpc import RpcFacade
 
 logger = get_logger("sam3_server")
 
+#: The most points one call takes.
+MAX_POINTS = 32
+
 
 @dataclass
 class Sam3Result:
@@ -72,6 +76,53 @@ def _encode_mask_png(mask: np.ndarray) -> str:
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
+def _point_prompts(
+    points: Any, labels: Any
+) -> tuple[list[list[int]], list[int]] | None:
+    """``points`` ``[[row, col], ...]`` and their ``labels`` (1 on the object, 0 off it; all 1
+    without labels), checked; None without points."""
+    if points is None:
+        if labels is not None:
+            raise ValueError("labels go with points")
+        return None
+    if not isinstance(points, list) or not 1 <= len(points) <= MAX_POINTS:
+        raise ValueError(f"points must be a list of 1 to {MAX_POINTS} [row, col]")
+    if not all(_whole(p, 2) for p in points):
+        raise ValueError("each point must be [row, col] in whole pixels")
+    if labels is None:
+        labels = [1] * len(points)
+    if (
+        not isinstance(labels, list)
+        or len(labels) != len(points)
+        or not all(type(v) is int and v in (0, 1) for v in labels)
+    ):
+        raise ValueError("labels must be one 0 or 1 for each point")
+    return [list(p) for p in points], list(labels)
+
+
+def _whole(value: Any, n: int) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) == n
+        and all(type(v) is int for v in value)
+    )
+
+
+def _box_prompt(box: Any) -> list[float] | None:
+    if box is None:
+        return None
+    if (
+        not isinstance(box, list)
+        or len(box) != 4
+        or not all(type(v) in (int, float) and np.isfinite(v) for v in box)
+        or not (box[0] < box[2] and box[1] < box[3])
+    ):
+        raise ValueError(
+            "box must be [x0, y0, x1, y1] in pixels with x0 < x1 and y0 < y1"
+        )
+    return [float(v) for v in box]
+
+
 class Sam3Facade(RpcFacade):
     """RPC server wrapping the local SAM 3.0 image segmentation model."""
 
@@ -79,6 +130,8 @@ class Sam3Facade(RpcFacade):
 
     def __init__(self, checkpoint: str) -> None:
         super().__init__()
+        self._checkpoint = Path(checkpoint).expanduser()
+        self._model_id: str | None = None
         self._load(checkpoint)
         self._register_rpc()
 
@@ -127,7 +180,23 @@ class Sam3Facade(RpcFacade):
 
     def _register_rpc(self) -> None:
         self._rpc["sam3.segment"] = self.segment
-        self._readonly_methods.add("sam3.segment")
+        self._rpc["sam3.info"] = self.info
+        self._readonly_methods.update({"sam3.segment", "sam3.info"})
+
+    def info(self) -> dict[str, Any]:
+        """``model``: the checkpoint's file name and the first 16 hex of its SHA-256 (read at the
+        first call, which takes as long as reading the file); ``prompts``: what it takes."""
+        with self._lock:
+            if self._model_id is None:
+                h = hashlib.sha256()
+                with self._checkpoint.open("rb") as fh:
+                    while chunk := fh.read(1 << 22):
+                        h.update(chunk)
+                self._model_id = f"{self._checkpoint.name}@{h.hexdigest()[:16]}"
+        return {
+            "model": self._model_id,
+            "prompts": ["text", "point", "points", "box", "text+points", "box+points"],
+        }
 
     def _segment_bytes(
         self,
@@ -137,12 +206,30 @@ class Sam3Facade(RpcFacade):
         point: list[int] | None,
         min_score: float,
         all: bool = False,
+        points: tuple[list[list[int]], list[int]] | None = None,
+        box: list[float] | None = None,
     ) -> Sam3Result | dict[str, Any]:
         """Run one prompt against the cached latest-image features."""
         with self._lock:
             state = self._state_for_image(image_bytes)
             height = int(state["original_height"])
             width = int(state["original_width"])
+            for row, col in points[0] if points else []:
+                if row < 0 or col < 0 or row >= height or col >= width:
+                    raise ValueError(
+                        f"point [row, col] {[row, col]} is outside image shape "
+                        f"[{height}, {width}]"
+                    )
+            if box is not None and (
+                box[0] >= width or box[1] >= height or box[2] <= 0 or box[3] <= 0
+            ):
+                raise ValueError(
+                    f"box {box} is outside the image ({width} x {height} pixels)"
+                )
+            if text_prompt is not None and points is not None:
+                return self._refine_text(state, text_prompt, points, min_score, all)
+            if points is not None or box is not None:
+                return self._segment_prompts(state, points, box, min_score, all)
             if text_prompt is not None:
                 return self._segment_text(state, text_prompt, min_score, all)
             assert point is not None
@@ -216,6 +303,87 @@ class Sam3Facade(RpcFacade):
             scores=scores,
             boxes=None,
             min_score=min_score,
+        )
+
+    def _segment_prompts(
+        self,
+        state: dict[str, Any],
+        points: tuple[list[list[int]], list[int]] | None,
+        box: list[float] | None,
+        min_score: float,
+        all: bool = False,
+        mask_input: np.ndarray | None = None,
+    ) -> Sam3Result | dict[str, Any]:
+        """Labelled points, a box, or both, for one object: one mask, or with ``all`` SAM 3's
+        three for an ambiguous prompt. ``mask_input``: the low-resolution mask to correct."""
+        masks, scores, _ = self._predict_inst(
+            state, points, box, multimask=all, mask_input=mask_input
+        )
+        select = self._select_all if all else self._select_top
+        return select(masks=masks, scores=scores, boxes=None, min_score=min_score)
+
+    def _predict_inst(
+        self,
+        state: dict[str, Any],
+        points: tuple[list[list[int]], list[int]] | None,
+        box: list[float] | None,
+        *,
+        multimask: bool,
+        mask_input: np.ndarray | None = None,
+    ) -> tuple[Any, Any, Any]:
+        if getattr(self._model, "inst_interactive_predictor", None) is None:
+            raise RuntimeError("SAM3 instance interactivity is not enabled")
+        kwargs: dict[str, Any] = {"multimask_output": multimask}
+        if points is not None:
+            # [row, col] here, (x, y) there.
+            kwargs["point_coords"] = np.asarray(
+                [[col, row] for row, col in points[0]], dtype=np.float32
+            )
+            kwargs["point_labels"] = np.asarray(points[1], dtype=np.int64)
+        if box is not None:
+            kwargs["box"] = np.asarray(box, dtype=np.float32)
+        if mask_input is not None:
+            kwargs["mask_input"] = mask_input
+        with self._inference_context():
+            return self._model.predict_inst(state, **kwargs)
+
+    def _refine_text(
+        self,
+        state: dict[str, Any],
+        prompt: str,
+        points: tuple[list[list[int]], list[int]],
+        min_score: float,
+        all: bool = False,
+    ) -> Sam3Result | dict[str, Any]:
+        """The best text mask, corrected by points. The points go to SAM 3's interactive head,
+        which corrects a mask of its own: the text mask's box gives that one, at the resolution
+        the head takes back."""
+        with self._inference_context():
+            output = self._processor.set_text_prompt(prompt=prompt, state=state)
+        found = self._select_top(
+            masks=output.get("masks"),
+            scores=output.get("scores"),
+            boxes=output.get("boxes"),
+            min_score=min_score,
+        )
+        if not found.found or found.box is None:
+            return (
+                {
+                    "found": False,
+                    "count": 0,
+                    "detections": [],
+                    "reason": found.reason or "SAM3 returned no box to correct",
+                }
+                if all
+                else Sam3Result(
+                    found=False,
+                    score=found.score,
+                    reason=found.reason or "SAM3 returned no box to correct",
+                )
+            )
+        _, _, low = self._predict_inst(state, None, found.box, multimask=False)
+        return self._segment_prompts(
+            state, points, None, min_score, all, mask_input=np.asarray(low)[:1]
         )
 
     @staticmethod
@@ -367,8 +535,15 @@ class Sam3Facade(RpcFacade):
         point: list[int] | None = None,
         min_score: float = 0.2,
         all: bool = False,
+        points: list[list[int]] | None = None,
+        labels: list[int] | None = None,
+        box: list[float] | None = None,
     ) -> dict[str, Any]:
         """One mask (the best) or, with ``all=True``, every mask for the prompt.
+
+        The prompt is one of: ``text_prompt``; ``point`` ``[row, col]``; ``points`` with
+        ``labels`` (1 on the object, 0 off it); ``box`` ``[x0, y0, x1, y1]`` in pixels, with or
+        without points; ``text_prompt`` with points, which correct the best text mask.
 
         ``all=False``: ``{"found", "score"?, "box"?, "mask_png_base64"?, "mask_shape"?,
         "reason"?}`` as before. ``all=True``: ``{"found", "count", "detections": [...],
@@ -376,8 +551,15 @@ class Sam3Facade(RpcFacade):
         """
         has_text = isinstance(text_prompt, str) and bool(text_prompt.strip())
         has_point = point is not None
-        if has_text == has_point:
-            raise ValueError("provide exactly one of text_prompt or point")
+        prompts = _point_prompts(points, labels)
+        box = _box_prompt(box)
+        if prompts is None and box is None:
+            if has_text == has_point:
+                raise ValueError("provide exactly one of text_prompt or point")
+        elif has_point:
+            raise ValueError("point goes alone: give it in points")
+        elif has_text and box is not None:
+            raise ValueError("give a text_prompt or a box, not both")
         if has_text:
             text_prompt = text_prompt.strip()
         if has_point and (not isinstance(point, list) or len(point) != 2):
@@ -396,10 +578,12 @@ class Sam3Facade(RpcFacade):
             raise ValueError("image_base64 is empty")
         response = self._segment_bytes(
             image_bytes,
-            text_prompt=text_prompt,
+            text_prompt=text_prompt if has_text else None,
             point=point,
             min_score=min_score,
             all=bool(all),
+            points=prompts,
+            box=box,
         )
         return response if isinstance(response, dict) else response.to_dict()
 
