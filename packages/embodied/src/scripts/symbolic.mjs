@@ -2,7 +2,7 @@
 /**
  * symbolic.mjs <dir> --world <name | dir> (--model <provider/id> | --proposals <dir>) [--write goal|problem]
  *              [--task <text>] [--attempts 3] [--search gbfs|bfs] [--max-nodes <n>] [--timeout <s>]
- *              [--python <exe>] [--pi <exe>] [--thinking <level>] [--text]
+ *              [--fast-downward <fast-downward.py>] [--python <exe>] [--pi <exe>] [--thinking <level>] [--text]
  *
  * `act/symbolic` over `exec/pddl` on a symbolic world (`env/mock`; src/infra/symbolic.ts). The world is one shipped
  * with the services (`blocks`, `kitchen`) or a directory with domain.pddl, world.pddl (the true state and the operator's
@@ -13,7 +13,9 @@
  * reason and writes again, up to --attempts times; the first plan that runs through ends the run, and the world's goal
  * judges the state it left. The writer is a planner model (--model, asked through pi in print mode without tools,
  * extensions, skills or context files: --pi, else $PI_EMBODIED_PI, else pi) or a folder of replies (--proposals:
- * `<k>.md` for attempt k; a missing one ends the run).
+ * `<k>.md` for attempt k; a missing one ends the run). --fast-downward names a Fast Downward the operator installed, to
+ * plan with instead of the built-in planner; --search is then lama-first (the default), lama, seq-opt-lmcut, astar-lmcut
+ * or astar-blind.
  *
  * <dir> must not hold a run yet (a symbolic.json, a tamp.json or an attempt's folder); per attempt it gets `<k>/` with `prompt.md` and `reply.md` (a model's), the
  * PDDL extracted (`given.pddl`) and the job's directory `<k>/plan/`. symbolic.json is printed at the end (--text: one
@@ -45,7 +47,9 @@ import {
 	attemptOf,
 	attemptReason,
 	extractPddl,
+	FAST_DOWNWARD_SEARCHES,
 	revisionPrompt,
+	SEARCHES,
 	SYSTEM_PROMPT,
 	symbolicPrompt,
 	symbolicText,
@@ -66,6 +70,7 @@ try {
 			proposals: { type: "string" },
 			attempts: { type: "string" },
 			search: { type: "string" },
+			"fast-downward": { type: "string" },
 			"max-nodes": { type: "string" },
 			timeout: { type: "string" },
 			python: { type: "string" },
@@ -95,8 +100,17 @@ try {
 	if (values.thinking !== undefined && values.model === undefined) throw new Error("--thinking is the model's: it needs --model");
 	const write = values.write ?? "goal";
 	if (!WRITES.includes(write)) throw new Error(`--write must be one of ${WRITES.join(", ")}, not ${write}`);
-	const search = values.search ?? "gbfs";
-	if (!["gbfs", "bfs"].includes(search)) throw new Error(`--search must be gbfs or bfs, not ${search}`);
+	const outside = values["fast-downward"]?.trim();
+	if (outside === "") throw new Error("--fast-downward names the program: its fast-downward.py");
+	if (outside !== undefined && tamp) throw new Error("--fast-downward plans no skeletons: the bilevel search asks the built-in planner");
+	const searches = outside === undefined ? SEARCHES : FAST_DOWNWARD_SEARCHES;
+	const search = values.search ?? searches[0];
+	if (!searches.includes(search))
+		throw new Error(`--search must be ${searches.slice(0, -1).join(", ")} or ${searches.at(-1)}${outside === undefined ? "" : " with --fast-downward"}, not ${search}`);
+	if (outside !== undefined && values["max-nodes"] !== undefined)
+		throw new Error("--max-nodes is the built-in planner's: --timeout limits Fast Downward");
+	// Before a writer is asked for anything.
+	if (outside !== undefined && !existsSync(outside)) throw new Error(`no Fast Downward at ${outside}: name its fast-downward.py`);
 	if (values.attempts !== undefined && !(/^\d+$/.test(values.attempts) && Number(values.attempts) >= 1))
 		throw new Error(`--attempts must be a whole number >= 1, not ${values.attempts}`);
 	if (values["max-nodes"] !== undefined && !(/^\d+$/.test(values["max-nodes"]) && Number(values["max-nodes"]) >= 1))
@@ -141,6 +155,7 @@ try {
 		writer: values.model ? { kind: "model", model: values.model } : { kind: "files", dir: resolve(values.proposals) },
 		attempts: [],
 		ran: null,
+		planner: null,
 		plan: null,
 		goal_met: null,
 	};
@@ -189,6 +204,7 @@ try {
 				"--out", out, "--search", search]; // biome-ignore format: one list
 			if (values["max-nodes"] !== undefined) job.push("--max-nodes", values["max-nodes"]);
 			if (values.timeout !== undefined) job.push("--timeout", values.timeout);
+			if (outside !== undefined) job.push("--fast-downward", resolve(outside));
 			const limitMs = (Number(values.timeout ?? 60) + 60) * 1000;
 			const ran = spawnSync(python, job, { env: pyEnv, encoding: "utf8", maxBuffer: 16 << 20, timeout: limitMs });
 			if (ran.error) throw new Error(`${python}: ${ran.error.message}`);
@@ -198,6 +214,7 @@ try {
 			const reason = attemptReason(result);
 			if (reason === null) {
 				account.ran = k;
+				account.planner = result.planner;
 				account.plan = result.plan;
 				account.goal_met = result.world_run.goal_met;
 			} else {

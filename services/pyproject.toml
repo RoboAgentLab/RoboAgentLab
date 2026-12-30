@@ -253,6 +253,13 @@ ros2-bridge = [
     # graph (turtlesim and rosbridge_server from RoboStack) is a pixi workspace of its own (setup_robostack.sh).
     "websockets>=14.0",
 ]
+openpi-client = [
+    # A policy behind openpi's websocket protocol (components/openpi_server.py): the client only, no model. openpi's own
+    # openpi-client package is not needed (it holds numpy below 2); the wire is these two.
+    "websockets>=14.0",
+    "msgpack>=1.0.8",
+    "pillow>=10",
+]
 piper = [
     # AgileX Piper over ROS topics (Show-Harness's Cobot Magic stack); ROS itself
     # (rospy, the piper_msgs packages) comes from the host's ROS Noetic install.
@@ -327,6 +334,12 @@ ik = [
 ik-curobo = [
     "nvidia-curobo @ git+https://github.com/NVlabs/curobo.git@v0.7.8",
 ]
+# The ik server's MuJoCo backend (components/ik_mujoco.py; --backend mujoco --arms FILE): CPU, no JAX and no GPU.
+# OMPL is BSD-3 (wheels for Linux and macOS 15); it is only imported when a straight path is blocked.
+ik-mujoco = [
+    "mujoco==3.3.0",
+    "ompl>=2.0.3,<3",
+]
 robotwin = [
     "pi-embodied-services[rlinf]",
     "rlinf-robotwin-runtime==0.1.1",
@@ -353,7 +366,7 @@ include = ["pi_embodied_services*"]
 "pi_embodied_services.robots.ros2_bridge" = ["profiles/*.json"]
 "pi_embodied_services.robots.robolab" = ["assets/*.usda", "assets/Props/*.usd"]
 "pi_embodied_services.robots.libero.ruar1" = ["prompts/*.md"]
-"pi_embodied_services.components" = ["xpolicy_env_cfg/*.yml", "xpolicy_env_cfg/robot/*.json"]
+"pi_embodied_services.components" = ["openpi_embodiments/*.json", "xpolicy_env_cfg/*.yml", "xpolicy_env_cfg/robot/*.json"]
 "pi_embodied_services.symbolic" = ["worlds/*/*.pddl", "worlds/*/*.md"]
 
 [tool.uv]

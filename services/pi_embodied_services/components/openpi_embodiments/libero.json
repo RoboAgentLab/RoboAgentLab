@@ -1,0 +1,11 @@
+{
+	"action_space": "libero_osc",
+	"request": {
+		"observation/image": { "from": "main", "size": 224 },
+		"observation/wrist_image": { "from": "wrist", "size": 224 },
+		"observation/state": { "from": "state", "size": 8 },
+		"prompt": { "from": "instruction" }
+	},
+	"actions": { "key": "actions", "dim": 7, "execute": 5, "limit": 2.0 },
+	"statistics": "server"
+}

@@ -48,6 +48,9 @@ with obstacles it adds PyRoKi's world-collision cost and verifies the path again
 them, so it avoids obstacles only locally (no graph search). ``curobo`` (optional,
 GPU) uses cuRobo's IKSolver (self-collision aware) and MotionGen (collision-free
 trajectory optimisation with graph seeds) for the robots cuRobo ships a config for.
+``mujoco`` (optional, CPU; ik_mujoco.py) reads the operator's arms from ``--arms``, solves and
+checks them on MuJoCo's collision geometry, self-collision included, and searches a path in joint
+space (OMPL's RRT-Connect with shortcutting) when the straight one is blocked.
 """
 
 from __future__ import annotations
@@ -1568,10 +1571,11 @@ class IkFacade(RpcFacade):
 
     def warmup(self, robots: list[str]) -> None:
         """Load (and, for PyRoKi, compile) the named robots before serving."""
+        models = getattr(self.backend, "models", ROBOTS)
         for name in robots:
-            model = ROBOTS.get(name)
+            model = models.get(name)
             if model is None:
-                raise ValueError(f"unknown robot {name!r}; known: {sorted(ROBOTS)}")
+                raise ValueError(f"unknown robot {name!r}; known: {sorted(models)}")
             started = time.perf_counter()
             if hasattr(self.backend, "fk"):
                 pos, quat = self.backend.fk(name, model.home_q)
@@ -1588,15 +1592,39 @@ def _build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument(
         "--backend",
-        choices=["pyroki", "curobo"],
+        choices=["pyroki", "curobo", "mujoco"],
         default="pyroki",
-        help="pyroki (CPU, default) or curobo (GPU; self-collision IK and collision-free planning)",
+        help="pyroki (CPU, default), curobo (GPU; self-collision IK and collision-free planning) "
+        "or mujoco (CPU; the arms of --arms, self-collision and sampled collision-free paths)",
     )
     parser.add_argument(
         "--robots",
-        default="panda,panda_libero",
-        help="Comma-separated robot models to load before serving ('' = load on first use); "
+        default=None,
+        help="Comma-separated robot models to load before serving ('' = load on first use; "
+        "default panda,panda_libero, with --backend mujoco every arm of --arms); "
         f"known: {','.join(ROBOTS)}",
+    )
+    parser.add_argument(
+        "--arms",
+        default=None,
+        help="mujoco backend: the JSON file of the arms it plans for (components/ik_mujoco.py)",
+    )
+    parser.add_argument(
+        "--asset-store",
+        default=None,
+        help="mujoco backend: the asset store an arm's `asset` digest is read from",
+    )
+    parser.add_argument(
+        "--plan-time",
+        type=float,
+        default=None,
+        help="mujoco backend: seconds a path is searched for before the plan is refused (default 5)",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="mujoco backend: seed of the IK restarts and the path search (default 0)",
     )
     parser.add_argument("--pos-tol", type=float, default=DEFAULT_POS_TOL_M, help="m")
     parser.add_argument(
@@ -1616,7 +1644,26 @@ def _build_argparser() -> argparse.ArgumentParser:
     return parser
 
 
-def build_backend(name: str, *, pos_tol: float, ori_tol: float) -> Any:
+def build_backend(
+    name: str,
+    *,
+    pos_tol: float,
+    ori_tol: float,
+    arms: str | None = None,
+    **options: Any,
+) -> Any:
+    """``arms`` and ``options`` (asset_store, plan_time, seed; None: not given) are the mujoco backend's alone."""
+    given = {k: v for k, v in options.items() if v is not None}
+    if name == "mujoco":
+        if arms is None:
+            raise ValueError("--backend mujoco needs --arms, the file of its arms")
+        from pi_embodied_services.components.ik_mujoco import MujocoBackend
+
+        return MujocoBackend(arms, pos_tol=pos_tol, ori_tol=ori_tol, **given)
+    if arms is not None or given:
+        flags = [*(["arms"] if arms is not None else []), *given]
+        named = ", ".join("--" + f.replace("_", "-") for f in flags)
+        raise ValueError(f"{named}: only the mujoco backend takes this")
     if name == "pyroki":
         return PyrokiBackend(pos_tol=pos_tol, ori_tol=ori_tol)
     if name == "curobo":
@@ -1632,10 +1679,23 @@ def main() -> None:
     if args.backend == "pyroki":
         # JAX on the CPU: the simulators and VLAs own the GPU.
         os.environ.setdefault("JAX_PLATFORMS", "cpu")
-    facade = IkFacade(
-        build_backend(args.backend, pos_tol=args.pos_tol, ori_tol=args.ori_tol)
-    )
-    robots = [r.strip() for r in args.robots.split(",") if r.strip()]
+    try:
+        backend = build_backend(
+            args.backend,
+            pos_tol=args.pos_tol,
+            ori_tol=args.ori_tol,
+            arms=args.arms,
+            asset_store=args.asset_store,
+            plan_time=args.plan_time,
+            seed=args.seed,
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    facade = IkFacade(backend)
+    names = args.robots
+    if names is None:
+        names = ",".join(getattr(backend, "models", ("panda", "panda_libero")))
+    robots = [r.strip() for r in names.split(",") if r.strip()]
     facade.warmup(robots)
     facade.serve(
         transport=args.transport,

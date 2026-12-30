@@ -20,7 +20,8 @@ answers ``advertise``, ``subscribe``, ``publish``, ``call_service``, ``send_acti
 written from turtlesim's documented behaviour: a unicycle updated every 16 ms (62.5 Hz) in an 11.09 m square arena
 whose walls stop it, a velocity that lapses 1 s after the last ``cmd_vel``, the pose published at every update,
 ``/reset`` (turtle1 back at the centre, facing +x) and ``/turtle1/teleport_absolute``, and the
-``/turtle1/rotate_absolute`` action. Time is the test's :class:`Clock`: a receive steps the model up to it, so a
+``/turtle1/rotate_absolute`` action. ``/navigate_to_pose`` stands for a navigation stack (Nav2's NavigateToPose): it
+turns the turtle to the goal, drives it there at ``Turtlesim.nav_speed`` and turns it to the goal's heading. Time is the test's :class:`Clock`: a receive steps the model up to it, so a
 test that sleeps on its clock moves the turtle. Knobs make the graph misbehave: ``freeze_pose`` (the pose stops),
 ``silent`` (services or actions that never answer), ``failing`` (services answered with an error status),
 :meth:`FakeRosbridge.drop` (the link is lost) and :meth:`FakeRosbridge.inject` (any message, a stale reply among
@@ -46,6 +47,7 @@ TYPES = {
     "/reset": "std_srvs/srv/Empty",
     "/turtle1/teleport_absolute": "turtlesim/srv/TeleportAbsolute",
     "/turtle1/rotate_absolute": "turtlesim/action/RotateAbsolute",
+    "/navigate_to_pose": "nav2_msgs/action/NavigateToPose",
 }
 SERVICES = ("/reset", "/turtle1/teleport_absolute")
 
@@ -94,6 +96,25 @@ class Turtlesim:
         self.linear = self.angular = 0.0
         self.commanded = -math.inf
         self.rotation: dict | None = None
+        self.nav: dict | None = None
+
+    #: How fast the navigation stack drives (m/s) and turns (rad/s).
+    nav_speed, nav_turn = 0.5, 1.0
+
+    def _navigate(self) -> None:
+        """One update of the navigation stack: turn to the way, drive, turn to the goal's heading."""
+        g = self.nav
+        dx, dy = g["x"] - self.x, g["y"] - self.y
+        left = g["remaining"] = math.hypot(dx, dy)
+        want = g["heading"] if left < 0.02 else math.atan2(dy, dx)
+        off = _wrap(want - self.theta)
+        self.commanded, self.linear, self.angular = self.t, 0.0, 0.0
+        if abs(off) > 0.02:
+            self.angular = math.copysign(self.nav_turn, off)
+        elif left < 0.02:
+            g["arrived"] = True
+        else:
+            self.linear = self.nav_speed
 
     def command(self, linear: float, angular: float) -> None:
         self.linear, self.angular, self.commanded = linear, angular, self.clock()
@@ -106,6 +127,8 @@ class Turtlesim:
             self.t += DT
             if self.t - self.commanded > CMD_TIMEOUT_S:
                 self.linear = self.angular = 0.0
+            if self.nav is not None:
+                self._navigate()
             angular = self.angular
             if self.rotation is not None and not self.rotation.get("aborted"):
                 left = _wrap(self.rotation["theta"] - self.theta)
@@ -145,6 +168,11 @@ class FakeRosbridge:
         self.advertised: dict[str, str] = {}
         self.freeze_pose = False
         self.silent: set[str] = set()
+        #: Navigation goals, as they came; what the stack says of the next one instead of driving (a status).
+        self.nav_goals: list[dict] = []
+        self.nav_status: int | None = None
+        #: Whether the stack hears a cancellation.
+        self.deaf = False
         #: Services answered with an error status instead of a response, by service: the status text.
         self.failing: dict[str, str] = {}
         self.closed = False
@@ -198,7 +226,7 @@ class FakeRosbridge:
             self._goal(msg)
         elif op == "cancel_action_goal":
             g = self._goals.get(msg["id"])
-            if g is not None:
+            if g is not None and not self.deaf:
                 self._result(msg["id"], g, status=5)
 
     def receive(self, timeout: float) -> str | None:
@@ -228,6 +256,20 @@ class FakeRosbridge:
     def _updated(self) -> None:
         self._pose_due = True
         for goal_id, g in list(self._goals.items()):
+            if self.sim.nav is g:
+                if g.get("arrived"):
+                    self._result(goal_id, g, status=4)
+                elif g["feedback"]:
+                    values = {"distance_remaining": g["remaining"]}
+                    self.out.append(
+                        {
+                            "op": "action_feedback",
+                            "id": goal_id,
+                            "action": g["action"],
+                            "values": values,
+                        }
+                    )
+                continue
             rot = self.sim.rotation
             if rot is not g:
                 continue
@@ -291,6 +333,28 @@ class FakeRosbridge:
     def _goal(self, msg: dict) -> None:
         if msg["action"] in self.silent:
             return
+        if msg["action"] in self.failing:
+            self._status(msg["id"], self.failing[msg["action"]])
+            return
+        if msg["action"] == "/navigate_to_pose":
+            assert msg["action_type"] == TYPES["/navigate_to_pose"]
+            pose = msg["args"]["pose"]["pose"]
+            q = pose["orientation"]
+            g = {
+                "action": msg["action"],
+                "start": self.sim.theta,
+                "feedback": bool(msg.get("feedback")),
+                "remaining": math.inf,
+                **pose["position"],
+                "heading": 2 * math.atan2(q["z"], q["w"]),
+            }
+            self.nav_goals.append(msg["args"])
+            self._goals[msg["id"]] = g
+            if self.nav_status is None:
+                self.sim.nav = g
+            else:
+                self._result(msg["id"], g, status=self.nav_status)
+            return
         g = {
             "action": msg["action"],
             "theta": float(msg.get("args", {}).get("theta", 0.0)),
@@ -304,6 +368,9 @@ class FakeRosbridge:
         self._goals.pop(goal_id, None)
         if self.sim.rotation is g:
             self.sim.rotation = None
+        if self.sim.nav is g:
+            self.sim.nav = None
+            self.sim.linear = self.sim.angular = 0.0
         self.out.append(
             {
                 "op": "action_result",

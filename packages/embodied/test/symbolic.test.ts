@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	copyFileSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -83,6 +92,7 @@ test("an attempt's reason names what the planner said, and never whether the wor
 		world: "kitchen",
 		mode: "goal",
 		search: "gbfs",
+		planner: { name: "built-in" },
 		status: "solved",
 		error: null,
 		plan: ["(pick a s)", "(put-in a d)"],
@@ -150,6 +160,7 @@ test("a goal that cannot be read is revised from the planner's sentence, and the
 	assert.equal(a.ran, 2);
 	assert.equal(a.goal_met, true);
 	assert.equal(a.plan?.at(-1), "(close-drawer drawer)");
+	assert.deepEqual(a.planner, { name: "built-in" });
 	assert.equal(
 		a.task,
 		readFileSync(
@@ -166,6 +177,21 @@ test("a goal that cannot be read is revised from the planner's sentence, and the
 	const again = run([join(d, "run"), "--world", "kitchen", "--proposals", p]);
 	assert.equal(again.status, 1);
 	assert.match(again.err, /symbolic\.json already exists/);
+});
+
+test("an outside planner is named to the job and recorded with the plan it found", (t) => {
+	const d = tmp(t);
+	const services = fileURLToPath(new URL("../../../services", import.meta.url));
+	symlinkSync(services, join(d, "services"));
+	const program = join(d, "fast-downward.py");
+	copyFileSync(join(services, "tests", "fake_fast_downward.py"), program);
+	const p = proposals(d, [pddl(KITCHEN_GOAL)]);
+	const args = ["--world", "kitchen", "--proposals", p, "--fast-downward", program, "--search", "seq-opt-lmcut"];
+	const r = run([join(d, "run"), ...args], { HOME: d });
+	assert.equal(r.status, 0, r.err);
+	const a: SymbolicAccount = JSON.parse(r.out);
+	assert.deepEqual([a.goal_met, a.search], [true, "seq-opt-lmcut"]);
+	assert.deepEqual(a.planner, { name: "fast-downward", version: "24.06.1" });
 });
 
 test("a plan that runs but misses the world's goal ends the run with goal_met false and exit 0", (t) => {
@@ -250,7 +276,22 @@ test("no plan that runs exits 1; usage errors name the option", (t) => {
 		[join(d, "x"), "--world", "kitchen", "--proposals", p, "--write", "plan"],
 		/--write must be one of goal, problem, not plan/,
 	);
-	usage([join(d, "x"), "--world", "kitchen", "--proposals", p, "--search", "astar"], /--search must be gbfs or bfs/);
+	usage(
+		[join(d, "x"), "--world", "kitchen", "--proposals", p, "--search", "astar"],
+		/--search must be gbfs or bfs, not astar/,
+	);
+	const outside = ["--world", "kitchen", "--proposals", p, "--fast-downward"];
+	usage(
+		[join(d, "x"), ...outside, "fd.py", "--search", "bfs"],
+		/--search must be lama-first, .* or astar-blind with --fast-downward, not bfs/,
+	);
+	usage([join(d, "x"), ...outside, "fd.py", "--max-nodes", "9"], /--max-nodes is the built-in planner's/);
+	usage([join(d, "x"), ...outside, " "], /--fast-downward names the program/);
+	usage(
+		[join(d, "x"), "--world", "obstruction", "--tamp", "--fast-downward", "fd.py"],
+		/--fast-downward plans no skeletons/,
+	);
+	usage([join(d, "x"), ...outside, join(d, "none.py")], /no Fast Downward at .*none\.py: name its fast-downward\.py/);
 	usage([join(d, "x"), "--world", "nowhere", "--proposals", p], /nowhere is not a world/);
 	const own = join(d, "own");
 	mkdirSync(own);

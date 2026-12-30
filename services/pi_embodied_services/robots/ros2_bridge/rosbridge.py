@@ -341,6 +341,13 @@ class RosbridgeClient:
             p = self._pending.get(goal_id)
             return None if p is None else p.feedback
 
+    def action_done(self, goal_id: str) -> bool:
+        """Whether the goal's result is there (or the link is lost), so that :meth:`action_result` does not wait."""
+        self.pump()
+        with self._cond:
+            p = self._pending.get(goal_id)
+            return p is None or p.done or self._down is not None
+
     def action_result(self, goal_id: str, *, timeout_s: float) -> dict:
         """Wait for the goal's result: ``values``, ``status`` (in words), ``result`` (rosbridge's success flag)
         and the last ``feedback``. No result within ``timeout_s`` cancels the goal and raises TimeoutError: a

@@ -265,6 +265,7 @@ test("motion classification over every robot's tools", () => {
 		"navigate_to",
 		"navigate_to_pose",
 		"open_gripper",
+		"openpi_act",
 		"openvla_act",
 		"openvla_oft_act",
 		"pi0_doubled",

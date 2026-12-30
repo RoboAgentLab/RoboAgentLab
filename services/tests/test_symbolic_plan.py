@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
 
-from pi_embodied_services.symbolic import pddl, plan
+from pi_embodied_services.symbolic import fast_downward, pddl, plan
 
 WORLDS = Path(plan.__file__).parent / "worlds"
 
@@ -243,3 +244,162 @@ def test_a_taken_out_dir_and_a_missing_world_are_refused(tmp_path, capsys):
         r"nowhere is not a world: .*\(shipped: blocks, kitchen, obstruction\)",
         capsys.readouterr().err,
     )
+
+
+# ---- an outside planner: Fast Downward's command line, played by fake_fast_downward.py ------------
+
+
+@pytest.fixture
+def downward(tmp_path, monkeypatch):
+    """The stand-in in a folder of its own; ``downward(mode)`` says how it behaves and gives its path."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "services").symlink_to(Path(plan.__file__).parents[2])
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not for it")
+    here = tmp_path / "fd"
+    here.mkdir()
+    program = here / "fast-downward.py"
+    program.write_text((Path(__file__).parent / "fake_fast_downward.py").read_text())
+
+    def named(mode: str = "") -> str:
+        (here / "mode").write_text(mode)
+        return str(program)
+
+    return named
+
+
+def test_an_outside_planner_plans_and_the_world_judges(tmp_path, downward):
+    program = downward()
+    out = run(
+        tmp_path / "a",
+        "blocks",
+        goal=world_goal("blocks"),
+        extra=["--fast-downward", program, "--timeout", "7"],
+    )
+    assert out["status"] == "solved" and out["world_run"]["goal_met"]
+    assert out["planner"] == {"name": "fast-downward", "version": "24.06.1"}
+    assert out["search"] == "lama-first" and out["expanded"] == 5
+    built_in = run(
+        tmp_path / "b", "blocks", goal=world_goal("blocks"), extra=["--search", "bfs"]
+    )
+    assert out["plan"] == built_in["plan"]
+    assert built_in["planner"] == {"name": "built-in"}
+    here = Path(program).parent
+    asked = (here / "argv").read_text().splitlines()
+    assert asked == [
+        "--version",
+        "--overall-time-limit 7s --plan-file plan --sas-file output.sas --alias lama-first domain.pddl problem.pddl",
+    ]
+    assert "ANTHROPIC_API_KEY" not in (here / "env").read_text().split()
+    assert sorted(p.name for p in (tmp_path / "a" / "out").iterdir()) == ["plan.json", "plan.txt", "problem.pddl"]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "search, asked",
+    [
+        ("lama", "--alias seq-sat-lama-2011 domain.pddl problem.pddl"),
+        ("seq-opt-lmcut", "--alias seq-opt-lmcut domain.pddl problem.pddl"),
+        ("astar-lmcut", "output.sas domain.pddl problem.pddl --search astar(lmcut())"),
+        ("astar-blind", "output.sas domain.pddl problem.pddl --search astar(blind())"),
+    ],
+)
+def test_the_searches_an_outside_planner_is_asked_for(
+    tmp_path, downward, search, asked
+):
+    program = downward()
+    extra = ["--fast-downward", program, "--search", search]
+    out = run(tmp_path / "a", "kitchen", goal=world_goal("kitchen"), extra=extra)
+    assert out["status"] == "solved" and out["search"] == search
+    assert (Path(program).parent / "argv").read_text().strip().endswith(asked)
+
+
+@pytest.mark.parametrize("mode", ["numbered", "late"])
+def test_the_last_of_numbered_plans_is_taken_even_when_the_time_ran_out(
+    tmp_path, downward, mode
+):
+    extra = ["--fast-downward", downward(mode), "--search", "lama"]
+    out = run(tmp_path / "a", "kitchen", goal=world_goal("kitchen"), extra=extra)
+    assert out["status"] == "solved" and out["world_run"]["goal_met"]
+
+
+@pytest.mark.parametrize(
+    "mode, status, error",
+    [
+        ("exit 10", "unsolvable", "no plan reaches this goal"),
+        ("exit 11", "unsolvable", "no plan reaches this goal"),
+        ("exit 12", "limit", "without proving anything"),
+        ("exit 22", "limit", "(out of memory)"),
+        (
+            "exit 23",
+            "limit",
+            "no plan found within 60.0 s (out of time)",
+        ),
+        ("exit 31", "invalid", "Fast Downward failed (exit 31): Traceback: boom"),
+    ],
+)
+def test_an_outside_planner_without_a_plan(tmp_path, downward, mode, status, error):
+    extra = ["--fast-downward", downward(mode)]
+    out = run(tmp_path / "a", "blocks", goal=world_goal("blocks"), extra=extra)
+    assert out["status"] == status and error in out["error"]
+    assert out["plan"] == [] and out["world_run"] is None
+
+
+@pytest.mark.parametrize(
+    "mode, error",
+    [
+        ("exit 32", "Fast Downward failed (exit 32): Traceback: boom"),
+        ("exit 0", "Fast Downward failed (exit 0)"),
+        ("short", "does not reach the problem's goal"),
+        ("wrong", "does not hold on the problem: step 1, "),
+    ],
+)
+def test_an_outside_planner_that_breaks_down_ends_the_job(
+    tmp_path, downward, capsys, mode, error
+):
+    goal = tmp_path / "goal.pddl"
+    goal.write_text(world_goal("blocks"))
+    out = tmp_path / "out"
+    args = ["--world", "blocks", "--goal", str(goal), "--out", str(out)]
+    assert plan.main([*args, "--fast-downward", downward(mode)]) == 1
+    assert error in capsys.readouterr().err
+    assert not (out / "plan.json").exists()
+
+
+def test_an_outside_planner_over_its_time_is_stopped_with_what_it_started(
+    tmp_path, downward, monkeypatch
+):
+    monkeypatch.setattr(fast_downward, "GRACE_S", 0.2)
+    program = downward("sleep")
+    extra = ["--fast-downward", program, "--timeout", "1"]
+    out = run(tmp_path / "a", "blocks", goal=world_goal("blocks"), extra=extra)
+    assert out["status"] == "limit" and "(out of time)" in out["error"]
+    assert out["seconds"] < 3
+    time.sleep(2.5)
+    assert not (Path(program).parent / "outlived").exists()
+
+
+def test_a_program_that_is_not_there_and_searches_of_the_other_planner(
+    tmp_path, downward, capsys
+):
+    goal = tmp_path / "goal.pddl"
+    goal.write_text(world_goal("blocks"))
+    args = ["--world", "blocks", "--goal", str(goal), "--out", str(tmp_path / "out")]
+    assert plan.main([*args, "--fast-downward", str(tmp_path / "none.py")]) == 1
+    assert "name its fast-downward.py" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+    for extra, error in (
+        (["--search", "lama"], "is Fast Downward's: it needs --fast-downward"),
+        (
+            ["--search", "bfs", "--fast-downward", downward()],
+            "is the built-in planner's",
+        ),
+        (["--timeout", "inf"], "--timeout > 0"),
+    ):
+        with pytest.raises(SystemExit):
+            plan.main([*args, *extra])
+        assert error in capsys.readouterr().err
+
+
+def test_a_program_that_does_not_say_its_version(downward):
+    assert fast_downward.version(downward("mute")) is None

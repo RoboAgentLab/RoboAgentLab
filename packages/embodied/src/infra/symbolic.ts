@@ -1,7 +1,7 @@
 /**
  * `act/symbolic` over `exec/pddl` on a symbolic world (`env/mock`): a writer (a planner model, or a folder of replies
  * standing in for one) turns an instruction into PDDL, a goal over the world's objects or a whole problem; the planning
- * job (`python -m pi_embodied_services.symbolic.plan`) plans it with the built-in planner and runs the plan on the world,
+ * job (`python -m pi_embodied_services.symbolic.plan`) plans it with the built-in planner, or with a Fast Downward the operator installed, and runs the plan on the world,
  * every precondition checked against the true state; the world's own goal, which the writer never sees, judges the end
  * state (LLM+P's split: the model translates, a planner plans). When the planner cannot read the PDDL, finds no plan, or
  * the plan fails on the world, the reason goes back to the writer for another attempt; whether the world's goal was met
@@ -11,6 +11,12 @@
 export const PDDL_BYTES = 64 * 1024;
 export const WRITES = ["goal", "problem"] as const;
 export type Write = (typeof WRITES)[number];
+/** The built-in planner's searches and Fast Downward's (the services' symbolic/fast_downward.py), each default first. */
+export const SEARCHES = ["gbfs", "bfs"];
+export const FAST_DOWNWARD_SEARCHES = ["lama-first", "lama", "seq-opt-lmcut", "astar-lmcut", "astar-blind"];
+
+/** Which planner planned; a Fast Downward by the version it says it is, null when it does not say. */
+export type Planner = { name: "built-in" } | { name: "fast-downward"; version: string | null };
 
 /** What `plan --describe` prints: what the writer is shown. The world's goal is not in it. */
 export type WorldDescription = {
@@ -28,6 +34,7 @@ export type PlanResult = {
 	world: string;
 	mode: Write;
 	search: string;
+	planner: Planner;
 	status: "solved" | "unsolvable" | "limit" | "invalid";
 	error: string | null;
 	plan: string[];
@@ -126,6 +133,8 @@ export type SymbolicAccount = {
 	attempts: Attempt[];
 	/** The attempt whose plan ran through on the world, or null. */
 	ran: number | null;
+	/** The planner that attempt's plan is from; null when none ran. */
+	planner: Planner | null;
 	plan: string[] | null;
 	/** The world's goal on the state that plan left; null when no plan ran. */
 	goal_met: boolean | null;
