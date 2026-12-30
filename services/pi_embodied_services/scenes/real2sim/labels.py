@@ -16,8 +16,6 @@ from pi_embodied_services.scenes.real2sim.capture import Picture, Recording
 from pi_embodied_services.scenes.real2sim.placed import Placed, fewer
 from pi_embodied_services.scenes.real2sim.track import Track
 
-#: The number of a person or a gripper.
-HAND = 255
 #: Triangles of a thing that is only drawn to know where it is.
 DRAWN = 3000
 
@@ -27,7 +25,7 @@ class Labels:
     """The outlines in the pictures somebody looked at, by the pictures' indices."""
 
     names: tuple[str, ...]
-    #: The thing each pixel shows (H, W; uint8): 0 none, n the n-th of ``names``, 255 a person or a gripper.
+    #: The thing each pixel shows (H, W; uint8): 0 none, n the n-th of ``names``, ``votes.HAND`` a person or a gripper.
     of: dict[int, np.ndarray] = field(default_factory=dict)
     #: The pixels of the board (H, W; bool), where it was looked for and found.
     boards: dict[int, np.ndarray] = field(default_factory=dict)

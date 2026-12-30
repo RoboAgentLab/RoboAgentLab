@@ -191,7 +191,7 @@ def behind(recording: Recording, taken: Callable[[Picture], np.ndarray], drawer,
     first camera's place."""
     heads = [p for p in recording.pictures if p.camera.on is None]
     others = [[p for p in recording.pictures if p.camera.on == name] for name in recording.grippers]  # fmt: skip
-    groups = [heads, *others] if heads else others
+    groups = [group for group in (heads, *others) if group]
     first = groups[0][0].cam2world[:3, 3]
     middle = np.median([p.cam2world[:3, 3] for p in groups[0]], axis=0)
     sheet = paint.laid_out(*_ball(middle, BALL), ROOM_SIDE)
