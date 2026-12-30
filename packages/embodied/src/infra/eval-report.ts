@@ -39,7 +39,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { type Suite, score } from "./modules/suites.ts";
-import { CELL_FLAGS, DEPLOYMENT, PI_FLAGS } from "./params.ts";
+import { CELL_FLAGS, DEPLOYMENT, PI_FLAGS, SPATIAL_OFF, SPATIAL_PATHS } from "./params.ts";
 import { type Artifact, canonical, makeArtifact } from "./records.ts";
 
 export type Composition = {
@@ -104,6 +104,11 @@ export type Composition = {
 	 */
 	detector?: string;
 	/**
+	 * Only for runs with --spatial: what they kept of the camera views, with the loaded map and the known shapes by digest
+	 * (`context_version.spatial_digest`, ../primitives/spatial.ts), in place of their paths.
+	 */
+	spatial?: string;
+	/**
 	 * Only for runs whose --roles file holds a team or a role with tools of its own: that file, by digest
 	 * (`context_version.roles_digest`, ../planner/roles.ts). Its path is in `params`, as for any --roles file.
 	 */
@@ -135,6 +140,7 @@ export const COMPARED = [
 	"verify_checks",
 	"retrieval",
 	"detector",
+	"spatial",
 	"roles",
 ] as const;
 
@@ -251,8 +257,8 @@ export function readResults(out: string): { id: string; result: Record<string, u
 
 /**
  * The experiment flags of a result without the cell's own, pi's and the deployment's, and without --harness, --skill-library,
- * --operator-answers and --verify-checks: their values are paths, and the digest of what is there is compared in its
- * place. --ask-operator, --text-actions, --calls-per-turn, --replan-every, --replan-on, --detector, the other --verify-*
+ * --operator-answers, --verify-checks, --map-load, --map-save and --object-models: their values are paths, and the digest of what is there is compared in its
+ * place. --ask-operator, --text-actions, --calls-per-turn, --replan-every, --replan-on, --detector, --spatial and its other flags, the other --verify-*
  * flags, --skill-inbox and the retrieval flags are named only where they are not at their defaults. So a result written before these
  * flags existed has the same `params` as a later one without them.
  */
@@ -271,6 +277,8 @@ function experimentParams(r: Record<string, unknown>): Record<string, unknown> |
 				!(Object.hasOwn(RETRIEVAL_OFF, k) && String(v ?? "") === RETRIEVAL_OFF[k]) &&
 				!(k === "text-actions" && String(v ?? "").trim() === "") &&
 				!(k === "calls-per-turn" && v === "many") &&
+				!SPATIAL_PATHS.includes(k) &&
+				!(Object.hasOwn(SPATIAL_OFF, k) && String(v ?? "").trim() === SPATIAL_OFF[k]) &&
 				!(k === "detector" && ["", "sam3"].includes(String(v ?? "").trim())) &&
 				!(k === "replan-every" && ["", "result"].includes(String(v ?? "").trim())) &&
 				!(k === "skill-inbox" && String(v ?? "").trim() === "") &&
@@ -306,6 +314,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 	const checks = str(cv.verify_checks_digest);
 	const retrieval = str(cv.retrieval_digest);
 	const detector = str(cv.detector_digest);
+	const spatial = str(cv.spatial_digest);
 	const roles = str(cv.roles_digest);
 	const limits = str((r.limits as { sha256?: unknown } | null | undefined)?.sha256);
 	return {
@@ -335,6 +344,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		...(checks ? { verify_checks: checks } : {}),
 		...(retrieval ? { retrieval } : {}),
 		...(detector ? { detector } : {}),
+		...(spatial ? { spatial } : {}),
 		...(roles ? { roles } : {}),
 		code: [commit ? `${commit}${cv.git_dirty === true ? "+dirty" : ""}` : "unknown"],
 	};

@@ -584,14 +584,13 @@ test("infra/gen_scene is partial with its provider; Text2MuJoCo claims no run, a
 		...(x.taxonomy.also ?? []).map((s) => [x.id, s] as const),
 		...x.reproduce.flatMap((r) => (r.blocked ? [[x.id, r.blocked] as const] : [])),
 	]);
-	let checked = 0;
+	const named = (sentence: string) =>
+		[...sentence.matchAll(/((?:[a-z]+\/[\w-]+)(?:(?:, | and )[a-z]+\/[\w-]+)*) (?:is|are) planned/g)].flatMap((m) =>
+			m[1].split(/, | and /),
+		);
+	assert.deepEqual(named("obs/a, obs/b and exec/c are planned"), ["obs/a", "obs/b", "exec/c"]);
 	for (const [id, sentence] of sentences)
-		for (const m of sentence.matchAll(/((?:[a-z]+\/[\w-]+)(?:(?:, | and )[a-z]+\/[\w-]+)*) (?:is|are) planned/g))
-			for (const ref of m[1].split(/, | and /)) {
-				assert.equal(state.get(ref), "planned", `${id}: ${sentence}`);
-				checked++;
-			}
-	assert.ok(checked >= 1, "SIMPACT's note names obs/pose6d as planned");
+		for (const ref of named(sentence)) assert.equal(state.get(ref), "planned", `${id}: ${sentence}`);
 });
 
 test("infra/real2sim is partial with its provider; SIMPACT claims no run, and StageCraft waits for a sandbox and no module", () => {
@@ -611,7 +610,7 @@ test("infra/real2sim is partial with its provider; SIMPACT claims no run, and St
 	// A catalog entry: its tasks run on a robot nobody drives here, so no number and no level is claimed.
 	assert.deepEqual([p.mode, p.settings, p.reproduce], ["catalog", [], []]);
 	assert.ok(p.compose.infra.includes("infra/real2sim"));
-	assert.deepEqual(missing(p, registry), ["obs/pose6d"]);
+	assert.deepEqual(missing(p, registry), []);
 	const said = (start: string) => (p.taxonomy.also ?? []).find((s) => s.startsWith(start)) ?? "";
 	assert.match(said("covered here:"), /\(infra\/real2sim\), written natively with none of the repository's code/);
 	assert.match(said("differs here:"), /no model takes part/);
@@ -675,13 +674,17 @@ test("a registry entry is <class>/<name>, once", () => {
 	]);
 });
 
+/** The registry as it would be with one module still planned. */
+const unbuilt = (id: string) => registry.map((m) => (m.id === id ? { ...m, state: "planned" as const } : m));
+
 test("the reverse index and the waiting list follow the declarations", () => {
 	const p = base();
 	p.compose.obs.push("obs/pose6d:foundationpose");
 	const idx = reverseIndex([p], registry);
 	assert.deepEqual(idx.get("obs/pose6d"), ["toy"]);
 	assert.deepEqual(idx.get("obs/segmenter"), []);
-	assert.deepEqual(missing(p, registry), ["obs/pose6d"]);
+	assert.deepEqual(missing(p, unbuilt("obs/pose6d")), ["obs/pose6d"]);
+	assert.deepEqual(missing(p, registry), []);
 	assert.deepEqual(missing(base(), registry), []);
 });
 
@@ -967,7 +970,7 @@ test("the modules the robots' manifest entries provide are in the registry, and 
 					primitives: [{ name: "fly", provides: ["exec/wings", "obs/back_project", "obs/pose6d:foundationpose"] }],
 				},
 			],
-			registry,
+			unbuilt("obs/pose6d"),
 		),
 		[
 			"toy.json fly: provides exec/wings, which is not in the module registry",
@@ -1244,4 +1247,19 @@ test("infra/gen_asset is partial with its provider; SimSure and Artisan claim no
 			assert.doesNotMatch(s, /\(infra\/gen_asset\),? (is|are) not on the platform/, x.id);
 			assert.doesNotMatch(s, /infra\/gen_asset[^.;]* (is|are) planned/, x.id);
 		}
+});
+
+test("the map, the graph, the tracks and the pose of --spatial are partial, and their titles say what is missing", () => {
+	const of = (id: string) => registry.find((m) => m.id === id);
+	for (const [id, has, gap] of [
+		["obs/map", /--spatial map a voxel map/, /open-vocabulary features per place and topological maps not yet/],
+		["mem/map", /a file carries to later sessions/, /no localisation/],
+		["obs/tracker", /by optical flow/, /masks over video by a model not yet/],
+		["obs/scene_graph", /on \/ in \/ near by geometry/, /relations a model names not yet/],
+		["obs/pose6d", /refused when the fit is poor or ambiguous/, /learned estimators not yet/],
+	] as const) {
+		assert.equal(of(id)?.state, "partial", id);
+		assert.match(of(id)?.title ?? "", has);
+		assert.match(of(id)?.title ?? "", gap);
+	}
 });

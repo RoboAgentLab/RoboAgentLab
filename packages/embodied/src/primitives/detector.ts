@@ -124,6 +124,8 @@ const mounted = (pi: ExtensionAPI): Mounted => {
 export const mountDetector = (pi: ExtensionAPI, rig: DetectionRig) => {
 	mounted(pi).rig = rig;
 };
+/** That rig, for what else works on the same frames (./spatial.ts). */
+export const mountedRig = (pi: ExtensionAPI) => mounted(pi).rig;
 
 /**
  * The env server's detector is the one the flag names, and it answers; else this throws and the robot does not start.
