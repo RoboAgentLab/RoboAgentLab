@@ -92,8 +92,12 @@
 				"value": 0.883,
 				"source": "abstract of arXiv 2612.41437"
 			},
-			"level": "not_run",
-			"measured": null
+			"level": "runnable",
+			"measured": {
+				"value": 0.725,
+				"episodes": 160,
+				"run": "2026-12-30, RUA-R1 BF16 on vLLM with SAM 3 on one A100, seed 0 of the 160 tasks, 25,000 control steps, 40 answers (not 100); language 34/40, object 25/40, position 28/40, task 29/40 (docs/modules-and-papers.md)"
+			}
 		}
 	]
 }
