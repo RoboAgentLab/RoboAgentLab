@@ -2693,6 +2693,56 @@ planner does); a simulated person who reads the state of the simulator (InterPre
 answering by pointing at the image (RobiButler), and showing the person a camera view with the question; approving a
 whole plan; pausing and resuming; a chat application as the channel (THEA's Feishu); speech to the person.
 
+## Calls as text, and one call a reply
+
+A model needs no tool calling to be the planner. With `--text-actions` it writes its calls:
+
+```bash
+pi -e packages/embodied/src/robots/<robot> --text-actions tool_call "Put the mug in the sink."
+pi -e packages/embodied/src/robots/<robot> --text-actions json --calls-per-turn one "Put the mug in the sink."
+```
+
+| Value | A call | Several calls |
+| --- | --- | --- |
+| `tool_call` | `<tool_call>{"name": "move_to", "arguments": {...}}</tool_call>` | one block each |
+| `json` | `{"name": "move_to", "arguments": {...}}`, the end of the reply, bare or fenced | a list of them |
+
+The tools and the format are described at the end of the system prompt (so the session's `robot_system_prompt` entry has
+them), and the request declares no tool. Earlier calls go back as the text the model wrote, results as user messages of
+`<tool_response>` blocks with their pictures. The endpoint sees a plain chat (`src/planner/text-actions.ts`).
+
+The value picks what the prompt asks for; both forms are read under either, with `tool` or `tool_name` for `name`,
+`args`, `parameters` or `params` for `arguments`, and the JSON slips the scorer's replies are repaired for. Other keys
+beside them (a reason, a subgoal) are allowed and stay in the recorded text. What a reasoning model writes before
+`</think>` is not read. The calls become the message's tool calls before anything else sees it: they are validated,
+gated, run, recorded, exported and replayed like native ones, and a `text_action` entry keeps the reply as written.
+
+When one call of a reply cannot be read, none of them runs. The reply goes back with the reason, twice in a row at most;
+after that the run ends, with `planner_unparsed_call` in the result. A reply without a call ends the run, as it does
+with native calls. The result's `text_actions` has the `format`, the number of `calls` read and of `unread_replies`.
+
+`--calls-per-turn one` runs the first call of each reply, native or text, and refuses the others with the reason; the
+prompt states the rule. The first call keeps its place when its arguments do not validate. `many`, the default, runs
+every call. The result's `calls_per_turn` has the `limit` and the number `refused`.
+
+Both flags are off by default, and then requests and results are what they were. The result records them in `params`; the
+eval report names them there only where they are set, and a run resumed with another value is not taken for the same. A
+harness may declare them. Both are refused where no reply is a model's own: MotorMind mode, `--vla-alone`,
+`--code-oracle`, and the planners that build their own requests or replay a recording. `--text-actions` is also refused
+with `ensemble/`, `score/`, `roles/` and `human/` models, which work on native calls.
+
+The formats are those several works share. Tagged blocks: Guava, TinyAstral, PyRUA-Coder and the agentic policies
+tutorial. One JSON object: LADDER's PSP agent, VoLo, REAL's Qwen agent, HomeBody. One call a reply: RoboWild
+(the others are refused), REAL and SpaceMind (only the first runs). The method, not the code, is theirs, and none of
+their numbers is reproduced by this.
+
+Not covered: a reason the model must state with each action; ReAct's `Action: name[args]` text (NavGPT, PARTNR,
+MEMENTO); calls in XML; envelopes with other keys (REAL's `next_action`, HomeBody's `skill` and `arguments_json`);
+asking again after a reply without a call; loops nested by stage; calls that run in the background; asking the endpoint itself for one call
+a reply. A training export of such a run has the calls as tool calls beside a prompt that describes the text format,
+and one that sent a reply back is left out, as with native calls. No real model without tool calling has been run
+through this yet.
+
 ## The check
 
 ```bash

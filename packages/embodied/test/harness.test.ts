@@ -25,8 +25,10 @@ import { argvFlags, CELL_FLAGS, DEPLOYMENT, EVALUATION_FLAGS, PI_FLAGS } from ".
 import { makeArtifact, writeArtifact } from "../src/infra/records.ts";
 import type { UnitsSpec } from "../src/modes/units/index.ts";
 import { FLAG as CACHE_BREAKPOINTS } from "../src/planner/cache-breakpoints.ts";
+import { CALLS_PER_TURN } from "../src/planner/calls-per-turn.ts";
 import { CONTEXT_VERSION_ENTRY } from "../src/planner/context-version.ts";
 import { FLAG as REPLAY_THINKING } from "../src/planner/replay-thinking.ts";
+import { TEXT_ACTIONS } from "../src/planner/text-actions.ts";
 import { EXTRAS, sectionUnread } from "../src/primitives/optional.ts";
 import { defineRobot, RESULT_ENTRY } from "../src/robot.ts";
 import { deployFlags, useDeployment } from "./helpers/deployment.ts";
@@ -248,7 +250,7 @@ test("a harness may not declare what an episode is judged by, the simulator's an
  */
 const DECLARABLE = [
 	"action-clips", "align-wrist", "anchor-image", "ask-image", "asset-references-dir", "auto-merge-memory",
-	"aux-model", "back-project", "cache-breakpoints", "code", "code-api", "code-helpers", "code-max-calls", "code-timeout", "code-value-map",
+	"aux-model", "back-project", "cache-breakpoints", "calls-per-turn", "code", "code-api", "code-helpers", "code-max-calls", "code-timeout", "code-value-map",
 	"collect-flywheel-data", "critic", "curobo-batch-size", "demos", "demos-dir", "demos-file", "depth", "detections",
 	"ensemble-models", "ensemble-synth-model", "ensemble-temps", "ensemble-timeout", "eta0", "fallback-after", "fallback-model",
 	"fallback-on", "fallback-retry-primary", "fallback-timeout", "flash-plan", "flash-reanchor", "ft-affordance-config",
@@ -263,7 +265,7 @@ const DECLARABLE = [
 	"preferences", "preferences-write", "prime", "probe-axes", "progress", "replay", "replay-thinking", "require-skills",
 	"robotwin-mm-arm", "roles", "roles-timeout", "ros-limits-mode", "ruar1", "ruar1-openai", "score-by", "score-context", "score-models",
 	"score-n", "score-temperature", "score-timeout", "score-when", "scripted", "segment", "setpoints", "stateless", "step-history",
-	"time-limit", "touch", "unit-tol", "units", "units-ablation", "units-coarse-step", "units-plugins",
+	"text-actions", "time-limit", "touch", "unit-tol", "units", "units-ablation", "units-coarse-step", "units-plugins",
 	"units-point-verify", "units-rt", "units-stage-steps", "units-verify", "units-video-ref", "units-video-ref-frames",
 	"vdm", "vdm-timeout", "vdm-video", "vdm-video-frames", "vdm-wrist", "verify", "video-overlay", "view-select", "vla",
 	"vla-adapter", "vla-alone", "vla-seed", "waypoints", "web-tools", "xpolicy-action", "xpolicy-connect-timeout",
@@ -272,7 +274,7 @@ const DECLARABLE = [
 
 test("every flag the platform registers is sorted: a harness may declare it, or it is refused by name", () => {
 	/** The flags registered under a constant's name. */
-	const constants = new Map(Object.entries({ CACHE_BREAKPOINTS, REPLAY_THINKING }));
+	const constants = new Map(Object.entries({ CACHE_BREAKPOINTS, CALLS_PER_TURN, REPLAY_THINKING, TEXT_ACTIONS }));
 	const all = new Set<string>();
 	for (const file of readdirSync(SRC, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts")))
 		for (const [call, literal, word] of readFileSync(join(SRC, file), "utf8").matchAll(
