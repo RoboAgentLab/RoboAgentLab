@@ -14,13 +14,15 @@ and an outline is taken when what was measured of it lies at the board's height,
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy import ndimage
 from scipy.spatial import ConvexHull, QhullError
 
 from pi_embodied_services.scenes.real2sim import rigid
+from pi_embodied_services.scenes.real2sim.capture import Recording
+from pi_embodied_services.scenes.real2sim.labels import Labels
 from pi_embodied_services.scenes.real2sim.segment import Segmenter
 
 #: How far the board may lean (degrees), how far it may be from where the recording has it (m), how many planes are looked
@@ -244,6 +246,21 @@ def outline(segmenter: Segmenter, rgb: np.ndarray, depth: np.ndarray, sure: np.n
             out |= mask & ~(surely & (np.abs(height) > 0.05))
             by.add(words)
     return out, by
+
+
+def boards(recording: Recording, labels: Labels, soles: list[np.ndarray], segmenter: Segmenter) -> tuple[Labels, bool]:  # fmt: skip
+    """The labels of a levelled recording with the board in every picture that shows it, and whether it is a hard top. ``soles`` are the
+    lowest parts (K, 2) of what stands on it."""
+    ring, out, by = around(soles), {}, []
+    for p in recording.pictures:
+        if p.index not in labels.of or p.camera.on is not None or p.depth is None:
+            continue
+        free = (labels.of[p.index] == 0) & ~recording.hidden(p)
+        mask, words = outline(segmenter, recording.image(p), recording.depth(p), recording.sure(p), free, p.camera.K, p.cam2world, ring)  # fmt: skip
+        by.append(words)
+        if mask.any():
+            out[p.index] = mask
+    return replace(labels, boards=out), hard(by)
 
 
 def hard(by: list[set[str]]) -> bool:

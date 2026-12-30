@@ -11,7 +11,7 @@ where a ``mode`` is ``rest`` or the gripper a thing goes with (``rides`` names t
 what a gripper does with what is in it: it ``carries`` it, has it ``with the other``, ``holds it still``, or has
 ``something else`` than the things. ``track.npz`` has the numbers: ``names``, ``pictures`` and their times ``t``, and for each
 thing and picture its ``mode`` (0 for rest, else the gripper by its place among ``holds``), the rigid motion since the
-first moment (``moves``), and how well its outline there agrees with the picture's (``agreement``, NaN where nobody looked).
+first moment in the recording's world (``moves``), and how well its outline there agrees with the picture's (``agreement``, NaN where nobody looked).
 
 :func:`by_holds` goes by the grippers alone: a thing rests unless a hold says that a gripper has it, and then it goes with that.
 Following a thing by its outlines as well would tell when a hold was of something else and what a thing did after it was let
@@ -141,6 +141,10 @@ class Track:
     def gone(self, name: str) -> dict[int, np.ndarray]:
         """How far a thing has gone since the first moment, by the pictures' indices."""
         return dict(zip(self.pictures.tolist(), self.moves[list(self.things).index(name)]))  # fmt: skip
+
+    def moved(self, frame: np.ndarray) -> Track:
+        """The same motions as another world has them, which ``frame`` is from this one."""
+        return replace(self, moves=frame @ self.moves @ rigid.inverse(frame))
 
     def carried(self, name: str, time_s: float) -> bool:
         """Whether a gripper has the thing at a time."""

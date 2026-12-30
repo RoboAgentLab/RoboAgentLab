@@ -39,8 +39,8 @@ degrees and 25 cm off.
 - **holds** are the times a gripper had something in it, where somebody noted them. Left out, they are read from the
   pads and the jaw (``holds.py``).
 
-Everything but the images is optional: without depth the things are placed by their outlines alone, and without a
-gripper by the cameras alone. The folder may come from anywhere: a file is looked for below it and never through a symbolic
+Everything but the images is optional. Without depth the things are placed by their outlines alone, each has to be listed with
+a ``rough`` place (``things.py``), and the scene has no room; without a gripper by the cameras alone. The folder may come from anywhere: a file is looked for below it and never through a symbolic
 link, an array's header is held to its bytes, and nothing is unpickled. What is refused raises ``SpecError``, which
 names the field.
 """

@@ -21,9 +21,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Iterable, Mapping
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
-from multiprocessing import get_context
 
 import numpy as np
 from scipy.spatial import ConvexHull, QhullError
@@ -31,6 +29,7 @@ from scipy.spatial.transform import Rotation
 
 from pi_embodied_services.scenes.real2sim import fit, ground, rigid, surroundings
 from pi_embodied_services.scenes.real2sim.capture import Recording
+from pi_embodied_services.scenes.real2sim.crew import each
 from pi_embodied_services.scenes.real2sim.fit import (
     OWN,
     Pictures,
@@ -376,7 +375,7 @@ def _outside(hull: ConvexHull, at: np.ndarray) -> np.ndarray:
     return (at[:, :2] @ hull.equations[:, :2].T + hull.equations[:, 2]).max(axis=1)
 
 
-def _sole(points: np.ndarray) -> np.ndarray:
+def foot_part(points: np.ndarray) -> np.ndarray:
     """The corners about a thing's foot."""
     z = points[:, 2]
     return points[z < z.min() + 0.25 * np.ptp(z) + 0.004]
@@ -403,7 +402,7 @@ def foot_of(f: Found) -> ground.Foot:
         height = float(np.median(points[:, 2])) - SHEET / 2
     # A shape whose outlines are off has its foot no better.
     sd = math.hypot(math.sqrt(max(var, 0.0)), 2e-3 * (f.account["outline_off_mm"] or 0))
-    sole = np.median(_sole(points)[:, :2], axis=0)
+    sole = np.median(foot_part(points)[:, :2], axis=0)
     return ground.Foot(f.thing.name, np.array([*sole, height]), sd, f.account["overlap"])  # fmt: skip
 
 
@@ -447,7 +446,7 @@ def heights_under(vertices: np.ndarray, faces: np.ndarray, at: np.ndarray, top: 
 
 def _floor(points: np.ndarray, vertices: np.ndarray, faces: np.ndarray) -> float | None:
     """The height of another thing's surface under the foot of this one: looking down from a little above that."""
-    low, sole = float(fit.lowest(points)[:, 2].mean()), _sole(points)
+    low, sole = float(fit.lowest(points)[:, 2].mean()), foot_part(points)
     sole = sole[np.random.default_rng(0).permutation(len(sole))[:60], :2]
     found = []
     for up in (0.02, 0.05):
@@ -461,7 +460,7 @@ def _floor(points: np.ndarray, vertices: np.ndarray, faces: np.ndarray) -> float
 
 def _around(points: np.ndarray, surface: Surface) -> float | None:
     """The height of what lies around the foot of a thing."""
-    low, sole = points[:, 2].min(), _sole(points)
+    low, sole = points[:, 2].min(), foot_part(points)
     hull = _hull(sole)
     at = surface.middle
     near = surface.up & (np.abs(at[:, 2] - low) < 0.03)
@@ -634,14 +633,6 @@ def untouched(recording: Recording, until: float) -> Surface:
     return Surface(*surroundings.faces_of(v, f))
 
 
-def _each(function, jobs: list[tuple], workers: int) -> list:
-    """The same for every job, in processes of their own when there may be several."""
-    if workers < 2 or len(jobs) < 2:
-        return [function(*job) for job in jobs]
-    with ProcessPoolExecutor(min(workers, len(jobs)), get_context("spawn")) as pool:
-        return list(pool.map(function, *zip(*jobs)))
-
-
 def of(recording: Recording, outlines: Outlines, shapes: Mapping[str, list[Candidate]], drawer, *, workers: int = 1) -> Placing:  # fmt: skip
     """The scene of a recording, by the shapes its things may have. With more than one of ``workers`` the ``drawer`` has to be
     one that can be sent to another process, which the one on a GPU cannot."""
@@ -652,7 +643,7 @@ def of(recording: Recording, outlines: Outlines, shapes: Mapping[str, list[Candi
         else:
             left_out.append({"name": thing.name, "why": "no picture shows what it is like"})  # fmt: skip
     found = {}
-    for job, f in zip(jobs, _each(_best, jobs, workers)):
+    for job, f in zip(jobs, each(_best, jobs, workers)):
         if f is None:
             left_out.append({"name": job[2].name, "why": "no picture shows it at rest or in a hold"})  # fmt: skip
         else:
@@ -674,6 +665,6 @@ def of(recording: Recording, outlines: Outlines, shapes: Mapping[str, list[Candi
         # What holds another is set down before it.
         now = [n for n in waiting if under.get(n) not in waiting]
         jobs = [(recording, labels, waiting[n], feet.get(n), done.get(under.get(n)), surface, outlines.ways[n].moved(level), drawer) for n in now]  # fmt: skip
-        done |= zip(now, _each(_set_down, jobs, workers))
+        done |= zip(now, each(_set_down, jobs, workers))
         waiting = {n: f for n, f in waiting.items() if n not in done}
     return Placing(level, [done[n] for n in found], why, left_out)

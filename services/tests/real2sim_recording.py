@@ -18,10 +18,9 @@ from pi_embodied_services.scenes.real2sim import (  # fmt: skip
     surroundings,
 )
 from pi_embodied_services.scenes.real2sim import track as tracks
-from pi_embodied_services.scenes.real2sim.labels import Labels, Taken
+from pi_embodied_services.scenes.real2sim.labels import Labels
 from pi_embodied_services.scenes.real2sim.placed import Placed, Shape
 from pi_embodied_services.scenes.real2sim.things import Thing
-from pi_embodied_services.scenes.real2sim.votes import Look, Votes
 
 SIZE = (160, 120)
 FOCAL = 150.0
@@ -250,21 +249,4 @@ def stages(folder):
 
 def room(rec, labels, placed, colliders, followed):
     """What stands around the things."""
-    taken = Taken(rec, labels, placed, followed, render.Cpu())
-    pictures = surroundings.chosen(rec, labels.of)
-    looks = [
-        Look(p.camera.K, p.cam2world, rec.depth(p), rec.sure(p), rec.hidden(p), labels.of[p.index], labels.boards[p.index])
-        for p in pictures
-    ]  # fmt: skip
-    standing = [
-        surroundings.Standing(
-            p.thing.name,
-            p.vertices,
-            p.shape.faces,
-            [rigid.put(p.pose, c.vertices.astype(float)) for c in colliders[p.thing.name].pieces],
-            True,
-        )
-        for p in placed
-    ]  # fmt: skip
-    v, f, c = surroundings.fused(rec, pictures, taken)
-    return surroundings.of(v, f, c, Votes(looks), standing, np.zeros((0, 3)))
+    return surroundings.found(rec, labels, placed, colliders, followed, render.Cpu(), workers=1)  # fmt: skip

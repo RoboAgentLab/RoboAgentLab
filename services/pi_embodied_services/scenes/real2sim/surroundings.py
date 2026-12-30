@@ -13,7 +13,7 @@ away from an arm, and what lies on a board that shows bare in other pictures is 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Container, Iterable
+from collections.abc import Callable, Container, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
@@ -22,14 +22,18 @@ from scipy import ndimage
 from scipy.spatial import ConvexHull, QhullError, cKDTree
 
 from pi_embodied_services.scenes.mesh import Mesh
-from pi_embodied_services.scenes.real2sim import collide, flats, grid
+from pi_embodied_services.scenes.real2sim import collide, flats, grid, rigid
 from pi_embodied_services.scenes.real2sim.capture import Picture, Recording
+from pi_embodied_services.scenes.real2sim.collide import Collider
 from pi_embodied_services.scenes.real2sim.flats import Patches
-from pi_embodied_services.scenes.real2sim.votes import Votes, grown
+from pi_embodied_services.scenes.real2sim.labels import Labels, Taken
+from pi_embodied_services.scenes.real2sim.placed import Placed
+from pi_embodied_services.scenes.real2sim.track import Track
+from pi_embodied_services.scenes.real2sim.votes import Look, Votes, grown
 from pi_embodied_services.scenes.spec import SpecError
 
-#: The most pictures the room is asked of.
-ASKED = 48
+#: The most pictures the room is asked of, and the places it is wanted about of each gripper's way.
+ASKED, COMES_TO = 48, 200
 #: Cells and farthest depth of the fused surface (m).
 VOXEL, FAR = 0.004, 2.5
 #: The weights of a vertex's pictures have to come to this.
@@ -374,6 +378,20 @@ def of(vertices: np.ndarray, faces: np.ndarray, colours: np.ndarray, votes: Vote
     boards = [s for plane in planes if plane.level and plane.height == 0 for s in plane.slabs]  # fmt: skip
     tops = [_in_order(s[s[:, 2] > -1e-6][:, :2]) for s in boards]
     return Surroundings(shown, faces, colours, of_board, foreign, pieces, tops, account)
+
+
+def found(recording: Recording, labels: Labels, placed: list[Placed], colliders: Mapping[str, Collider], track: Track, drawer, *, hard: bool = False, patience: float = 1.0, workers: int = 2) -> Surroundings:  # fmt: skip
+    """The room of a levelled recording, whose things are placed."""
+    pictures = chosen(recording, labels.of)
+    looks = [Look(p.camera.K, p.cam2world, recording.depth(p), recording.sure(p), recording.hidden(p), labels.of.get(p.index), labels.boards.get(p.index)) for p in pictures]  # fmt: skip
+    things = [
+        Standing(p.thing.name, p.vertices, p.shape.faces, [rigid.put(p.pose, c.vertices.astype(np.float64)) for c in colliders[p.thing.name].pieces], p.thing.movable, p.in_hand is not None)
+        for p in placed
+    ]  # fmt: skip
+    times = np.linspace(*track.span, COMES_TO)
+    ways = [np.mean(g.pinch(t), axis=0) for g in recording.grippers.values() for t in times]  # fmt: skip
+    v, f, colours = fused(recording, pictures, Taken(recording, labels, placed, track, drawer))  # fmt: skip
+    return of(v, f, colours, Votes(looks), things, np.array(ways).reshape(-1, 3), hard=hard, patience=patience, workers=workers)  # fmt: skip
 
 
 def _in_order(corners: np.ndarray) -> np.ndarray:

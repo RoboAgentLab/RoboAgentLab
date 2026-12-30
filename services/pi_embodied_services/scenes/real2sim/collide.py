@@ -146,7 +146,9 @@ def _seen_from_outside(v: np.ndarray, f: np.ndarray, low, cell: float, shape, di
     scale = side / (2 * reach)
     seen = np.zeros(int(np.prod(shape)), bool)
     left = np.arange(len(seen))
+    # Millions of them are turned for every direction: single precision is a hundredth of a cell and half the time.
     nodes = np.stack(np.unravel_index(left, shape), axis=1) * cell + low - middle
+    nodes = nodes.astype(np.float32)
     for d in _directions(directions):
         a = np.cross(d, [0, 0, 1.0] if abs(d[2]) < 0.9 else [1.0, 0, 0])
         a /= np.linalg.norm(a)
@@ -157,11 +159,14 @@ def _seen_from_outside(v: np.ndarray, f: np.ndarray, low, cell: float, shape, di
         # Before what any of the four pixels around it shows, or a node just inside of an outline would be seen past it.
         nearest[:-1] = np.minimum(nearest[:-1], nearest[1:])
         nearest[:, :-1] = np.minimum(nearest[:, :-1], nearest[:, 1:])
-        q = nodes[left] @ turn.T
-        at = np.clip((q[:, :2] + reach) * scale, 0, side - 1).astype(int)
-        free = q[:, 2] < nearest[at[:, 1], at[:, 0]] - 0.02 * cell
+        across, down, far = (nodes @ way for way in turn.astype(np.float32))
+        column, row = (
+            np.clip((x + np.float32(reach)) * np.float32(scale), 0, side - 1).astype(np.int32)
+            for x in (across, down)
+        )  # fmt: skip
+        free = far < (nearest.astype(np.float32) - np.float32(0.02 * cell)).ravel()[row * side + column]  # fmt: skip
         seen[left[free]] = True
-        left = left[~free]
+        left, nodes = left[~free], nodes[~free]
     return seen.reshape(shape)
 
 

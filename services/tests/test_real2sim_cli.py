@@ -1,0 +1,110 @@
+"""The command that runs the stages of ``infra/real2sim``, as far as it goes without a simulator (``test_real2sim_run.py`` has the rest).
+Stand-ins that go by colour take the place of SAM 3 and SAM 3D Objects."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+import real2sim_recording as made
+
+from pi_embodied_services.scenes import gen
+from pi_embodied_services.scenes.real2sim import cli, kept, rigid
+
+#: Every stage is run for what it is, and a slow machine takes minutes over them.
+pytestmark = pytest.mark.timeout(900)
+
+LIST = {
+    "format": 1,
+    "things": [
+        {"name": "can", "prompt": "can", "material": "metal"},
+        {"name": "carton", "prompt": "carton"},
+    ],
+}
+
+
+def run(folder, *more, things=LIST, lots=None):
+    """The job's exit status, and who made the shapes."""
+    if not (folder / "rec").exists():
+        made.make(folder / "rec", before=8, after=2, held=3, times=2)
+    (folder / "things.json").write_text(json.dumps(things))
+    lots = lots or made.Lots(tries=(((1.06, 0.93, 1.04), (0.008, -0.006, 0.004)),))
+    words = ["--recording", folder / "rec", "--things", folder / "things.json", "--store", folder / "store", "--out", folder / "out"]  # fmt: skip
+    words = [*map(str, words), "--seeds", "1", "--keep", "1", "--workers", "1", *more]
+    return cli.main(words, segmenter=made.Colours(), modeller=lots), lots
+
+
+@pytest.fixture(scope="module")
+def folder(tmp_path_factory):
+    """A run as far as it goes without a simulator."""
+    folder = tmp_path_factory.mktemp("run")
+    status, lots = run(folder, "--until", "room")
+    assert status == 0 and lots.asked
+    return folder
+
+
+def test_a_stage_that_is_done_is_not_made_again(folder, capsys):
+    stages = folder / "out" / "stages"
+    when = {p.name: p.stat().st_mtime_ns for p in stages.iterdir()}
+    status, lots = run(folder, "--until", "room")
+    assert status == 0 and not lots.asked
+    assert capsys.readouterr().out.strip() == str(stages)
+    again = {p.name: p.stat().st_mtime_ns for p in stages.iterdir()}
+    assert {n for n in when if when[n] != again[n]} == {"run.json"}
+    # What was made of the stages before goes with them.
+    (folder / "out" / "replay.json").write_text("{}")
+    assert run(folder, "--until", "room", "--again", "track")[0] == 0
+    assert not (folder / "out" / "replay.json").exists()
+    last = {p.name: p.stat().st_mtime_ns for p in stages.iterdir()}
+    assert {n for n in when if last[n] != again[n]} == {"run.json", "track.json", "track.npz", "colliders.npz", "room.npz"}  # fmt: skip
+
+
+def test_a_folder_of_another_run_is_refused(folder, capsys):
+    other = {**LIST, "things": LIST["things"][:1]}
+    assert run(folder, "--until", "outlines", things=other)[0] == gen.EXIT_REFUSED
+    said = capsys.readouterr().err.strip().splitlines()[-1]
+    assert said.startswith("scenes.real2sim: ") and "another things" in said
+    before = sorted((folder / "out" / "stages").iterdir())
+    assert run(folder, "--until", "room", "--again", "track", "--patience", "2")[0] == gen.EXIT_REFUSED  # fmt: skip
+    assert sorted((folder / "out" / "stages").iterdir()) == before
+    assert run(folder, "--until", "nowhere")[0] == 1
+
+
+def test_the_track_is_in_the_recordings_own_world(folder):
+    text = json.loads((folder / "out" / "stages" / "track.json").read_text())
+    assert [s["mode"] for s in text["things"]["can"]["segments"]] == [
+        "rest",
+        "right",
+        "rest",
+    ]
+    (hold,) = text["holds"]["right"]
+    assert hold["object"] == "can" and hold["role"] == "carries"
+    with np.load(folder / "out" / "stages" / "track.npz") as numbers:
+        names, moves, t = (numbers[k] for k in ("names", "moves", "t"))
+    i = names.tolist().index("can")
+    for k in np.flatnonzero(t > made.TO_S):
+        there = rigid.put(moves[i, k], made.CAN_AT[:3, 3])
+        assert np.linalg.norm(there - made.CAN_LATER[:3, 3]) < 0.004
+
+
+def test_what_a_stage_leaves_is_read_without_running_it(tmp_path):
+    value = {"a": (1, 2.5, None), 3: [np.arange(4), {"kind": "Thing"}], "b": np.float32(0.5)}  # fmt: skip
+    kept.save(tmp_path / "x.npz", value)
+    got = kept.load(tmp_path / "x.npz")
+    assert got["a"] == (1, 2.5, None) and got["b"] == 0.5 and got[3][1] == {"kind": "Thing"}  # fmt: skip
+    assert got[3][0].tolist() == [0, 1, 2, 3]
+    with pytest.raises(TypeError):
+        kept.save(tmp_path / "y.npz", {"a": object()})
+    assert not (tmp_path / "y.npz").exists()
+
+
+def test_a_second_round_keeps_the_shapes_of_what_looks_the_same(folder):
+    status, lots = run(folder, "--rounds", "2", "--until", "shapes-2", "--again", "outlines")  # fmt: skip
+    assert status == 0
+    # The can and the carton were asked for once each in the first round, and the can, whose cut-outs are of a hold as well, once more.
+    carton = [a for a in lots.asked if a[0] == "carton"]
+    stages = folder / "out" / "stages"
+    first, second = (kept.load(stages / s / "carton.npz") for s in ("shapes", "shapes-2"))  # fmt: skip
+    assert carton and len({a[1] for a in carton}) <= len(first["cuts"])
+    assert second["candidates"][0].account == first["candidates"][0].account
