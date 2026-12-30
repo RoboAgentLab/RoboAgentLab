@@ -76,6 +76,7 @@ def test_the_pads_face_each_other():
     [
         (lambda b: b.update(format=2), "format must be 1"),
         (lambda b: b.update(depth_from="guess"), "depth_from must be one of"),
+        (lambda b: b.update(up="sideways"), "up must be one of"),
         (lambda b: b.update(extra=1), "extra"),
         (
             lambda b: b["cameras"]["wrist"].update(on="left"),

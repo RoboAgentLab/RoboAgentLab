@@ -23,14 +23,16 @@ from scipy.spatial import ConvexHull, QhullError
 from pi_embodied_services.scenes.real2sim import rigid
 from pi_embodied_services.scenes.real2sim.segment import Segmenter
 
-#: How far the board may lean (degrees), and how far it may be from where the recording has it (m).
-LEAN, MOST = 5.0, 0.06
-#: How near a plane a measured point lies (m), how many planes are looked for, and the points one needs.
-NEAR, PLANES, LEAST = 0.007, 3, 400
+#: How far the board may lean (degrees), how far it may be from where the recording has it (m), how many planes are looked
+#: for, and what the recording's own level is taken to be good for (degrees): where it was measured, and where it was guessed.
+MEASURED = (5.0, 0.06, 3, 1.5)
+GUESSED = (9.0, 0.25, 8, 4.0)
+#: How near a plane a measured point lies (m), and the points one needs.
+NEAR, LEAST = 0.007, 400
 #: A foot counts when the fit knows its height to this (m) and the thing fills this share of its outlines.
 FOOT_SD, FOOT_OVERLAP = 0.012, 0.7
-#: How much one lean (degrees) is worth against a foot, and what the recording's own level is taken to be good for.
-LEAN_COSTS, LEVEL_SD = 3.0, 1.5
+#: How much one lean (degrees) is worth against a foot; twice as much where up is guessed.
+LEAN_COSTS = 3.0
 #: What boards are called. The first ones are hard: what the depth has bent of them is flat.
 HARD = ("table", "desk", "tabletop", "table mat", "desk mat", "countertop", "floor", "cabinet top", "shelf board", "washing machine lid")  # fmt: skip
 SOFT = ("bed", "bed sheet", "mattress")
@@ -52,7 +54,7 @@ def _height(plane: np.ndarray, at: np.ndarray) -> np.ndarray:
     return at[..., :2] @ plane[:2] + plane[2]
 
 
-def planes(points: np.ndarray, *, near: float = NEAR, most: int = PLANES, least: int = LEAST, lean: float = LEAN, seed: int = 0) -> list[np.ndarray]:  # fmt: skip
+def planes(points: np.ndarray, *, near: float = NEAR, most: int = MEASURED[2], least: int = LEAST, lean: float = MEASURED[0], seed: int = 0) -> list[np.ndarray]:  # fmt: skip
     """The nearly level planes ``z = a x + b y + c`` with the most points, one after another."""
     rng = np.random.default_rng(seed)
     left, out = points, []
@@ -83,14 +85,17 @@ def planes(points: np.ndarray, *, near: float = NEAR, most: int = PLANES, least:
     return out
 
 
-def level(points: np.ndarray, normals: np.ndarray, feet: list[Foot]) -> tuple[np.ndarray, dict]:  # fmt: skip
+def level(points: np.ndarray, normals: np.ndarray, feet: list[Foot], *, guessed: bool = False) -> tuple[np.ndarray, dict]:  # fmt: skip
     """The motion that brings the board to z = 0 and level, x and y staying where the things are, and why it is that one.
-    ``points`` and ``normals`` are the surface before anything was touched; there may be none."""
+    ``points`` and ``normals`` are the surface before anything was touched; there may be none. ``guessed`` says that the
+    recording is not sure which way is up or how high the board is."""
+    lean_most, most, count, level_sd = GUESSED if guessed else MEASURED
+    costs = LEAN_COSTS * (2 if guessed else 1)
     feet = [f for f in feet if f.sd < FOOT_SD and f.overlap > FOOT_OVERLAP]
     at = np.array([f.at for f in feet]).reshape(-1, 3)
     centre = np.median(at[:, :2], axis=0) if feet else np.median(points[:, :2], axis=0) if len(points) else np.zeros(2)  # fmt: skip
     around = 0.45 + (np.linalg.norm(at[:, :2] - centre, axis=1).max() if feet else 0.2)
-    near = (normals[:, 2] > 0.9) & (np.abs(points[:, 2]) < MOST + 0.02) & (np.linalg.norm(points[:, :2] - centre, axis=1) < around)  # fmt: skip
+    near = (normals[:, 2] > 0.9) & (np.abs(points[:, 2]) < most + 0.02) & (np.linalg.norm(points[:, :2] - centre, axis=1) < around)  # fmt: skip
     flat = points[near]
     if len(flat) > 30_000:
         flat = flat[np.random.default_rng(3).choice(len(flat), 30_000, replace=False)]
@@ -110,7 +115,7 @@ def level(points: np.ndarray, normals: np.ndarray, feet: list[Foot]) -> tuple[np
             "plane": plane,
             "score": (agree - under) / total
             + 0.8 * share
-            - 0.3 * (lean / LEAN_COSTS) ** 2,  # fmt: skip
+            - 0.3 * (lean / costs) ** 2,  # fmt: skip
             "feet": round(agree, 2),
             "feet_under": round(under, 2),
             "surface_share": round(share, 2),
@@ -118,11 +123,11 @@ def level(points: np.ndarray, normals: np.ndarray, feet: list[Foot]) -> tuple[np
             "height_mm": round(float(_height(plane, centre)) * 1000, 1),
         }
 
-    tried = [("the surface", p) for p in planes(flat)]
+    tried = [("the surface", p) for p in planes(flat, most=count, lean=lean_most)]
     tried += [(f"the foot of {f.name}", np.array([0.0, 0.0, f.at[2]])) for f in feet]
     tried.append(("the recording", np.zeros(3)))
-    ranked = sorted((judged(by, p) for by, p in tried if abs(_height(p, centre)) <= MOST), key=lambda r: -r["score"])  # fmt: skip
-    plane = _settled(ranked[0]["plane"], centre, flat, at, sd)
+    ranked = sorted((judged(by, p) for by, p in tried if abs(_height(p, centre)) <= most), key=lambda r: -r["score"])  # fmt: skip
+    plane = _settled(ranked[0]["plane"], centre, flat, at, sd, level_sd)
     up = np.array([-plane[0], -plane[1], 1.0])
     up /= np.linalg.norm(up)
     axis = np.cross(up, [0, 0, 1.0])
@@ -141,13 +146,13 @@ def level(points: np.ndarray, normals: np.ndarray, feet: list[Foot]) -> tuple[np
     return motion, account
 
 
-def _settled(plane: np.ndarray, centre: np.ndarray, flat: np.ndarray, feet: np.ndarray, sd: np.ndarray) -> np.ndarray:  # fmt: skip
+def _settled(plane: np.ndarray, centre: np.ndarray, flat: np.ndarray, feet: np.ndarray, sd: np.ndarray, level_sd: float) -> np.ndarray:  # fmt: skip
     """The plane by all the evidence that is near it. Many points of one surface share their error, so a crowd counts as
     thirty."""
     for _ in range(6):
         rows = [np.eye(2, 3)]
         right = [np.zeros(2)]
-        doubt = [np.full(2, math.tan(math.radians(LEVEL_SD)))]
+        doubt = [np.full(2, math.tan(math.radians(level_sd)))]
         on = flat[np.abs(flat[:, 2] - _height(plane, flat)) < 0.012]
         if len(on) > 100:
             rows.append(np.column_stack([on[:, :2] - centre, np.ones(len(on))]))

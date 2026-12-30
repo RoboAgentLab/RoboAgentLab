@@ -21,8 +21,10 @@ It is a folder with ``recording.json`` and the files that names, all of them bel
       "holds": [{"gripper": "right", "from_s": 2.1, "to_s": 5.4, "thing": "mug"}]
     }
 
-Lengths are metres, times seconds of one clock. The world is a right-handed frame whose z is up, to within a few
-degrees: ``ground.py`` finds the board the things stand on and takes the rest out.
+Lengths are metres, times seconds of one clock. The world is a right-handed frame whose z is up and whose 0 is about the
+board the things stand on: ``ground.py`` finds that board, up to 5 degrees and 6 cm off, and takes the rest out. A recording
+that only guesses which way is up, or how high the board is, says ``"up": "guessed"``, and the board is looked for up to 9
+degrees and 25 cm off.
 
 - A **camera** is a pinhole (pictures come undistorted). ``on`` names the gripper that carries it.
 - A **picture** has its camera's pose, x right, y down, z ahead. ``depth`` is an ``.npy`` of metres along the optical
@@ -79,6 +81,8 @@ SECONDS = 1e6
 ROTATION_TOL = 1e-3
 #: Where a depth can come from. What a ``model`` made of single pictures is measured nowhere.
 DEPTH_FROM = ("sensor", "stereo", "simulator", "model", "none")
+#: What the recording's z and its 0 are worth.
+UP = ("measured", "guessed")
 #: The widest opening of a gripper, in metres.
 WIDEST = 0.5
 
@@ -237,13 +241,16 @@ class Recording:
 
     def __init__(self, root: Path, body: dict, sha256: str):
         self.root, self.sha256 = root, sha256
-        base._object(body, "the recording", ("format", "name", "depth_from", "cameras", "pictures"), ("grippers", "holds"))  # fmt: skip
+        base._object(body, "the recording", ("format", "name", "depth_from", "cameras", "pictures"), ("up", "grippers", "holds"))  # fmt: skip
         if type(body["format"]) is not int or body["format"] != FORMAT:
             raise SpecError(f"format must be {FORMAT}")
         self.name = base._name(body["name"], "name")
         self.depth_from = body["depth_from"]
         if self.depth_from not in DEPTH_FROM:
             raise SpecError(f"depth_from must be one of {', '.join(DEPTH_FROM)}")
+        self.up = body.get("up", "measured")
+        if self.up not in UP:
+            raise SpecError(f"up must be one of {', '.join(UP)}")
         grippers = _dict(body.get("grippers", {}), "grippers", MAX_GRIPPERS)
         self.grippers = {n: self._gripper(n, v) for n, v in grippers.items()}
         cameras = _dict(body["cameras"], "cameras", MAX_CAMERAS)
@@ -466,6 +473,7 @@ def write(
     pictures: list[dict],
     *,
     depth_from: str = "sensor",
+    up: str = "measured",
     grippers: dict[str, dict] | None = None,
     holds: list[dict] | None = None,
 ) -> Recording:
@@ -504,6 +512,7 @@ def write(
         "format": FORMAT,
         "name": name,
         "depth_from": depth_from,
+        "up": up,
         "cameras": {
             n: {**c, "K": np.asarray(c["K"], float).tolist()}
             for n, c in cameras.items()

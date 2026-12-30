@@ -62,15 +62,30 @@ def meshes(time_s: float):
     ]
 
 
-def shoot(name: str, time_s: float, eye, target, noise: float = 0.0, seed: int = 0):
+K = [[FOCAL, 0, (SIZE[0] - 1) / 2], [0, FOCAL, (SIZE[1] - 1) / 2], [0, 0, 1]]
+
+
+def shoot(name: str, time_s: float, eye, target, noise: float = 0.0, seed: int = 0, things=None):  # fmt: skip
     """One picture of the format's writer, and what it shows by name."""
-    view, masks = scene_view(meshes(time_s), eye, target, size=SIZE[::-1], focal=FOCAL, noise=noise, seed=seed)  # fmt: skip
+    view, masks = scene_view(things or meshes(time_s), eye, target, size=SIZE[::-1], focal=FOCAL, noise=noise, seed=seed)  # fmt: skip
     return {"camera": name, "time_s": time_s, "cam2world": view.T, "image": view.rgb, "depth": view.depth}, masks  # fmt: skip
+
+
+def ring(n: int, far: float = 0.45, high: float = 0.40, wide: float = 2 * np.pi, first: float = 0.0):  # fmt: skip
+    """Where ``n`` cameras stand around the middle, over ``wide`` radians of it."""
+    a = first + np.arange(n) * wide / n
+    return [(far * np.cos(x), far * np.sin(x), high) for x in a]
+
+
+def of(folder, things, eyes, target=(0, 0, 0.02), noise: float = 0.0):
+    """A recording of things that stand still, by a camera without a gripper, and the masks of each picture."""
+    shots = [shoot("head", 0.1 * k, eye, target, noise, k, things) for k, eye in enumerate(eyes)]  # fmt: skip
+    recording = capture.write(folder, "bench", {"head": {"K": K, "size": list(SIZE)}}, [s for s, _ in shots])  # fmt: skip
+    return recording, [masks for _, masks in shots]
 
 
 def make(folder, *, before: int = 6, after: int = 4, noise: float = 0.0, force: bool = True, holds=None):  # fmt: skip
     """A recording under ``folder`` and the masks of each picture, in the order the recording has them."""
-    K = [[FOCAL, 0, (SIZE[0] - 1) / 2], [0, FOCAL, (SIZE[1] - 1) / 2], [0, 0, 1]]
     shots = []
     for k in range(before + after):
         a = 2 * np.pi * k / before

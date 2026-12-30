@@ -79,6 +79,19 @@ def test_without_any_surface_the_feet_alone_are_enough_and_without_both_nothing_
     assert np.allclose(ground.level(none, none, poor)[0], np.eye(4))
 
 
+def test_a_board_is_looked_for_farther_where_up_is_only_guessed():
+    rng = np.random.default_rng(3)
+    truth = pose((0.0, 0.1, -0.16), (6.0, -4.0, 0))
+    p, _ = patch((1.0, 0.8), (0, 0, 0), 9000, rng, 0.002)
+    p, n = rigid.put(truth, p), np.tile(truth[:3, 2], (9000, 1))
+    feet = [ground.Foot(f"thing_{k}", rigid.put(truth, np.array([x, y, 0.001])), 0.003, 0.9) for k, (x, y) in enumerate([(0.1, 0), (-0.2, 0.1), (0, -0.2)])]  # fmt: skip
+    as_it_was, account = ground.level(p, n, feet)
+    assert np.allclose(as_it_was, np.eye(4)) and account["chosen_by"] == "the recording"
+    motion, account = ground.level(p, n, feet, guessed=True)
+    assert np.abs(board_of(motion, truth)).max() < 0.003
+    assert account["chosen_by"] == "the surface" and account["raised_mm"] == pytest.approx(160, abs=20)  # fmt: skip
+
+
 # -- the board in a picture ------------------------------------------------------------
 
 

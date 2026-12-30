@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from scipy import ndimage
-from scipy.spatial import ConvexHull, cKDTree
+from scipy.spatial import ConvexHull, QhullError, cKDTree
 
 from pi_embodied_services.scenes import mesh
 from pi_embodied_services.scenes import spec as base
@@ -323,9 +323,9 @@ def thick_enough(points: np.ndarray, least: float = WALL) -> np.ndarray:
     return points + np.where(over > (over.max() + over.min()) / 2, 0.5, -0.5)[:, None] * normal * (least - widths[thin])  # fmt: skip
 
 
-def piece(points: np.ndarray, what: str = "a piece") -> Mesh:
+def piece(points: np.ndarray, what: str = "a piece", most: int = CORNERS) -> Mesh:
     """The convex piece of some points, with corners few enough and thick enough to collide."""
-    kept, _ = mesh.few(points, CORNERS, what)
+    kept, _ = mesh.few(points, most, what)
     return mesh.hull(thick_enough(kept.vertices.astype(np.float64)), what)
 
 
@@ -443,6 +443,44 @@ def of_boards(boards: tuple[Board, ...]) -> Collider:
         "volume_cm3": round(float(volumes.sum()) * 1e6, 1),
     }
     return Collider(pieces, float(volumes.sum()), centre, inertia / volumes.sum(), account)  # fmt: skip
+
+
+def clipped(corners: np.ndarray, normal: np.ndarray, height: float) -> np.ndarray:
+    """Points whose hull is the part of a convex body on the near side of a plane, ``x . normal <= height``."""
+    over = corners @ normal - height
+    a, b = corners[over <= 0], corners[over > 0]
+    if not len(b) or not len(a):
+        return a
+    sa, sb = over[over <= 0], over[over > 0]
+    share = (-sa[:, None] / (sb - sa[:, None]))[..., None]
+    return np.concatenate([a, (a[:, None] + share * (b - a[:, None])).reshape(-1, 3)])
+
+
+def _least_overlap(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, float]:
+    """The way from one convex body to another in which they overlap least, and by how much: 0 or less when they do not."""
+    ways = np.concatenate([ConvexHull(a).equations[:, :3], -ConvexHull(b).equations[:, :3]])  # fmt: skip
+    over = (a @ ways.T).max(axis=0) - (b @ ways.T).min(axis=0)
+    least = int(over.argmin())
+    return ways[least], float(over[least])
+
+
+def cut_back(corners: np.ndarray, others: list[np.ndarray], gap: float = 0.001) -> np.ndarray | None:  # fmt: skip
+    """A convex body cut back where it runs into others, which keep their places with ``gap`` (m) around them; None when
+    nothing of it is left."""
+    for other in others:
+        if (other.min(axis=0) > corners.max(axis=0)).any() or (other.max(axis=0) < corners.min(axis=0)).any():  # fmt: skip
+            continue
+        try:
+            way, over = _least_overlap(corners, other)
+        except QhullError:
+            continue
+        if over <= gap:
+            continue
+        corners = clipped(corners, way, float((other @ way).min()) - gap)
+        if len(corners) < 4 or np.linalg.matrix_rank(corners - corners.mean(axis=0), tol=1e-4) < 3:  # fmt: skip
+            return None
+        corners = corners[ConvexHull(corners).vertices]
+    return corners
 
 
 def slices(vertices: np.ndarray, faces: np.ndarray, along, thick: float = 0.007) -> list[Mesh]:  # fmt: skip
