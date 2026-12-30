@@ -53,6 +53,7 @@ import { norm as flagValue } from "../../infra/tiers.ts";
 import { MOVE_UNITS, type MoveUnit, type Vec3 } from "../../modes/units/index.ts";
 import type { ObservationDecl } from "../../observation/path.ts";
 import { template } from "../../planner/context-version.ts";
+import { EVERY_SIGNAL, type RunWatch } from "../../planner/replan.ts";
 import { vlaAlone } from "../../planner/vla-alone.ts";
 import { vlaSeeds } from "../../planner/vla-seed.ts";
 import { detectionActive, detectionArgs, detectionTools, registerDetectionFlags } from "../../primitives/detections.ts";
@@ -760,6 +761,7 @@ export default function maniskill(pi: ExtensionAPI) {
 		keepImages: 4,
 		video: true,
 		flywheel: { spec: FLYWHEEL, select: () => `${robotId}/${robot.task.task}/${sceneTag()}` },
+		replan: Object.fromEntries(adaptersFor("maniskill").map((a) => [a.tool, EVERY_SIGNAL])),
 		// Observations carry the agentview then the wrist image (the agentview alone on a robot without one).
 		vdm: () => {
 			const r = ROBOTS[String(pi.getFlag("arm") ?? "panda") as RobotId];
@@ -1068,7 +1070,13 @@ export default function maniskill(pi: ExtensionAPI) {
 	 * answered, and refuses a checkpoint this rig cannot run (it stays unrecorded, so every call refuses
 	 * until the right server is up). Every control step goes to the video and the Flywheel.
 	 */
-	async function vlaChunk(m: MountedAdapter, prompt: string, signal: AbortSignal | undefined, limit = Infinity) {
+	async function vlaChunk(
+		m: MountedAdapter,
+		prompt: string,
+		signal: AbortSignal | undefined,
+		limit = Infinity,
+		watch?: RunWatch,
+	) {
 		const toolName = m.adapter.tool;
 		if (!(toolName in vlaUsed)) {
 			const info = await vlaInfo(m.client).catch(() => undefined);
@@ -1100,13 +1108,11 @@ export default function maniskill(pi: ExtensionAPI) {
 		const bytes = actions.data.length / (horizon * width);
 		const chunk = new NdArray(actions.dtype, [n, width], actions.data.subarray(0, n * width * bytes));
 		const vlaId = fly.proposal(prompt, chunk);
-		const r = await env.call<VlaStepReturn>(
-			"env.vla_step",
-			{ action_space: m.embodiment.action },
-			300_000,
-			[chunk],
-			signal,
-		);
+		// The monitor's stop came while the policy was asked: nothing of its answer is run.
+		if (watch?.halted()) return { seed, steps: 0, error: undefined, cancelled: true };
+		const step = () =>
+			env.call<VlaStepReturn>("env.vla_step", { action_space: m.embodiment.action }, 300_000, [chunk], signal);
+		const r = await (watch ? watch.running(env, step) : step());
 		r.frames.forEach((f, i) => {
 			video.frame(f.wrist ? sideBySide(f.agentview, f.wrist) : f.agentview);
 			if (fly.recording && f.action)
@@ -1136,12 +1142,32 @@ export default function maniskill(pi: ExtensionAPI) {
 		const vla_seeds: (number | null)[] = [];
 		let used = 0;
 		let error: string | undefined;
-		while (used < chunks && !success) {
-			const r = await vlaChunk(m, prompt, signal);
-			used++;
-			vla_seeds.push(r.seed ?? null);
-			error = r.error;
-			if (error || r.cancelled) break;
+		const watch = await robot.replan.watch(toolName, {
+			instruction: prompt,
+			state: () => {
+				const each = arms()?.map(armObs) ?? [obs];
+				return {
+					poses: each.map((a) => ({ xyz: a.tcp_pos!.toArray(), quat: a.tcp_quat_wxyz?.toArray() })),
+					grippers: each.flatMap((a) => (a.gripper_width === undefined ? [] : [a.gripper_width])),
+				};
+			},
+			views: () => [
+				{ name: "agentview", image: obs.agentview },
+				...(obs.wrist ? [{ name: "wrist", image: obs.wrist }] : []),
+			],
+		});
+		try {
+			while (used < chunks && !success) {
+				const r = await vlaChunk(m, prompt, signal, watch?.left(), watch);
+				used++;
+				vla_seeds.push(r.seed ?? null);
+				error = r.error;
+				if (error || success) break;
+				if ((r.cancelled || used < chunks) && (await watch?.after(envStep - before, true))) break;
+				if (r.cancelled) break;
+			}
+		} finally {
+			await watch?.end();
 		}
 		if (!used) error = "the task is already solved; call finish";
 		return {
@@ -1151,6 +1177,7 @@ export default function maniskill(pi: ExtensionAPI) {
 			env_steps: envStep - before,
 			vla_seeds,
 			...(error ? { error } : {}),
+			...watch?.fields(),
 		};
 	}
 

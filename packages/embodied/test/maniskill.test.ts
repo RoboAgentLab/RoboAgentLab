@@ -259,6 +259,7 @@ function stubPi(values: Record<string, unknown> = {}) {
 			active = names;
 		},
 		getActiveTools: () => active,
+		getThinkingLevel: () => "off",
 		appendEntry: (type: string, data: unknown) => entries.push({ type, data }),
 		events: { emit: (channel: string, data: unknown) => emitted.set(channel, data), on: () => () => {} },
 	} as unknown as ExtensionAPI;
@@ -275,6 +276,7 @@ function stubPi(values: Record<string, unknown> = {}) {
 			getSessionFile: () => undefined,
 			getSessionId: () => "sess",
 		},
+		...(values.ctx as object | undefined),
 	};
 	async function emit(name: string, event: Record<string, unknown> = {}) {
 		let result: any;
@@ -879,12 +881,15 @@ async function fakeVla(t: TestContext, info: Record<string, unknown>) {
 			calls.push({ method, args });
 			let result: unknown = { status: "ok", service: "openvla" };
 			if (method === "vla.info") result = { horizon: 1, action_dim: 7, wrist: false, ...info };
-			else if (method === "vla.predict")
+			else if (method === "vla.predict") {
+				const n = Number(info.horizon ?? 1);
+				const row = [0.01, 0, 0, 0, 0, 0.1, 0.9];
 				result = {
-					__ndarray__: Buffer.from(Float32Array.from([0.01, 0, 0, 0, 0, 0.1, 0.9]).buffer).toString("base64"),
+					__ndarray__: Buffer.from(Float32Array.from(Array(n).fill(row).flat()).buffer).toString("base64"),
 					dtype: "float32",
-					shape: [1, 1, 7],
+					shape: [1, n, 7],
 				};
+			}
 			res.end(JSON.stringify({ ok: true, result }));
 		});
 	});
@@ -1087,4 +1092,54 @@ test("--vla-alone openvla: the first prompt runs the policy until success or the
 	assert.equal(refused.result.env_error, true);
 	assert.match(refused.result.vla_alone.error, /answers in libero_osc/);
 	assert.equal(refused.steps, 0);
+});
+
+/** A vision model for --replan-on monitor that answers every look with `level`. */
+const eyes = (level: string) => ({
+	model: { provider: "p", id: "eyes", reasoning: false, input: ["text", "image"] },
+	modelRegistry: {
+		streamSimple: () => ({
+			result: async () => ({
+				content: [
+					{
+						type: "text",
+						text: JSON.stringify({ level, finding: "wrong_object", because: "it holds the plate" }),
+					},
+				],
+				stopReason: "stop",
+			}),
+		}),
+	},
+});
+
+test("--replan-every and --replan-on end openvla_act at an env step with the reason beside the new observation", async (t) => {
+	const env = await fakeEnv("widowx250s", ROBOTS.widowx250s.setup, false, BRIDGE_TASK);
+	t.after(env.close);
+	const run = async (values: Record<string, unknown>, horizon = 1) => {
+		const vla = await fakeVla(t, { ...BRIDGE, horizon });
+		const s = stubPi({ "env-url": env.url, task: BRIDGE_TASK, arm: "widowx250s", openvla: vla.url, ...values });
+		maniskill(s.pi);
+		await s.emit("session_start");
+		process.exitCode = undefined;
+		assert.ok(s.active().includes("openvla_act"));
+		const r = await s.run("openvla_act", { chunks: 9 });
+		assert.equal(r.content[1].type, "image");
+		return { ...r.details.result, text: r.content[0].text as string };
+	};
+	assert.equal((await run({})).env_steps, 9);
+	const steps = await run({ "replan-every": "steps:4" });
+	assert.deepEqual([steps.env_steps, steps.chunks_used, steps.replan.trigger], [4, 4, "steps"]);
+	assert.match(steps.text, /4 env steps of this call have run/);
+	// The second chunk of three is sent no longer than the step that is left.
+	const cut = await run({ "replan-every": "steps:4" }, 3);
+	assert.deepEqual([cut.env_steps, cut.chunks_used, cut.replan.env_steps], [4, 2, 4]);
+	// The fake arm stays where it is.
+	const stall = await run({ "replan-on": "stall:6" });
+	assert.deepEqual([stall.env_steps, stall.replan.trigger], [6, "stall"]);
+	const seen = await run({ "replan-on": "monitor", ctx: eyes("stop") });
+	assert.equal(seen.replan.trigger, "monitor");
+	assert.ok(seen.env_steps < 9, `${seen.env_steps} of 9 steps`);
+	const remark = await run({ "replan-on": "monitor", ctx: eyes("attention") });
+	assert.equal(remark.env_steps, 9);
+	assert.equal(remark.monitor.level, "attention");
 });

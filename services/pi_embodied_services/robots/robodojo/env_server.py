@@ -191,6 +191,9 @@ class RobodojoEnvFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
         self._run_start = int(self._env.take_action_cnt[0])
         self._run_frames = []
 
+    def _code_steps(self) -> int:
+        return int(self._env.take_action_cnt[0]) - self._run_start
+
     def _finish_run(self) -> dict:
         """The run's effect for pi: control steps taken, success and the episode flags, the new
         observation (the tools' ``Obs``) and the run's video frames."""

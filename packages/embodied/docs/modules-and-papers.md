@@ -2841,6 +2841,70 @@ a reply. A training export of such a run has the calls as tool calls beside a pr
 and one that sent a reply back is left out, as with native calls. No real model without tool calling has been run
 through this yet.
 
+## When the planner decides again
+
+The planner decides once per result: a policy skill or a program runs until it ends by itself. Two flags end it earlier:
+
+```bash
+pi -e packages/embodied/src/robots/<robot> --replan-every steps:80 "Put the mug in the sink."
+pi -e packages/embodied/src/robots/<robot> --replan-on stall:40,monitor --aux-model <provider>/<model> "Put the mug in the sink."
+```
+
+| Value | The call ends when |
+| --- | --- |
+| `--replan-every result` (default) | it is over |
+| `--replan-every steps:<N>` | it has taken N env steps |
+| `--replan-every chunks:<N>` | it has run N of the policy's action chunks |
+| `--replan-on stall[:<K>]` | the robot has not moved for K env steps (40): less than 12 mm, 0.1 rad and 3 mm of a finger |
+| `--replan-on monitor` | a vision model that watches the policy says stop |
+
+The result then has `replan` (the `trigger`, a `reason`, the `env_steps` and `chunks` of the call) beside the new
+observation. Nothing is sent to the robot again: what runs next is the planner's next call. Several triggers may be on;
+the first to fire is the one named, a signal before the interval (`src/planner/replan.ts`).
+
+The monitor is the one of MotorMind mode (`src/planner/monitor.ts`; `--mm-monitor` there is unchanged). It compares the
+newest camera pictures with those from the start of the call, one look at a time, and the policy does not wait for it.
+`stop` ends the call; `attention` goes to the planner as `monitor` in the result; a look that fails or cannot be read
+stops nothing. Its model is `--aux-model`, else the deployment's `aux.verify`, else the session's, and what it costs
+counts towards `--max-cost`.
+
+Where a call ends depends on the loop that runs it:
+
+| Tool | `steps` | `chunks` | `stall` | `monitor` |
+| --- | --- | --- | --- | --- |
+| `rldx_skill`, `rldx_arm` (RoboCasa), `xpolicy_act` | that step | yes | any step | the next step |
+| `pi0_pick`, `pi0_doubled` (LIBERO) | that step | yes | a chunk's end | the next step (one action a call) |
+| `openvla_act` and the other adapters | that step | yes | a chunk's end | the chunk in flight is stopped on the env server |
+| `lingbot_act` (RoboTwin), `vla_grasp` (Franka) | that step | yes | a chunk's end | the chunk in flight is stopped on the env server |
+| `lerobot_act` | that step | no | no | no |
+| `run_code` | the next primitive call | no | no | no |
+
+On LIBERO the adapters run as `pi0_pick` does. A program is stopped by the env server (`code.run`'s `max_steps`), which
+must count env steps: `code.preflight` says so. The ROS 2 bridge and the real arms' servers do not count them.
+`xpolicy_act` needs an observation with end-effector poses for `stall`.
+
+A run does not start when no active tool can be stopped, when an active policy skill or program cannot take the trigger
+asked for, when the monitor's model reads no images, in MotorMind mode, or with `--vla-alone` and `--code-oracle`,
+where nobody decides again.
+
+Both flags are off by default, and then calls and results are what they were. The result has `replan_stops` per
+trigger and, with the monitor, `replan_monitor` and `replan_monitor_cost_usd`; each stop is a `replan` session entry
+and each remark a `replan_alert`. The params, the eval report and a harness treat the flags as they do
+`--calls-per-turn`.
+
+The triggers are those several works share. A fixed interval: SuSIE sets a new subgoal every 40 policy steps, Co-NavGPT
+decides every 25 local steps, VoLo checks every few action chunks, and ActiveArena-Plan, SERA and DreamCan decide after each
+chunk. A signal: RoboHarn-Evo decides again on a stall, a step cap or a change of skill, HALO at a settle or a monitor's
+tick, Tripwire when a wire the model set itself fires. Here a step cap is `steps:<N>`, and a change of skill is what a
+result already is. The method, not the code, is theirs, and none of their numbers is reproduced by this.
+
+Not covered: a stall or a monitor for a program; the scripted motions, and the calls of runtimes with a loop of their
+own (`ruar1_call`, `prime_exec`, ETA-0); a runtime's or a skill's own signals; wires the model sets; a timer that wakes
+the planner while a call runs on; an observation of a call that is not stopped; looks inside a chunk that is one RPC,
+so a fast simulator may finish a call before a look answers. The progress list is not consulted: a check of its current
+step between calls is separate work. The triggers are tested against stand-in servers; no real robot, simulator or
+monitor model has run with them yet.
+
 ## The check
 
 ```bash
@@ -2964,7 +3028,8 @@ below);
 `loop/monitor` with `--mm-monitor` in MotorMind mode, whether or not it stopped anything (while a subgoal runs, a vision
 model looks at the frames its actions leave behind, and its `stop` ends the attempt between two segments; an action
 renders its pictures once, at its end, so a look that runs during an action judges the frame taken before it, never the
-move itself; the result's `motormind.monitor` has the counts);
+move itself; the result's `motormind.monitor` has the counts), and with `--replan-on` (When the planner decides again,
+above), a signal or none;
 `loop/verifier` when a finish check is on (`--verify` on tool and code runs, `--units-verify` in units mode), whether or
 not the episode reached `finish`, so every episode of one configuration lists the same modules; `mem/lessons` when
 memory's section was in the prompt;

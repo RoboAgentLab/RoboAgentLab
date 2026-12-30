@@ -297,6 +297,9 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	// Nor one with --text-actions or --calls-per-turn one: before them every call was native, and every one of a reply ran.
 	"text-actions": { introduced: "", default: "" },
 	"calls-per-turn": { introduced: "many", default: "many" },
+	// Nor one with --replan-every or --replan-on: before them a policy skill and a program ran to their own end.
+	"replan-every": { introduced: "result", default: "result" },
+	"replan-on": { introduced: "", default: "" },
 	// Nor a MotorMind run with --mm-monitor: before the flag, nothing watched an attempt. Only that mode's provider
 	// registers it (../modes/motormind/provider.ts).
 	"mm-monitor": { introduced: "false", default: "false" },

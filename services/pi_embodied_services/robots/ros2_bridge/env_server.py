@@ -757,6 +757,10 @@ class Ros2BridgeFacade(CodeRunMixin, MainThreadServeMixin, BaseEnvFacade):
     def _begin_run(self) -> None:
         self._run_start = self._steps
 
+    def _code_steps(self) -> None:
+        """No env steps here: ``_steps`` counts motion calls."""
+        return None
+
     def _finish_run(self) -> dict:
         """The run's effect for pi: the motion calls it made, the success and the new observation; no frames
         (there is no camera)."""

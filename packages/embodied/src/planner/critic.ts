@@ -81,7 +81,9 @@ export function failed(
 	const d = event.details;
 	if (!record(d)) return false;
 	const r = record(d.result) ? d.result : {};
-	const program = record(d.run) && (d.run.status === "error" || d.run.status === "timeout");
+	// A program --replan-every stopped (./replan.ts) ends in the refusal of its next call: that is no failure of its own.
+	const program =
+		record(d.run) && (d.run.status === "error" || d.run.status === "timeout") && d.run.replan === undefined;
 	return said(d.error) || said(r.error) || d.ok === false || r.ok === false || program || own?.(d) === true;
 }
 
