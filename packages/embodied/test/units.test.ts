@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -25,8 +25,8 @@ import {
 	VIDEO_REF_ENTRY,
 } from "../src/modes/units/index.ts";
 import { HELD_EVENT } from "../src/modes/units/types.ts";
-import { registerVerifier, verifierState } from "../src/modes/units/verifier.ts";
 import { parseVerdict, renderBrief, validateBrief } from "../src/modes/units/vlm.ts";
+import { registerVerifier, verifierState } from "../src/planner/verify.ts";
 import { defineRobot, RESULT_ENTRY } from "../src/robot.ts";
 import dualFranka from "../src/robots/dual_franka/index.ts";
 import franka from "../src/robots/franka/index.ts";
@@ -1092,6 +1092,45 @@ test("verifier: a failed VLM call is retried once, then refuses the finish; past
 	assert.equal(verified.verifier_complete, true);
 	assert.equal(verified.verifier_reason, "in");
 	assert.equal("verifier_refusals" in verified, false);
+});
+
+test("verifier: --verify-refusals counts the refusals it announces, and --verify-evidence names the lift's pictures", async () => {
+	const no = JSON.stringify({ complete: false, reason: "beside it" });
+	const claim = { toolName: "finish", input: { status: "success", summary: "" } };
+	const f = await toyRobot(
+		{ "units-verify": "true", "verify-refusals": "3", "verify-evidence": true },
+		{ vlm: [no, no, no, no] },
+	);
+	const said: string[] = [];
+	for (let i = 0; i < 3; i++) said.push((await f.emit("tool_call", claim)).reason);
+	assert.deepEqual(
+		said.map((s) => /complete\. (.*)$/.exec(s)?.[1]),
+		["The verifier may refuse 2 more times.", "The verifier may refuse 1 more time.", "This was the last refusal."],
+	);
+	assert.equal(await f.emit("tool_call", claim), undefined);
+	const [entry] = f.entries.filter((e) => e.customType === VERIFY_ENTRY).map((e) => e.data);
+	assert.equal(entry.views.length, 1);
+	assert.deepEqual(Object.keys(entry.views[0]), ["sha256", "bytes", "mime", "retreat"]);
+	assert.equal(entry.views[0].retreat, "arm");
+});
+
+test("verifier: --verify-checks reads nothing from before the lift, which moved the robot", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "units-checks-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "checks.json");
+	writeFileSync(file, JSON.stringify({ checks: [{ claim: "finish", all: [{ value: "z", min: 1 }] }] }));
+	const claim = { toolName: "finish", input: { status: "success", summary: "" } };
+	const yes = '{"complete": true, "reason": "in"}';
+	for (const refuseRetreat of [false, true]) {
+		const f = await toyRobot({ "units-verify": "true", "verify-checks": file }, { vlm: [yes], refuseRetreat });
+		await f.emit("tool_result", { toolName: "act", isError: false, content: [{ type: "text", text: '{"z":0}' }] });
+		const r = await f.emit("tool_call", claim);
+		const [entry] = f.entries.filter((e) => e.customType === VERIFY_ENTRY).map((e) => e.data);
+		if (refuseRetreat) assert.match(r.reason, /NOT complete \(does not hold: z >= 1 \(read 0\)\)/);
+		else assert.deepEqual([r, entry.judge, entry.readings[0].holds], [undefined, "model", null]);
+	}
+	const idle = await toyRobot({ "units-verify": "false", "verify-checks": file });
+	assert.match(idle.notes.join("\n"), /--verify-checks: nothing is checked in this run/);
 });
 
 test("verifier: the row says what the verdict on the finish that ran was: a finish judged NOT complete twice runs checked, and not complete", async () => {

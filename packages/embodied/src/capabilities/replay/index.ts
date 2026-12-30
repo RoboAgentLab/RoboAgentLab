@@ -386,7 +386,7 @@ function didNothing(c: ToolCall, r: ToolResultMessage): boolean {
 
 /**
  * The arms whose gripper the units verifier's retreat lifted before it judged a finish, by its units_verify entry
- * (../../modes/units/verifier.ts): those of its lifts that ran, sorted ("" for a robot of one arm). None for a hold
+ * (../../planner/verify.ts): those of its lifts that ran, sorted ("" for a robot of one arm). None for a hold
  * refusal (no retreat) and for a retreat whose lifts were all skipped or refused.
  */
 const liftedArms = (check: unknown): string[] =>

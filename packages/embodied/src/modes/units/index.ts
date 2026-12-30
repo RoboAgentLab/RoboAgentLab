@@ -71,7 +71,7 @@
  * Side VLM calls (./vlm.ts, `--aux-model`, default the session's model):
  * - `--units-verify=true|false|auto` (auto: on for dual-arm robots, as Show-Harness's dual runner): a `finish`
  *   claiming success first lifts every open gripper 10 cm (MV_UP through `act`, `Move.retreat`; a lift the
- *   robot's gates refuse, or of an arm whose gripper state is not known, is skipped: ./verifier.ts), then
+ *   robot's gates refuse, or of an arm whose gripper state is not known, is skipped: ../../planner/verify.ts), then
  *   is checked once against the task on the retreated camera images; a NOT complete
  *   verdict refuses it with the verifier's reason and the agent replans (at most once per episode).
  *   A check whose VLM call fails twice (no credits, network) refuses the finish as unverifiable
@@ -87,7 +87,7 @@
  *
  * Files: this one registers the flags and tools and owns the episode state; ./types.ts is the public
  * contract (UnitsSpec, UnitsHandle, entry names), ./vocabulary.ts the units and pure helpers (ground,
- * compensate, finishMove, latestTurn), ./prompt.ts renders ./SYSTEM.md, ./verifier.ts the finish check.
+ * compensate, finishMove, latestTurn), ./prompt.ts renders ./SYSTEM.md, ../../planner/verify.ts the finish check.
  *
  * Copyright 2026 The Show-Harness Authors (github.com/showlab/Show-Harness @137d571).
  * Licensed under the Apache License, Version 2.0.
@@ -99,6 +99,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type TSchema, Type } from "typebox";
 import { withoutBoundThinking } from "../../planner/bound-thinking.ts";
+import { finishFields, registerVerifier, verifierState } from "../../planner/verify.ts";
 import { StringEnum } from "../../string-enum.ts";
 import { checkParam, customSchema, splitUnit, unitLabel } from "./custom.ts";
 import { ABLATION_MODES, Ablation, type AblationMode, mcqOptions, symbol, unsymbol } from "./experimental.ts";
@@ -115,7 +116,6 @@ import {
 	type UnitsSpec,
 	VIDEO_REF_ENTRY,
 } from "./types.ts";
-import { registerVerifier, verifierState } from "./verifier.ts";
 import {
 	askVlm,
 	type DemoBrief,
@@ -258,7 +258,7 @@ export function units(
 	base: Pick<UnitsHandle, "tools" | "refuse" | "views"> & {
 		/** Whether a tool moves the robot (the robot's own tools beside `act`). */
 		moves?: (tool: string) => boolean;
-		/** The robot's gates for the finish check's lift (./verifier.ts `gate`). */
+		/** The robot's gates for the finish check's lift (../../planner/verify.ts `gate`). */
 		lift?: (lift: Record<string, unknown>, ctx: ExtensionContext) => Promise<string | undefined> | string | undefined;
 	} = { tools: () => ["act"], refuse: () => undefined },
 ) {
@@ -442,7 +442,7 @@ export function units(
 	let ablation: Ablation | undefined;
 	/** letters_blind: the third-person image of the latest `act` result (the frame before the next action). */
 	let lastFrame: { type: "image"; data: string; mimeType: string } | undefined;
-	/** The verifier's refusals, verdict, errors and view (./verifier.ts updates it in place). */
+	/** The verifier's refusals, verdict, errors and view (../../planner/verify.ts updates it in place). */
 	const check = verifierState();
 	/** video_ref: the brief (extracted once per video and frame count) and why it failed. */
 	let demo: { key: string; brief: DemoBrief; indices: number[]; model: string } | undefined;
@@ -488,14 +488,14 @@ export function units(
 			...(capped ? { stageCapExceeded: true } : {}),
 			...(ablation ? { ablation: ablation.record() } : {}),
 			targets,
-			replans: check.replans,
+			replans: check.refusals,
 			verdict: check.verdict,
 			holdRefusals: check.holdRefusals,
-			verifierErrors: check.verifierErrors,
-			verifierError: check.verifierError,
-			finishVerified: check.finishVerified,
-			finishComplete: check.finishComplete,
-			finishReason: check.finishReason,
+			verifierErrors: check.errors,
+			verifierError: check.error,
+			finishVerified: check.verified,
+			finishComplete: check.complete,
+			finishReason: check.reason,
 		});
 	let saved = snapshot();
 	/** Append the state entry when it changed (a record of the episode; a new session starts fresh). */
@@ -785,7 +785,7 @@ export function units(
 			...(params.plan ? { plan: params.plan.map(unsymbol) } : {}),
 		};
 		delete run.note;
-		// GUMI (../../capabilities/gumi, through the units handle) and ./verifier.ts run act's body with these flags. The
+		// GUMI (../../capabilities/gumi, through the units handle) and ../../planner/verify.ts run act's body with these flags. The
 		// schema offers neither, and pi passes a tool the arguments it does not declare: a model's operator would skip the
 		// agent-side assists and run past the stage cap and a custom vocabulary's terminal unit, and its retreat would
 		// make any move one that LIBERO and robosuite (and, for a lift straight up, ManiSkill and Metaworld) still run
@@ -1447,7 +1447,7 @@ export function units(
 		}
 		return undefined;
 	});
-	// The verifier: the latest camera images and the finish check (./verifier.ts).
+	// The verifier: the latest camera images and the finish check (../../planner/verify.ts).
 	registerVerifier({
 		pi,
 		check,
@@ -1591,12 +1591,7 @@ export function units(
 			// What ran: the plugins after the robot's wrist view, and that view (units mode only).
 			...(mode() ? { units_plugins: effective(), units_wrist_view: wristView } : {}),
 			...(ablation ? { units_ablation: ablation.record() } : {}),
-			...(check.finishVerified !== undefined ? { finish_verified: check.finishVerified } : {}),
-			...(check.finishComplete !== undefined
-				? { verifier_complete: check.finishComplete, verifier_reason: check.finishReason ?? "" }
-				: {}),
-			...(check.replans > 0 ? { verifier_refusals: check.replans } : {}),
-			...(check.verifierError ? { verifier_error: check.verifierError } : {}),
+			...finishFields(check),
 		}),
 		/** A scene reset: the arm is back at its start heading with the gripper open, no plan. */
 		reset: () => {

@@ -31,6 +31,8 @@
  *                         than a template, for the reasons given above
  *   operator_answers_digest  the digest of the scripted operator's answers as the session's start read them
  *                         (--operator-answers, ../infra/operator-answers.ts). There only with the flag, as above
+ *   verify_checks_digest  the digest of the checks of a finish and of subgoals as the session's start read them
+ *                         (--verify-checks, ../infra/verify-checks.ts). There only with the flag, as above
  *   retrieval_digest      the embedding model's id and the episode store's texts as the session's start read them
  *                         (--recall, --retrieval dense | hybrid, ../capabilities/recall.ts). There only with them
  *   detector_digest       what finds the objects the planner names: the provider, its model's id and thresholds, and the

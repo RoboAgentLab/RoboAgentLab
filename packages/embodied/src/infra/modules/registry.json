@@ -414,7 +414,7 @@
 		{
 			"id": "loop/verifier",
 			"state": "exists",
-			"title": "a check before the finish"
+			"title": "a check before the finish, and of a subgoal reported done: predicates of a file, then a vision model"
 		},
 		{
 			"id": "loop/hierarchy",

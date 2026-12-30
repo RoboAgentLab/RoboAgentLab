@@ -23,6 +23,9 @@
  *   episode, not the subgoal, so the last role does not call it alone: such a reply is held back (none of its calls
  *   runs), counts as a report, and the upper role says in the same turn whether the task is over. `finish` runs when
  *   the last role calls it, without a report line, after the upper role answered this turn, or on the turn's last pass.
+ *   With --verify-subgoals (./verify.ts) a SUBGOAL DONE line is checked before the upper role hears of it: one judged
+ *   not complete goes back to the last role with the reason, unless nothing was done since it was last refused or the turn has no
+ *   pass to spare; the upper role then reads the report with what the check said. The line's entry has `check`.
  *
  * Each role is asked with the session's transcript (system prompt, tools, images) plus a user note: its name and place
  * in the sequence, its prompt, and what the roles before it said this turn (and the first-turn roles earlier). Only
@@ -74,6 +77,7 @@ import { playsTurns } from "./ensemble.ts";
 import { fallbackArgs } from "./fallback.ts";
 import { answerAside, ownTurn, selfAmong } from "./fan-out.ts";
 import { parseTeam, type Team, type TeamRun, teamError, teamPlay, withTools } from "./team.ts";
+import type { SubgoalVerdict } from "./verify.ts";
 
 /** The custom entry written for each roles turn. */
 export const ROLES_ENTRY = "planner_roles";
@@ -189,6 +193,8 @@ export type Boundary = {
 	line?: string;
 	/** The call to `finish` that was held back, as `finish (<status>): <summary>`. */
 	held?: string;
+	/** What --verify-subgoals said of the report. */
+	check?: string;
 };
 /** A subgoal an upper role set before, with how it ended. */
 export type Subgoal = { text: string; end: string };
@@ -217,11 +223,15 @@ function boundaryNote(role: Role, actor: string, b: Boundary, past: Subgoal[]): 
 		...(b.held
 			? [`The ${actor} called ${b.held}\nThat ends the whole episode, so none of the calls of that reply ran.`]
 			: []),
+		...(b.check ? [`A check of the report: ${b.check}`] : []),
 	].join("\n");
 	return `${before}${report}\nCheck the report against what you see, then set the next subgoal; if the task is complete, tell the ${actor} to finish it.`;
 }
 
-/** The user note a role sees after the transcript; `boundary`: why an upper role is asked, `past`: its subgoals so far. */
+/**
+ * The user note a role sees after the transcript; `boundary`: why an upper role is asked, `past`: its subgoals so far,
+ * `refused`: why the last role's report was not passed on. `looks`: the replies with tool calls this role has left.
+ */
 export function roleNote(
 	roles: Role[],
 	i: number,
@@ -229,6 +239,7 @@ export function roleNote(
 	turn: number,
 	boundary?: Boundary,
 	past: Subgoal[] = [],
+	refused?: string,
 	looks = MAX_LOOKS,
 ): string {
 	const role = roles[i];
@@ -246,6 +257,11 @@ export function roleNote(
 		...(last && uppers.length
 			? [
 					`The subgoal is set by the ${uppers.join(" and the ")}, who speaks again only when you report. Once it is reached, reply with the line SUBGOAL DONE and no tool call; if it cannot be reached, with SUBGOAL FAILED: and the reason. You are then given the next subgoal. finish ends the whole episode, not the subgoal: call it, without a SUBGOAL line, only when the task itself is complete or cannot be done.`,
+				]
+			: []),
+		...(last && refused !== undefined
+			? [
+					`Your report SUBGOAL DONE was not passed on: ${refused}. Work on the subgoal and report again, or report SUBGOAL FAILED: and the reason.`,
 				]
 			: []),
 		last
@@ -270,6 +286,9 @@ const textOf = (m: AssistantMessage) =>
 const ok = (m: AssistantMessage) => m.stopReason !== "error" && m.stopReason !== "aborted";
 const usd = (m: AssistantMessage) => m.usage?.cost?.total ?? 0;
 
+/** The check of a subgoal the last role reports done (--verify-subgoals, ./verify.ts); throws on an abort. */
+export type SubgoalCheck = (subgoal: string, signal: AbortSignal | undefined) => Promise<SubgoalVerdict>;
+
 /** Register `roles/<base>` when `argv` asks for it; returns `result()` for the robot's row, or undefined. */
 export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) {
 	const { base } = rolesArgs(argv);
@@ -292,6 +311,10 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 	const open = new Map<string, { turns: number; report?: Boundary }>();
 	/** Each upper role's subgoals that ended. */
 	const past = new Map<string, Subgoal[]>();
+	/** --verify-subgoals: the check of a reported subgoal; undefined while none is made. */
+	let checks: () => SubgoalCheck | undefined = () => undefined;
+	/** Why the last role's latest report was refused, until that role has read it. */
+	let refusal: string | undefined;
 	const subgoals = { first: 0, done: 0, failed: 0, every: 0 };
 	const counts = { turns: 0, calls: 0, failures: 0, dropped_calls: 0, cost_usd: 0 };
 	const readText = (): { file: string; text: string } => {
@@ -504,7 +527,10 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 				boundary && boundary.why !== "first" && before
 					? [
 							...(past.get(role.name) ?? []),
-							{ text: before.text, end: boundary.line ?? boundary.held ?? "no report" },
+							{
+								text: before.text,
+								end: `${boundary.line ?? boundary.held ?? "no report"}${boundary.check ? ` (${boundary.check})` : ""}`,
+							},
 						]
 					: [];
 			const looks = from?.i === i && from.pass === pass ? from.looks : 0;
@@ -519,7 +545,9 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 				: context.messages;
 			const note: Message = {
 				role: "user",
-				content: [{ type: "text", text: roleNote(list, i, said, turn, boundary, ended, MAX_LOOKS - looks) }],
+				content: [
+					{ type: "text", text: roleNote(list, i, said, turn, boundary, ended, refusal, MAX_LOOKS - looks) },
+				],
 				timestamp: Date.now(),
 			};
 			const r = await call(models[i], [...messages, note], rest, last ? 0 : seconds());
@@ -572,6 +600,7 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 				return finish(r.message);
 			}
 			if (last) {
+				refusal = undefined;
 				const calls = r.message.content.filter((c) => c.type === "toolCall");
 				const ends = open.size ? calls.find((c) => c.name === "finish") : undefined;
 				let report = open.size ? reported(textOf(r.message)) : undefined;
@@ -583,6 +612,30 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 					report.held = `finish (${status}): ${brief(String(summary ?? ""), 500)}`;
 					counts.dropped_calls += calls.length;
 					entry.roles[entry.roles.length - 1].dropped_calls = calls.length;
+				}
+				// A report without a call on the turn's last pass ends pi's loop whatever a check says: none is made.
+				const check = report?.why === "done" && report.line && (calls.length || pass < MAX_PASSES) && checks();
+				if (check && report) {
+					// The subgoal is the nearest upper role's: the one the last role was told to reach.
+					const upper = list.findLast((r) => r.when === "at_boundary");
+					let v: SubgoalVerdict;
+					try {
+						v = await check(kept.find((s) => s.name === upper?.name)?.text ?? "", rest.signal);
+					} catch (err) {
+						return finish(errored(MODEL, err, rest.signal?.aborted));
+					}
+					entry.roles[entry.roles.length - 1].check = { refused: v.refused, says: v.says };
+					// The turn keeps a pass for the upper role: refused on the last but one, the report goes up as it is.
+					if (v.refused && !v.repeated && ((calls.length && !held) || pass < MAX_PASSES - 1)) {
+						refusal = v.says;
+						if (!calls.length || held) {
+							// Nothing runs: the last role is asked again, and the upper one, whose subgoal stands, is not.
+							pass++;
+							i--;
+							continue;
+						}
+						report = undefined;
+					} else report.check = v.says;
 				}
 				for (const o of open.values()) {
 					o.turns++;
@@ -646,6 +699,7 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 		kept = [];
 		open.clear();
 		past.clear();
+		refusal = undefined;
 		subgoals.first = subgoals.done = subgoals.failed = subgoals.every = 0;
 		counts.turns = counts.calls = counts.failures = counts.dropped_calls = counts.cost_usd = 0;
 		if (ctx.model?.provider !== "roles") return;
@@ -694,6 +748,19 @@ export function roles(pi: ExtensionAPI, argv: readonly string[] = process.argv) 
 		planned: () => (team.played() ? "team" : counts.turns > 0 ? "roles" : undefined),
 		/** Whether an upper role set this session's subgoals (`loop/hierarchy`). */
 		hierarchy: () => subgoals.first > 0,
+		/** Whether the roles file has an upper role; false for a file that cannot be read. */
+		upper: () => {
+			try {
+				const file = config();
+				return Array.isArray(file) && file.some((r) => r.when === "at_boundary");
+			} catch {
+				return false;
+			}
+		},
+		/** Check a subgoal reported done with what `read` gives at that moment. */
+		check: (read: () => SubgoalCheck | undefined) => {
+			checks = read;
+		},
 		result: (): Record<string, any> => {
 			let setup: { names: string[]; models: string[] } | { error: string };
 			let upper = false;

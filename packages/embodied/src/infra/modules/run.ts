@@ -67,6 +67,8 @@ export type RunFacts = {
 	motormind: boolean;
 	/** A finish check was on (--verify, or units mode's --units-verify), whether or not the episode reached `finish`. */
 	verified: boolean;
+	/** The finish or subgoal check read the environment's own verdict (`--verify-checks` under `--privileged`). */
+	successQuery?: boolean;
 	/** `--keep-images`, effective. */
 	keepImages: number;
 	/** Memory's section was in the prompt. */
@@ -159,6 +161,7 @@ export function runModules(f: RunFacts): string[] {
 	if (f.keepImages > 0 || f.anchored) out.add("obs/rgb");
 	if (f.vdm) out.add("obs/vqa");
 	if (f.privileged) out.add("obs/gt_poses");
+	if (f.successQuery) out.add("obs/success_query");
 	if (f.xpolicy) out.add("exec/policy:xpolicylab");
 	if (f.memory) out.add("mem/lessons");
 	if (f.progress) out.add("mem/progress");

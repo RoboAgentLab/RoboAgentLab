@@ -5,11 +5,15 @@
  * history; the result entry records the final list and how often it was rewritten, which makes a failed episode
  * readable by subtask.
  *
+ * With --verify-subgoals (../planner/verify.ts) an item newly marked done is checked first: one judged not complete is
+ * kept as `doing`, and the reply says why.
+ *
  * The list lives in the session (`robot_progress` entries), so a resumed session has it back.
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import type { SubgoalVerdict } from "../planner/verify.ts";
 import { StringEnum } from "../string-enum.ts";
 
 export const PROGRESS_ENTRY = "robot_progress";
@@ -59,7 +63,15 @@ export function replay(entries: readonly { type: string; customType?: string; da
 	return { subtasks, updates };
 }
 
-export function progress(pi: ExtensionAPI) {
+/** The check of an item newly marked done (--verify-subgoals, ../planner/verify.ts). */
+export type ItemCheck = (
+	text: string,
+	ctx: ExtensionContext,
+	signal: AbortSignal | undefined,
+) => Promise<SubgoalVerdict>;
+
+/** `check`: read at each update; undefined while items are not checked. */
+export function progress(pi: ExtensionAPI, check: () => ItemCheck | undefined = () => undefined) {
 	pi.registerFlag("progress", {
 		type: "boolean",
 		default: false,
@@ -76,7 +88,10 @@ export function progress(pi: ExtensionAPI) {
 			name: PROGRESS_TOOL,
 			label: PROGRESS_TOOL,
 			description:
-				"Keep the task as a short list of subtasks. Send the whole list every time: first when you have looked at the scene, then whenever a subtask starts, is done (only after you have checked it in an observation), or failed. It moves nothing and replaces the earlier list.",
+				"Keep the task as a short list of subtasks. Send the whole list every time: first when you have looked at the scene, then whenever a subtask starts, is done (only after you have checked it in an observation), or failed. It moves nothing and replaces the earlier list." +
+				(check()
+					? " An item you newly mark done is checked against the camera views; one judged not complete stays doing."
+					: ""),
 			parameters: Type.Object({
 				subtasks: Type.Array(
 					Type.Object({
@@ -87,16 +102,27 @@ export function progress(pi: ExtensionAPI) {
 				),
 			}),
 			executionMode: "sequential",
-			async execute(_id, p) {
+			async execute(_id, p, signal, _onUpdate, ctx) {
 				const r = checked(p.subtasks as Subtask[]);
 				const reply = (text: string, details: Record<string, unknown>) => ({
 					content: [{ type: "text" as const, text }],
 					details,
 				});
 				if ("error" in r) return reply(JSON.stringify(r), r);
+				const judge = check();
+				const notes: string[] = [];
+				if (judge) {
+					const before = new Set(state.subtasks.filter((s) => s.status === "done").map((s) => s.text));
+					for (const [i, s] of r.subtasks.entries()) {
+						if (s.status !== "done" || before.has(s.text)) continue;
+						const v = await judge(s.text, ctx, signal);
+						if (v.refused) s.status = "doing";
+						notes.push(`${v.refused ? "Not marked done" : "Marked done"}: ${i + 1}. ${v.says}`);
+					}
+				}
 				pi.appendEntry(PROGRESS_ENTRY, { subtasks: r.subtasks });
 				state = { subtasks: r.subtasks, updates: state.updates + 1 };
-				return reply(render(r.subtasks), { subtasks: r.subtasks });
+				return reply([render(r.subtasks), ...notes].join("\n"), { subtasks: r.subtasks });
 			},
 		});
 	}

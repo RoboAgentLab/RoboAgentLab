@@ -21,7 +21,8 @@
  * report written before the field existed; the folder's path is left out of `params`, so the same harness at another
  * path compares equal), and the scripted operator's answers, by digest (`operator_answers`:
  * `context_version.operator_answers_digest` of a run with --operator-answers; the field is written only for such runs,
- * so every other report keeps its bytes, and the file's path is left out of `params`). Without --ros-limits the limits are the profile's own and the result's
+ * so every other report keeps its bytes, and the file's path is left out of `params`), and the checks of --verify-checks
+ * (`verify_checks`: `context_version.verify_checks_digest`), in the same way. Without --ros-limits the limits are the profile's own and the result's
  * `limits.sha256` is its `profile_sha256`: then `limits` is null, as `profile` names that file already, so an edit of
  * the profile differs in `profile` alone, and a switch to or from a --ros-limits file differs in `limits`. An exploring
  * run's library changes as it merges what it learnt, so its report names no memory library. Results written before
@@ -87,6 +88,8 @@ export type Composition = {
 	 * (`context_version.operator_answers_digest`, ./operator-answers.ts).
 	 */
 	operator_answers?: string;
+	/** Only for runs with --verify-checks: the checks, by digest (`context_version.verify_checks_digest`, ./verify-checks.ts). */
+	verify_checks?: string;
 	/**
 	 * Only for runs with --recall or --retrieval dense | hybrid: the embedding model and the episode store they ranked
 	 * with, by digest (`context_version.retrieval_digest`, ../capabilities/recall.ts).
@@ -126,6 +129,7 @@ export const COMPARED = [
 	"preferences",
 	"harness",
 	"operator_answers",
+	"verify_checks",
 	"retrieval",
 	"detector",
 	"roles",
@@ -243,11 +247,11 @@ export function readResults(out: string): { id: string; result: Record<string, u
 }
 
 /**
- * The experiment flags of a result without the cell's own, pi's and the deployment's, and without --harness and
- * --operator-answers: their values are paths, and the digest of what is there is compared in its place. --ask-operator,
- * --text-actions, --calls-per-turn, --replan-every, --replan-on, --detector and the retrieval flags are named only where
- * they are not at their defaults. So a result written before these flags existed has the same `params` as a later one
- * without them.
+ * The experiment flags of a result without the cell's own, pi's and the deployment's, and without --harness,
+ * --operator-answers and --verify-checks: their values are paths, and the digest of what is there is compared in its
+ * place. --ask-operator, --text-actions, --calls-per-turn, --replan-every, --replan-on, --detector, the other --verify-*
+ * flags and the retrieval flags are named only where they are not at their defaults. So a result written before these
+ * flags existed has the same `params` as a later one without them.
  */
 function experimentParams(r: Record<string, unknown>): Record<string, unknown> | null {
 	const p = r.params;
@@ -257,6 +261,8 @@ function experimentParams(r: Record<string, unknown>): Record<string, unknown> |
 			([k, v]) =>
 				k !== "harness" &&
 				k !== "operator-answers" &&
+				k !== "verify-checks" &&
+				!(Object.hasOwn(VERIFY_OFF, k) && String(v ?? "") === VERIFY_OFF[k]) &&
 				!(k === "ask-operator" && v !== true && v !== "true") &&
 				!(Object.hasOwn(RETRIEVAL_OFF, k) && String(v ?? "") === RETRIEVAL_OFF[k]) &&
 				!(k === "text-actions" && String(v ?? "").trim() === "") &&
@@ -270,6 +276,13 @@ function experimentParams(r: Record<string, unknown>): Record<string, unknown> |
 		),
 	);
 }
+
+/** The flags of ../planner/verify.ts that change its checks, as a run without them records them. */
+const VERIFY_OFF: Readonly<Record<string, string>> = {
+	"verify-subgoals": "false",
+	"verify-refusals": "1",
+	"verify-evidence": "false",
+};
 
 /** The flags of ../capabilities/recall.ts as a run without them records them. */
 const RETRIEVAL_OFF: Readonly<Record<string, string>> = {
@@ -285,6 +298,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 	const commit = str(cv.git_commit);
 	const profile = str(r.profile_sha256);
 	const answers = str(cv.operator_answers_digest);
+	const checks = str(cv.verify_checks_digest);
 	const retrieval = str(cv.retrieval_digest);
 	const detector = str(cv.detector_digest);
 	const roles = str(cv.roles_digest);
@@ -312,6 +326,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		preferences: str(cv.preferences_digest),
 		harness: str(cv.harness_digest),
 		...(answers ? { operator_answers: answers } : {}),
+		...(checks ? { verify_checks: checks } : {}),
 		...(retrieval ? { retrieval } : {}),
 		...(detector ? { detector } : {}),
 		...(roles ? { roles } : {}),

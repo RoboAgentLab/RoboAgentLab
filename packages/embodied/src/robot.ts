@@ -79,7 +79,7 @@ import {
 import { type RolesRun, roles } from "./planner/roles.ts";
 import { score } from "./planner/score.ts";
 import { textActions } from "./planner/text-actions.ts";
-import { verify } from "./planner/verify.ts";
+import { type VerifyOptions, verify } from "./planner/verify.ts";
 import { strayArguments, strayRefusal, toolArguments } from "./primitives/arguments.ts";
 import { detectionReport } from "./primitives/detections.ts";
 import { DETECTOR, detector } from "./primitives/detector.ts";
@@ -694,7 +694,9 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 	// --only-tools: a fixed skill list (./primitives/only-tools.ts).
 	const only = onlyTools(pi);
 	// --progress: the planner's subtask list (./capabilities/progress.ts).
-	const prog = progress(pi);
+	const prog = progress(pi, () =>
+		vf.subgoals() ? (text, ctx, signal) => vf.checkSubgoal(text, "progress", ctx, signal) : undefined,
+	);
 	const objs = objectMemory(pi, {
 		robot: name,
 		scene: () => task,
@@ -1053,7 +1055,27 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				.join(", "),
 		arms: () => sessionArms(),
 		ownCheck: () => (un?.mode() ? "--units" : mm?.on() ? "--mm" : undefined),
+		unitsVerify: () => un?.verifying() === true,
+		subgoals: () => (prog.on() ? "--progress" : ro?.upper() ? "--roles" : undefined),
+		moves: (t) => moves(t),
+		fields: spec.task,
+		episode: () => task,
+		privileged,
+		poses:
+			spec.groundTruth &&
+			((names) =>
+				exclusive(
+					sessionCtx?.signal,
+					async () =>
+						(await spec.groundTruth?.(names)) as Awaited<ReturnType<NonNullable<VerifyOptions["poses"]>>>,
+				)),
+		solved: () => (ready ? spec.status?.().solved : undefined),
 	});
+	ro?.check(() =>
+		vf.subgoals() && sessionCtx
+			? (text, signal) => vf.checkSubgoal(text, "hierarchy", sessionCtx as ExtensionContext, signal)
+			: undefined,
+	);
 	// --critic: a model's diagnosis is appended to a failed robot call's result, and with after_action to a motion that
 	// it judges did not work (./planner/critic.ts).
 	const cr = critic(pi, {
@@ -1146,7 +1168,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				co?.configError() ??
 				mm?.configError(ctx) ??
 				ap.configError(ctx.hasUI) ??
-				vf.configError() ??
+				vf.configError(ctx.model) ??
 				ask.configError() ??
 				qu.configError() ??
 				cr.configError() ??
@@ -1244,7 +1266,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 							...(mode === "pure" ? [] : lis.tools()),
 						]),
 					];
-			const unstoppable = rp.startError(activated) ?? ro?.startError(activated, crewRun);
+			const unstoppable = rp.startError(activated) ?? vf.startError(activated) ?? ro?.startError(activated, crewRun);
 			if (unstoppable) throw new Error(unstoppable);
 			pi.setActiveTools(activated);
 			// One more look at the spool before the robot is up: what was said while it started is never heard.
@@ -1647,6 +1669,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			...(pf.on() ? { preferences_digest: pf.digest() } : {}),
 			...(ha.on() ? { harness_digest: ha.digest() } : {}),
 			...(qu.digest() ? { operator_answers_digest: qu.digest() } : {}),
+			...(vf.digest() ? { verify_checks_digest: vf.digest() } : {}),
 			...(rc.digest() ? { retrieval_digest: rc.digest() } : {}),
 			...(dt.digest() ? { detector_digest: dt.digest() } : {}),
 			...(ro?.digest() ? { roles_digest: ro.digest() } : {}),
@@ -1772,7 +1795,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				anchored: anchored(),
 				xpolicy: typeof done.xpolicy === "string",
 				motormind: mm?.on() === true,
-				verified: vf.on() || un?.verifying() === true,
+				verified: vf.on() || vf.subgoals() || un?.verifying() === true,
+				successQuery: vf.readsVerdict(),
 				keepImages: Number(pi.getFlag("keep-images")) || 0,
 				memory: mem?.section() !== undefined,
 				progress: prog.on(),
