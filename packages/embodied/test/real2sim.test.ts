@@ -73,11 +73,12 @@ const account = (name = "bench", over: (a: Reconstruction) => void = () => {}): 
 	over(a);
 	return a;
 };
-const run = (carried_s: number) => ({
+const run = (carried_s: number, on_its_way_s = carried_s) => ({
 	carried_s,
+	on_its_way_s,
 	held_s: 2,
-	holds: [{ gripper: "right", thing: "can", from_s: 1, to_s: 3, of_s: 2, carried_s }],
-	places: [{ thing: "can", moved: true, median_mm: 1.2, end_mm: 2.4 }],
+	holds: [{ gripper: "right", thing: "can", from_s: 1, to_s: 3, of_s: 2, carried_s, on_its_way_s }],
+	places: [{ thing: "can", moved: true, median_mm: 1.2, end_mm: 2.4, on_its_way: 1 }],
 });
 const replay = (name = "bench", tied = 2, friction = 1.4): Replay => ({ format: 1, spec_sha256: sha(text(name)), tied: run(tied), friction: run(friction) }); // biome-ignore format: one line
 
@@ -153,6 +154,8 @@ test("an account that is no reconstruction's is refused, field by field", () => 
 test("what is left out, fits badly, collides as something else or is lost makes a scene partial; friction alone does not", () => {
 	assert.deepEqual(shortfalls({ made: account(), replay: replay("bench", 2, 0) }), []);
 	assert.deepEqual(shortfalls({ made: account(), replay: null }), []);
+	// One that slides in the hand as it did in the recording is not lost.
+	assert.deepEqual(shortfalls({ made: account(), replay: { ...replay(), tied: run(0.7, 2) } }), []);
 	const made = account("bench", (a) => {
 		a.left_out.push({ name: "straw", why: "no picture shows enough of it" });
 		a.things.can.fit.overlap = 0.61;
@@ -162,7 +165,7 @@ test("what is left out, fits badly, collides as something else or is lost makes 
 		"straw is left out: no picture shows enough of it",
 		"can fills 61% of its outlines",
 		"the collider of can is not its shape: 40% of its hollows are kept, it sticks out 7.1 mm, and 2% of it is missed",
-		"the right gripper has can for 0.7 of 2 s from 1 s on",
+		"tied to it, can goes with the right gripper for 0.7 s and is on its recorded way for 0.7 s of the 2 s from 1 s on",
 	]);
 });
 
@@ -171,7 +174,11 @@ test("the record of a scene made from a recording says what it was made from", (
 	const block = recordingOf({ made: account(), replay: replay() }, sceneOf());
 	assert.equal(block.things.can.moved, 0.0002);
 	assert.equal(block.things.door.moved, null);
-	assert.deepEqual(block.replay, { held_s: 2, tied_s: 2, friction_s: 1.4 });
+	assert.deepEqual(block.replay, {
+		held_s: 2,
+		tied: { carried_s: 2, on_its_way_s: 2 },
+		friction: { carried_s: 1.4, on_its_way_s: 1.4 },
+	});
 	const record = sceneRecord("/runs/1", { account: sceneOf(), spec: spec("bench") }, { seeds: 2 }, [], block);
 	assert.equal(artifactError(record), undefined);
 	assert.equal(record.produced_by.pipeline, "infra/real2sim");
@@ -185,7 +192,7 @@ test("the record of a scene made from a recording says what it was made from", (
 		[
 			"  can: 60 x 60 x 90 mm, 127 g, 1 convex piece, fills 96% of its outlines in 20 pictures",
 			"  door: 400 x 18 x 600 mm, 127 g, 1 convex piece, fills 91% of its outlines in 12 pictures",
-			"  the recorded grippers carry things for 2 of 2 s tied to them, 1.4 s by friction alone",
+			"  of the 2 s the recorded grippers have something, it goes with them for 2 s tied to them and for 1.4 s by friction alone, and is on its recorded way for 2 s and 1.4 s",
 		].join("\n"),
 	);
 });

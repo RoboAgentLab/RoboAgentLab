@@ -1,11 +1,12 @@
 """The check of a reconstruction (``infra/real2sim``): the recorded grippers go their recorded ways through the scene, and the things
 have to do what they did.
 
-There are two runs. In the first a thing is tied to the gripper that carried it, for as long as it did (``track.py``), at the
-pose the two have to each other when the hold begins: that shows whether the fingers closed on the thing, and whether it ends
-where it was set down. In the second nothing is tied. The fingers press as hard as the recording felt them press, and friction
-has to do the rest. Each says for every hold how many of its seconds the thing really went with the gripper, by their poses, and for
-every thing how far it was from where the pictures have it. (Replaying the recorded motion as the check: RoboSimStudio, DexAgent;
+There are two runs. In the first a thing is tied to the gripper that carried it, for as long as it did (``track.py``), and led in it: from
+where the two are to each other when the hold begins to where the recording has them at every moment (``guide.py``). Let go, it is
+left to the physics. That shows whether the fingers closed on the thing, and whether it stays where it was set down. In the second
+nothing is tied or led. The fingers press as hard as the recording felt them press, and friction has to do the rest. Each says for
+every hold how many of its seconds the thing really went with the gripper, by their poses, and how many it was on its recorded way, and
+for every thing how far it was from that. (Replaying the recorded motion as the check: RoboSimStudio, DexAgent;
 a hold that needs no tie: RoboSkills, DexAgent, RoboShadow.)
 
 The gripper is the user's own MuJoCo model (:func:`load`), whose fingers collide as slices, since the hull of a whole finger fills the
@@ -27,10 +28,10 @@ import numpy as np
 from pi_embodied_services.scenes import compile as compiler
 from pi_embodied_services.scenes import export
 from pi_embodied_services.scenes import spec as base
-from pi_embodied_services.scenes.real2sim import collide, rigid
+from pi_embodied_services.scenes.real2sim import collide, guide, rigid
 from pi_embodied_services.scenes.real2sim.capture import Gripper, Recording
 from pi_embodied_services.scenes.real2sim.stand import came_apart
-from pi_embodied_services.scenes.real2sim.track import CARRIES, REST, Track
+from pi_embodied_services.scenes.real2sim.track import CARRIES, Track
 from pi_embodied_services.scenes.spec import Scene, SpecError
 
 #: Seconds from one kept pose to the next.
@@ -39,8 +40,10 @@ EVERY = 0.02
 NEAR = 0.060
 #: How far a thing may move and turn in the hand that carries it (m, degrees); it counts from this long after the hold began (s).
 KEPT, KEPT_DEG, CLOSED = 0.020, 25.0, 0.2
-#: The place of a thing in a picture counts when its outline agrees with the picture's by this much.
-AGREES = 0.45
+#: A thing is on its recorded way when it is no farther from it than this (m, degrees). It moved when that way goes this far.
+ON_ITS_WAY, MOVED = (0.030, 30.0), (0.020, 20.0)
+#: A thing is led onto its recorded way over this time at least (s), and no faster than this (m/s, rad/s).
+EASED, SHIFTED, TURNED = 0.35, 0.15, 3.0
 #: The newtons a finger may use outside of a hold; and in one, the least and the most of what the recording felt.
 FREE, PRESS = 20.0, (5.0, 12.0)
 #: How much further shut the fingers want to be in a hold without a tie (m, each), and the seconds over which they come to it.
@@ -418,6 +421,19 @@ class _World:
         data.eq_active[tie] = 1
         self.has[name] = tie, thing
 
+    def held(self, name: str, thing: str) -> np.ndarray:
+        """A thing in the frame of a gripper's base."""
+        return rigid.inverse(self.pose(self.grips[name].body)) @ self.pose(self.things[thing])  # fmt: skip
+
+    def lead(self, name: str, held: np.ndarray) -> None:
+        """Has the tie of what a gripper holds draw it to a place in that."""
+        tie = self.has[name][0]
+        data = self.model.eq_data[tie]
+        if self.model.eq_type[tie] == self.mujoco.mjtEq.mjEQ_CONNECT:
+            data[:3] = rigid.put(held, data[3:6])
+        else:
+            data[3:6], data[6:10] = rigid.put(held, data[:3]), export.quaternion(held[:3, :3])  # fmt: skip
+
     def let_go(self, name: str) -> None:
         if name in self.has:
             self.data.eq_active[self.has.pop(name)[0]] = 0
@@ -432,9 +448,10 @@ class Run:
     #: Whether a carried thing was tied to its gripper; if not, friction had to hold it.
     tied: bool
     time_s: np.ndarray
-    #: Where every thing and every gripper was (N, 4, 4).
+    #: Where every thing and every gripper was (N, 4, 4), and where the recording has the things.
     things: dict[str, np.ndarray]
     grippers: dict[str, np.ndarray]
+    ways: dict[str, np.ndarray]
     #: What each gripper had and when, and how near its fingers were to it.
     events: list[dict]
     account: dict = field(default_factory=dict)
@@ -455,13 +472,23 @@ def _pressing(gripper: Gripper, times: np.ndarray, spans: list[tuple[float, floa
     return SHUTS * on, np.where(on > 0, np.minimum((1 - on) * FREE + press, FREE), FREE)
 
 
+def _onto(now: np.ndarray, want: np.ndarray, since: np.ndarray, middle: np.ndarray) -> np.ndarray:  # fmt: skip
+    """The places a held thing is led through, so long after the hold began (s): from where it is, ``now``, to where it is to be."""
+    far = float(np.linalg.norm(rigid.put(now, middle) - rigid.put(want[0], middle)))
+    takes = max(EASED, far / SHIFTED, float(rigid.angle(rigid.inverse(now) @ want[0])) / TURNED)  # fmt: skip
+    return guide.between(now, want, guide.eased(since / takes), middle)
+
+
 def replay(scene: Scene, recording: Recording, track: Track, *, hands: Mapping[str, Hand] | None = None, tied: bool = True) -> Run:  # fmt: skip
-    """The recorded grippers' ways through a scene. ``recording`` is in the scene's own frame, and ``hands`` are the models of
-    its grippers, bare pads for those that have none."""
+    """The recorded grippers' ways through a scene. ``recording`` and ``track`` are in the scene's own frame, and ``hands`` are the
+    models of the grippers, bare pads for those that have none."""
     hands = {n: (hands or {}).get(n, BARE) for n in recording.grippers}
     start, end = track.span
     world = _World(scene, recording, hands, start)
     model, data, mujoco = world.model, world.data, world.mujoco
+    mujoco.mj_forward(model, data)
+    first = {n: world.pose(k) for n, k in world.things.items()}
+    ways = guide.Guide(track, recording.grippers, {n: data.xipos[k].copy() for n, k in world.things.items()})  # fmt: skip
     dt = float(model.opt.timestep)
     times = start + np.arange(max(round((end - start) / dt), 1)) * dt
     ahead = {n: g.at(times + 2 * DRAWN) for n, g in recording.grippers.items()}
@@ -476,6 +503,7 @@ def replay(scene: Scene, recording: Recording, track: Track, *, hands: Mapping[s
         whose[[g for g in range(model.ngeom) if model.body(model.geom_bodyid[g]).name.startswith(f"pi_{n}/")]] = i  # fmt: skip
     on_room = np.zeros(len(recording.grippers))
     events, open_until, kept = [], {}, max(round(EVERY / dt), 1)
+    leads: dict[str, tuple[int, np.ndarray]] = {}
     rows = {"time": [], **{n: [] for n in (*world.things, *world.grips)}}
     lag = {n: [] for n in world.grips}
     whole = True
@@ -495,7 +523,15 @@ def replay(scene: Scene, recording: Recording, track: Track, *, hands: Mapping[s
             if tied and mine and all(thing != h.object for _, thing in world.has.values()):  # fmt: skip
                 world.tie(n, h.object)
                 open_until[n] = h.to_s
+                if h.object in ways.stretches:
+                    during = times[i:][times[i:] < h.to_s]
+                    want = rigid.inverse(recording.grippers[n].at(during)) @ ways.gone(h.object, during) @ first[h.object]  # fmt: skip
+                    middle = model.body_ipos[world.things[h.object]]
+                    leads[n] = i, _onto(world.held(n, h.object), want, during - now, middle)  # fmt: skip
             events.append({"gripper": n, "from_s": round(h.from_s, 2), "to_s": round(h.to_s, 2), "thing": h.object, "role": h.role, "near_mm": None if near is None else round(near * 1000, 1)})  # fmt: skip
+        for n in world.has:
+            if n in leads and i - leads[n][0] < len(leads[n][1]):
+                world.lead(n, leads[n][1][i - leads[n][0]])
         if i % kept == 0:
             if i:
                 mujoco.mj_kinematics(model, data)
@@ -523,24 +559,37 @@ def replay(scene: Scene, recording: Recording, track: Track, *, hands: Mapping[s
         "on_the_room_s": {n: round(float(s), 2) for n, s in zip(recording.grippers, on_room)},
     }  # fmt: skip
     stack = lambda names: {n: np.array(rows[n]) for n in names}  # noqa: E731
-    return Run(tied, np.array(rows["time"]), stack(world.things), stack(world.grips), events, account)  # fmt: skip
+    clock = np.array(rows["time"])
+    wanted = {n: ways.gone(n, clock) @ first[n] for n in ways.stretches}
+    return Run(tied, clock, stack(world.things), stack(world.grips), wanted, events, account)  # fmt: skip
 
 
 # ---------------------------------------------------------------------------
 # What a run says
 
 
+def _off(run: Run, name: str) -> tuple[np.ndarray, np.ndarray]:
+    """How far a thing was from its recorded way at every moment (m, degrees)."""
+    now, want = run.things[name], run.ways[name]
+    far = np.linalg.norm(now[:, :3, 3] - want[:, :3, 3], axis=1)
+    return far, np.degrees(rigid.angle(rigid.inverse(want) @ now))
+
+
 def carried(run: Run) -> list[dict]:
     """For every hold in which a gripper carries a thing: how many of its seconds the thing really went with it, by the poses
-    alone. One that came from the other gripper counts from when that let go, for two recorded tracks need not agree to the
-    millimetre while both have it."""
+    alone, and how many it was on its recorded way. One that came from the other gripper counts from when that let go, for two recorded
+    tracks need not agree to the millimetre while both have it."""
     out = []
     for e in run.events:
         if e["role"] != CARRIES:
             continue
-        row = {**e, "carried_s": 0.0, "of_s": round(e["to_s"] - e["from_s"], 2), "slid_mm": None, "lost_s": None}  # fmt: skip
+        row = {**e, "carried_s": 0.0, "on_its_way_s": 0.0, "of_s": round(e["to_s"] - e["from_s"], 2), "slid_mm": None, "lost_s": None}  # fmt: skip
         out.append(row)
         inside = np.flatnonzero((run.time_s >= e["from_s"] - 1e-6) & (run.time_s <= e["to_s"] + 1e-6))  # fmt: skip
+        if e["thing"] in run.ways:
+            far, turned = _off(run, e["thing"])
+            on = (far < ON_ITS_WAY[0]) & (turned < ON_ITS_WAY[1])
+            row["on_its_way_s"] = round(min(float(on[inside].sum() * EVERY), row["of_s"]), 2)  # fmt: skip
         if e["near_mm"] is None or e["near_mm"] >= NEAR * 1000 or not len(inside):
             continue
         time = run.time_s[inside]
@@ -557,44 +606,39 @@ def carried(run: Run) -> list[dict]:
     return out
 
 
-def places(run: Run, track: Track, frame: np.ndarray | None = None) -> list[dict]:
-    """How far every thing's motion since the first moment is from the one the track says, over the pictures that show it. ``frame``
-    is the scene from the track's world."""
-    frame = np.eye(4) if frame is None else frame
+def places(run: Run, track: Track) -> list[dict]:
+    """How far every thing was from its recorded way, over the whole run."""
     out = []
-    for i, (name, segments) in enumerate(track.things.items()):
-        if name not in run.things or not len(run.time_s):
+    for i, name in enumerate(track.things):
+        if name not in run.ways or not len(run.time_s):
             continue
-        looked = np.isfinite(track.agreement[i]).any()
-        use = track.agreement[i] > AGREES if looked else np.ones(len(track.time_s), bool)  # fmt: skip
-        use = use & (track.time_s <= run.time_s[-1] + EVERY)
-        if not use.any():
-            continue
-        first = run.things[name][0]
-        now = run.things[name][np.abs(run.time_s[:, None] - track.time_s[use]).argmin(axis=0)]  # fmt: skip
-        want = frame @ track.moves[i][use] @ rigid.inverse(frame) @ first
-        off = np.linalg.norm(now[:, :3, 3] - want[:, :3, 3], axis=1) * 1000
-        turned = np.degrees(rigid.angle(rigid.inverse(want) @ now))
+        way = run.ways[name]
+        far, turned = _off(run, name)
+        goes = np.linalg.norm(way[:, :3, 3] - way[0, :3, 3], axis=1).max() > MOVED[0]
+        goes |= np.degrees(rigid.angle(rigid.inverse(way[0]) @ way)).max() > MOVED[1]
+        on = (far < ON_ITS_WAY[0]) & (turned < ON_ITS_WAY[1])
         out.append({
             "thing": name,
-            "moved": any(s.mode != REST for s in segments),
-            "by": "its outlines" if looked else "the grippers' ways",
-            "median_mm": round(float(np.median(off)), 1),
-            "p90_mm": round(float(np.percentile(off, 90)), 1),
-            "end_mm": round(float(np.median(off[-4:])), 1),
-            "end_deg": round(float(np.median(turned[-4:])), 1),
-            "pictures": int(use.sum()),
+            "moved": bool(goes),
+            "by": "its outlines" if np.isfinite(track.agreement[i]).any() else "the grippers' ways",
+            "median_mm": round(float(np.median(far)) * 1000, 1),
+            "p90_mm": round(float(np.percentile(far, 90)) * 1000, 1),
+            "end_mm": round(float(np.median(far[-5:])) * 1000, 1),
+            "end_deg": round(float(np.median(turned[-5:])), 1),
+            "on_its_way": round(float(on.mean()), 3),
         })  # fmt: skip
     return out
 
 
-def report(run: Run, track: Track, frame: np.ndarray | None = None) -> dict:
+def report(run: Run, track: Track) -> dict:
     """What a run says, for the account."""
     rows = carried(run)
+    total = lambda key: round(sum(r[key] for r in rows), 2)  # noqa: E731
     return {
         **run.account,
-        "carried_s": round(sum(r["carried_s"] for r in rows), 2),
-        "held_s": round(sum(r["of_s"] for r in rows), 2),
+        "carried_s": total("carried_s"),
+        "on_its_way_s": total("on_its_way_s"),
+        "held_s": total("of_s"),
         "holds": rows,
-        "places": places(run, track, frame),
+        "places": places(run, track),
     }

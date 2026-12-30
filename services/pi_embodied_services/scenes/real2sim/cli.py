@@ -199,7 +199,8 @@ class Job:
         text, numbers = self.stages / "track.json", self.stages / "track.npz"
         if not (text.exists() and numbers.exists()):
             ways = {p.thing.name: p.way for p in placing.things}
-            made = tracks.by_holds(self.recording.moved(placing.level), ways, got.holds)
+            inside = {p.thing.name: p.thing.inside for p in placing.things}
+            made = tracks.by_holds(self.recording.moved(placing.level), ways, got.holds, inside)  # fmt: skip
             made = made.moved(rigid.inverse(placing.level))
             kept.write_arrays(numbers, made.arrays())
             kept.write(text, _text(made.text()))
@@ -263,7 +264,7 @@ class Job:
         shift = np.array(json.loads((self.stages / "scene.json").read_text())["shift"])
         raw = (self.out / "spec.json").read_bytes()
         made = base.load(raw, AssetStore(self.args.store))
-        here = self.recording.moved(shift @ placing.level)
+        here, track = self.recording.moved(shift @ placing.level), track.moved(shift)
         hands = {}
         for given in self.args.gripper or ():
             name, _, path = given.partition("=")
@@ -273,8 +274,8 @@ class Job:
         body = {"format": FORMAT, "spec_sha256": hashlib.sha256(raw).hexdigest()}
         for way, tied in (("tied", True), ("friction", False)):
             run = verify.replay(made, here, track, hands=hands, tied=tied)
-            body[way] = verify.report(run, track, shift)
-            logger.info("%s: %.1f of %.1f s carried", way, body[way]["carried_s"], body[way]["held_s"])  # fmt: skip
+            body[way] = verify.report(run, track)
+            logger.info("%s: carried for %.1f of %.1f s, on the recorded way for %.1f s", way, *(body[way][k] for k in ("carried_s", "held_s", "on_its_way_s")))  # fmt: skip
         kept.write(self.out / "replay.json", _text(body))
 
     # -- all of it -------------------------------------------------------------------
@@ -353,7 +354,9 @@ def _account_of(p: Placed, c: Collider, built: dict, track: Track) -> dict:
         "pieces": len(c.pieces),
         "collider": c.account,
         "fit": p.account,
-        "carried_by": sorted({s.mode for s in segments} - {tracks.REST}),
+        "carried_by": sorted(
+            {s.mode for s in segments if s.rides is None} - {tracks.REST}
+        ),  # fmt: skip
     }
 
 

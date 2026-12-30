@@ -1280,7 +1280,7 @@ second way to do it. The code is written here; the works' methods are what it fo
 | `colliders` | One hull where that is the shape, else convex pieces by CoACD from coarse to fine, until the hollows stay open, nothing sticks out and nothing is missed; flat sides are made flat | SceneRig, SimFoundry, EmbodiedSWE, EnRealWorld, LiteReality-Agent, RoboShadow, InSpatio-R2S2R, DexAgent |
 | `room` | The depth of all pictures without the things is one surface. What is flat in it becomes slabs, the rest convex pieces, and what a picture looks through stays open | EmbodiedSWE, StageCraft, LiteReality-Agent, HomeBody, SceneRig, RoboSkills (OpenRoboKit) |
 | `scene` | The pictures become textures, the material gives density and friction, overlaps are parted, and everything comes to rest before it is written as asset records and a scene spec | RoboSkills (OpenRoboKit), SceneRig, LiteReality-Agent, SimFoundry, DexAgent, Agentic Real2Sim, InSpatio-R2S2R |
-| `replay` | The recorded grippers go their ways through the scene twice, with what they carried tied to them and by friction alone. It counts the seconds a thing went with its gripper and how far each was from where the pictures have it | RoboSimStudio, DexAgent, RoboShadow, RoboSkills (OpenRoboKit), Real2SimLab, Video2World |
+| `replay` | The recorded grippers go their ways through the scene twice. First what they carried is tied to them and led along its recorded way until they let it go; then friction alone has to hold it. For either it counts the seconds a thing went with its gripper, those it was within 3 cm and 30 degrees of its recorded way, and how far it was from that in the end | RoboSimStudio, DexAgent, RoboShadow, RoboSkills (OpenRoboKit), Real2SimLab, Video2World |
 
 Of the other catalogued works of this kind ABot-N1, EmbodiVerse, Gemini Robotics Plugin for Antigravity, Nebius Physical AI, Recova, RoboUniverse-10K, RobotAgentBench, RobotArena Infinity, RobotArena∞ 360 and SkillWeaver publish no code that rebuilds a scene; BART (Berkeley Agentic Robotics Toolkit) rebuilds a scene by RoboSimStudio, which is above; Code2RSI, DemoFoundry, Genie Sim, PyRUA-DataFarm, RoboBuilder and STRING have an agent write the scene as a program, which leaves no function to take over; Articulate-Anything, DiagGen and RoboSimGS have a model name the parts, the joints or the materials of one object: here the list of things does; EMPIRIC, LLMPhy and Swim2Real fit a simulator's numbers to a motion: not in the module yet; IKER writes a reward in a scene it is given; ChatSim and DrivingBench are about driving.
 
@@ -1289,7 +1289,8 @@ one early and `--again <stage>` makes one and all after it anew. The job writes 
 thing how well it fills its outlines, what its collider's gates say, what it stands on, its mass and where that is from) and
 `replay.json`. The launcher then has the scene audited. It is `passed` when nothing came out badly, and `partial`, kept
 only with `--keep-partial`, when a thing is left out, fills less than 75% of its outlines, has a collider that fails its gates
-or is lost by a gripper it was tied to; what friction alone holds is said and decides nothing. A stored `scene` record has a
+or, tied to a gripper, neither goes with it nor is on its recorded way for 90% of a hold; what friction alone holds is said and decides
+nothing. A stored `scene` record has a
 `recording` block with these numbers.
 
 Without `--gripper` a recorded gripper is its two pads in the replay. With `--gripper <name>=<file>` it is a MuJoCo model
@@ -1301,7 +1302,9 @@ The job runs on the CPU. `--device cuda` draws through nvdiffrast instead, which
 only; SAM 3D Objects uses it too. That model's code and weights are under the SAM License, and the weights are gated: ask for
 them with your own account. CoACD and fast-simplification are MIT.
 
-The module is `partial`. A thing that moves without a gripper is not followed, and a lid does not come off its jar. Without
+The module is `partial`. What a thing does without a gripper, or between its fingers, is not followed: `track.json` and `track.npz`
+(`scenes/real2sim/track.py` states both) have room for it and the replay leads by it, and until a tracker writes them a thing in a gripper goes
+stiffly with that. A lid does not come off its jar. Without
 depth every thing of the list needs its `rough` place, and the scene has no room. Not covered: cloth and liquids, depth
 estimated from the pictures, mass and friction measured from the motion, and light (a texture keeps that of the recording, and
 the scene lights it once more). The tests hold each part against made-up recordings whose truth is known, and run all

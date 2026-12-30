@@ -7,8 +7,9 @@
      "holds": {"right": [{"from_s": 2.1, "to_s": 5.4, "object": "mug", "role": "carries"}]},
      "t0_s": 0.0, "end_s": 6.0}
 
-where a ``mode`` is ``rest`` or the gripper a thing goes with (``rides`` names the thing that carries it there), and a ``role``
-what a gripper does with what is in it: it ``carries`` it, has it ``with the other``, ``holds it still``, or has
+where a ``mode`` is ``rest`` or the gripper a thing goes with (``rides`` names the thing that takes it along there: the drawer it lies in),
+``turned`` is the time ``[from, to]`` in which a thing was tipped over where it lay to come to rest as the segment has it, and a ``role`` is what a
+gripper does with what is in it: it ``carries`` it, has it ``with the other``, ``holds it still``, or has
 ``something else`` than the things. ``track.npz`` has the numbers: ``names``, ``pictures`` and their times ``t``, and for each
 thing and picture its ``mode`` (0 for rest, else the gripper by its place among ``holds``), the rigid motion since the
 first moment in the recording's world (``moves``), and how well its outline there agrees with the picture's (``agreement``, NaN where nobody looked).
@@ -111,8 +112,10 @@ class Segment:
     to_s: float
     #: How well its outline agrees with the pictures' in this time; None where nobody looked.
     agreement: float | None = None
-    #: The thing that carries it along.
+    #: The thing that takes it along.
     rides: str | None = None
+    #: From when to when it was tipped over, or turned round, to rest like this, without being carried off.
+    turned: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -154,7 +157,7 @@ class Track:
         """What ``track.json`` holds."""
 
         def plain(rows) -> list[dict]:
-            return [{k: v for k, v in asdict(r).items() if k != "rides" or v} for r in rows]  # fmt: skip
+            return [{k: v for k, v in asdict(r).items() if v is not None or k in ("agreement", "object")} for r in rows]  # fmt: skip
 
         return {
             "things": {n: {"segments": plain(rows)} for n, rows in self.things.items()},
@@ -183,7 +186,11 @@ class Track:
     @classmethod
     def read(cls, text: dict, arrays: Mapping[str, np.ndarray]) -> Track:
         """One of what :meth:`text` and :meth:`arrays` gave."""
-        things = {n: [Segment(**s) for s in t["segments"]] for n, t in text["things"].items()}  # fmt: skip
+
+        def segment(s: dict) -> Segment:
+            return Segment(**{**s, "turned": tuple(s["turned"]) if s.get("turned") else None})  # fmt: skip
+
+        things = {n: [segment(s) for s in t["segments"]] for n, t in text["things"].items()}  # fmt: skip
         if list(things) != arrays["names"].tolist():
             raise ValueError("track.json and track.npz are not of one run")
         holds = {n: [Held(**h) for h in rows] for n, rows in text["holds"].items()}
@@ -230,22 +237,29 @@ def assigned(grippers: Mapping[str, Gripper], things: Mapping[str, tuple[Thing, 
     return {n: way_of(n) for n in things}, named
 
 
-def by_holds(recording: Recording, ways: Mapping[str, Way], holds: Iterable[Hold]) -> Track:  # fmt: skip
-    """The track of things that rest unless a gripper has them. ``holds`` name what was held where that is known."""
+def _segments(way: Way, inside: str | None, first: float, last: float) -> list[Segment]:
+    """The times of a thing that rests unless a gripper has it, or has the door or the drawer it is ``inside`` of."""
+    taken = way.grasps[0].from_s if way.grasps else last
+    had = [Segment(g.gripper, g.from_s, min(g.to_s, taken), rides=inside) for g in (way.within.grasps if way.within else ()) if g.from_s < taken]  # fmt: skip
+    had += [Segment(g.gripper, g.from_s, g.to_s) for g in way.grasps]
+    rows, at = [], first
+    for s in had:
+        if s.from_s > at:
+            rows.append(Segment(REST, at, s.from_s))
+        rows.append(s)
+        at = s.to_s
+    if at < last or not rows:
+        rows.append(Segment(REST, at, last))
+    return rows
+
+
+def by_holds(recording: Recording, ways: Mapping[str, Way], holds: Iterable[Hold], inside: Mapping[str, str | None] | None = None) -> Track:  # fmt: skip
+    """The track of things that rest unless a gripper has them. ``holds`` name what was held where that is known, and ``inside``
+    the door or the drawer a thing is in at first."""
     times = np.array([p.time_s for p in recording.pictures])
     clock = np.concatenate([times, *(g.time_s for g in recording.grippers.values())])
     first, last = float(clock.min()), float(clock.max())
-    things = {}
-    for name, way in ways.items():
-        rows, at = [], first
-        for g in way.grasps:
-            if g.from_s > at:
-                rows.append(Segment(REST, at, g.from_s))
-            rows.append(Segment(g.gripper, g.from_s, g.to_s))
-            at = g.to_s
-        if at < last or not rows:
-            rows.append(Segment(REST, at, last))
-        things[name] = rows
+    things = {n: _segments(way, (inside or {}).get(n), first, last) for n, way in ways.items()}  # fmt: skip
     had: dict[str, list[Held]] = {name: [] for name in recording.grippers}
     for h in sorted(holds, key=lambda h: h.from_s):
         rows, at = had[h.gripper], h.from_s

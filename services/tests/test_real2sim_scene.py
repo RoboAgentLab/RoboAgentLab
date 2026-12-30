@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -96,6 +97,25 @@ def test_a_thing_two_hands_have_goes_with_the_first():
         (4.5, 4.8, None, track.SOMETHING_ELSE),
     ]
     assert [h.role for h in got.holds["left"]] == [track.CARRIES]
+
+
+def test_what_lies_in_a_drawer_goes_with_it_until_it_is_taken():
+    clock, there = np.array([0.0, 9.0]), np.tile(np.eye(4), (2, 1, 1))
+    hands = {n: Gripper(n, clock, there, np.full(2, 0.05), None, None) for n in ("left", "right")}  # fmt: skip
+    pulled = track.Way(
+        joint=Joint("slide", np.zeros(3), np.array([1.0, 0, 0]), (0.0, 0.3))
+    )
+    pulled = replace(pulled, grasps=(track.Grasp("left", 1.0, 4.0, np.eye(4)),))
+    fork = track.Way(grasps=(track.Grasp("right", 3.0, 5.0, np.eye(4)),), within=pulled)
+
+    class Rec:
+        pictures = []
+        grippers = hands
+
+    got = track.by_holds(Rec, {"drawer": pulled, "fork": fork}, [], {"drawer": None, "fork": "drawer"})  # fmt: skip
+    rows = [(s.mode, s.from_s, s.to_s, s.rides) for s in got.things["fork"]]
+    assert rows == [("rest", 0, 1, None), ("left", 1, 3, "drawer"), ("right", 3, 5, None), ("rest", 5, 9, None)]  # fmt: skip
+    assert got.text()["things"]["fork"]["segments"][1]["rides"] == "drawer"
 
 
 def test_what_a_joint_lets_a_thing_do():

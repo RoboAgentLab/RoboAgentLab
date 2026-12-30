@@ -8,27 +8,37 @@ from dataclasses import replace
 import numpy as np
 import pytest
 import real2sim_recording as made
-from analytic_depth import box_mesh, join, pose
+from analytic_depth import box_mesh, join
 
 pytest.importorskip("mujoco")
 
 from pi_embodied_services.scenes import spec  # noqa: E402
 from pi_embodied_services.scenes.asset_store import AssetStore  # noqa: E402
-from pi_embodied_services.scenes.real2sim import render, rigid, verify  # noqa: E402
+from pi_embodied_services.scenes.real2sim import collide, render, rigid, verify  # noqa: E402
 from pi_embodied_services.scenes.real2sim import scene as scenes  # noqa: E402
+from pi_embodied_services.scenes.real2sim import track as tracks  # noqa: E402
+from pi_embodied_services.scenes.real2sim.capture import Hold  # noqa: E402
+from pi_embodied_services.scenes.real2sim.placed import Placed, Shape  # noqa: E402
+from pi_embodied_services.scenes.real2sim.things import Board, Joint, Thing  # noqa: E402
 from pi_embodied_services.scenes.spec import SpecError  # noqa: E402
 
 
 @pytest.fixture(scope="module")
-def bench(tmp_path_factory):
-    """The scene of the made-up recording, the recording in its frame, and its track."""
-    folder = tmp_path_factory.mktemp("bench")
-    rec, labels, placed, colliders, followed = made.stages(folder / "recording")
+def parts(tmp_path_factory):
+    """What the stages before the scene make of the made-up recording."""
+    rec, labels, placed, colliders, followed = made.stages(tmp_path_factory.mktemp("recording"))  # fmt: skip
     placed = [replace(p, thing=replace(p.thing, mass=0.15)) for p in placed]
     room = made.room(rec, labels, placed, colliders, followed)
-    store = AssetStore(folder / "store")
-    got = scenes.build(rec, labels, placed, colliders, followed, room, store, drawer=render.Cpu())  # fmt: skip
-    return spec.load(json.dumps(got.spec), store), rec.moved(got.shift), followed, got.shift  # fmt: skip
+    return rec, labels, placed, colliders, followed, room
+
+
+@pytest.fixture(scope="module")
+def bench(parts, tmp_path_factory):
+    """The scene of the made-up recording, the recording in its frame, and its track."""
+    *_, followed, _ = parts
+    rec, store = parts[0], AssetStore(tmp_path_factory.mktemp("store"))
+    got = scenes.build(*parts, store, drawer=render.Cpu())
+    return spec.load(json.dumps(got.spec), store), rec.moved(got.shift), followed.moved(got.shift), got.shift  # fmt: skip
 
 
 def at_the_end(run, shift):
@@ -38,11 +48,12 @@ def at_the_end(run, shift):
 def test_a_tied_thing_goes_where_the_recording_took_it(bench):
     whole, rec, followed, shift = bench
     run = verify.replay(whole, rec, followed)
-    got = verify.report(run, followed, shift)
+    got = verify.report(run, followed)
     json.dumps(got)
     (hold,) = got["holds"]
     assert hold["thing"] == made.TAKEN and hold["near_mm"] == 0 and got["whole"]
     assert got["carried_s"] == got["held_s"] == pytest.approx(made.TO_S - made.FROM_S, abs=0.05)  # fmt: skip
+    assert got["on_its_way_s"] == got["held_s"]
     can, carton = got["places"]
     assert can["moved"] and can["by"] == "the grippers' ways" and can["end_mm"] < 1
     assert not carton["moved"] and carton["p90_mm"] < 2
@@ -57,10 +68,96 @@ def test_a_tied_thing_goes_where_the_recording_took_it(bench):
 def test_friction_alone_carries_it_too(bench):
     whole, rec, followed, shift = bench
     run = verify.replay(whole, rec, followed, tied=False)
-    got = verify.report(run, followed, shift)
+    got = verify.report(run, followed)
     assert got["carried_s"] == pytest.approx(got["held_s"], abs=0.05)
     assert got["holds"][0]["slid_mm"] < 3
     assert np.allclose(at_the_end(run, shift)[:2, 3], made.CAN_LATER[:2, 3], atol=3e-3)
+
+
+def shown(rec, followed, change):
+    """The track with a picture every twentieth of a second. ``change`` is what the can does in the gripper that carries it: a motion for
+    each share of the hold."""
+    t = np.arange(0.025, followed.span[1], 0.05)
+    share = (t - made.FROM_S) / (made.TO_S - made.FROM_S)
+    during = (share > 0) & (share < 1)
+    moves = np.tile(np.eye(4), (len(followed.things), len(t), 1, 1))
+    k = list(followed.things).index(made.TAKEN)
+    hand = rec.grippers["right"]
+    moves[k, during] = hand.at(t[during]) @ np.array([change(u) for u in share[during]])
+    moves[k, share > 1] = hand.at(made.TO_S)
+    moves[k, share > 0] = moves[k, share > 0] @ rigid.inverse(hand.at(made.FROM_S))
+    return replace(followed, pictures=np.arange(len(t)), time_s=t, moves=moves, agreement=np.full(moves.shape[:2], 0.9))  # fmt: skip
+
+
+def test_a_tied_thing_is_led_as_the_pictures_show_it_slide(bench):
+    whole, rec, followed, _ = bench
+    # While it is carried it slides 12 mm back along the fingers, and down again.
+    seen = shown(rec, followed, lambda u: rigid.motion(shift=[0, 0, -0.012 * np.sin(np.pi * u)]))  # fmt: skip
+    run = verify.replay(whole, rec, seen)
+    got = verify.report(run, seen)
+    can = next(p for p in got["places"] if p["thing"] == made.TAKEN)
+    assert can["by"] == "its outlines" and can["p90_mm"] < 2 and can["end_mm"] < 3
+    assert got["on_its_way_s"] == got["carried_s"] == got["held_s"]
+    assert 8 < got["holds"][0]["slid_mm"] < 12.5
+    # Nothing leads it when friction has to hold it: it goes on as the fingers have it.
+    (hold,) = verify.report(verify.replay(whole, rec, seen, tied=False), seen)["holds"]  # fmt: skip
+    assert hold["slid_mm"] < 3 and hold["on_its_way_s"] == hold["of_s"]
+
+
+def test_a_thing_that_is_elsewhere_in_the_hand_is_led_onto_its_way(bench):
+    whole, rec, followed, _ = bench
+    # The recording has it 25 mm further to the side in the fingers for as long as they have it.
+    aside = rigid.motion([0.0, 0.0, 0.0], [0.025, 0.0, 0.0])
+    run = verify.replay(whole, rec, shown(rec, followed, lambda u: aside))
+    can, way = run.things[made.TAKEN], run.ways[made.TAKEN]
+    off = np.linalg.norm(can[:, :3, 3] - way[:, :3, 3], axis=1)
+    at = lambda s: off[np.searchsorted(run.time_s, made.FROM_S + s)]  # noqa: E731
+    assert at(0.02) > 0.022 and 0.005 < at(0.18) < 0.02 and at(0.6) < 0.002
+    # It comes there without a jump.
+    k = np.searchsorted(run.time_s, [made.FROM_S, made.FROM_S + 0.5])
+    steps = np.diff(can[k[0] : k[1], :3, 3] - rec.grippers["right"].at(run.time_s[k[0] : k[1]])[:, :3, 3], axis=0)  # fmt: skip
+    assert np.linalg.norm(steps, axis=1).max() / verify.EVERY < 0.2
+
+
+def test_a_drawer_is_pulled_open_with_what_lies_in_it(parts, tmp_path):
+    rec, labels, _, _, _, room = parts
+    labels = replace(labels, names=("tray", "block"), of={k: 0 * x for k, x in labels.of.items()})  # fmt: skip
+    # A tray that slides along x, over the board, with a lip its gripper takes from above; a block lies in it.
+    lip = Board(np.array([0.0, 0.0, 0.10]), np.array([0.018, 0.16, 0.08]))
+    floor = Board(np.array([-0.10, 0.0, 0.066]), np.array([0.18, 0.16, 0.012]))
+    joint = Joint("slide", lip.centre, np.array([1.0, 0, 0]), (0.0, 0.25))
+    tray = Thing("tray", "tray", "slide", "wood", joint=joint, boards=(lip, floor))
+    block = Thing("block", "block", material="wood", mass=0.1, inside="tray")
+    grey = lambda v: np.full((len(v), 3), 128, np.uint8)  # noqa: E731
+    v, f = join(*(box_mesh(b.size, b.centre) for b in tray.boards))
+    w, g = box_mesh((0.04, 0.04, 0.04))
+    things = {"tray": (tray, Shape(v, f, grey(v)), np.eye(4)), "block": (block, Shape(w, g, grey(w)), rigid.motion(shift=[-0.10, 0, 0.0921]))}  # fmt: skip
+    colliders = {"tray": collide.of_boards(tray.boards), "block": collide.collider(w, g, cells=40)}  # fmt: skip
+    # Down on the lip, 15 cm along it, and up.
+    down = rigid.motion(np.array([[0.0, 1, 0], [1, 0, 0], [0, 0, -1]]))
+    at = lambda x, z: rigid.motion(shift=[x, 0, z]) @ down  # noqa: E731
+    t = np.arange(0, 4.01, 0.02)
+    key = np.array([at(0, 0.36), at(0, 0.24), at(0.15, 0.24), at(0.15, 0.36)])
+    base = rigid.between(np.array([0.0, 1.0, 3.0, 4.0]), key, t)
+    shut = (t >= 1) & (t < 3)
+    hand = replace(rec.grippers["right"], time_s=t, base=base, width=np.where(shut, 0.018, 0.08), force=np.where(shut, 4.0, 0.0))  # fmt: skip
+    opened = rec.moved(np.eye(4))
+    opened.grippers = {"right": hand}
+    ways, named = tracks.assigned(opened.grippers, {n: (x, s.vertices @ m[:3, :3].T + m[:3, 3]) for n, (x, s, m) in things.items()}, [Hold("right", 1.0, 3.0, "tray")])  # fmt: skip
+    placed = [Placed(x, s, m, 0.9, ways[n]) for n, (x, s, m) in things.items()]
+    followed = tracks.by_holds(opened, ways, named, {"tray": None, "block": "tray"})
+    store = AssetStore(tmp_path)
+    got = scenes.build(opened, labels, placed, colliders, followed, room, store, drawer=render.Cpu())  # fmt: skip
+    whole = spec.load(json.dumps(got.spec), store)
+    run = verify.replay(whole, opened.moved(got.shift), followed.moved(got.shift))
+    said = verify.report(run, followed)
+    (hold,) = said["holds"]
+    assert hold["thing"] == "tray" and hold["near_mm"] < 1 and said["whole"]
+    assert said["on_its_way_s"] == said["carried_s"] == said["held_s"] == 2.0
+    for name, most in (("tray", 2), ("block", 10)):
+        way = run.things[name][:, 0, 3] - run.things[name][0, 0, 3]
+        assert way[-1] == pytest.approx(0.15, abs=most / 1000), name
+    assert {p["thing"]: p["moved"] for p in said["places"]} == {"tray": True, "block": True}  # fmt: skip
 
 
 def test_what_the_fingers_miss_is_not_carried(bench):
@@ -71,7 +168,7 @@ def test_what_the_fingers_miss_is_not_carried(bench):
     moved = rec.moved(np.eye(4))
     moved.grippers = {"right": off}
     run = verify.replay(whole, moved, followed, tied=False)
-    got = verify.report(run, followed, shift)
+    got = verify.report(run, followed)
     (hold,) = got["holds"]
     assert hold["near_mm"] > 10 and got["carried_s"] < 0.5
     assert next(p for p in got["places"] if p["thing"] == made.TAKEN)["end_mm"] > 50
@@ -135,7 +232,7 @@ def test_a_gripper_of_ones_own_with_its_fingers_in_slices(bench, tmp_path):
     off = [verify_distance(model, data, g, at) for g in sliced]
     assert min(off) > 0.005
     run = verify.replay(whole, rec, followed, hands={"right": hand}, tied=False)
-    got = verify.report(run, followed, shift)
+    got = verify.report(run, followed)
     assert got["hands"] == {"right": "gripper.json"}
     assert got["carried_s"] > 0.9 * got["held_s"]
 
@@ -161,22 +258,3 @@ def test_a_gripper_that_is_none_is_refused(tmp_path):
     refused({"pads": "pad0"}, "pads a list")
     refused({"base": "wrist"}, "wrist")
     refused({"pads": ["pad9"]}, "pad9")
-
-
-def test_a_place_in_a_picture_counts_when_the_outline_agrees():
-    from pi_embodied_services.scenes.real2sim.track import Segment, Track
-
-    t = np.linspace(0, 1, 6)
-    moves = np.tile(np.eye(4), (1, 6, 1, 1))
-    moves[0, :, 0, 3] = 0.1 * t
-    agreement = np.array([[0.9, 0.9, 0.1, 0.9, 0.9, 0.9]])
-    seen = Track({"mug": [Segment("rest", 0, 1)]}, {}, (0, 1), np.arange(6), t, moves, agreement)  # fmt: skip
-    clock = np.linspace(0, 1, 51)
-    still = np.tile(pose((0.2, 0.1, 0.0)), (51, 1, 1))
-    (got,) = verify.places(verify.Run(True, clock, {"mug": still}, {}, []), seen)
-    assert got["by"] == "its outlines" and got["pictures"] == 5
-    assert got["end_mm"] == pytest.approx(70, abs=0.1) and got["median_mm"] == pytest.approx(60, abs=0.1)  # fmt: skip
-    # Said in another frame the same motion is as far off.
-    turn = pose((1.0, 2.0, 0.0), (0, 0, 90))
-    (same,) = verify.places(verify.Run(True, clock, {"mug": turn @ still}, {}, []), seen, turn)  # fmt: skip
-    assert same["end_mm"] == got["end_mm"]
