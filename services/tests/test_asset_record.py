@@ -577,7 +577,7 @@ def test_a_wide_scene_that_was_changed_is_refused(store):
     foreign = [
         (xml.replace(f'<mesh name="{wall}_0"', f'<mesh file="/etc/passwd" name="{wall}_0"'), "attributes the compiler does not write"),
         (xml.replace(f'<mesh name="{wall}_0"', '<mesh name="cup"'), "a mesh's name is not one"),
-        (xml.replace("\t<asset>", '\t<asset>\n\t\t<texture file="x"/>'), "<texture> where the compiler writes <mesh>"),
+        (xml.replace("\t<asset>", '\t<asset>\n\t\t<texture file="x"/>'), "<texture> has attributes the compiler does not write"),
         (xml.replace("\t<asset>", '\t<asset file="x">'), "<asset> has attributes"),
         (xml.replace('inertia="shell"', 'inertia="exact"'), "a mesh's inertia"),
         (xml.replace(' inertia="convex" vertex="', ' inertia="convex" vertex="nan ', 1), "coordinates|a mesh's vertices"),

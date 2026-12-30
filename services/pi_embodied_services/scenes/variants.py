@@ -18,7 +18,9 @@ A template is a scene spec of version 2 (``spec.py``) with one key more, ``varia
       "scatter": [
         {"name": "tray", "on": "table", "yaw": [-0.3, 0.3], "clearance": 0.01},
         {"name": "cup", "in": "tray", "region": [[-0.1, -0.05], [0.1, 0.05]]},
-        {"name": "ball", "box": [[-0.5, -0.5, 1.0], [0.5, 0.5, 1.4]], "turn": "any"}
+        {"name": "ball", "box": [[-0.5, -0.5, 1.0], [0.5, 0.5, 1.4]], "turn": "any"},
+        {"name": "sofa", "room": "living", "against": "wall"},
+        {"name": "picture", "room": "living", "against": "wall", "height": [1.4, 1.6]}
       ]
     }
 
@@ -33,13 +35,16 @@ power, so that its density stays (an asset named by its SHA-256 is thereby writt
 ``scatter`` draws where a thing is, which then has neither ``pos`` nor ``place`` in the spec: ``on`` a support (or the
 ``world``'s ground) or ``in`` a thing, at a point of ``region`` along that one's own x and y (all of it when left
 out) and turned by ``yaw`` (any when left out); or in a ``box`` of the world, there also with ``"turn": "any"``. What
-has a place on the thing goes with it. A pose is drawn anew when the thing would reach out of the world, stand
+has a place on the thing goes with it. In a ``room`` of the scene's floor plan (``rooms.py``) a thing is on its floor, at
+a point of ``region`` about the room's middle, or ``against`` a wall of it: then its own -y side is at the wall and its
+front, +y, to the room, and with ``height`` it hangs there, that high, when it is fixed. In a scene with rooms nothing
+is put in front of a door or a window. A pose is drawn anew when the thing would reach out of the world, stand
 partly beside its support, or be nearer than ``clearance`` (0.005 m) to something other than that
 (``layout.scatter``). Things are placed in this order, but a support before what stands on it.
 
 A variant is what is left without the block: a spec like any other, whose file has a SHA-256 of its own. It is
 validated here, and drawn anew as a whole, at most ``tries`` times, when it is refused, when a thing fits nowhere, or
-when two things are in each other by more than an audit allows. Every number of variant ``k`` is a function of the
+when two things are in each other by more than an audit allows, or when ``rooms.look`` finds something. Every number of variant ``k`` is a function of the
 seed, ``k``, the draw, and the ``at`` or the name it is drawn for: not of the other variants, and not of
 what else the block draws.
 
@@ -64,7 +69,7 @@ import random
 import sys
 from pathlib import Path
 
-from pi_embodied_services.scenes import asset_record, layout
+from pi_embodied_services.scenes import asset_record, layout, rooms
 from pi_embodied_services.scenes import spec as base
 from pi_embodied_services.scenes.asset_store import AssetStore
 from pi_embodied_services.scenes.audit import PENETRATION
@@ -137,10 +142,10 @@ def _dimension(value, where: str) -> dict:
 
 
 def _want(value, where: str) -> layout.Want:
-    base._object(value, where, ("name",), ("on", "in", "box", "part", "region", "yaw", "turn", "clearance"))  # fmt: skip
-    how = [k for k in ("on", "in", "box") if k in value]
+    base._object(value, where, ("name",), ("on", "in", "box", "room", "part", "region", "yaw", "turn", "clearance", "against", "height"))  # fmt: skip
+    how = [k for k in ("on", "in", "box", "room") if k in value]
     if len(how) != 1:
-        raise SpecError(f"{where} needs one of on, in and box")
+        raise SpecError(f"{where} needs one of on, in and box, or a room")
     how = how[0]
     parent = part = region = None
     yaw = [-math.pi, math.pi]
@@ -148,7 +153,24 @@ def _want(value, where: str) -> layout.Want:
         yaw = _range(value["yaw"], f"{where}.yaw")
         if not isinstance(yaw[0], float) or max(map(abs, yaw)) > 2 * math.pi:
             raise SpecError(f"{where}.yaw must be two numbers in [-2 pi, 2 pi]")
-    if how == "box":
+    height = None
+    if ("against" in value and how != "room") or ("height" in value and "against" not in value):  # fmt: skip
+        raise SpecError(f"{where}: against is for a room, and height for what is against its wall")  # fmt: skip
+    if how == "room":
+        parent = base._name(value["room"], f"{where}.room")
+        if "part" in value or "turn" in value:
+            raise SpecError(f"{where} is in a room: it has no part and no turn")
+        if "against" in value:
+            if value["against"] != "wall" or "yaw" in value or "region" in value:
+                raise SpecError(f'{where}.against is "wall", and then there is no yaw and no region')  # fmt: skip
+            how = "wall"
+        if "height" in value:
+            height = _range(value["height"], f"{where}.height")
+            if not isinstance(height[0], float):
+                raise SpecError(f"{where}.height must be two numbers")
+    if how == "wall":
+        pass
+    elif how == "box":
         if "part" in value or "region" in value:
             raise SpecError(f"{where} is in a box: it has no part and no region")
         region = _range(value["box"], f"{where}.box")
@@ -161,15 +183,16 @@ def _want(value, where: str) -> layout.Want:
     else:
         if "turn" in value:
             raise SpecError(f"{where}.turn is for a box: on a support a thing is turned by yaw")  # fmt: skip
-        # The same checks a place of the spec gets.
-        place = base._place({how: value[how], **({"part": value["part"]} if "part" in value else {})}, where)  # fmt: skip
-        parent, part = place["parent"], place["part"]
+        if how != "room":
+            # The same checks a place of the spec gets.
+            place = base._place({how: value[how], **({"part": value["part"]} if "part" in value else {})}, where)  # fmt: skip
+            parent, part = place["parent"], place["part"]
         if "region" in value:
             region = _range(value["region"], f"{where}.region")
             if not isinstance(region[0], list) or len(region[0]) != 2:
                 raise SpecError(f"{where}.region must be two corners, each x and y")
     clearance = base._number(value.get("clearance", CLEARANCE), f"{where}.clearance", 0.0, 1.0)  # fmt: skip
-    return layout.Want(base._name(value["name"], f"{where}.name"), how, parent, part, region, yaw, clearance)  # fmt: skip
+    return layout.Want(base._name(value["name"], f"{where}.name"), how, parent, part, region, yaw, clearance, height)  # fmt: skip
 
 
 def read_block(value) -> dict:
@@ -329,7 +352,7 @@ def _things(spec: dict, wants: list[layout.Want], store) -> list[tuple[str, dict
                 raise SpecError(f"{where} gives a pos or a place, and variants.scatter draws it: one of them")  # fmt: skip
             value = {**value, "pos": [0, 0, 0]}
             names.pop(value["name"])
-        made = base._body(value, where, True) if of == "bodies" else base._placed(value, where, store, files)  # fmt: skip
+        made = base._body(value, where, True, base.painter(store, files)) if of == "bodies" else base._placed(value, where, store, files)  # fmt: skip
         out.append((where, made))
     if names:
         raise SpecError(f"variants.scatter[{min(names.values())}].name is no thing of the scene that is there once")  # fmt: skip
@@ -365,8 +388,10 @@ def draw(template: dict, seed: int, index: int, store: AssetStore | None = None)
                 )
                 size = base._vector(world["size"], "world.size", 3, *base.WORLD_SIZE)
                 things = _things(spec, block["scatter"], store)
+                plan = rooms.read(spec["floor_plan"], base.painter(store, set())) if "floor_plan" in spec else None  # fmt: skip
+                things += layout.walls_of(plan)
                 numbers = lambda name: stream(seed, index, attempt, "scatter", name)  # noqa: E731, B023  # fmt: skip
-                placed = layout.scatter(things, block["scatter"], size, numbers)
+                placed = layout.scatter(things, block["scatter"], size, numbers, plan)
                 for of in ("bodies", "assets", "robot"):
                     for thing in _listed(spec, of) if of != "robot" else [spec.get(of)]:
                         if thing and thing["name"] in placed:
@@ -377,6 +402,10 @@ def draw(template: dict, seed: int, index: int, store: AssetStore | None = None)
             continue
         solids = [layout.solid(t, w) for w, t in layout.things_of(scene)]
         deep = layout.overlapping(solids, PENETRATION)
+        findings = (rooms.look(scene) or {"findings": []})["findings"]
+        if not deep and findings:
+            why[findings[0]] += 1
+            continue
         if not deep:
             return spec, scene, {"draws": attempt + 1, "drawn": drawn, "placed": placed}
         a, b = solids[deep[0].a].labels[deep[0].i], solids[deep[0].b].labels[deep[0].j]

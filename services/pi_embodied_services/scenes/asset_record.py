@@ -25,9 +25,15 @@ It is the first format (``asset_spec.py``) with these additions; an asset of tha
   xy, xz, yz]``, kg m^2). Its geoms then give no weight. Without it a link weighs what its geoms do;
 - a link alone is an asset too, and ``joints`` may be empty. A joint may turn its child's frame against its
   parent's (``quat``), be ``fixed`` (it has no range), or be a hinge without an end (``"range": null``);
+- a visual and a primitive geom may have a ``material``, as a scene's geom does (``spec.py``). A visual's texture is laid
+  on it by the texture coordinates of its file, an OBJ, or, where it has none or ``tile`` is given, every so many metres
+  along the axes;
 - ``contact_free`` names pairs of links that never touch each other, as a robot's neighbours do not;
 - ``origin`` says for the asset's scale, mass and friction where the numbers come from: ``measured`` on the
   object, ``estimated`` from pictures or by a model, a ``prior`` for its kind, or ``unstated`` by its source.
+- ``source`` may also say the ``library`` it is of, its ``id`` there and its ``licence``, null where nobody knows it
+  (``library.py``), and what ``made`` it: the ``provider``, its ``model`` and the SHA-256 of its ``inputs``
+  (``generated.py``).
 
 :func:`validate` needs the store the files are in, since it reads each one: that its bytes are the digest's,
 that it is a mesh, and that a piece that collides is convex.
@@ -86,6 +92,8 @@ class _Files:
     def __init__(self, store: AssetStore | None):
         self.store = store
         self.meshes: dict[str, object] = {}
+        self.wrapped: dict[tuple, object] = {}
+        self.textures: set[str] = set()
         self.sound: set[str] = set()
         self.triangles = 0
 
@@ -103,9 +111,24 @@ class _Files:
             self.sound.add(digest)
         return got
 
+    def painted(self, digest: str, tile: float | None, where: str):
+        """The mesh with the texture coordinates of its file, or those of a picture that repeats every ``tile``."""
+        from pi_embodied_services.scenes import mesh
 
-def _shape(value: dict, where: str, files: _Files, collides: bool) -> dict:
-    """The mesh of a geom or a visual: its digest and scale, and its scaled vertices (and triangles, of a visual)."""
+        if (digest, tile) not in self.wrapped:
+            self.mesh(digest, where, False)
+            got = mesh.parse_seen(self.store.get(digest, mesh.MESH_BYTES, where), where)
+            if tile is not None:
+                got = mesh.wrapped(got, tile)
+            elif got.uv is None:
+                raise SpecError(f"{where} has no texture coordinates for its material: give that a tile")  # fmt: skip
+            self.wrapped[digest, tile] = got
+        return self.wrapped[digest, tile]
+
+
+def _shape(value: dict, where: str, files: _Files, collides: bool, look: dict | None = None) -> dict:  # fmt: skip
+    """The mesh of a geom or a visual: its digest and scale, and its scaled vertices (and triangles, of a visual). One
+    whose ``look`` has a texture also has ``uv``, a texture coordinate for each vertex."""
     import numpy as np
 
     digest = _digest(value["mesh"], f"{where}.mesh")
@@ -114,6 +137,11 @@ def _shape(value: dict, where: str, files: _Files, collides: bool) -> dict:
     if any(abs(s) < SCALE[0] for s in scale):
         raise SpecError(f"{where}.scale has a number under {SCALE[0]:g} in size")
     got = files.mesh(digest, f"{where}.mesh", collides)
+    textured = look is not None and look["texture"] is not None
+    if textured:
+        # The picture repeats by the metre of the thing, not of the file.
+        size = abs(math.prod(scale)) ** (1 / 3)
+        got = files.painted(digest, look["tile"] and look["tile"] / size, f"{where}.mesh")  # fmt: skip
     points = (got.vertices.astype(np.float64) * scale).astype(np.float32) + np.float32(0)  # fmt: skip
     size = points.max(axis=0).astype(float) - points.min(axis=0).astype(float)
     if not size.max() <= EXTENT:
@@ -126,6 +154,8 @@ def _shape(value: dict, where: str, files: _Files, collides: bool) -> dict:
             raise SpecError(f"the asset's visuals have over {MAX_TRIANGLES} triangles together")  # fmt: skip
     # The things of one scene that show the same shape hold it once.
     store, key = files.store, (digest, tuple(scale), collides)
+    if textured:
+        key = (*key, look["tile"])
     store.hulls += collides
     if store.shapes is not None and store.hulls > base.MAX_SHAPES:
         raise SpecError(f"the scene has over {base.MAX_SHAPES} shapes that collide")
@@ -140,6 +170,8 @@ def _shape(value: dict, where: str, files: _Files, collides: bool) -> dict:
             # A mirrored mesh would show its inside: its triangles are turned.
             faces = got.faces if math.prod(scale) > 0 else got.faces[:, ::-1]
             shared[key]["faces"] = tuple(map(tuple, faces.tolist()))
+        if textured:
+            shared[key]["uv"] = tuple(map(tuple, got.uv.tolist()))
     return {"mesh": digest, "scale": scale, **shared[key]}
 
 
@@ -164,7 +196,7 @@ def _geom(value, where: str, files: _Files, weighed: bool) -> dict:
         del rest["radius"]
         out = {**rest, "type": "mesh", **shape}
     else:
-        out = base._geom(value, where)
+        out = base._geom(value, where, base.painter(files.store, files.textures))
     if weighed:
         del out["density"]
         out["mass"] = 0.0
@@ -172,13 +204,18 @@ def _geom(value, where: str, files: _Files, weighed: bool) -> dict:
 
 
 def _visual(value, where: str, files: _Files) -> dict:
-    base._object(value, where, ("mesh",), ("scale", "pos", "quat", "rgba"))
-    rgba = value.get("rgba", list(base.DEFAULT_RGBA))
+    base._object(value, where, ("mesh",), ("scale", "pos", "quat", "rgba", "material"))
+    look, more = None, {}
+    if "material" in value:
+        look = base._material(value["material"], f"{where}.material", files.store, files.textures)  # fmt: skip
+        more = {"material": look}
+    plain = (1.0,) * 4 if look and look["texture"] else base.DEFAULT_RGBA
     return {
-        **_shape(value, where, files, False),
+        **_shape(value, where, files, False, look),
         **_pose(value, where),
-        "rgba": base._vector(rgba, f"{where}.rgba", 4, 0.0, 1.0),
-    }
+        "rgba": base._vector(value.get("rgba", list(plain)), f"{where}.rgba", 4, 0.0, 1.0),
+        **more,
+    }  # fmt: skip
 
 
 def _inertial(value, where: str) -> dict:
@@ -249,12 +286,33 @@ def _origin(value, where: str) -> dict:
 
 
 def _source(value, where: str) -> dict:
-    base._object(value, where, ("format",), ("sha256",))
+    base._object(
+        value, where, ("format",), ("sha256", "library", "id", "licence", "made")
+    )
     if not isinstance(value["format"], str) or value["format"] not in SOURCES:
         raise SpecError(f"{where}.format must be one of {', '.join(SOURCES)}")
     out = {"format": value["format"]}
     if "sha256" in value:
         out["sha256"] = _digest(value["sha256"], f"{where}.sha256")
+    if "library" in value:
+        if "licence" not in value:
+            raise SpecError(f"{where} is of a library: it needs its licence, null when that is not known")  # fmt: skip
+        out["library"] = base._text(value["library"], f"{where}.library")
+    if "id" in value:
+        out["id"] = base._text(value["id"], f"{where}.id")
+    if "licence" in value:
+        given = value["licence"]
+        out["licence"] = None if given is None else base._text(given, f"{where}.licence")  # fmt: skip
+    if "made" in value:
+        made, at = value["made"], f"{where}.made"
+        base._object(made, at, ("provider", "model", "inputs"), ())
+        if not isinstance(made["inputs"], dict) or not 1 <= len(made["inputs"]) <= 8:
+            raise SpecError(f"{at}.inputs must be an object of 1 to 8 SHA-256 by what they are of")  # fmt: skip
+        out["made"] = {
+            "provider": base._text(made["provider"], f"{at}.provider"),
+            "model": None if made["model"] is None else base._text(made["model"], f"{at}.model"),
+            "inputs": {base._name(k, f"{at}.inputs"): _digest(v, f"{at}.inputs.{k}") for k, v in made["inputs"].items()},
+        }  # fmt: skip
     return out
 
 
@@ -309,7 +367,7 @@ def validate(value, at: str, store: AssetStore | None) -> tuple[dict, list[str]]
     if not any(link["geoms"] for link in out["links"]):
         raise SpecError(f"{at}links have no geom: nothing of the asset would collide")
     _weights(out, at)
-    return out, sorted(files.meshes)
+    return out, sorted({*files.meshes, *files.textures})
 
 
 def _weights(asset: dict, at: str) -> None:

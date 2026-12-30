@@ -1,7 +1,7 @@
 """An existing URDF or MJCF object made into a record of the asset store (``infra/gen_asset``).
 
     python -m pi_embodied_services.scenes.asset_import --file robot.urdf --store <dir> [--root <dir>]
-        [--free <link>:<link>] [--mount standing|mounted] [--name <name>] [--colliders hull|coacd] [--scale 1.0]
+        [--free <link>:<link>] [--mount standing|mounted] [--name <name>] [--colliders hull|coacd] [--scale 1.0] [--looks]
 
 Prints one JSON object: ``asset``, the SHA-256 a scene names the record by, and what became of the file:
 ``renamed`` (names the format does not take), ``left_out`` (what the format has no place for, each with how often)
@@ -15,6 +15,11 @@ under ``--root`` (the file's own folder when left out) and nowhere else: a name 
 so is a symbolic link on the way. ``package://<package>/<path>`` is ``<path>`` under a folder ``<package>`` of
 the root, or under the root itself. STL and OBJ are read (``mesh.py``). A visual in another format is left out,
 and a collider in one is a refusal: the object would be missing a part.
+
+With ``--looks`` the visuals of a URDF are read with what they are painted with: the colours and pictures of an OBJ's
+material library, found as the mesh is and made textures of the store (``mesh_import.py``). Those of a link that look the
+same are then one visual, so that a link of many small meshes, as PartNet-Mobility's are, fits the format. Without it a record
+is what it always was: meshes without pictures.
 
 What is taken of each: links with their shapes, inertia and visuals (meshes only), and joints with their axis, range,
 damping and friction. Of an MJCF one body of the world with all that is in it, its default classes applied. Links
@@ -42,7 +47,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from pi_embodied_services.scenes import asset_record, asset_spec, layout, mesh
+from pi_embodied_services.scenes import asset_record, asset_spec, glb, layout, mesh
 from pi_embodied_services.scenes import spec as base
 from pi_embodied_services.scenes.asset_store import AssetStore
 from pi_embodied_services.scenes.spec import SpecError
@@ -74,8 +79,8 @@ def parse_xml(raw: bytes) -> ET.Element:
         raise SpecError(f"the file is no XML: {e}") from None
 
 
-def read_below(root: Path, name: str, limit: int) -> bytes:
-    """The bytes of the file ``name`` says, a path below ``root``. No component of it may be a symbolic link."""
+def open_below(root: Path, name: str) -> int:
+    """The open regular file ``name`` says, a path below ``root``. No component of it may be a symbolic link."""
     path = posixpath.normpath(name)
     parts = path.split("/")
     if not name or "\0" in name or "\\" in name or path.startswith("/") or parts[0] in ("..", "."):  # fmt: skip
@@ -89,12 +94,19 @@ def read_below(root: Path, name: str, limit: int) -> bytes:
             fd = below
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise SpecError(f"{name[:200]!r} is no regular file")
-        with os.fdopen(os.dup(fd), "rb") as f:
-            raw = f.read(limit + 1)
     except OSError as e:
-        raise SpecError(f"{name[:200]!r} cannot be read below the folder that was given: {os.strerror(e.errno)}") from None  # fmt: skip
-    finally:
         os.close(fd)
+        raise SpecError(f"{name[:200]!r} cannot be read below the folder that was given: {os.strerror(e.errno)}") from None  # fmt: skip
+    except SpecError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_below(root: Path, name: str, limit: int) -> bytes:
+    """The bytes of the file :func:`open_below` opens, at most ``limit``."""
+    with os.fdopen(open_below(root, name), "rb") as f:
+        raw = f.read(limit + 1)
     if len(raw) > limit:
         raise SpecError(f"{name[:200]!r} is over the {limit} bytes that are taken")
     return raw
@@ -165,10 +177,11 @@ def _along(z, what: str) -> list[float]:
 class _Import:
     """One file on its way into a record."""
 
-    def __init__(self, store: AssetStore, root: Path, colliders: str, scale: float):
+    def __init__(self, store: AssetStore, root: Path, colliders: str, scale: float, looks: bool = False):  # fmt: skip
         if not (math.isfinite(scale) and 1e-3 <= scale <= 1e3):
             raise SpecError("the scale must be in [0.001, 1000]")
         self.store, self.root, self.how, self.scale = store, root, colliders, scale
+        self.looks = looks
         self.left_out: collections.Counter = collections.Counter()
         self.renamed: dict[str, str] = {}
         self.colliders: dict[str, dict] = {}
@@ -205,8 +218,8 @@ class _Import:
             self.renamed[f"{kind} {given[:200]}"] = out
         return out
 
-    def read(self, name: str) -> tuple[str, mesh.Mesh]:
-        """A mesh file by its name in the XML: its digest in the store, and the mesh."""
+    def bytes_of(self, name: str, limit: int = mesh.MESH_BYTES) -> bytes:
+        """A file by its name in the XML."""
         ways = [name]
         if name.startswith("package://"):
             rest = name.removeprefix("package://")
@@ -215,13 +228,34 @@ class _Import:
             raise SpecError(f"{name[:200]!r} is no file below the folder that was given")  # fmt: skip
         for k, way in enumerate(ways):
             try:
-                raw = read_below(self.root, way, mesh.MESH_BYTES)
-                break
+                return read_below(self.root, way, limit)
             except SpecError:
                 if k == len(ways) - 1:
                     raise
+
+    def read(self, name: str) -> tuple[str, mesh.Mesh]:
+        """A mesh file by its name in the XML: its digest in the store, and the mesh."""
+        raw = self.bytes_of(name)
         got = mesh.parse(raw, name[:200])
         return self.store.put(raw), got
+
+    def parts(self, name: str, scale: list[float], pose: dict, colour) -> list:
+        """The parts of a visual with their looks, in the frame of its link."""
+        import numpy as np
+
+        from pi_embodied_services.scenes import mesh_import
+
+        beside = name.rpartition("/")[0]
+        read = lambda n, limit: self.bytes_of(posixpath.join(beside, n), limit)  # noqa: E731  # fmt: skip
+        found, left_out = mesh_import.parts_of(self.bytes_of(name), Path(name).suffix.lower(), read)  # fmt: skip
+        self.left_out.update(left_out)
+        turn, out = np.array(base._matrix(pose["quat"])), []
+        for p in found:
+            corners = p.corners * scale @ turn.T + pose["pos"]
+            flip = slice(None, None, -1 if math.prod(scale) < 0 else 1)
+            plain = colour if colour and p.picture is None and p.rgba == glb.Part.rgba else p.rgba  # fmt: skip
+            out.append(glb.Part(corners[:, flip], None if p.uv is None else p.uv[:, flip], tuple(plain), p.picture))  # fmt: skip
+        return out
 
     def pieces(self, key: str, got: mesh.Mesh, scale: list[float]) -> list[str]:
         """The digests of the convex pieces of a mesh, once for each mesh."""
@@ -341,22 +375,30 @@ def _urdf_link(job: _Import, el, colours: dict) -> dict:
             job.drop(f"link {kid.tag}")
     for part in el.findall("collision"):
         out["geoms"] += _urdf_shape(job, part, what)
+    painted = []
     for part in el.findall("visual"):
         shape = part.find("geometry/mesh")
         name = shape.get("filename", "") if shape is not None else ""
         if not name.lower().endswith(FORMATS):
             job.drop(f"visual {Path(name).suffix.lower() or 'primitive'}")
             continue
-        digest, _ = job.read(name)
         pos, quat = _urdf_origin(part, f"{what}'s visual")
-        seen = {"mesh": digest, "scale": _urdf_scale(job, shape), **job.pose(pos, quat)}
+        pose = job.pose(pos, quat)
+        seen = {} if job.looks else {"mesh": job.read(name)[0], "scale": _urdf_scale(job, shape), **pose}  # fmt: skip
         material = part.find("material")
         if material is not None:
             own = material.find("color")
             rgba = _numbers(own.get("rgba"), 4, "a colour") if own is not None else colours.get(material.get("name"))  # fmt: skip
             if rgba:
                 seen["rgba"] = rgba
-        out["visuals"].append(seen)
+        if job.looks:
+            painted += job.parts(name, _urdf_scale(job, shape), pose, seen.get("rgba"))
+        else:
+            out["visuals"].append(seen)
+    if painted:
+        from pi_embodied_services.scenes import mesh_import
+
+        out["visuals"] = mesh_import.visuals_of(painted, job.store, job.left_out)
     inertial = el.find("inertial")
     if inertial is not None and inertial.find("mass") is not None:
         mass = _numbers(inertial.find("mass").get("value"), 1, f"{what}'s mass")[0]
@@ -766,24 +808,29 @@ def load_file(
     scale: float = 1.0,
     body: str | None = None,
     free: list[str] | tuple[str, ...] = (),
+    looks: bool = False,
+    source: dict | None = None,
+    raw: bytes | None = None,
 ) -> tuple[str, dict]:
     """The digest of the record made of a URDF or an MJCF file, and the report the module doc describes. The record
-    is validated before it is stored. SpecError when the file is refused."""
+    is validated before it is stored. ``source`` is what its own says beside the format and the digest, and ``raw`` the
+    file's bytes, for who has read them already. SpecError when the file is refused."""
     if colliders not in mesh.HOW:
         raise SpecError(f"colliders are made by one of {', '.join(mesh.HOW)}, not {colliders}")  # fmt: skip
     file = Path(file)
     root = Path(root) if root is not None else file.parent
-    with open(file, "rb") as f:
-        raw = f.read(XML_BYTES + 1)
+    if raw is None:
+        with open(file, "rb") as f:
+            raw = f.read(XML_BYTES + 1)
     tree = parse_xml(raw)
     # What the file names is beside it: where that is below the root.
     try:
         beside = file.parent.resolve().relative_to(root.resolve()).as_posix()
     except ValueError:
         raise SpecError("the file is not below the folder that was given") from None
-    job = _Import(store, root.resolve(), colliders, scale)
-    whole, prefix = job.read, "" if beside == "." else beside + "/"
-    job.read = lambda n: whole(n if "://" in n or n.startswith("/") else prefix + n)
+    job = _Import(store, root.resolve(), colliders, scale, looks)
+    whole, prefix = job.bytes_of, "" if beside == "." else beside + "/"
+    job.bytes_of = lambda n, *limit: whole(n if "://" in n or n.startswith("/") else prefix + n, *limit)  # fmt: skip
     if tree.tag == "robot":
         kind = "urdf"
         if body is not None:
@@ -791,6 +838,8 @@ def load_file(
         _urdf(job, tree)
     elif tree.tag == "mujoco":
         kind = "mjcf"
+        if looks:
+            raise SpecError("--looks is for a URDF")
         found = _Mjcf(job, tree, body)
         mount = mount or ("standing" if found.standing else "mounted")
     else:
@@ -804,6 +853,7 @@ def load_file(
     given = name or tree.get("name") or tree.get("model") or file.stem
     sha = hashlib.sha256(raw).hexdigest()
     record = job.record(given, kind, sha, mount or "mounted")
+    record["source"] |= source or {}
     text = json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)
     asset = asset_spec.load(text, store)
     digest = store.put(text.encode("utf-8"))
@@ -844,9 +894,10 @@ def main(argv=None) -> int:
     ap.add_argument("--free", action="append", default=[])
     ap.add_argument("--colliders", choices=mesh.HOW, default="hull")
     ap.add_argument("--scale", type=float, default=1.0)
+    ap.add_argument("--looks", action="store_true")
     a = ap.parse_args(argv)
     try:
-        _, report = load_file(a.file, AssetStore(a.store), a.root, a.mount, a.name, a.colliders, a.scale, a.body, a.free)  # fmt: skip
+        _, report = load_file(a.file, AssetStore(a.store), a.root, a.mount, a.name, a.colliders, a.scale, a.body, a.free, a.looks)  # fmt: skip
     except SpecError as e:
         print(f"scenes.asset_import: {e}", file=sys.stderr)
         return 4

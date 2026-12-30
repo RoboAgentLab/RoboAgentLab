@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from pi_embodied_services.rl.sandbox import IsolationError
-from pi_embodied_services.scenes import functions, goals, task
+from pi_embodied_services.scenes import functions, goals, picture, task
 from pi_embodied_services.scenes.asset_store import AssetStore
 from pi_embodied_services.scenes.functions import FunctionError, Functions
 from pi_embodied_services.scenes.spec import SpecError
@@ -1153,3 +1153,15 @@ def test_a_program_is_refused_where_it_cannot_be_isolated(tmp_path, store, monke
     monkeypatch.setenv(code_exec.ALLOW_UNISOLATED_ENV, "1")
     status, _ = admit(tmp_path, store, tasked(program=REWARD))
     assert status == 3 and "uid of its own" in capsys.readouterr().err
+
+
+def test_a_task_goes_on_in_a_room_and_its_walls_are_the_worlds(tmp_path, store):
+    red = store.put(picture.png(1, 1, b"\xff\0\0"))
+    room = {"name": "lab", "center": [0, 0], "size": [2, 2]}
+    plan = {"height": 1.8, "rooms": [room], "walls": {"material": {"texture": red}}}
+    env = env_of(tmp_path, tasked(desk(cube(), tray(), floor_plan=plan)), store)
+    *_, (_, reward, ended, _, info) = played(env)
+    assert ended and info["is_success"] and reward == 1.0
+    wall = env.unwrapped.world.model.body("pi_room_lab").id
+    assert env.unwrapped.world.owner[wall] == ("world", None)
+    env.close()

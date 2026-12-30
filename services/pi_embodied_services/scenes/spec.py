@@ -41,7 +41,7 @@ a function of its own text: a reference to a file or a record is the launcher's 
 the spec gets here. ``pos`` and ``quat`` are the pose of the asset's root link; a ``standing`` asset is
 free, a ``mounted`` one fixed there. A name is unique among the bodies and the assets, and every
 link must lie inside the world with the asset's joints at rest. Meshes and textures are not part of
-the format.
+this version.
 
 A spec whose ``version`` is 2 (:data:`WIDE`) may say more, each of it left out at will. One of version 1 is
 read as it always was, and refuses these keys:
@@ -71,7 +71,15 @@ read as it always was, and refuses these keys:
   along the parent's own x and y, and it is let down from above to the highest shape of the parent under it, by
   the boxes around their shapes (:func:`_seat`); ``part`` names the one link of an asset that counts. With ``in``
   it must end inside the parent's box and with ``on`` its lowest point above the parent's middle. With a ``pos``
-  as well the pose is kept, and refused when it is not such a one.
+  as well the pose is kept, and refused when it is not such a one;
+- a geom of a body and the ``ground`` may have a ``material``, one or more of
+
+      {"texture": "<SHA-256>", "tile": 0.5, "roughness": 0.8, "metallic": 0}
+
+  ``texture`` is a picture of the asset store (``picture.py``). It is repeated every ``tile`` metres, or covers each
+  face once when that is left out (``skin.py``), and multiplied by ``rgba``, which is then white by default. What
+  collides stays the geom itself. ``roughness`` and ``metallic`` are 0 to 1, and for a renderer that knows them;
+- ``floor_plan`` are rooms with walls, doors and windows (``rooms.py``).
 
 A spec with ``variants`` is a template of many scenes and none itself (``variants.py``).
 
@@ -89,7 +97,7 @@ from dataclasses import dataclass
 
 #: The spec format this module reads (the spec's ``version``).
 FORMAT = 1
-#: The format that also has mesh assets, a robot, cameras, lights and places.
+#: The format that also has mesh assets, a robot, cameras, lights, places, materials and rooms.
 WIDE = 2
 #: The longest spec text taken.
 SPEC_BYTES = 256 << 10
@@ -136,6 +144,8 @@ DEFAULT_DENSITY = 1000.0
 DEFAULT_FRICTION = 1.0
 DEFAULT_GROUND_RGBA = (0.8, 0.8, 0.8, 1.0)
 DEFAULT_RGBA = (0.5, 0.5, 0.5, 1.0)
+#: Metres after which a texture is there again.
+TILE = (1e-3, 100.0)
 IDENTITY = (1.0, 0.0, 0.0, 0.0)
 
 
@@ -178,6 +188,11 @@ class Scene:
     @property
     def lights(self) -> list[dict]:
         return self.spec.get("lights", [])
+
+    @property
+    def plan(self) -> dict | None:
+        """The floor plan in normal form (``rooms.read``)."""
+        return self.spec.get("floor_plan")
 
 
 def _object(value, where: str, required: tuple[str, ...], optional: tuple[str, ...]):
@@ -311,7 +326,40 @@ def world_box(body: dict, geom: dict):
     )
 
 
-def _geom(value, where: str) -> dict:
+def _material(value, where: str, store, files: set[str]) -> dict:
+    """What a surface looks like; the texture is read and checked, and its digest added to ``files``."""
+    from pi_embodied_services.scenes import picture
+
+    _object(value, where, (), ("texture", "tile", "roughness", "metallic"))
+    if not {"texture", "roughness", "metallic"} & set(value):
+        raise SpecError(f"{where} says nothing: it needs a texture, a roughness or a metallic")  # fmt: skip
+    if "tile" in value and "texture" not in value:
+        raise SpecError(f"{where}.tile is a texture's, and there is none")
+    if "texture" in value:
+        if store is None:
+            raise SpecError(f"{where}.texture is a file of the asset store, and no store was named")  # fmt: skip
+        digest = value["texture"]
+        # The things of one scene that are painted with the same picture have it read once.
+        if not isinstance(digest, str) or digest not in store.pictures:
+            raw = store.get(digest, picture.PICTURE_BYTES, f"{where}.texture")
+            picture.check(raw, f"{where}.texture {digest}")
+            store.pictures.add(digest)
+        files.add(digest)
+    share = lambda key: _number(value[key], f"{where}.{key}", 0.0, 1.0) if key in value else None  # noqa: E731  # fmt: skip
+    return {
+        "texture": value.get("texture"),
+        "tile": _number(value["tile"], f"{where}.tile", *TILE) if "tile" in value else None,
+        "roughness": share("roughness"),
+        "metallic": share("metallic"),
+    }  # fmt: skip
+
+
+def painter(store, files: set[str]):
+    """What reads the materials of a spec whose files are in ``store``, and notes them in ``files``."""
+    return lambda value, where: _material(value, where, store, files)
+
+
+def _geom(value, where: str, paint=None) -> dict:
     kind = value.get("type") if isinstance(value, dict) else None
     if not isinstance(kind, str) or kind not in GEOMS:
         raise SpecError(f"{where}.type must be one of {', '.join(GEOMS)}")
@@ -319,8 +367,8 @@ def _geom(value, where: str) -> dict:
         value,
         where,
         ("type", *GEOMS[kind]),
-        ("pos", "quat", "mass", "density", "friction", "rgba"),
-    )
+        ("pos", "quat", "mass", "density", "friction", "rgba", *(("material",) if paint else ())),
+    )  # fmt: skip
     out: dict = {"type": kind}
     for key in GEOMS[kind]:
         out[key] = (
@@ -341,9 +389,12 @@ def _geom(value, where: str) -> dict:
     out["friction"] = _number(
         value.get("friction", DEFAULT_FRICTION), f"{where}.friction", *FRICTION
     )
-    out["rgba"] = _vector(
-        value.get("rgba", list(DEFAULT_RGBA)), f"{where}.rgba", 4, 0.0, 1.0
-    )
+    plain = DEFAULT_RGBA
+    if "material" in value:
+        out["material"] = paint(value["material"], f"{where}.material")
+        # A picture is shown in its own colours unless another is asked for.
+        plain = (1.0,) * 4 if out["material"]["texture"] else plain
+    out["rgba"] = _vector(value.get("rgba", list(plain)), f"{where}.rgba", 4, 0.0, 1.0)
     return out
 
 
@@ -381,7 +432,7 @@ def _pose(value: dict, where: str) -> dict:
     }
 
 
-def _body(value, where: str, wide: bool = False) -> dict:
+def _body(value, where: str, wide: bool = False, paint=None) -> dict:
     _object(
         value,
         where,
@@ -405,7 +456,7 @@ def _body(value, where: str, wide: bool = False) -> dict:
             }
         ),
         "fixed": fixed,
-        "geoms": [_geom(g, f"{where}.geoms[{i}]") for i, g in enumerate(geoms)],
+        "geoms": [_geom(g, f"{where}.geoms[{i}]", paint) for i, g in enumerate(geoms)],
     }
 
 
@@ -626,7 +677,7 @@ def _settle(things: list[tuple[str, dict]]) -> None:
 def validate(value, store=None) -> Scene:
     """The spec ``value`` (a parsed JSON object) in normal form; SpecError when it is refused. ``store`` is the
     ``asset_store.AssetStore`` with the files a version 2 spec names."""
-    from pi_embodied_services.scenes import asset_spec
+    from pi_embodied_services.scenes import asset_spec, rooms
 
     wide = isinstance(value, dict) and type(value.get("version")) is int and value["version"] == WIDE  # fmt: skip
     if wide and "variants" in value:
@@ -641,7 +692,7 @@ def validate(value, store=None) -> Scene:
             "description",
             "ground",
             "assets",
-            *(("robot", "cameras", "lights") if wide else ()),
+            *(("robot", "cameras", "lights", "floor_plan") if wide else ()),
         ),
     )
     version = value["version"]
@@ -662,13 +713,14 @@ def validate(value, store=None) -> Scene:
         -GRAVITY,
         GRAVITY,
     )
-    ground = _object(value.get("ground", {}), "ground", (), ("friction", "rgba"))
+    ground = _object(value.get("ground", {}), "ground", (), ("friction", "rgba", *(("material",) if wide else ())))  # fmt: skip
     bodies = value["bodies"]
     # A scene of assets alone is one too, where assets may be anything.
     least = 0 if wide and (assets or "robot" in value) else 1
     if not isinstance(bodies, list) or not least <= len(bodies) <= MAX_BODIES:
         raise SpecError(f"bodies must be a list of {least} to {MAX_BODIES} bodies")
     files: set[str] = set()
+    paint = painter(store, files) if wide else None
     out = {
         "version": version,
         "name": _name(value["name"], "name"),
@@ -682,7 +734,7 @@ def validate(value, store=None) -> Scene:
                 ground.get("rgba", list(DEFAULT_GROUND_RGBA)), "ground.rgba", 4, 0, 1
             ),
         },
-        "bodies": [_body(b, f"bodies[{i}]", wide) for i, b in enumerate(bodies)],
+        "bodies": [_body(b, f"bodies[{i}]", wide, paint) for i, b in enumerate(bodies)],
         "assets": [
             _placed(a, f"assets[{i}]", store, files)
             if wide
@@ -692,6 +744,13 @@ def validate(value, store=None) -> Scene:
     }
     if wide:
         out["robot"] = _placed(value["robot"], "robot", store, files) if "robot" in value else None  # fmt: skip
+        # Said only of a scene that has them, so that the normal form of any other is what it was.
+        if "material" in ground:
+            look = out["ground"]["material"] = paint(ground["material"], "ground.material")  # fmt: skip
+            if look["texture"] and "rgba" not in ground:
+                out["ground"]["rgba"] = [1.0] * 4
+        if "floor_plan" in value:
+            out["floor_plan"] = rooms.read(value["floor_plan"], paint)
         _widened(out, value.get("cameras", []), value.get("lights", []))
     seen: set[str] = set()
     low = (-size[0] / 2, -size[1] / 2, 0.0)
@@ -702,6 +761,10 @@ def validate(value, store=None) -> Scene:
         seen.add(body["name"])
         for j, geom in enumerate(body["geoms"]):
             _inside(world_box(body, geom), low, high, f"bodies[{i}].geoms[{j}]")
+    for i, room in enumerate(out["floor_plan"]["rooms"] if "floor_plan" in out else ()):
+        body, corners = room["body"], ([*room["low"], 0.0], [*room["high"], 0.0])
+        for box in [corners, *(world_box(body, g) for g in body["geoms"])]:
+            _inside(box, low, high, f"floor_plan.rooms[{i}] {room['name']}")
     placed = [(f"assets[{i}]", asset) for i, asset in enumerate(out["assets"])]
     if out.get("robot"):
         placed.append(("robot", out["robot"]))
@@ -738,6 +801,7 @@ def _widened(out: dict, cameras, lights) -> None:
                 raise SpecError(f"cameras[{i}].on names {thing}/{link}, which is no link of an asset or the robot")  # fmt: skip
     shapes = [len(b["geoms"]) for b in out["bodies"]]
     shapes += [len(k["geoms"]) for _, a in assets + robot for k in a["spec"]["links"]]
+    shapes += [len(r["body"]["geoms"]) for r in out.get("floor_plan", {"rooms": []})["rooms"]]  # fmt: skip
     if sum(shapes) > MAX_SHAPES:
         raise SpecError(f"the scene has {sum(shapes)} shapes that collide; at most {MAX_SHAPES} are taken")  # fmt: skip
     _settle([*((f"bodies[{i}]", b) for i, b in enumerate(out["bodies"])), *assets, *robot])  # fmt: skip

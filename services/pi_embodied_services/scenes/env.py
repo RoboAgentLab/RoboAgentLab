@@ -6,7 +6,8 @@ Importing this module registers the environment; a job names it with ``--import`
 job thereby imports it, MuJoCo with it, before its child drops to the sandbox uid. ``scene`` is the
 path of a ``scene.xml`` the scene job wrote. It is read once, in the constructor, through
 ``compile.read_scene``: a file that is not made of what the compiler writes is refused, so the
-environment loads no include, no mesh file and no plugin whatever the file says.
+environment loads no include, no mesh file and no plugin whatever the file says, and since nothing is drawn, no
+texture.
 
 The scene brings the bodies; the environment brings the agent and the goal, and the spec has no
 say in either. The agent is a puck (a short cylinder just above the ground) on two slide joints
@@ -45,7 +46,12 @@ import gymnasium as gym
 import mujoco
 import numpy as np
 
-from pi_embodied_services.scenes.compile import SCENE_BYTES, SceneError, read_scene
+from pi_embodied_services.scenes.compile import (
+    SCENE_BYTES,
+    SceneError,
+    read_scene,
+    unpainted,
+)
 
 ENV_ID = "PiScene-v0"
 TASKS = ("reach", "push")
@@ -207,7 +213,7 @@ class SceneEnv(gym.Env):
                     "ctrlrange": "-1 1",
                 },
             )
-        return ET.tostring(root, encoding="unicode")
+        return unpainted(ET.tostring(root, encoding="unicode"))
 
     def _place(self, xy) -> None:
         mujoco.mj_resetData(self.model, self.data)

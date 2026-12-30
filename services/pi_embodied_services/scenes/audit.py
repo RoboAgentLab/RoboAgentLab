@@ -46,6 +46,7 @@ from pi_embodied_services.scenes.compile import (
     TIMESTEP,
     SceneError,
     read_scene,
+    unpainted,
 )
 from pi_embodied_services.scenes.spec import SpecError
 
@@ -156,7 +157,8 @@ def audit(
     }
     try:
         _, facts = read_scene(xml)
-        model = mujoco.MjModel.from_xml_string(xml)
+        # Nothing is drawn here: what a scene is painted with is a file beside it, and is not asked for.
+        model = mujoco.MjModel.from_xml_string(unpainted(xml))
     except (SceneError, ValueError) as e:
         # MuJoCo's own refusal is a ValueError; its text is kept as it came, capped.
         report["error"] = str(e)[:400]

@@ -546,7 +546,10 @@ export function jobReason(
 		| "scenes.variants"
 		| "scenes.capture"
 		| "scenes.reconstruct"
-		| "scenes.task_gen" = "scenes.gen",
+		| "scenes.task_gen"
+		| "scenes.library"
+		| "scenes.generated"
+		| "scenes.export" = "scenes.gen",
 ): string {
 	const lines = stderr.trim().split("\n").filter(Boolean);
 	const own = lines.filter((l) => l.startsWith(`${job}: `)).at(-1);
