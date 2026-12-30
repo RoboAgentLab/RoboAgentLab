@@ -17,7 +17,7 @@
  *
  * Retrieval ranks a robot's episodes by the TF-IDF cosine of their task text (the task fields but the seed) against the
  * query's; the same task instance (every task field equal, the seed included) is always left out, since its solution is
- * the answer. `renderDemos` writes the retrieved episodes as a prompt section (`--demos`, ../capabilities/demos.ts).
+ * the answer. By vectors too, and over notes and tools as well: ./retrieval.ts. `renderDemos` writes the retrieved episodes as a prompt section (`--demos`, ../capabilities/demos.ts).
  *
  * A demos file (`--demos-file`) holds fixed in-context examples, `{source, examples: [{id?, task, text, frames?}]}`
  * (`frames`: pictures of the demonstration, ./demo-frames.ts): a paper's few-shot block, or episodes frozen from a
@@ -274,6 +274,28 @@ export const taskText = (task: Record<string, string>) =>
 
 const sameInstance = (a: Record<string, string>, b: Record<string, string>) => canonical(a) === canonical(b);
 
+/** The TF-IDF cosine of each of `texts` against `query`, in order, to six places (the document counts are `texts`'). */
+export function tfidf(texts: string[], query: string): number[] {
+	const docs = texts.map(tokens);
+	const df = new Map<string, number>();
+	for (const d of docs) for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
+	const idf = (t: string) => Math.log((1 + docs.length) / (1 + (df.get(t) ?? 0))) + 1;
+	const vec = (d: string[]) => {
+		const tf = new Map<string, number>();
+		for (const t of d) tf.set(t, (tf.get(t) ?? 0) + 1);
+		const v = new Map([...tf].map(([t, n]) => [t, n * idf(t)]));
+		const norm = Math.sqrt([...v.values()].reduce((a, x) => a + x * x, 0)) || 1;
+		return new Map([...v].map(([t, x]) => [t, x / norm]));
+	};
+	const q = vec(tokens(query));
+	return docs.map((d) => {
+		const v = vec(d);
+		let s = 0;
+		for (const [t, x] of q) s += x * (v.get(t) ?? 0);
+		return Number(s.toFixed(6));
+	});
+}
+
 /**
  * `pool` ranked by the TF-IDF cosine of each item's task text against `task`'s, the k best first (ties in pool order).
  * Items scoring 0 are not ranked.
@@ -285,25 +307,12 @@ function rank<T>(
 	k: number,
 ): { item: T; score: number }[] {
 	if (!pool.length || k <= 0) return [];
-	const docs = pool.map((x) => tokens(taskText(taskOf(x))));
-	const df = new Map<string, number>();
-	for (const d of docs) for (const t of new Set(d)) df.set(t, (df.get(t) ?? 0) + 1);
-	const idf = (t: string) => Math.log((1 + pool.length) / (1 + (df.get(t) ?? 0))) + 1;
-	const vec = (d: string[]) => {
-		const tf = new Map<string, number>();
-		for (const t of d) tf.set(t, (tf.get(t) ?? 0) + 1);
-		const v = new Map([...tf].map(([t, n]) => [t, n * idf(t)]));
-		const norm = Math.sqrt([...v.values()].reduce((a, x) => a + x * x, 0)) || 1;
-		return new Map([...v].map(([t, x]) => [t, x / norm]));
-	};
-	const q = vec(tokens(taskText(task)));
+	const scores = tfidf(
+		pool.map((x) => taskText(taskOf(x))),
+		taskText(task),
+	);
 	return pool
-		.map((item, i) => {
-			const v = vec(docs[i]);
-			let s = 0;
-			for (const [t, x] of q) s += x * (v.get(t) ?? 0);
-			return { item, score: Number(s.toFixed(6)), i };
-		})
+		.map((item, i) => ({ item, score: scores[i], i }))
 		.filter((r) => r.score > 0)
 		.sort((a, b) => b.score - a.score || a.i - b.i)
 		.slice(0, k)
@@ -311,6 +320,15 @@ function rank<T>(
 }
 
 export type Retrieved = { episode: Episode; score: number };
+
+/** The episodes a task may be shown, by id: not the same task instance; with `successOnly` only successful ones. */
+export const episodePool = (episodes: Episode[], task: Record<string, string>, successOnly = true) =>
+	episodes
+		.filter((e) => (!successOnly || e.success) && !sameInstance(e.task, task))
+		.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+/** The examples of a demos file a task may be shown, in file order: not the same task instance. */
+export const examplePool = (examples: DemoExample[], task: Record<string, string>) =>
+	examples.filter((x) => !sameInstance(x.task, task));
 
 /**
  * The k episodes most similar to `task` by TF-IDF cosine of their task text, best first (ties by id), leaving out the
@@ -322,10 +340,10 @@ export function retrieve(
 	k: number,
 	successOnly = true,
 ): Retrieved[] {
-	const pool = episodes
-		.filter((e) => (!successOnly || e.success) && !sameInstance(e.task, task))
-		.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-	return rank(pool, (e) => e.task, task, k).map(({ item, score }) => ({ episode: item, score }));
+	return rank(episodePool(episodes, task, successOnly), (e) => e.task, task, k).map(({ item, score }) => ({
+		episode: item,
+		score,
+	}));
 }
 
 export const MAX_SECTION = 12_000;
@@ -361,6 +379,9 @@ const episodeLines = (e: Episode) => [
 	...(e.calls_omitted ? [`(${e.calls_omitted} later calls left out)`] : []),
 	...(e.summary ? [`Summary: ${e.summary}`] : []),
 ];
+
+/** An episode as `recall` shows it (../capabilities/recall.ts). */
+export const episodeText = (e: Episode) => [`${fields(e.task)} (${verdict(e)})`, ...episodeLines(e)].join("\n");
 
 /** The prompt section for retrieved episodes, at most MAX_SECTION characters (later episodes dropped first). */
 export function renderDemos(found: Retrieved[]): Section {
@@ -465,8 +486,10 @@ export type RetrievedExample = { example: DemoExample; score: number };
  * file order), leaving out the same task instance. Examples scoring 0 are not retrieved.
  */
 export function retrieveExamples(examples: DemoExample[], task: Record<string, string>, k: number): RetrievedExample[] {
-	const pool = examples.filter((x) => !sameInstance(x.task, task));
-	return rank(pool, (x) => x.task, task, k).map(({ item, score }) => ({ example: item, score }));
+	return rank(examplePool(examples, task), (x) => x.task, task, k).map(({ item, score }) => ({
+		example: item,
+		score,
+	}));
 }
 
 /**

@@ -286,6 +286,12 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	// Nor does a run with --ask-operator: before the flags the planner could ask nobody.
 	"ask-operator": { introduced: "false", default: "false" },
 	"operator-answers": { introduced: "", default: "" },
+	// Nor does a run with --recall or another --retrieval: before the flags examples were ranked by TF-IDF alone, and the
+	// planner had no tool to search with.
+	retrieval: { introduced: "lexical", default: "lexical" },
+	"retrieval-min-score": { introduced: "", default: "" },
+	"embedding-model": { introduced: "", default: "" },
+	recall: { introduced: "false", default: "false" },
 	// Nor a MotorMind run with --mm-monitor: before the flag, nothing watched an attempt. Only that mode's provider
 	// registers it (../modes/motormind/provider.ts).
 	"mm-monitor": { introduced: "false", default: "false" },

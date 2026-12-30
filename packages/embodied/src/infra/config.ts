@@ -56,6 +56,8 @@ export const SERVICE_DEFAULTS: Record<string, string> = {
 	finetuned: "http://127.0.0.1:8010/v1",
 	// Speech recognition for --listen (services' components/asr_server.py, its default port).
 	asr: "http://127.0.0.1:18900",
+	// Text embeddings for --retrieval dense | hybrid (services' components/embed_server.py, its default port).
+	embed: "http://127.0.0.1:18910",
 };
 
 /** Every service key a robot may read; a deployment naming another key is refused (a typo would be silent). */
@@ -79,6 +81,7 @@ export const SERVICE_KEYS = [
 	"lingbot",
 	"finetuned",
 	"asr",
+	"embed",
 ] as const;
 export type ServiceKey = (typeof SERVICE_KEYS)[number];
 

@@ -72,8 +72,8 @@ const custom = (entries: SessionEntry[], type: string): Json[] =>
 /**
  * The tools that are neither an act on the robot nor a reading of it: the ones that end or audit an episode, pi's
  * file tools, which a planner uses on its memory library, and remember_preference, which writes a user's file
- * (../capabilities/preferences.ts), and ask_operator, which asks a person (../capabilities/ask-operator.ts). The last
- * two are in NON_MOTION too, where it says that the call moves nothing; here it says that the call is no look at the
+ * (../capabilities/preferences.ts), ask_operator, which asks a person (../capabilities/ask-operator.ts), and recall, which searches the
+ * run's libraries (../capabilities/recall.ts). The last three are in NON_MOTION too, where it says that the call moves nothing; here it says that the call is no look at the
  * robot either, so a segment's `observations` does not count it.
  */
 export const OUTSIDE: ReadonlySet<string> = new Set([
@@ -88,6 +88,7 @@ export const OUTSIDE: ReadonlySet<string> = new Set([
 	"edit",
 	"remember_preference",
 	"ask_operator",
+	"recall",
 ]);
 /** Whether a tool call acts on the robot: not one that only reads it, and not one outside it. */
 export const acts = (tool: string) => !NON_MOTION.has(tool) && !OUTSIDE.has(tool);

@@ -24,6 +24,7 @@ import { objectMemory } from "./capabilities/objects.ts";
 import { approval, operator, operatorChannel } from "./capabilities/operator.ts";
 import { preferences } from "./capabilities/preferences.ts";
 import { progress } from "./capabilities/progress.ts";
+import { recall } from "./capabilities/recall.ts";
 import {
 	needsOffServer,
 	probePerception,
@@ -34,7 +35,7 @@ import {
 import { webTools } from "./capabilities/web.ts";
 import { robotCheck } from "./infra/check.ts";
 import { auxModels, configProblem, deploymentRecord, registerConfig, servicesDir } from "./infra/config.ts";
-import { ASR, type ModelServicesSpec, modelServices } from "./infra/model-services.ts";
+import { ASR, EMBED, type ModelServicesSpec, modelServices } from "./infra/model-services.ts";
 import { runModules } from "./infra/modules/run.ts";
 import { params, paramsError, trackFlags } from "./infra/params.ts";
 import { forgetUnresponsive, NdArray, type RpcClient, RpcUnavailable } from "./infra/rpc.ts";
@@ -684,9 +685,25 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			publish();
 		},
 	});
-	// A robot that starts its model servers can start the speech recognizer too; `all` includes it only with --listen.
+	// --retrieval, --recall: how examples are ranked, and the planner's own search of the libraries (./capabilities/recall.ts).
+	const rc = recall(pi, {
+		robot: name,
+		task: () => task,
+		step: () => (ready ? spec.status?.().step : undefined),
+		memory: () => (mem?.section() === undefined ? undefined : mem.render("{{memory_dir}}")),
+		skills: () => ha.tools(),
+		demos: () => {
+			const use = dm.use();
+			return use?.kind === "retrieved" ? use.source : undefined;
+		},
+	});
+	// A robot that starts its model servers can start the speech recognizer and the embedding server too; `all` includes
+	// them only with --listen, and with --retrieval dense | hybrid.
 	const models = spec.services
-		? modelServices(pi, { ...spec.services, models: [...spec.services.models, { ...ASR, inAll: lis.on }] })
+		? modelServices(pi, {
+				...spec.services,
+				models: [...spec.services.models, { ...ASR, inAll: lis.on }, { ...EMBED, inAll: rc.local }],
+			})
 		: undefined;
 	/** A successful scene reset also restarts the units state (accumulated yaw, gripper, plan). */
 	const resetsUnits =
@@ -1085,6 +1102,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				cr.configError() ??
 				only.configError() ??
 				dm.configError() ??
+				rc.configError() ??
 				lis.configError() ??
 				pf.configError(ctx.model?.provider) ??
 				extrasInPureMode(pi, ctx.model?.provider);
@@ -1093,10 +1111,14 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			await models?.start();
 			// --listen's speech recognizer must answer before the robot boots (it may have just been started above).
 			await lis.start();
+			// So must the embedding server of --retrieval dense | hybrid.
+			await rc.start();
 			// A perception tool whose server does not answer stays inactive (capabilities/skills.ts).
 			const probed = await probePerception(pi, servable(await spec.start(ctx)));
 			const tools = only.filter(name, probed.keep);
 			perceptionOff = probed.off;
+			// The robot can say its task now: rank the examples by it where embeddings do (./capabilities/demos.ts).
+			await dm.prepare();
 			ikService = await ikBackend(pi);
 			refreshPrimitives();
 			// The robot's configuration (its cameras) is known now: the units read its wrist view again.
@@ -1161,6 +1183,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 							...prog.tools(),
 							...ask.tools(),
 							...qu.tools(),
+							...rc.tools(),
 							...pf.tools(),
 							// Pure units and code mode keep --listen's messages and leave its tool out (./primitives/optional.ts).
 							...(mode === "pure" ? [] : lis.tools()),
@@ -1530,10 +1553,11 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 			memory_digest: mem?.digest() ?? null,
 			flash_plans_digest: fl?.plansDigest() ?? null,
 			demos_digest: dm.digest(),
-			// Only with --preferences, --harness or --operator-answers: a run without the flag keeps the record it had before its field existed.
+			// Only with --preferences, --harness, --operator-answers, --recall or --retrieval: a run without the flag keeps the record it had before its field existed.
 			...(pf.on() ? { preferences_digest: pf.digest() } : {}),
 			...(ha.on() ? { harness_digest: ha.digest() } : {}),
 			...(qu.digest() ? { operator_answers_digest: qu.digest() } : {}),
+			...(rc.digest() ? { retrieval_digest: rc.digest() } : {}),
 			code_api_digest: api?.digest ?? null,
 			git_commit: gitCommit(),
 			git_dirty: gitDirty(),
@@ -1588,6 +1612,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 						...vf.result(),
 						...ask.result(),
 						...qu.result(),
+						...rc.result(),
 						...cr.result(),
 						...lis.result(),
 						...pf.result(),
@@ -1663,6 +1688,7 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				skills: only.on(),
 				listen: lis.mode(),
 				asksOperator: qu.on(),
+				recall: rc.on() ? { episodes: rc.episodes() } : undefined,
 				preferences: pf.on(),
 				planner: String(done.planner),
 				requires: exposed.flatMap((e) => (available(e, has) ? (e.requires ?? []) : [])),
@@ -1716,6 +1742,8 @@ export function defineRobot(pi: ExtensionAPI, spec: RobotSpec) {
 				: Number(pi.getFlag("keep-images")) === 0 && !anchored()
 					? "--keep-images 0 shows the planner none"
 					: undefined,
+		language: () => spec.status?.().language,
+		ranking: () => rc.demos(),
 	});
 	// --preferences, --preferences-write: a user's stored preferences as a section after the robot's prompt, and the
 	// tool that adds one (./capabilities/preferences.ts).

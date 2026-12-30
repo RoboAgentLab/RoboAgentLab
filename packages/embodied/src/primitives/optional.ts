@@ -10,7 +10,7 @@ import type { ToolDef } from "./steps.ts";
 /**
  * The extras' flags, as the result records them: OpenETA's (./waypoints.ts, ./wrist.ts, ./advisor.ts, ../objects.ts,
  * ../web.ts), the progress list (../capabilities/progress.ts), the question tool (../observation/ask-image.ts), the
- * question to the operator (../capabilities/ask-operator.ts), their speech (../observation/listen.ts) and the tool that writes a user's preference
+ * question to the operator (../capabilities/ask-operator.ts), the search of the run's libraries (../capabilities/recall.ts), the operator's speech (../observation/listen.ts) and the tool that writes a user's preference
  * (../capabilities/preferences.ts; reading them, --preferences, mounts no tool and is no extra).
  */
 export const EXTRAS = [
@@ -22,6 +22,7 @@ export const EXTRAS = [
 	"progress",
 	"ask-image",
 	"ask-operator",
+	"recall",
 	"listen",
 	"preferences-write",
 ] as const;
@@ -83,6 +84,11 @@ function askOperatorUnused(pi: ExtensionAPI, provider?: string): string | undefi
 	return undefined;
 }
 
+/** Why --recall cannot run here although it is on: no planner would call the tool, for the reasons above. */
+function recallUnused(pi: ExtensionAPI, provider?: string): string | undefined {
+	return extraOn(pi, "recall") ? sectionUnread(pi, "recall", "what it finds", provider) : undefined;
+}
+
 /**
  * Why a section `--<flag>` adds to the prompt the platform builds (`what` it holds) cannot run here: no model would read
  * it. MotorMind mode plays its mission from its own prompt, --vla-alone and --code-oracle run the episode without a
@@ -133,7 +139,7 @@ export function extrasInPureMode(pi: ExtensionAPI, provider?: string): string | 
 		if (mode)
 			return `${extras} cannot run in pure ${mode} mode (only act / run_code are mounted); use ${mode}=both or drop them`;
 	}
-	return listenUnread(pi, provider) ?? askOperatorUnused(pi, provider);
+	return listenUnread(pi, provider) ?? askOperatorUnused(pi, provider) ?? recallUnused(pi, provider);
 }
 
 export function optionalTools<D extends { name: string } = ToolDef>(

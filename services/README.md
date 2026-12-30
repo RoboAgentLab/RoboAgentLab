@@ -166,6 +166,10 @@ uv pip install -e "services[molmo]"
 # robodojo, robolab, robosuite, robotwin); the others attach to a server started by hand (services.asr).
 services/setup.sh asr && source services/.venv-asr/pi-embodied.env
 
+# Text embeddings for pi's --retrieval dense | hybrid (components/embed_server.py, E5): its own venv, built and used
+# the same way (PI_EMBODIED_EMBED_PYTHON, --serve-models embed, or python.embed and services.embed)
+services/setup.sh embed && source services/.venv-embed/pi-embodied.env
+
 # Flywheel LeRobot export: its own venv, Python >= 3.10 (lerobot 0.4 pins numpy 2 /
 # huggingface-hub). `services/setup.sh flywheel` builds it, checks that its lerobot writes
 # LeRobot v3.0 (lerobot 0.3 writes v2.1) and exports PI_EMBODIED_FLYWHEEL_PYTHON, which pi's
@@ -323,6 +327,10 @@ SAM3_CHECKPOINT_PATH=/ckpt/sam3/sam3.pt python -m pi_embodied_services.component
 # Speech recognition (own venv; pi --listen reads services.asr, port 18900 by default)
 $PI_EMBODIED_ASR_PYTHON -m pi_embodied_services.components.asr_server --port 18900 \
     [--model tiny.en|base.en|small.en] [--device auto|cpu|cuda] [--silence-dbfs -50]
+
+# Text embeddings (own venv; pi --retrieval dense | hybrid reads services.embed, port 18910 by default)
+$PI_EMBODIED_EMBED_PYTHON -m pi_embodied_services.components.embed_server --port 18910 \
+    [--model intfloat/e5-base-v2 | <folder>] [--device auto|cpu|cuda] [--threads N]
 
 # Molmo (own venv; only needs this package on PYTHONPATH)
 MOLMO_CHECKPOINT_PATH=/ckpt/Molmo2-8B PYTHONPATH=services \

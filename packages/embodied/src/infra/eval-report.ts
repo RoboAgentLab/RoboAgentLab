@@ -87,6 +87,11 @@ export type Composition = {
 	 * (`context_version.operator_answers_digest`, ./operator-answers.ts).
 	 */
 	operator_answers?: string;
+	/**
+	 * Only for runs with --recall or --retrieval dense | hybrid: the embedding model and the episode store they ranked
+	 * with, by digest (`context_version.retrieval_digest`, ../capabilities/recall.ts).
+	 */
+	retrieval?: string;
 	/** The code versions the episodes ran (`<commit>` or `<commit>+dirty`), sorted; listed, not compared. */
 	code: string[];
 };
@@ -111,6 +116,7 @@ export const COMPARED = [
 	"preferences",
 	"harness",
 	"operator_answers",
+	"retrieval",
 ] as const;
 
 /**
@@ -227,7 +233,7 @@ export function readResults(out: string): { id: string; result: Record<string, u
 /**
  * The experiment flags of a result without the cell's own, pi's and the deployment's, and without --harness and
  * --operator-answers: their values are paths, and the digest of what is there is compared in its place. --ask-operator
- * is named only where it is on. So a result written before these flags existed has the same `params` as a later one
+ * and the retrieval flags are named only where they are not at their defaults. So a result written before these flags existed has the same `params` as a later one
  * without them.
  */
 function experimentParams(r: Record<string, unknown>): Record<string, unknown> | null {
@@ -239,6 +245,7 @@ function experimentParams(r: Record<string, unknown>): Record<string, unknown> |
 				k !== "harness" &&
 				k !== "operator-answers" &&
 				!(k === "ask-operator" && v !== true && v !== "true") &&
+				!(Object.hasOwn(RETRIEVAL_OFF, k) && String(v ?? "") === RETRIEVAL_OFF[k]) &&
 				!CELL_FLAGS.has(k) &&
 				!PI_FLAGS.has(k) &&
 				!DEPLOYMENT.has(k),
@@ -246,12 +253,21 @@ function experimentParams(r: Record<string, unknown>): Record<string, unknown> |
 	);
 }
 
+/** The flags of ../capabilities/recall.ts as a run without them records them. */
+const RETRIEVAL_OFF: Readonly<Record<string, string>> = {
+	retrieval: "lexical",
+	"retrieval-min-score": "",
+	"embedding-model": "",
+	recall: "false",
+};
+
 /** One result's composition; its `code` is the one version it ran. */
 function compositionOf(r: Record<string, unknown>): Composition {
 	const cv = (r.context_version ?? {}) as Record<string, unknown>;
 	const commit = str(cv.git_commit);
 	const profile = str(r.profile_sha256);
 	const answers = str(cv.operator_answers_digest);
+	const retrieval = str(cv.retrieval_digest);
 	const limits = str((r.limits as { sha256?: unknown } | null | undefined)?.sha256);
 	return {
 		robot: str(r.robot) ?? "",
@@ -276,6 +292,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		preferences: str(cv.preferences_digest),
 		harness: str(cv.harness_digest),
 		...(answers ? { operator_answers: answers } : {}),
+		...(retrieval ? { retrieval } : {}),
 		code: [commit ? `${commit}${cv.git_dirty === true ? "+dirty" : ""}` : "unknown"],
 	};
 }

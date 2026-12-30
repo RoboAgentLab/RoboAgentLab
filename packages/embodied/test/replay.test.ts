@@ -1433,8 +1433,8 @@ test("a replayed result that is no error but reports a failure in its details is
 			p.restore();
 		}
 	}
-	// Every look-only tool alike; a question to the operator is not sent at all.
-	for (const tool of [...NON_MOTION].filter((t) => t !== "halt_arm" && t !== "ask_operator")) {
+	// Every look-only tool alike; a question to the operator and a search of the libraries are not sent at all.
+	for (const tool of [...NON_MOTION].filter((t) => !["halt_arm", "ask_operator", "recall"].includes(t))) {
 		const p = fakePi(
 			{
 				replay: sessionOf([

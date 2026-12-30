@@ -115,6 +115,11 @@ export type RunFacts = {
 	 */
 	asksOperator?: boolean;
 	/**
+	 * `--recall` was on (../../capabilities/recall.ts): the planner could search the run's libraries, an episode store among
+	 * them or not, whether or not it did.
+	 */
+	recall?: { episodes: boolean };
+	/**
 	 * `--preferences` was on (../../capabilities/preferences.ts): the user's stored preferences were a section of the
 	 * prompt, whether or not the file held any, so every episode of one configuration lists the same modules.
 	 */
@@ -162,6 +167,8 @@ export function runModules(f: RunFacts): string[] {
 		if (f.demos.source === "store") out.add("mem/episodes");
 		if (f.demos.kind === "retrieved") out.add("mem/retrieval");
 	}
+	if (f.recall) out.add("mem/retrieval");
+	if (f.recall?.episodes) out.add("mem/episodes");
 	if (f.verified) out.add("loop/verifier");
 	if (f.hierarchy) out.add("loop/hierarchy");
 	if (f.critic) out.add("loop/critic");

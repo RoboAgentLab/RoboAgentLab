@@ -475,6 +475,33 @@ test("/robot-check sends a URL#token=HEX endpoint's token, as attach() does, and
 	}
 });
 
+test("the preflight probes services.embed when the run ranks by the local embeddings", async () => {
+	const up = await rpcServer(true, "embed");
+	const spec: RobotCheckSpec = { python: { venv: "x", env: [] }, imports: [], gpu: false };
+	const row = async (flags: Record<string, string | true>) =>
+		(await runChecks("x", flags, { spec, dashboard: "skip", timeoutMs: 1 })).find(
+			(r) => r.check === "services.embed",
+		);
+	try {
+		useDeployment({ services: { embed: up.url } });
+		assert.equal((await row({ retrieval: "hybrid" }))?.status, "PASS");
+		for (const off of [
+			{},
+			{ retrieval: "lexical" },
+			{ recall: true },
+			{ retrieval: "dense", "embedding-model": "m" },
+		])
+			assert.equal(await row(off as Record<string, string | true>), undefined, JSON.stringify(off));
+		useDeployment({ services: { embed: `http://127.0.0.1:${await closedPort()}` } });
+		const down = await row({ retrieval: "dense" });
+		assert.equal(down?.status, "FAIL");
+		assert.match(down?.detail ?? "", /unreachable: .*\(text embeddings \(--retrieval\)\)/);
+	} finally {
+		up.close();
+		useDeployment({});
+	}
+});
+
 test("the preflight probes services.asr when --listen is on, whatever the robot, and not without it", async () => {
 	const up = await rpcServer(true, "asr");
 	const other = await rpcServer(true, "molmo");
