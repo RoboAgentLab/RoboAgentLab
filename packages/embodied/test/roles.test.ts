@@ -732,3 +732,107 @@ test("the upper role is reminded of its last subgoals only, and told how many th
 	assert.match(note, /- goal 14\n/);
 	assert.doesNotMatch(note, /- goal 2\n/);
 });
+
+/** A hierarchy whose reports are judged by `verdicts`, in order. */
+async function judged(
+	t: { after: (f: () => void) => void },
+	verdicts: ({ refused: boolean; repeated?: boolean; says: string } | Error)[],
+) {
+	const f = fakePi({ roles: rolesFile(t, LEVELS()) });
+	const ro = roles(f.pi, ARGV)!;
+	const claims: string[] = [];
+	ro.check(() => async (text) => {
+		claims.push(text);
+		const v = verdicts.shift() ?? { refused: false, says: "complete" };
+		if (v instanceof Error) throw v;
+		return v;
+	});
+	await f.emit("session_start");
+	f.scripts.director = [{ text: "reach the cup" }, { text: "lift the cup" }, { text: "hold it" }];
+	return { f, ro, claims, who: () => f.calls.map((c) => c.role).join(" ") };
+}
+const DONE = { text: "SUBGOAL DONE" };
+
+test("a refused SUBGOAL DONE goes back to the last role with the reason, and the upper role hears nothing", async (t) => {
+	const { f, ro, claims, who } = await judged(t, [{ refused: true, says: "the cup is far" }]);
+	assert.equal(ro.upper(), true);
+	f.scripts.actor = [DONE, act, act];
+	const m = await f.turn();
+	assert.equal(m.stopReason, "toolUse");
+	assert.equal(who(), "director actor actor");
+	assert.deepEqual(claims, ["reach the cup"]);
+	assert.match(noteOf(f.calls[2]), /Your report SUBGOAL DONE was not passed on: the cup is far\./);
+	assert.match(noteOf(f.calls[2]), /<role name="director">\nreach the cup/, "its subgoal still stands");
+	assert.deepEqual(f.turns()[0].roles[1].check, { refused: true, says: "the cup is far" });
+	await f.turn();
+	assert.equal(who(), "director actor actor actor", "the upper role is not asked on the next turn either");
+	assert.doesNotMatch(noteOf(f.calls[3]), /was not passed on/, "the refusal is told once");
+	assert.deepEqual((ro.result().roles as any).subgoals, { first: 1, done: 0, failed: 0, every: 0 });
+});
+
+test("a refused report beside a call: the call runs, and the last role reads the reason on the next turn", async (t) => {
+	const { f, who } = await judged(t, [{ refused: true, says: "not yet" }]);
+	f.scripts.actor = [{ text: "SUBGOAL DONE", call: "open" }, act];
+	assert.equal((await f.turn()).stopReason, "toolUse");
+	await f.turn();
+	assert.equal(who(), "director actor actor");
+	assert.match(noteOf(f.calls[2]), /was not passed on: not yet/);
+});
+
+test("a report taken, repeated or refused with no pass to spare reaches the upper role with what the check said", async (t) => {
+	const taken = await judged(t, [{ refused: false, says: "it judged it complete" }]);
+	taken.f.scripts.actor = [DONE, act];
+	await taken.f.turn();
+	assert.equal(taken.who(), "director actor director actor");
+	assert.match(noteOf(taken.f.calls[2]), /SUBGOAL DONE\nA check of the report: it judged it complete\n/);
+	assert.match(noteOf(taken.f.calls[2]), /ended: SUBGOAL DONE \(it judged it complete\)/);
+	const no = { refused: true, says: "no" };
+	for (const second of [{ ...no, repeated: true }, no]) {
+		const x = await judged(t, [no, second]);
+		x.f.scripts.actor = [DONE, DONE, act];
+		assert.equal((await x.f.turn()).stopReason, "toolUse", "the loop goes on");
+		assert.equal(x.who(), "director actor actor director actor");
+		assert.match(noteOf(x.f.calls[3]), /A check of the report: no\n/);
+	}
+	const at = await judged(t, [{ ...no, repeated: true }]);
+	at.f.scripts.actor = [DONE, act];
+	await at.f.turn();
+	assert.equal(at.who(), "director actor director actor");
+});
+
+test("only a SUBGOAL DONE line is checked: a failure, a held finish and a turn's last pass are not", async (t) => {
+	const failed = await judged(t, []);
+	failed.f.scripts.actor = [{ text: "SUBGOAL FAILED: stuck" }, act];
+	await failed.f.turn();
+	const held = await judged(t, []);
+	held.f.scripts.actor = [{ text: "over", call: "finish", args: { status: "success", summary: "" } }, act];
+	await held.f.turn();
+	assert.deepEqual([failed.claims, held.claims], [[], []]);
+	const last = await judged(t, []);
+	last.f.scripts.actor = [DONE, DONE, DONE];
+	await last.f.turn();
+	assert.equal(last.claims.length, 2);
+});
+
+test("a refused report beside finish: neither the finish nor the report goes on", async (t) => {
+	const { f, who } = await judged(t, [{ refused: true, says: "no" }]);
+	f.scripts.actor = [{ text: "SUBGOAL DONE", call: "finish", args: { status: "success", summary: "" } }, act];
+	const m = await f.turn();
+	assert.deepEqual(
+		m.content.filter((c) => c.type === "toolCall").map((c) => c.name),
+		["move"],
+	);
+	assert.equal(who(), "director actor actor");
+	assert.equal(f.turns()[0].roles[1].dropped_calls, 1);
+});
+
+test("a check that throws ends the turn, and a new session has no refusal left", async (t) => {
+	const { f } = await judged(t, [new Error("aborted by hand"), { refused: true, says: "old" }]);
+	f.scripts.actor = [DONE, { text: "SUBGOAL DONE", call: "open" }, act];
+	const m = await f.turn();
+	assert.deepEqual([m.stopReason, m.errorMessage], ["error", "aborted by hand"]);
+	await f.turn();
+	await f.emit("session_start");
+	await f.turn();
+	assert.doesNotMatch(noteOf(f.calls.at(-1)!), /was not passed on/);
+});

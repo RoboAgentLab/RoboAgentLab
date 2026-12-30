@@ -177,6 +177,7 @@ export const EVALUATION_FLAGS: ReadonlySet<string> = new Set([
 	// What a simulated person answers when the planner asks (--ask-operator).
 	"operator-answers",
 	// How it is judged, and whether the planner is told.
+	"verify-checks",
 	"gym-success",
 	"success-rule",
 	"ros-tolerance",
@@ -300,6 +301,11 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	// Nor one with --replan-every or --replan-on: before them a policy skill and a program ran to their own end.
 	"replan-every": { introduced: "result", default: "result" },
 	"replan-on": { introduced: "", default: "" },
+	// Nor one with these flags of ../planner/verify.ts: before them a check refused one finish and judged no subgoal.
+	"verify-subgoals": { introduced: "false", default: "false" },
+	"verify-refusals": { introduced: "1", default: "1" },
+	"verify-checks": { introduced: "", default: "" },
+	"verify-evidence": { introduced: "false", default: "false" },
 	// Nor a MotorMind run with --mm-monitor: before the flag, nothing watched an attempt. Only that mode's provider
 	// registers it (../modes/motormind/provider.ts).
 	"mm-monitor": { introduced: "false", default: "false" },

@@ -695,3 +695,18 @@ def test_an_episode_no_instance_can_be_compared_with_stops_the_step(tmp_path):
 def test_an_option_that_would_do_nothing_is_refused(argv, message, capsys):
     assert main(argv) == 1
     assert message in capsys.readouterr().err
+
+
+def test_a_verifiers_verdict_admits_and_excludes_nothing_and_simulator_checks_are_ground_truth():
+    checked = {
+        "finish_verified": True,
+        "verifier_complete": False,
+        "verifier_refusals": 2,
+        "verifier_subgoals": {"checked": 3, "complete": 0, "refused": 3},
+        "modules": ["loop/verifier", "mem/progress"],
+    }
+    assert rules.excluded(checked, {}, set()) is None
+    # --verify-checks on the simulator's state needs --privileged, which marks the result.
+    assert rules.excluded({**checked, "privileged": True}, {}, set()) == "privileged"
+    verdict = {**checked, "modules": ["loop/verifier", "obs/success_query"]}
+    assert rules.excluded(verdict, {}, set()) == "ground_truth"

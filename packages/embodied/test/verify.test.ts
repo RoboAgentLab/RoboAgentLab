@@ -1,8 +1,19 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { VLM_COST_EVENT } from "../src/modes/units/vlm.ts";
-import { MAX_ERRORS, replay, VERIFY_ENTRY, type VerifyOptions, verify } from "../src/planner/verify.ts";
+import {
+	MAX_ERRORS,
+	MAX_SUBGOAL,
+	parseRefusals,
+	replay,
+	SUBGOAL_ENTRY,
+	subgoalPrompt,
+	VERIFY_ENTRY,
+	type VerifyOptions,
+	verify,
+} from "../src/planner/verify.ts";
 
 type Entry = { type: string; customType: string; data: Record<string, unknown> };
 type Reply = string | Error;
@@ -278,4 +289,217 @@ test("the auxiliary model and two arms reach the question", async () => {
 	assert.equal(f.asked[0].model, "lab/judge");
 	assert.match(f.asked[0].text, /Both robot arms have finished their plans\./);
 	assert.match(f.asked[0].text, /third-person: this robot has no wrist view/);
+});
+
+test("--verify-refusals: as many refusals as it says, and 0 records the verdict and refuses nothing", async () => {
+	assert.deepEqual(["0", "1", 20, undefined, "21", "-1", "1.5", ""].map(parseRefusals), [
+		0,
+		1,
+		20,
+		1,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+	]);
+	const f = setup({ verify: true, "verify-refusals": "2" }, [NO, NO, NO]);
+	await f.emit("session_start");
+	await f.observe();
+	assert.equal((await f.finish("success"))?.block, true);
+	assert.equal((await f.finish("success"))?.block, true);
+	assert.equal(await f.finish("success"), undefined);
+	assert.equal(f.v.result().verifier_refusals, 2);
+	const none = setup({ verify: true, "verify-refusals": "0" }, [NO]);
+	await none.emit("session_start");
+	await none.observe();
+	assert.equal(await none.finish("success"), undefined);
+	assert.deepEqual(none.v.result(), {
+		finish_verified: true,
+		verifier_complete: false,
+		verifier_reason: "the bowl is beside the drawer",
+	});
+});
+
+test("--verify-evidence names the views judged, by digest, call and image; without it the entry has none", async () => {
+	const seen = (on: boolean) => async () => {
+		const f = setup({ verify: true, "verify-evidence": on }, [YES]);
+		await f.emit("session_start");
+		await f.emit("tool_result", {
+			toolName: "move",
+			toolCallId: "call-7",
+			isError: false,
+			content: [txt("ok"), img("aW1n"), img("d3Jpc3Q=")],
+		});
+		await f.finish("success");
+		return f.entries[0].data;
+	};
+	const sha = (x: string) => createHash("sha256").update(x).digest("hex");
+	assert.deepEqual((await seen(true)()).views, [
+		{ sha256: sha("img"), bytes: 3, mime: "image/png", call: "call-7", image: 0 },
+		{ sha256: sha("wrist"), bytes: 5, mime: "image/png", call: "call-7", image: 1 },
+	]);
+	assert.ok(!("views" in (await seen(false)())));
+	assert.ok(!JSON.stringify(await seen(true)()).includes("aW1n"), "no picture is stored again");
+});
+
+const SUB = { "verify-subgoals": true };
+/** `setup` with subgoals checked, and the check as its callers make it. */
+function subs(flags: Record<string, unknown>, replies: Reply[] = []) {
+	const f = setup({ ...SUB, ...flags }, replies, { subgoals: () => "--progress", moves: (t) => t === "move" });
+	const claim = (text: string, signal?: AbortSignal) =>
+		f.v.checkSubgoal(text, "progress", f.ctx as never, signal ?? f.ctx.signal);
+	return { ...f, claim };
+}
+
+test("a subgoal judged NOT complete is refused once, by its text, and never settles the finish", async () => {
+	const f = subs({}, [NO, NO, YES, NO]);
+	await f.emit("session_start");
+	await f.observe();
+	assert.deepEqual(await f.claim("open the drawer"), {
+		refused: true,
+		says: "the check judged it NOT complete: the bowl is beside the drawer",
+	});
+	// The same claim with nothing observed since: as before, and nobody is asked.
+	const again = await f.claim(" Open  the drawer");
+	assert.deepEqual([again.refused, again.repeated, f.asked.length], [true, true, 1]);
+	await f.observe();
+	assert.equal((await f.claim("open the drawer")).refused, false, "the budget is spent");
+	assert.equal((await f.claim("close the drawer")).says, "the check judged it complete: the bowl is in the drawer");
+	assert.equal((await f.claim("push it in")).refused, true, "another subgoal has a budget of its own");
+	assert.deepEqual(f.v.result(), {
+		verifier_subgoals: { checked: 4, complete: 1, refused: 2, unverified: 0, errors: 0 },
+	});
+	assert.deepEqual(
+		f.entries.map((e) => [e.customType, e.data.subgoal, e.data.by, e.data.refusals, e.data.refused]),
+		[
+			[SUBGOAL_ENTRY, "open the drawer", "progress", 0, "verdict"],
+			[SUBGOAL_ENTRY, "open the drawer", "progress", 1, false],
+			[SUBGOAL_ENTRY, "close the drawer", "progress", 0, false],
+			[SUBGOAL_ENTRY, "push it in", "progress", 0, "verdict"],
+		],
+	);
+	assert.equal((f.entries[0].data.views as unknown[]).length, 2, "a subgoal's evidence is always kept");
+	assert.deepEqual(f.costs, [0.25, 0.25, 0.25, 0.25]);
+	assert.equal(await f.finish("success"), undefined, "without --verify the finish is not checked");
+	// The branch gives a resumed session its counts and budgets back.
+	await f.emit("session_start");
+	assert.equal((f.v.result().verifier_subgoals as { checked: number }).checked, 4);
+	await f.observe();
+	assert.equal(f.asked.length, 4);
+});
+
+test("a resumed session has the spent budgets back", async () => {
+	const f = subs({}, [NO, NO]);
+	await f.emit("session_start");
+	await f.observe();
+	assert.equal((await f.claim("open it")).refused, true);
+	await f.emit("session_start");
+	await f.observe();
+	assert.equal((await f.claim("open it")).refused, false);
+});
+
+test("a subgoal whose check fails is refused while the error budget lasts, then taken unverified", async () => {
+	const f = subs({}, Array(6).fill(new Error("503")));
+	await f.emit("session_start");
+	await f.observe();
+	for (let i = 0; i < MAX_ERRORS; i++) {
+		const v = await f.claim("open it");
+		assert.deepEqual([v.refused, v.repeated], [true, undefined], "nothing new was seen, but no verdict stands");
+		assert.match(v.says, /unavailable \(503\).*report it again to retry \(this is not a NOT complete verdict\)/);
+	}
+	const last = await f.claim("open it");
+	assert.equal(last.refused, false);
+	assert.equal(last.says, "the check is unavailable (503), so it was not checked");
+	assert.deepEqual(f.v.result().verifier_subgoals, {
+		checked: 3,
+		complete: 0,
+		refused: 0,
+		unverified: 3,
+		errors: 2,
+	});
+});
+
+test("a subgoal that nothing can judge is taken, and the reply says that it was not checked", async () => {
+	const f = subs({}, ["no idea"]);
+	await f.emit("session_start");
+	assert.deepEqual(await f.claim("open it"), {
+		refused: false,
+		says: "it was not checked (no camera views yet)",
+	});
+	await f.observe();
+	assert.match((await f.claim("open it")).says, /^it was not checked \(the check gave no verdict\)$/);
+	assert.equal((f.v.result().verifier_subgoals as { unverified: number }).unverified, 2);
+});
+
+test("an abort during a subgoal's check records it and refuses nothing", async () => {
+	const f = subs({}, [new Error("aborted")]);
+	await f.emit("session_start");
+	await f.observe();
+	await assert.rejects(f.claim("open it", AbortSignal.abort()), /aborted/);
+	assert.deepEqual([f.entries.length, f.entries[0].data.aborted], [1, true]);
+	assert.equal((f.v.result().verifier_subgoals as { checked: number }).checked, 0);
+	await f.emit("session_start");
+	assert.equal((f.v.result().verifier_subgoals as { checked: number }).checked, 0, "nor when it is read back");
+});
+
+test("the subgoal's prompt asks for that part alone, and is cut at its limit", () => {
+	const p = subgoalPrompt("tidy up", "open the drawer", ["left", "right"], 2, true);
+	assert.match(p, /TASK: tidy up|tidy up/);
+	assert.match(p, /\nSUBGOAL: open the drawer\n/);
+	assert.match(p, /The rest of the task may still be open/);
+	assert.doesNotMatch(p, /finished their plans/);
+	assert.ok(subgoalPrompt("t", "x".repeat(MAX_SUBGOAL + 500), [], 1, false).length < MAX_SUBGOAL + 1500);
+});
+
+test("--verify-subgoals with a roles/ planner needs a model of its own for the check", () => {
+	const roles = { provider: "roles" };
+	assert.match(subs({}).v.configError(roles) ?? "", /needs a model of its own for the check/);
+	assert.equal(subs({ "aux-model": "p/eyes" }).v.configError(roles), undefined);
+	assert.equal(subs({}).v.configError({ provider: "p" }), undefined);
+});
+
+test("in units mode any view of act's is judged, and point's marked image is not", async () => {
+	const f = setup({ ...SUB }, [YES, YES], {
+		ownCheck: () => "--units",
+		subgoals: () => "--progress",
+		tools: () => ["act", "point"],
+	});
+	await f.emit("session_start");
+	await f.observe("point", [img("marked")]);
+	assert.match((await f.v.checkSubgoal("a", "progress", f.ctx as never, undefined)).says, /no camera views yet/);
+	await f.observe("act", [img("a")]);
+	await f.v.checkSubgoal("b", "progress", f.ctx as never, undefined);
+	assert.equal(f.asked[0].images, 1);
+});
+
+test("a call that --replan-on stopped is an observation, and an operator's answer is none", async () => {
+	const f = subs({ verify: true }, [NO, NO, YES]);
+	await f.emit("session_start");
+	await f.observe("move", [txt('{"replan":{"trigger":"stall"}}'), img("a"), img("w")]);
+	assert.equal((await f.finish("success"))?.block, true, "the stop is no verdict: the views are judged");
+	await f.claim("open it");
+	await f.observe("ask_operator", [txt('{"answer":"yes, it is done"}')]);
+	assert.equal((await f.claim("open it")).repeated, true);
+	assert.equal(f.asked.length, 2);
+});
+
+test("a resumed session has the error budget back too", async () => {
+	const f = subs({}, Array(8).fill(new Error("503")));
+	await f.emit("session_start");
+	await f.observe();
+	for (let i = 0; i < MAX_ERRORS; i++) assert.equal((await f.claim("open it")).refused, true);
+	await f.emit("session_start");
+	await f.observe();
+	assert.equal((await f.claim("open it")).refused, false);
+});
+
+test("units mode's auto check is known once the robot is up, so flags that need a check are judged then", () => {
+	let checks = false;
+	const { v } = setup({ "verify-refusals": "2" }, [], { ownCheck: () => "--units", unitsVerify: () => checks });
+	assert.equal(v.configError(), undefined);
+	assert.match(v.startError([]) ?? "", /--verify-refusals: nothing is checked in this run/);
+	checks = true;
+	assert.equal(v.startError([]), undefined);
+	const mm = setup(SUB, [], { ownCheck: () => "--mm", subgoals: () => "--progress" });
+	assert.match(mm.v.configError() ?? "", /--verify-subgoals cannot run with --mm/);
 });
