@@ -246,6 +246,25 @@ test("the memory guard's refusal of a grep or find that is not its own is a call
 	);
 });
 
+test("a recorded question to the operator is left out: a replay asks nobody, and the calls after it are sent", async () => {
+	const file = sessionOf([
+		{ content: [call("ask_operator", { question: "Which mug?" }), call("move", { xyz: [1, 2, 3] })] },
+		{ content: [call("finish", { status: "success", summary: "ok" })], stopReason: "toolUse" },
+	]);
+	const p = fakePi({ replay: file }, { robot: "arm", task: "3", seed: "1" });
+	try {
+		const { t1, t2 } = await start(p);
+		const names = (m: any) => calls(m).map((c: any) => c.name);
+		assert.deepEqual([names(t1), names(t2)], [["move"], ["finish"]]);
+		assert.match(
+			text(t1),
+			/skipped ask_operator \(the recorded run's operator was asked, and a replay asks nobody\)/,
+		);
+	} finally {
+		p.restore();
+	}
+});
+
 async function start(p: ReturnType<typeof fakePi>) {
 	await p.emit("session_start");
 	await p.emit("before_agent_start");
@@ -1414,8 +1433,8 @@ test("a replayed result that is no error but reports a failure in its details is
 			p.restore();
 		}
 	}
-	// Every look-only tool alike.
-	for (const tool of [...NON_MOTION].filter((t) => t !== "halt_arm")) {
+	// Every look-only tool alike; a question to the operator is not sent at all.
+	for (const tool of [...NON_MOTION].filter((t) => t !== "halt_arm" && t !== "ask_operator")) {
 		const p = fakePi(
 			{
 				replay: sessionOf([

@@ -151,7 +151,8 @@ test("the result records the extras that were on, every experiment flag (params)
 	// provider registers --mm-monitor, and none is mounted here: motormind-monitor.test.ts checks its default. The robots
 	// that have --back-project and --scripted register them: the test below checks theirs.
 	for (const [name, { default: now }] of Object.entries(INTRODUCED))
-		if (!["mm-monitor", "back-project", "scripted"].includes(name)) assert.equal(r.params_default[name], now, name);
+		if (!["mm-monitor", "back-project", "scripted"].includes(name))
+			assert.equal(String(r.params_default[name]), now, name);
 });
 
 test("a flag PROVIDER_DEFAULTS names reads as the session provider's value unless given; params records it, params_default the registration", async () => {

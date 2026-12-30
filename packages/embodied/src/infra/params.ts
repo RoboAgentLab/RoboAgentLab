@@ -174,6 +174,8 @@ export const EVALUATION_FLAGS: ReadonlySet<string> = new Set([
 	"ros-goal",
 	"target",
 	"ft-task",
+	// What a simulated person answers when the planner asks (--ask-operator).
+	"operator-answers",
 	// How it is judged, and whether the planner is told.
 	"gym-success",
 	"success-rule",
@@ -281,6 +283,9 @@ export const INTRODUCED: Readonly<Record<string, { introduced: string; default: 
 	preferences: { introduced: "", default: "" },
 	// Nor does a run with --harness: a result written before the flag read no harness folder.
 	harness: { introduced: "", default: "" },
+	// Nor does a run with --ask-operator: before the flags the planner could ask nobody.
+	"ask-operator": { introduced: "false", default: "false" },
+	"operator-answers": { introduced: "", default: "" },
 	// Nor a MotorMind run with --mm-monitor: before the flag, nothing watched an attempt. Only that mode's provider
 	// registers it (../modes/motormind/provider.ts).
 	"mm-monitor": { introduced: "false", default: "false" },

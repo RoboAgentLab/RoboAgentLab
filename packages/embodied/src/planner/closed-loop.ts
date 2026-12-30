@@ -90,6 +90,9 @@ export const NON_MOTION: ReadonlySet<string> = new Set([
 	// moves nothing. It reads nothing of the robot either: ../infra/annotate.ts lists it in OUTSIDE, so it is not
 	// counted as an observation.
 	"remember_preference",
+	// A question to the operator (../capabilities/ask-operator.ts): it waits for a person and moves nothing. No
+	// observation either (OUTSIDE).
+	"ask_operator",
 ]);
 
 /** Tools that restore the scene; ../robot.ts counts them as moving the robot next to its own. */

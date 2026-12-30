@@ -9939,6 +9939,31 @@
 				}
 			}
 		],
+		"ask_operator": [
+			{
+				"name": "ask_operator",
+				"description": "Ask the person who oversees the robot one question and wait for the answer. It moves nothing and takes a person's time: ask when the request or the scene leaves a choice that your own observations cannot settle (which of two objects is meant, where something goes), not for what you can look up or check yourself. With options, the person picks one or answers in their own words. The answer is what a person said, not a measurement and not a verdict on the task.",
+				"parameters": {
+					"type": "object",
+					"required": [
+						"question"
+					],
+					"properties": {
+						"question": {
+							"type": "string",
+							"description": "One self-contained question, e.g. 'There are two mugs. Which one do you mean?'"
+						},
+						"options": {
+							"type": "array",
+							"items": {
+								"type": "string"
+							},
+							"description": "The answers to choose from, 2 to 10, each different, e.g. [\"the red mug\", \"the blue mug\"]"
+						}
+					}
+				}
+			}
+		],
 		"remember_preference": [
 			{
 				"name": "remember_preference",

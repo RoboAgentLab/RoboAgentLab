@@ -19,7 +19,9 @@
  * the field existed lacks it and compares as null, which is what its runs read: none), and the harness folder the run
  * read, by digest (`harness`: `context_version.harness_digest` of a run with --harness, null without the flag and in a
  * report written before the field existed; the folder's path is left out of `params`, so the same harness at another
- * path compares equal). Without --ros-limits the limits are the profile's own and the result's
+ * path compares equal), and the scripted operator's answers, by digest (`operator_answers`:
+ * `context_version.operator_answers_digest` of a run with --operator-answers; the field is written only for such runs,
+ * so every other report keeps its bytes, and the file's path is left out of `params`). Without --ros-limits the limits are the profile's own and the result's
  * `limits.sha256` is its `profile_sha256`: then `limits` is null, as `profile` names that file already, so an edit of
  * the profile differs in `profile` alone, and a switch to or from a --ros-limits file differs in `limits`. An exploring
  * run's library changes as it merges what it learnt, so its report names no memory library. Results written before
@@ -80,6 +82,11 @@ export type Composition = {
 	 * --harness.
 	 */
 	harness: string | null;
+	/**
+	 * Only for runs with --operator-answers: the scripted operator's answers, by digest
+	 * (`context_version.operator_answers_digest`, ./operator-answers.ts).
+	 */
+	operator_answers?: string;
 	/** The code versions the episodes ran (`<commit>` or `<commit>+dirty`), sorted; listed, not compared. */
 	code: string[];
 };
@@ -103,6 +110,7 @@ export const COMPARED = [
 	"assets",
 	"preferences",
 	"harness",
+	"operator_answers",
 ] as const;
 
 /**
@@ -135,6 +143,8 @@ export type Episode = {
 	 * `task_return` and `x_displacement`, ./rl-report.ts), which a gate may compare in place of success (./gate.ts).
 	 */
 	metrics?: Record<string, number>;
+	/** Only when true: a person answered a question of the planner's in the episode (--ask-operator without a script). */
+	person_answered?: true;
 };
 
 const METRIC_NAME = /^[a-z][a-z0-9_]{0,39}$/;
@@ -215,16 +225,23 @@ export function readResults(out: string): { id: string; result: Record<string, u
 }
 
 /**
- * The experiment flags of a result without the cell's own, pi's and the deployment's, and without --harness: its value
- * is a path, and the folder's digest is compared in its place. A result written before the flag existed has the same
- * `params` as a later one without it.
+ * The experiment flags of a result without the cell's own, pi's and the deployment's, and without --harness and
+ * --operator-answers: their values are paths, and the digest of what is there is compared in its place. --ask-operator
+ * is named only where it is on. So a result written before these flags existed has the same `params` as a later one
+ * without them.
  */
 function experimentParams(r: Record<string, unknown>): Record<string, unknown> | null {
 	const p = r.params;
 	if (!p || typeof p !== "object") return null;
 	return Object.fromEntries(
 		Object.entries(p as Record<string, unknown>).filter(
-			([k]) => k !== "harness" && !CELL_FLAGS.has(k) && !PI_FLAGS.has(k) && !DEPLOYMENT.has(k),
+			([k, v]) =>
+				k !== "harness" &&
+				k !== "operator-answers" &&
+				!(k === "ask-operator" && v !== true && v !== "true") &&
+				!CELL_FLAGS.has(k) &&
+				!PI_FLAGS.has(k) &&
+				!DEPLOYMENT.has(k),
 		),
 	);
 }
@@ -234,6 +251,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 	const cv = (r.context_version ?? {}) as Record<string, unknown>;
 	const commit = str(cv.git_commit);
 	const profile = str(r.profile_sha256);
+	const answers = str(cv.operator_answers_digest);
 	const limits = str((r.limits as { sha256?: unknown } | null | undefined)?.sha256);
 	return {
 		robot: str(r.robot) ?? "",
@@ -257,6 +275,7 @@ function compositionOf(r: Record<string, unknown>): Composition {
 		assets: {},
 		preferences: str(cv.preferences_digest),
 		harness: str(cv.harness_digest),
+		...(answers ? { operator_answers: answers } : {}),
 		code: [commit ? `${commit}${cv.git_dirty === true ? "+dirty" : ""}` : "unknown"],
 	};
 }
@@ -352,6 +371,7 @@ export function buildReport(out: string, suite?: Suite): EvalReport {
 			// Written only for such a row, so every other report keeps its bytes.
 			...(toolCalls(r.code_tools) ? { tools: toolCalls(r.code_tools) } : {}),
 			...(metricsOf(id, r.metrics) ? { metrics: metricsOf(id, r.metrics) } : {}),
+			...(r.person_answered === true ? { person_answered: true as const } : {}),
 		};
 	});
 	const scored = episodes.filter((e) => e.success !== null);
