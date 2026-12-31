@@ -138,6 +138,21 @@ def test_a_side_that_is_nearly_flat_is_made_flat():
     assert np.allclose(np.linalg.norm(collide.flattened(ball, 0.0005), axis=1), 0.04, atol=6e-4)  # fmt: skip
 
 
+@pytest.mark.parametrize("what", ["a needle", "two edges"])
+def test_no_piece_is_thinner_than_a_collider_may_be_whichever_way_it_lies(what):
+    splinter = box_mesh((0.03, 0.001, 0.0005))[0]
+    if what == "two edges":
+        # Across each of its four sides it is over 2 mm, and across the two edges that lie over each other just 1.2.
+        splinter = np.array([[0.015, 0, 0], [-0.015, 0, 0], [0, 0.015, 0.0012], [0, -0.015, 0.0012]])  # fmt: skip
+    ways = np.random.default_rng(0).normal(size=(20000, 3))
+    ways /= np.linalg.norm(ways, axis=1, keepdims=True)
+    for turn in (np.eye(3), pose((0, 0, 0), (20, 10, 30))[:3, :3]):
+        got = collide.piece(splinter @ turn.T).vertices.astype(np.float64)
+        ways[:3] = turn.T
+        across = np.ptp(got @ ways.T, axis=0)
+        assert across.min() >= 0.999 * collide.WALL and across.max() < 0.033
+
+
 def test_the_gates_tell_a_lid_and_a_gap():
     v, f, _ = cup()
     body = collide.solid(v, f, cells=70)

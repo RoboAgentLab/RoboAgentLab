@@ -373,16 +373,30 @@ def flattened(points: np.ndarray, off: float) -> np.ndarray:
     return out
 
 
+def _across(points: np.ndarray) -> np.ndarray:
+    """The ways in which a convex shape can be at its thinnest: square to one of its sides, or to two of its edges."""
+    hull = ConvexHull(points, qhull_options="QJ")
+    ends = np.unique(np.sort(hull.simplices[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1), axis=0)  # fmt: skip
+    along = points[ends[:, 1]] - points[ends[:, 0]]
+    along /= np.linalg.norm(along, axis=1, keepdims=True)
+    one, other = np.triu_indices(len(along), 1)
+    square = np.cross(along[one], along[other])
+    size = np.linalg.norm(square, axis=1)
+    return np.concatenate([hull.equations[:, :3], square[size > 1e-3] / size[size > 1e-3, None]])  # fmt: skip
+
+
 def thick_enough(points: np.ndarray, least: float = WALL) -> np.ndarray:
-    """A convex shape's corners, moved apart across its thinnest way where that is under ``least``."""
-    planes = ConvexHull(points, qhull_options="QJ").equations[:, :3]
-    widths = np.ptp(points @ planes.T, axis=0)
-    thin = int(widths.argmin())
-    if widths[thin] >= least:
-        return points
-    normal = planes[thin]
-    over = points @ normal
-    return points + np.where(over > (over.max() + over.min()) / 2, 0.5, -0.5)[:, None] * normal * (least - widths[thin])  # fmt: skip
+    """A convex shape's corners, moved apart across its thinnest way until that is ``least``: once for a plate, twice for a needle."""
+    for _ in range(6):
+        ways = _across(points)
+        widths = np.ptp(points @ ways.T, axis=0)
+        thin = int(widths.argmin())
+        if widths[thin] >= least:
+            break
+        over = points @ ways[thin]
+        away = np.where(over > (over.max() + over.min()) / 2, 0.5, -0.5)[:, None]
+        points = points + away * ways[thin] * (1.001 * least - widths[thin])
+    return points
 
 
 def piece(points: np.ndarray, what: str = "a piece", most: int = CORNERS) -> Mesh:
@@ -420,12 +434,11 @@ def _half(corners: np.ndarray, way: np.ndarray, height: float, least: float) -> 
     """The corners of the part of a convex body on the near side of a plane; None when it is thinner than ``least`` anywhere across."""
     points = clipped(corners, way, height)
     try:
-        hull = ConvexHull(points) if len(points) >= 4 else None
+        points = points[ConvexHull(points).vertices] if len(points) >= 4 else points
+        thin = len(points) < 4 or np.ptp(points @ _across(points).T, axis=0).min() < least  # fmt: skip
     except QhullError:
         return None
-    if hull is None or np.ptp(points @ hull.equations[:, :3].T, axis=0).min() < least:
-        return None
-    return points[hull.vertices]
+    return None if thin else points
 
 
 def cut(vertices: np.ndarray, faces: np.ndarray, *, threshold: float, most: int, triangles: int, resolution: int, search: int, seconds: float) -> list[np.ndarray]:  # fmt: skip
