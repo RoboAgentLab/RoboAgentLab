@@ -44,14 +44,15 @@ class Scene:
     left_out: list[dict] = field(default_factory=list)
 
 
-def _room_skins(recording: Recording, labels: Labels, room: Surroundings | None, placed: list[Placed], taken: Taken, drawer) -> dict[str, Skin]:  # fmt: skip
-    """What is seen of the room: the board, the rest of the fused surface, and what is behind it all."""
+def _room_skins(recording: Recording, labels: Labels, room: Surroundings | None, placed: list[Placed], taken: Taken, drawer, corners: int) -> dict[str, Skin]:  # fmt: skip
+    """What is seen of the room: the board, the rest of the fused surface with at most so many ``corners``, and what is
+    behind it all."""
     out, measured = {}, []
     if room is not None:
         pictures = surroundings.chosen(recording, labels.of)
         if room.tops:
             out["board"] = skin.of_board(recording, labels, pictures, taken, room.tops)
-        rest = skin.of_room(recording, pictures, taken, room, [p.vertices for p in placed])  # fmt: skip
+        rest = skin.of_room(recording, pictures, taken, room, [p.vertices for p in placed], corners)  # fmt: skip
         if rest is not None:
             out["surface"] = rest
         measured = [(s.mesh.vertices.astype(np.float64), s.mesh.faces) for s in out.values()]  # fmt: skip
@@ -71,7 +72,9 @@ def build(recording: Recording, labels: Labels, placed: list[Placed], colliders:
     jointed = [p for p in placed if p.way.joint is not None]
     kept = [*single, *jointed]
     most = min(skin.THING_FACES, skin.THINGS_FACES // max(len(kept), 1))
-    skins = {p.thing.name: skin.of_thing(recording, labels, p, track, drawer, most) for p in kept}  # fmt: skip
+    skins = {p.thing.name: skin.of_thing(recording, labels, p, track, drawer, most) for p in single}  # fmt: skip
+    most = min(most, skin.JOINTED_FACES // max(len(jointed), 1))
+    skins |= {p.thing.name: skin.of_thing(recording, labels, p, track, drawer, most) for p in jointed}  # fmt: skip
 
     assets, corners = {}, [np.zeros((1, 3))]
     for p in single:
@@ -87,7 +90,8 @@ def build(recording: Recording, labels: Labels, placed: list[Placed], colliders:
         free = base.MAX_SHAPES - sum(len(colliders[p.thing.name].pieces) for p in kept)
         # The slabs come first, then the rest from the largest to the smallest.
         pieces = [] if room is None else room.pieces[:free]
-        seen = _room_skins(recording, labels, room, placed, taken, drawer)
+        free = skin.CORNERS - sum(len(s.mesh.vertices) for s in skins.values())
+        seen = _room_skins(recording, labels, room, placed, taken, drawer, free)  # fmt: skip
         parts = [(p, colliders[p.thing.name], skins[p.thing.name]) for p in jointed]
         digest = record.of_room(pieces, list(seen.values()), parts, maker)
         assets = {ROOM: (digest, np.eye(4)), **assets}

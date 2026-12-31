@@ -222,7 +222,9 @@ def test_a_drawer_is_a_link_of_the_room(bench, room, tmp_path):
 def test_a_room_of_many_pieces_is_not_drawn_as_those(bench, room, tmp_path):
     rec, _, _, _, _ = bench
     store, colour = AssetStore(tmp_path), lambda v: np.full((len(v), 3), 90, np.uint8)
-    small, large = box_mesh((0.1, 0.1, 0.1)), (room.vertices, room.faces[:3000])
+    # A surface that was thinned has its triangles in no order.
+    mixed = np.random.default_rng(0).permutation(room.faces[:3000])
+    small, large = box_mesh((0.1, 0.1, 0.1)), (room.vertices, mixed)
     skins = [skin._skin(v, f, 64, [], colour(v)) for v, f in (large, small)]
     pieces = (room.pieces * 130)[:130]
     digest = record.of_room(pieces, skins, [], record.Maker(rec, store))
@@ -236,11 +238,27 @@ def test_a_room_of_many_pieces_is_not_drawn_as_those(bench, room, tmp_path):
     touching = [line for line in xml.splitlines() if "<geom " in line and 'contype="0"' not in line]  # fmt: skip
     assert len(touching) == len(pieces)
     assert all('group="3"' in line for line in touching)
-    parts = skins[0].cut(3)
-    corners = [p.mesh.vertices[p.mesh.faces] for p in parts]
-    assert np.array_equal(np.concatenate(corners), skins[0].mesh.vertices[skins[0].mesh.faces])  # fmt: skip
-    ends = [p.mesh.uv[p.mesh.faces] for p in parts]
-    assert np.array_equal(np.concatenate(ends), skins[0].mesh.uv[skins[0].mesh.faces])
+    parts, whole = [p.mesh for p in skins[0].cut(3)], skins[0].mesh
+    rows = lambda m: np.concatenate([m.vertices, m.uv], axis=1)[m.faces].reshape(-1, 15)  # fmt: skip  # noqa: E731
+    in_order = lambda r: r[np.lexsort(r.T)]  # noqa: E731
+    assert np.array_equal(in_order(np.concatenate([rows(p) for p in parts])), in_order(rows(whole)))  # fmt: skip
+    # Side by side they have few corners twice.
+    assert sum(len(p.vertices) for p in parts) < 1.2 * len(whole.vertices)
+
+
+def test_a_surface_with_too_many_corners_is_thinned():
+    pytest.importorskip("fast_simplification")
+    # Little steps: each triangle that faces another way than its neighbour begins a chart, with corners of its own.
+    n = 60
+    x, y = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
+    v = np.stack([0.01 * x, 0.01 * y, 0.02 * ((x + y) % 2)], axis=-1).reshape(-1, 3)
+    a = (n * x + y)[:-1, :-1].ravel()
+    f = np.concatenate([np.stack(t, axis=1) for t in ((a, a + n, a + 1), (a + n, a + n + 1, a + 1))])  # fmt: skip
+    sheet, _ = skin._thinned(v, f, len(f), 512, 10 * len(f))
+    assert len(sheet.faces) == len(f) and len(sheet.vertices) > len(f)
+    fewer, of = skin._thinned(v, f, len(f), 512, len(f))
+    assert len(fewer.vertices) <= len(f) and len(fewer.faces) > len(f) / 4
+    assert fewer.of.max() < len(of) and of.max() < len(v)
 
 
 def test_a_thin_thing_has_an_inertia_that_can_be(tmp_path):

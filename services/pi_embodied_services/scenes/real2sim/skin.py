@@ -22,14 +22,17 @@ from pi_embodied_services.scenes.mesh import Mesh
 from pi_embodied_services.scenes.real2sim import paint, rigid
 from pi_embodied_services.scenes.real2sim.capture import Picture, Recording
 from pi_embodied_services.scenes.real2sim.labels import Labels
-from pi_embodied_services.scenes.real2sim.paint import Photo
+from pi_embodied_services.scenes.real2sim.paint import Photo, Sheet
 from pi_embodied_services.scenes.real2sim.placed import Placed, fewer
 from pi_embodied_services.scenes.real2sim.surroundings import Surroundings
 from pi_embodied_services.scenes.real2sim.track import Track
 from pi_embodied_services.scenes.real2sim.votes import grown
 
-#: The most triangles of one thing, of all things together, and of the room.
-THING_FACES, THINGS_FACES, ROOM_FACES = 16_000, 120_000, 130_000
+#: The most triangles of one thing, of all things together, of the room, and of its doors and drawers together, which are
+#: in one asset with it; and the most corners of all their skins, each of which takes about 100 bytes of the compiled
+#: scene, which may have 32 MB.
+THING_FACES, THINGS_FACES, ROOM_FACES, JOINTED_FACES = 16_000, 120_000, 130_000, 60_000
+CORNERS = 240_000
 #: Pixels along a thing's picture, those of one larger than LARGE (m2), and those of the room's and of what is behind it.
 THING_SIDE, LARGE, LARGE_SIDE, ROOM_SIDE = 512, 0.08, 1024, 2048
 #: The share of a picture a thing has to fill to be painted from it, and how well its mesh has to agree with its outline.
@@ -60,9 +63,12 @@ class Skin:
     seen: float
 
     def cut(self, n: int) -> list[Skin]:
-        """The same in ``n`` parts, or as many as it has triangles, which have one picture."""
+        """The same in ``n`` parts side by side, or as many as it has triangles, which have one picture. A corner that two
+        parts share is there twice."""
+        v, f = self.mesh.vertices, self.mesh.faces
+        along = v[f].mean(axis=1)[:, np.ptp(v, axis=0).argmax()]
         out = []
-        for faces in np.array_split(self.mesh.faces, min(n, len(self.mesh.faces))):
+        for faces in np.array_split(f[along.argsort(kind="stable")], min(n, len(f))):
             used, faces = np.unique(faces, return_inverse=True)
             part = Mesh(self.mesh.vertices[used], faces.reshape(-1, 3), self.mesh.uv[used])  # fmt: skip
             out.append(replace(self, mesh=part))
@@ -83,6 +89,17 @@ def _skin(vertices: np.ndarray, faces: np.ndarray, side: int, photos: list[Photo
     return Skin(sheet.mesh(), *paint.painted(sheet, photos, own))
 
 
+def _thinned(vertices: np.ndarray, faces: np.ndarray, most: int, side: int, corners: int) -> tuple[Sheet, np.ndarray]:  # fmt: skip
+    """The mesh laid out with at most ``most`` triangles, and with fewer when it has more than so many ``corners`` then: one
+    is there once for every chart it is in. Also for each corner of the thinned mesh the nearest one it had."""
+    for share in (1, 0.8, 0.65, 0.5, 0.35):
+        v, f, of = fewer(vertices, faces, int(most * share))
+        sheet = paint.laid_out(v, f, side)
+        if len(sheet.vertices) <= corners:
+            break
+    return sheet, of
+
+
 def _clear(taken: np.ndarray, by: int) -> np.ndarray:
     """The pixels ``by`` or more (of a picture 800 pixels wide) from what is taken and from the picture's edge."""
     return ~grown(np.pad(taken, 1, constant_values=True), by)[1:-1, 1:-1]
@@ -99,7 +116,9 @@ def _area(vertices: np.ndarray, faces: np.ndarray) -> float:
 
 def of_thing(recording: Recording, labels: Labels, p: Placed, track: Track, drawer, most: int = THING_FACES) -> Skin:  # fmt: skip
     """A thing's mesh, in its own frame, painted from the largest and sharpest of the pictures it agrees with."""
-    v, f, of = fewer(p.shape.vertices, p.shape.faces, most)
+    side = LARGE_SIDE if _area(p.shape.vertices, p.shape.faces) > LARGE else THING_SIDE
+    sheet, of = _thinned(p.shape.vertices, p.shape.faces, most, side, most)
+    v, f = sheet.vertices, sheet.faces
     gone = track.gone(p.thing.name)
     best: dict[str | None, list[tuple[float, Photo]]] = {}
     for q in recording.pictures:
@@ -126,8 +145,8 @@ def of_thing(recording: Recording, labels: Labels, p: Placed, track: Track, draw
         group.append((good, photo))
         group.sort(key=lambda g: -g[0])
         del group[HEADS if q.camera.on is None else HANDS :]
-    side = LARGE_SIDE if _area(v, f) > LARGE else THING_SIDE
-    return _skin(v, f, side, [photo for group in best.values() for _, photo in group], p.shape.colours[of])  # fmt: skip
+    photos = [photo for group in best.values() for _, photo in group]
+    return Skin(sheet.mesh(), *paint.painted(sheet, photos, p.shape.colours[of]))
 
 
 # ---------------------------------------------------------------------------
@@ -161,8 +180,9 @@ def of_board(recording: Recording, labels: Labels, pictures: list[Picture], take
     return _skin(v, np.array(faces), side, _of_room(recording, pictures, taken, ON_BOARD, labels))  # fmt: skip
 
 
-def of_room(recording: Recording, pictures: list[Picture], taken: Callable[[Picture], np.ndarray], room: Surroundings, things: list[np.ndarray]) -> Skin | None:  # fmt: skip
-    """The fused surface without the board, near the things and off them. ``things`` are the corners of each."""
+def of_room(recording: Recording, pictures: list[Picture], taken: Callable[[Picture], np.ndarray], room: Surroundings, things: list[np.ndarray], corners: int = CORNERS) -> Skin | None:  # fmt: skip
+    """The fused surface without the board, near the things and off them, with at most so many ``corners``. ``things`` are the
+    corners of each thing."""
     v, f = room.vertices, room.faces
     middle = v[f].mean(axis=1)
     keep = ~room.foreign & ~(room.board[f].any(axis=1) if room.tops else np.zeros(len(f), bool))  # fmt: skip
@@ -178,8 +198,9 @@ def of_room(recording: Recording, pictures: list[Picture], taken: Callable[[Pict
     if not len(f):
         return None
     used, f = np.unique(f, return_inverse=True)
-    v, f, of = fewer(v[used], f.reshape(-1, 3), ROOM_FACES)
-    return _skin(v, f, ROOM_SIDE, _of_room(recording, pictures, taken, ON_ROOM), room.colours[used][of])  # fmt: skip
+    sheet, of = _thinned(v[used], f.reshape(-1, 3), ROOM_FACES, ROOM_SIDE, corners)
+    photos = _of_room(recording, pictures, taken, ON_ROOM)
+    return Skin(sheet.mesh(), *paint.painted(sheet, photos, room.colours[used][of]))
 
 
 def _ball(middle: np.ndarray, far: float, rows: int = 32, cols: int = 64) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
