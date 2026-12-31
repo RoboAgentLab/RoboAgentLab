@@ -91,6 +91,20 @@ def test_what_no_name_finds_is_felt_for(bench):
     assert np.array_equal(got.labels.shows(first.index, made.TAKEN), masks[first.index][made.TAKEN])  # fmt: skip
 
 
+@pytest.mark.parametrize("pictures", [1, 2])
+def test_one_picture_alone_does_not_take_a_thing_far(tmp_path, pictures):
+    """Six centimetres from where a thing is expected, a pixel is part of something as large. Two pictures have it there both, and it
+    may be the thing; one says no more than that another one stands there."""
+    rec, _ = made.make(tmp_path, before=pictures, after=0, times=2)
+    off = np.array([0.045, -0.038, 0.0])
+    box = about(Thing("box", "box"), made.CARTON_AT, made.CARTON, off)
+    g = outlines.found(rec, made.Colours(), [box]).guesses["box"]
+    if pictures == 2:
+        assert g.sure and np.linalg.norm(g.middle - made.CARTON_AT[:3, 3]) < 0.02
+    else:
+        assert not g.sure and np.allclose(g.middle, made.CARTON_AT[:3, 3] + off)
+
+
 def test_like_things_each_get_their_own_place(tmp_path):
     mesh, at = cylinder_mesh(0.02, 0.05, sides=16), [pose((x, y, 0.025)) for x, y in ((-0.06, 0), (0.05, 0.03), (0.05, -0.06))]  # fmt: skip
     colour = (30, 160, 60)

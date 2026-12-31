@@ -49,6 +49,9 @@ BY_DEPTH = 0.2
 #: The most places that are looked into for one thing, the pixels at which a picture has one in view, and the score of an outline that is
 #: as good as any.
 PLACES, IN_VIEW, SURE = 6, 40, 0.7
+#: How well what a pixel is part of has to do for a thing, by its size and by how near it is to where the thing is expected: on average over
+#: the pictures, and where one picture alone has it in view.
+DOES, ALONE = 0.18, 0.7
 
 
 @dataclass(frozen=True)
@@ -394,7 +397,8 @@ def _same(s: Sighting, g: Guess) -> bool:
 
 def felt(guesses: list[Guess], recording: Recording, segmenter: Segmenter, pictures: list[Picture], until: Mapping[str, float], skip: Iterable[str] = ()) -> list[Guess]:  # fmt: skip
     """The guesses, those that are not sure looked for by pixels: a grid of them about the place each is expected at, in up to six
-    pictures. What comes out has to have its size, and to be in one place in all of them."""
+    pictures. What comes out has to have its size, and to be in one place in all of them; where one picture alone could show it, to be
+    nearly where it is expected: what stands beside that place may be another of its kind."""
     known = [g for g in guesses if g.sure]
     lost = [j for j, g in enumerate(guesses) if not g.sure and g.thing.movable and g.thing.name not in skip]  # fmt: skip
     if not lost:
@@ -432,9 +436,10 @@ def felt(guesses: list[Guess], recording: Recording, segmenter: Segmenter, pictu
                     near = worth * math.exp(-float(((shift - at) ** 2).sum()) / (2 * 0.010**2))  # fmt: skip
                     by[k] = max(by.get(k, 0.0), near)
                 share, seen = sum(by.values()) / max(asked[j], 1), sum(x > 0.05 for x in by.values())  # fmt: skip
-                if seen >= min(2, asked[j]) and (best is None or share > best[0]):
+                enough = share >= (DOES if asked[j] > 1 else ALONE)
+                if enough and seen >= min(2, asked[j]) and (best is None or share > best[0]):  # fmt: skip
                     best = share, j, at, seen
-        if best is None or best[0] < 0.18:
+        if best is None:
             break
         _, j, at, seen = best
         near = [s for _, s, _ in found[j] if np.linalg.norm(s - at) < BESIDE]
