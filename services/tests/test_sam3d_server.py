@@ -16,6 +16,7 @@ and what a call refuses. The model itself needs a GPU, its packages and its gate
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -139,3 +140,25 @@ def test_without_its_folders_the_server_says_what_is_missing(tmp_path):
 def test_the_install_script_is_well_formed():
     script = Path(S.__file__).parent / "sam3d_install.sh"
     assert subprocess.run(["bash", "-n", script]).returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "weights", "said"),
+    [
+        ("https://mirror.example", ["--weights"], "come from huggingface.co alone"),
+        (
+            "https://huggingface.co.example",
+            ["--weights"],
+            "come from huggingface.co alone",
+        ),
+        ("https://huggingface.co/", ["--weights"], "is not an executable python"),
+        ("", ["--weights"], "is not an executable python"),
+        ("https://mirror.example", [], "is not an executable python"),
+    ],
+)
+def test_gated_weights_come_through_no_mirror(tmp_path, endpoint, weights, said):
+    script = Path(S.__file__).parent / "sam3d_install.sh"
+    given = ["bash", script, tmp_path / "python", tmp_path / "made", *weights]
+    run = subprocess.run(given, env={**os.environ, "HF_ENDPOINT": endpoint}, capture_output=True, text=True)  # fmt: skip
+    assert run.returncode == 1 and said in run.stderr
+    assert not list(tmp_path.iterdir())

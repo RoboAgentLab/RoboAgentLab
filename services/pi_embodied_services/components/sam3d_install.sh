@@ -12,7 +12,8 @@
 # - PyTorch3D and nvdiffrast, compiled for TORCH_CUDA_ARCH_LIST (default: the visible GPUs) with the nvcc of CUDA_HOME, which
 #   must match torch's CUDA major version;
 # - with --weights, <dir>/weights: the checkpoints (Hugging Face facebook/sam-3d-objects, 12 GB). They are gated: ask for them at
-#   https://huggingface.co/facebook/sam-3d-objects, and set HF_TOKEN to a token of the account that was let in.
+#   https://huggingface.co/facebook/sam-3d-objects, and set HF_TOKEN to a token of the account that was let in. They come from
+#   huggingface.co alone: with HF_ENDPOINT set to anything else, --weights is refused before anything is installed.
 #
 # Licences: SAM 3D Objects, code and weights, is under Meta's SAM License; nvdiffrast is under NVIDIA's Source Code License,
 # for research and evaluation only (scenes/real2sim uses it for --device cuda; SAM 3D Objects for textures, which the
@@ -40,6 +41,13 @@ KAOLIN_LINKS=${KAOLIN_LINKS:-https://nvidia-kaolin.s3.us-east-2.amazonaws.com/to
 
 die() { echo "sam3d_install.sh: $*" >&2; exit 1; }
 note() { echo "== $*"; }
+HUB=https://huggingface.co
+if [ "$WEIGHTS" = --weights ]; then
+	case ${HF_ENDPOINT:-$HUB} in
+	"$HUB" | "$HUB/") ;;
+	*) die "the weights of $WEIGHTS_REPO are gated and come from huggingface.co alone: unset HF_ENDPOINT, or leave --weights out" ;;
+	esac
+fi
 run() {
 	printf '+'
 	printf ' %q' "$@"
@@ -121,9 +129,9 @@ fi
 "$PY" -c 'import torch, xformers, spconv, kaolin, pytorch3d, utils3d, moge, nvdiffrast.torch; print("SAM 3D Objects: its packages import, torch", torch.__version__)'
 
 if [ "$WEIGHTS" = --weights ]; then
-	run "$PY" -c 'import sys; from huggingface_hub import snapshot_download as d; d(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3], allow_patterns=["checkpoints/*", "LICENSE"])' \
+	run env HF_ENDPOINT="$HUB" "$PY" -c 'import sys; from huggingface_hub import snapshot_download as d; d(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3], allow_patterns=["checkpoints/*", "LICENSE"])' \
 		"$WEIGHTS_REPO" "$WEIGHTS_REV" "$DIR/weights" ||
-		die "download of $WEIGHTS_REPO failed (it is gated: ask for it at https://huggingface.co/$WEIGHTS_REPO and set HF_TOKEN; HF_ENDPOINT names a mirror)"
+		die "download of $WEIGHTS_REPO failed (it is gated: ask for it at $HUB/$WEIGHTS_REPO and set HF_TOKEN)"
 	[ -s "$DIR/weights/checkpoints/pipeline.yaml" ] || die "$WEIGHTS_REPO@$WEIGHTS_REV has no checkpoints/pipeline.yaml"
 fi
 

@@ -76,7 +76,7 @@
 #   sam3d           [real2sim] py3.10 and SAM 3D Objects with a torch 2.6 for CUDA 12.4 (components/sam3d_install.sh; needs
 #                   nvcc: PyTorch3D and nvdiffrast are compiled; SAM License and NVIDIA's non-commercial one) for
 #                   components/sam3d_server.py; scenes/real2sim run from this venv draws on the GPU (--device cuda)
-#                   --weights: facebook/sam-3d-objects (gated, 12 GB)
+#                   --weights: facebook/sam-3d-objects (gated, 12 GB, from huggingface.co alone: refused with another HF_ENDPOINT)
 #
 # Defaults: --venv services/.venv-<target>, --weights-dir $PI_EMBODIED_WEIGHTS (default
 # ~/.cache/pi-embodied), assets under the same directory; relative paths are taken from the current
