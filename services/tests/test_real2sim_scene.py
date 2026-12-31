@@ -133,7 +133,7 @@ def test_what_a_joint_lets_a_thing_do():
 def test_a_recording_becomes_a_scene_of_meshes(bench, room, at_once, tmp_path):
     rec, labels, placed, colliders, followed = bench
     store = AssetStore(tmp_path)
-    got = scene.build(rec, labels, placed, colliders, followed, room, store, drawer=render.Cpu(), model="SAM 3D Objects")  # fmt: skip
+    got = scene.build(rec, labels, placed, colliders, followed, room, store, drawer=render.Cpu(), model="hub/sam-3d")  # fmt: skip
     json.dumps([got.spec, got.things, got.room, got.left_out])
     whole = spec.load(json.dumps(got.spec), store)
     assert [a["name"] for a in whole.assets] == ["room", made.TAKEN, made.STAYS]
@@ -143,7 +143,7 @@ def test_a_recording_becomes_a_scene_of_meshes(bench, room, at_once, tmp_path):
     # Nothing in it is a primitive but the ground.
     assert 'type="box"' not in text and 'type="cylinder"' not in text
     can = whole.assets[1]
-    assert can["spec"]["mount"] == "standing" and can["spec"]["source"]["made"]["model"] == "SAM 3D Objects"  # fmt: skip
+    assert can["spec"]["mount"] == "standing" and can["spec"]["source"]["made"]["model"] == "hub sam-3d"  # fmt: skip
     body = can["spec"]["links"][0]
     # Its frame is upright under it, and its mass that of its volume of metal.
     corners = np.concatenate([g["points"] for g in body["geoms"]])

@@ -51,6 +51,8 @@ class Maker:
 
     def source(self, model: str | None) -> dict:
         sha = self.recording.sha256
+        # A hub's models have a slash in their names, and a record's text takes none.
+        model = model and plain_text(model)
         made = {"provider": "real2sim", "model": model, "inputs": {"recording": sha}}
         return {"format": "views", "sha256": sha, "made": made}
 
