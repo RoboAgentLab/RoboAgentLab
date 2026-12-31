@@ -279,8 +279,9 @@ class Job:
             "options": {o: getattr(self.args, o) for o in OPTIONS},
         }  # fmt: skip
         kept.write(self.out / "spec.json", raw)
-        kept.write(self.stages / "scene.json", _text({"shift": built.shift.tolist()}))
         kept.write(self.out / "reconstruction.json", _text(account))
+        # Last: with this one there the stage is done.
+        kept.write(self.stages / "scene.json", _text({"shift": built.shift.tolist()}))
 
     def replayed(self) -> bool:
         """There is a replay, and of these grippers."""
