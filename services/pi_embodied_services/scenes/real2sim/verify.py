@@ -66,6 +66,8 @@ PADS = ("pad_0", "pad_1")
 CARRIER = (1.0, 0.01)
 #: The most it pushes and turns with (N, N m), and how stiffly it follows its way (1/s), whose speed is evened over so many steps.
 PUSHES, TWISTS, FOLLOWS, EVENED = 80.0, 8.0, 150.0, 20
+#: How much faster than its way it goes to come back to that (m/s, rad/s): any faster, and it could not stop there with what it has.
+BACK = (0.5, 5.0)
 #: The time the gear between the fingers takes, and a tie (s).
 GEARED, HELD = 0.004, 0.006
 #: The radius of the point distances are measured from (m).
@@ -326,6 +328,8 @@ class _World:
             carrier = spec.worldbody.add_body(name=f"pi_{name}", **place)
             carrier.add_freejoint()
             carrier.mass, carrier.inertia, carrier.explicitinertial = CARRIER[0], [CARRIER[1]] * 3, True  # fmt: skip
+            # Left out, the middle of its weight is as far from the gripper as that is from the world.
+            carrier.ipos, carrier.iquat = [0, 0, 0], [1, 0, 0, 0]
             own, fit = _fitted(hand, gripper)
             frame = carrier.add_frame(pos=fit[:3, 3], quat=export.quaternion(fit[:3, :3]))  # fmt: skip
             spec.attach(own, prefix=f"pi_{name}/", frame=frame)
@@ -387,18 +391,22 @@ class _World:
             self.mujoco.mju_quat2Mat(turn, place[3:])
             off = Rotation.from_matrix(turn.reshape(3, 3).T @ at[:3, :3]).as_rotvec()
             off = np.concatenate([at[:3, 3] - place[:3], off])
-            want[k] = FOLLOWS**2 * off + 2 * FOLLOWS * (speed - data.qvel[k])
+            back = FOLLOWS / 2 * off
+            for part, most in zip((slice(3), slice(3, 6)), BACK):
+                back[part] /= max(float(np.linalg.norm(back[part])) / most, 1.0)
+            want[k] = 2 * FOLLOWS * (speed + back - data.qvel[k])
         self.mujoco.mj_mulM(model, data, force, want)
         short = []
         for name in ways:
             k = self.grips[name].dof
-            for part, most in ((slice(k, k + 3), PUSHES), (slice(k + 3, k + 6), TWISTS)):  # fmt: skip
-                needs = float(np.linalg.norm(force[part]))
-                if needs > most:
-                    force[part] *= most / needs
-                    short.append(name)
-                # What holds it up against its own weight is not part of that.
-                data.qfrc_applied[part] = force[part] + data.qfrc_bias[part]
+            k = slice(k, k + 3), slice(k + 3, k + 6)
+            needs = max(float(np.linalg.norm(force[p])) / most for p, most in zip(k, (PUSHES, TWISTS)))  # fmt: skip
+            if needs > 1:
+                short.append(name)
+            for part in k:
+                # Less of the push takes as much less of the turn: its weight is beside the place it is pushed at, and the one alone would
+                # set it spinning. What holds it up against its own weight is not part of that.
+                data.qfrc_applied[part] = force[part] / max(needs, 1.0) + data.qfrc_bias[part]  # fmt: skip
         return short
 
     def grip(self, name: str, width: float, shut: float, most: float) -> None:

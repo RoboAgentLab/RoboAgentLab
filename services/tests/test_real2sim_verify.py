@@ -174,11 +174,45 @@ def test_a_gripper_does_not_press_a_thing_through_the_board(bench):
     run = verify.replay(whole, moved, alone)
     got = verify.report(run, alone)
     assert got["whole"] and got["held_up_s"]["right"] > 0.8
-    # The tips of the pads are 1.5 cm below their middles, which were to be 4 cm below the top.
-    assert got["behind_mm"]["right"] == pytest.approx(55, abs=8)
-    # The carton gives, as things do in MuJoCo, and is not pressed through the board, which is 3 cm thick.
+    # The carton gives, as things do in MuJoCo: once it leans, a mesh stands on one corner at a time. It is not pressed through the board,
+    # which is 3 cm thick.
     carton = run.things[made.STAYS][:, 2, 3]
-    assert (carton - carton[0]).min() > -0.022
+    gives = 1000 * (carton[0] - carton.min())
+    assert gives < 22
+    # The tips of the pads are 1.5 cm below their middles, which were to be 4 cm below the top.
+    assert 55 - gives - 2 < got["behind_mm"]["right"] < 56
+
+
+def test_what_a_gripper_hangs_on_has_its_weight_at_the_gripper(bench):
+    whole, rec, _, _ = bench
+    world = verify._World(whole, rec, {"right": verify.BARE}, 0.0)
+    world.mujoco.mj_forward(world.model, world.data)
+    k, at = world.grips["right"].body, rec.grippers["right"].at(0.0)[:3, 3]
+    assert np.linalg.norm(at) > 0.2
+    # Beside it, what turns the gripper would have to swing that weight about.
+    assert np.allclose(world.data.xpos[k], at) and np.allclose(world.data.xipos[k], at)
+
+
+@pytest.mark.parametrize("jump", [0.03, 0.15])
+def test_a_jump_of_the_track_does_not_throw_the_gripper_off(bench, jump):
+    whole, rec, followed, _ = bench
+    # The tracker has the gripper elsewhere for a moment in the middle of the hold, and turned.
+    hand, middle = rec.grippers["right"], (made.FROM_S + made.TO_S) / 2
+    lost = np.abs(hand.time_s - middle) < 0.06
+    base = hand.base.copy()
+    base[lost] = base[lost] @ rigid.motion([0.0, 4 * jump, 0.0], [jump, 0.0, 0.0])
+    moved = rec.moved(np.eye(4))
+    moved.grippers = {"right": replace(hand, base=base)}
+    run = verify.replay(whole, moved, followed)
+    off = rigid.inverse(hand.at(run.time_s)) @ run.grippers["right"]
+    far, turned = np.linalg.norm(off[:, :3, 3], axis=1), rigid.angle(off)
+    # It goes hardly farther than there, and is back as fast as it may go.
+    assert 0.5 * jump < far.max() < 1.35 * jump and turned.max() < 1.5 * 4 * jump
+    after = run.time_s > middle + 0.06 + 1.35 * jump / verify.BACK[0] + 0.1
+    assert far[after].max() < 0.002
+    got = verify.report(run, followed)
+    assert got["whole"] and 0 < got["held_up_s"]["right"] < 0.3
+    assert got["carried_s"] == got["held_s"] and got["places"][0]["end_mm"] < 1
 
 
 def test_what_the_fingers_miss_is_not_carried(bench):
