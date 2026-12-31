@@ -1250,9 +1250,12 @@ policy was trained on opening one.
 a scene of their meshes, which the scene job above compiles and audits as it does any spec.
 
 ```bash
-services/setup.sh real2sim          # the job's own venv (CoACD, fast-simplification, MuJoCo)
-services/setup.sh sam3d --weights   # SAM 3D Objects, on a GPU; the outlines are by the SAM 3 of the robots
-node packages/embodied/src/scripts/real2sim.mjs <dir> --recording <dir> --things things.json --assets <store> \
+services/setup.sh real2sim && source services/.venv-real2sim/pi-embodied.env   # the job's own venv (CoACD, fast-simplification, MuJoCo)
+services/setup.sh sam3d --weights && source services/.venv-sam3d/pi-embodied.env   # SAM 3D Objects, on a GPU, and the job, which draws there (--device cuda)
+# The two servers, each in a shell of its own. SAM 3 is the one of the robots, from a venv with [sam3]
+SAM3_CHECKPOINT_PATH=/ckpt/sam3/sam3.pt python -m pi_embodied_services.components.sam3_server --port 18300
+$PI_EMBODIED_SAM3D_PYTHON -m pi_embodied_services.components.sam3d_server --port 18930
+node packages/embodied/src/scripts/real2sim.mjs <dir> --recording <dir> --things things.json --assets <store> --device cuda \
   --sam3 http://127.0.0.1:18300 --sam3d http://127.0.0.1:18930 --store <records> --text
 ```
 
