@@ -205,6 +205,7 @@ def test_a_shape_that_stood_otherwise_at_first_starts_from_there(bench):
     assert off_mm("carton", right_way.points) < 3
 
 
+@pytest.mark.timeout(300)
 def test_something_beside_a_thing_was_taken_for_it(bench):
     rec, got = bench
     n, other = got.labels.number("can"), got.labels.number("carton")
@@ -240,6 +241,7 @@ def test_hands_whose_pictures_agree_with_nothing_change_no_shape(bench):
     assert off_mm("can", found.points) < 3
 
 
+@pytest.mark.timeout(300)
 def test_what_swung_between_the_pads_is_found_there(bench):
     """By the gripper's track the can is upright between the pads; in the pictures it is turned by 50 degrees about the line from one to the
     other."""
