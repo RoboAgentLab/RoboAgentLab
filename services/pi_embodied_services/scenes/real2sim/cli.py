@@ -108,7 +108,8 @@ class Job:
         known = corrections.parse(self.said) if self.said else corrections.Corrections()
         self.things, self.known = known.of(self.things, self.recording), known
         self.drawer = render.drawer(args.device)
-        self.workers = 1 if args.device == "cuda" else args.workers
+        # The graphics card's drawer stays in this process, and with it what draws.
+        self.drawers = 1 if args.device == "cuda" else args.workers
         self.order = [_named(s, n) for n in range(1, args.rounds + 1) for s in ROUND] + list(AFTER)  # fmt: skip
         for option in ("until", "again"):
             if (stage := getattr(args, option)) not in (None, *self.order):
@@ -195,7 +196,7 @@ class Job:
         if self.ends(b):
             return None
         candidates: dict[str, list[Candidate]] = {k: s["candidates"] for k, s in shaped.items()}  # fmt: skip
-        placing = self.done(c, lambda: place.of(self.recording, got, candidates, self.drawer, workers=self.workers))  # fmt: skip
+        placing = self.done(c, lambda: place.of(self.recording, got, candidates, self.drawer, workers=self.drawers))  # fmt: skip
         return None if self.ends(c) else (got, shaped, placing)
 
     # -- the rest --------------------------------------------------------------------
@@ -220,7 +221,7 @@ class Job:
         here = self.recording.moved(placing.level)
         soles = [place.foot_part(p.vertices)[:, :2] for p in placing.things if p.account.get("stands_on") == "board"]  # fmt: skip
         labels, hard = ground.boards(here, got.labels, soles, self.segmenter)
-        found = surroundings.found(here, labels, placing.things, colliders, track, self.drawer, hard=hard, patience=self.args.patience, workers=self.workers)  # fmt: skip
+        found = surroundings.found(here, labels, placing.things, colliders, track, self.drawer, hard=hard, patience=self.args.patience, workers=self.args.workers)  # fmt: skip
         return {"labels": labels, "surroundings": found}
 
     def scene(self, got: Outlines, shaped: dict, placing: Placing, colliders: dict[str, Collider], track: Track, room: dict) -> None:  # fmt: skip
@@ -301,7 +302,7 @@ class Job:
             return self.stages / "track.json"
         jobs = [(p, self.args.patience) for p in placing.things]
         names = [p.thing.name for p in placing.things]
-        colliders = self.done("colliders", lambda: dict(zip(names, each(_collider, jobs, self.workers))))  # fmt: skip
+        colliders = self.done("colliders", lambda: dict(zip(names, each(_collider, jobs, self.args.workers))))  # fmt: skip
         if self.ends("colliders"):
             return self.stages
         room = self.done("room", lambda: self.room(got, placing, colliders, track))

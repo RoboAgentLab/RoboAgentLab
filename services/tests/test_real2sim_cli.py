@@ -10,7 +10,7 @@ import pytest
 import real2sim_recording as made
 
 from pi_embodied_services.scenes import gen
-from pi_embodied_services.scenes.real2sim import cli, kept, rigid
+from pi_embodied_services.scenes.real2sim import cli, kept, render, rigid
 
 #: Every stage is run for what it is, and a slow machine takes minutes over them.
 pytestmark = pytest.mark.timeout(900)
@@ -61,6 +61,17 @@ def test_a_stage_that_is_done_is_not_made_again(folder, capsys):
     assert not (folder / "out" / "replay.json").exists()
     last = {p.name: p.stat().st_mtime_ns for p in stages.iterdir()}
     assert {n for n in when if last[n] != again[n]} == {"run.json", "track.json", "track.npz", "colliders.npz", "room.npz"}  # fmt: skip
+
+
+def test_only_what_draws_is_kept_to_one_process_by_a_graphics_card(folder, monkeypatch):  # fmt: skip
+    seen, place, room = {}, cli.place.of, cli.surroundings.found
+    monkeypatch.setattr(cli.render, "drawer", lambda device: render.Cpu())
+    monkeypatch.setattr(cli.place, "of", lambda *a, workers: seen.update(place=workers) or place(*a))  # fmt: skip
+    monkeypatch.setattr(cli, "each", lambda f, jobs, workers: seen.update(colliders=workers) or [f(*j) for j in jobs])  # fmt: skip
+    monkeypatch.setattr(cli.surroundings, "found", lambda *a, workers, **k: seen.update(room=workers) or room(*a, **k))  # fmt: skip
+    more = "--device", "cuda", "--workers", "3", "--until", "room", "--again", "place"
+    assert run(folder, *more)[0] == 0
+    assert seen == {"place": 1, "colliders": 3, "room": 3}
 
 
 def test_a_folder_of_another_run_is_refused(folder, capsys):
