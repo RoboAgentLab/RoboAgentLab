@@ -302,6 +302,23 @@ def _foot(f: place.Found, sd: float = 0.002) -> ground.Foot:
     return ground.Foot(f.thing.name, np.r_[points[:, :2].mean(axis=0), points[:, 2].min()], sd, 0.95)  # fmt: skip
 
 
+def test_a_slab_is_no_sheet_however_well_it_fits(bench, monkeypatch):
+    rec, got = bench
+    way, sheet, slab = got.ways["carton"], (0.15, 0.14, 0.0016), (0.15, 0.14, 0.010)
+    tall = np.log([1.1, 1.1, 1.6])
+
+    def fitted(candidate, thing, pictures, drawer):
+        size, stretch, score = candidate
+        f = _found(thing.name, box_mesh(size), np.eye(4), kind=thing.kind)
+        return replace(f, stand=replace(f.stand, size=stretch), score=score)
+
+    monkeypatch.setattr(place, "fitted", fitted)
+    both = [(slab, tall, 0.96), (sheet, np.zeros(3), 0.90)]
+    for kind, tries, best in (("sheet", both, 0.90), ("free", both, 0.96), ("sheet", both[:1], 0.96)):  # fmt: skip
+        f = place._best(rec, got.labels, Thing("carton", "slip", kind=kind), way, tries, DRAWER)  # fmt: skip
+        assert f.score == best
+
+
 def test_what_a_thing_lies_over():
     box = _found("box", box_mesh((0.3, 0.2, 0.05)), pose((0, 0, 0.025)))
     cup = _found("cup", cylinder_mesh(0.03, 0.08, sides=24), pose((0.05, 0, 0.095)))

@@ -565,6 +565,11 @@ def by_the_grasp(recording: Recording, labels: Labels, f: Found, way: Way, s: St
     return rigid.about(s.at, Rotation.from_matrix(turn).as_rotvec(), shift), {"by_the_grasp": said}  # fmt: skip
 
 
+def _flat(size: np.ndarray) -> bool:
+    """Whether something of a size along its own axes may be a sheet."""
+    return bool(min(size) <= SHEET_AT_MOST and np.sort(size)[1] >= FLAT * min(size))
+
+
 def _made(f: Found, s: Stand) -> tuple[Shape, np.ndarray, dict]:
     """The shape in its true size about its middle, and the scene from that."""
     v = (f.candidate.shape.vertices - f.middle) * np.exp(s.size)
@@ -572,7 +577,7 @@ def _made(f: Found, s: Stand) -> tuple[Shape, np.ndarray, dict]:
     v, pose = v - middle, s.pose @ rigid.motion(shift=middle)
     size = np.ptp(v, axis=0)
     axis, said = int(size.argmin()), {}
-    if f.thing.kind == "sheet" and SHEET < size[axis] <= SHEET_AT_MOST and np.sort(size)[1] >= FLAT * size[axis]:  # fmt: skip
+    if f.thing.kind == "sheet" and SHEET < size[axis] and _flat(size):
         # It keeps its under side.
         up = 1 if pose[2, axis] > 0 else -1
         pose[:3, 3] -= pose[:3, axis] * up * (size[axis] - SHEET) / 2
@@ -595,6 +600,9 @@ def _best(recording: Recording, labels: Labels, thing: Thing, way: Way, candidat
         said = _said(p, s)
         return Found(thing, candidates[0], middle, own, faces, s, pictures, p.views, 0, said["overlap_fair"], said)  # fmt: skip
     got = [f for c in candidates if (f := fitted(c, thing, pictures, drawer)) is not None]  # fmt: skip
+    if thing.kind == "sheet":
+        # A slab fits the outlines of a paper that bends up a little better than any sheet does.
+        got = [f for f in got if _flat(np.ptp(f.own, axis=0) * np.exp(f.stand.size))] or got  # fmt: skip
     return max(got, key=lambda f: f.score, default=None)
 
 
