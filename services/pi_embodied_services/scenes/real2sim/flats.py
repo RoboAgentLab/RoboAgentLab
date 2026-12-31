@@ -3,8 +3,9 @@
 Planes are found one after another in the points and normals of the fused surface. Each is cut to the outline the surface
 really has there. Every place between its seen parts is put to all the pictures: it stays open only where they look through it,
 and what a hand, a thing, a shadow or a bare dark top hides is filled. The outline is then cut into convex parts, and each of
-them is a slab whose free side is the plane. (Planes for what is flat and pieces for the rest: EmbodiedSWE, StageCraft,
-LiteReality-Agent and HomeBody take fused depth apart in this way.)
+them is a slab whose free side is the plane. (Planes for what is flat and pieces for the rest: EmbodiedSWE, StageCraft and
+LiteReality-Agent take fused depth apart in this way. HomeBody gives the flat parts of a room it has as a mesh thin boxes, and the
+others their hulls.)
 
 An outline is a raster here: rows and columns of small square cells along two directions of its plane.
 """
