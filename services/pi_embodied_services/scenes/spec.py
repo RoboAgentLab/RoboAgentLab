@@ -32,7 +32,7 @@ that is not finite or is outside its bounds, more than :data:`MAX_BODIES` bodies
 :data:`FORMAT`.
 
 ``assets`` (it may be left out) places articulated objects (``infra/gen_asset``), at most
-:data:`MAX_ASSETS`, each as
+:data:`MAX_ASSETS` (in a spec of version 2 :data:`MAX_WIDE_ASSETS`), each as
 
     {"name": "cupboard", "pos": [0.5, 0.0, 0.0], "quat": [1, 0, 0, 0], "spec": {<an asset spec>}}
 

@@ -1010,8 +1010,8 @@ masses and joints of both against MuJoCo's model and read the USD with OpenUSD's
 The module is `partial`. Not covered: variants that differ in how many things they hold, a check of what a camera sees
 of a variant, reading a USD or an SDF scene, rooms that are no rectangles, stairs, ceilings, door leaves and panes, maps
 other than the base colour (normals, roughness), and a floor plan or a room's furniture chosen by a model: the launcher's prompt
-does not offer rooms or materials. A scene reconstructed from
-views is `infra/real2sim`'s, below. A model is asked once per scene: the fixes of a failed one are not sent back to it. The launcher's `--model` path is tested with a stand-in for pi: no layout written by a model was
+does not offer rooms or materials. A scene made from
+a recording is `infra/real2sim`'s, below. A model is asked once per scene: the fixes of a failed one are not sent back to it. The launcher's `--model` path is tested with a stand-in for pi: no layout written by a model was
 generated or audited here.
 
 `infra/gen_asset` (`src/infra/gen-asset.ts`, the services' `scenes/asset_spec.py`, `scenes/asset_check.py`) makes
