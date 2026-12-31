@@ -19,6 +19,7 @@ Needs MuJoCo.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -111,8 +112,9 @@ class Hand:
     jaws: tuple[Jaw, Jaw]
     #: Bare pads, which stand where the recording has them at each opening.
     bare: bool = False
-    #: What it was made from, for the account.
+    #: What it was made from, for the account, and the digest that tells it from others (:func:`_digest`).
     of: str = "its two pads alone"
+    sha256: str | None = None
 
 
 def _as_pad(geom, friction=PAD_FRICTION) -> None:
@@ -158,7 +160,8 @@ def load(path: str | Path) -> Hand:
     path = Path(path)
     if path.stat().st_size > FILE_BYTES:
         raise SpecError(f"{path.name} is over {FILE_BYTES} bytes")
-    body = base.parse(path.read_bytes(), FILE_BYTES)
+    raw = path.read_bytes()
+    body = base.parse(raw, FILE_BYTES)
     base._object(body, "the gripper", ("model", "base", "jaws"), ("pads", "pad_friction"))  # fmt: skip
     jaws, pads = body["jaws"], body.get("pads", [])
     friction = base._vector(body.get("pad_friction", list(PAD_FRICTION)), "pad_friction", 3, 0, 5)  # fmt: skip
@@ -179,7 +182,17 @@ def load(path: str | Path) -> Hand:
             raise SpecError(f"{at}.at must be rows of [opening, position] by rising opening, in which the joint moves")  # fmt: skip
         out.append(Jaw(given["joint"], rows, base._number(given.get("arm", 1.0), f"{at}.arm", 1e-3, 10)))  # fmt: skip
     model = path.parent / body["model"]
-    return Hand(lambda gripper: _own(model, gripper, body["base"], out, pads, friction), body["base"], tuple(out), False, path.name)  # fmt: skip
+    return Hand(lambda gripper: _own(model, gripper, body["base"], out, pads, friction), body["base"], tuple(out), False, path.name, _digest(raw, model))  # fmt: skip
+
+
+def _digest(raw: bytes, path: Path) -> str:
+    """The SHA-256 of a gripper's file and of the model it names with its meshes, as MuJoCo compiles it."""
+    import mujoco
+
+    model = mujoco.MjModel.from_xml_path(str(path))
+    whole = np.zeros(mujoco.mj_sizeModel(model), np.uint8)
+    mujoco.mj_saveModel(model, None, whole)
+    return hashlib.sha256(raw + whole.tobytes()).hexdigest()
 
 
 def _own(path: Path, gripper: Gripper, top: str, jaws: list[Jaw], pads: list[str], friction: list[float]):  # fmt: skip

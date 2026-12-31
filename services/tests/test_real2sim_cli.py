@@ -90,6 +90,60 @@ def test_a_folder_of_another_run_is_refused(folder, capsys):
     assert "corrections.drop has cup" in capsys.readouterr().err
 
 
+GRIPPER = """<mujoco><worldbody><body name="palm">
+  <body name="a"><joint name="a" type="slide" axis="0 1 0"/><geom type="mesh" mesh="finger"/></body>
+  <body name="b"><joint name="b" type="slide" axis="0 1 0"/><geom type="mesh" mesh="finger"/></body>
+</body></worldbody><asset><mesh name="finger" file="finger.obj"/></asset></mujoco>
+"""
+
+
+def test_the_replay_of_another_gripper_is_made_anew(folder, monkeypatch):
+    pytest.importorskip("mujoco")
+    out, hand = folder / "out", folder / "hand"
+    hand.mkdir()
+    corners = "v 0 0 0\nv {} 0 0\nv 0 0.01 0\nv 0 0 0.05\n"
+    sides = "f 1 3 2\nf 1 2 4\nf 2 3 4\nf 3 1 4\n"
+    jaws = [{"joint": j, "at": [[0.0, 0.0], [0.1, s]]} for j, s in (("a", 0.05), ("b", -0.05))]  # fmt: skip
+    body = {"model": "gripper.xml", "base": "palm", "jaws": jaws}
+    (hand / "finger.obj").write_text(corners.format(0.01) + sides)
+    (hand / "gripper.xml").write_text(GRIPPER)
+    (hand / "gripper.json").write_text(json.dumps(body))
+
+    # The scene and what goes on in it are another test's: here a stand-in is made of either, and it is counted.
+    def scene(self, *_):
+        room = {"version": 1, "name": "bench", "world": {"size": [2, 2, 1]}, "bodies": []}  # fmt: skip
+        (out / "spec.json").write_text(json.dumps(room))
+        (out / "stages" / "scene.json").write_text(json.dumps({"shift": np.eye(4).tolist()}))  # fmt: skip
+
+    drove = []
+    monkeypatch.setattr(cli.Job, "scene", scene)
+    monkeypatch.setattr(cli.base, "load", lambda raw, store: None)
+    monkeypatch.setattr(cli.verify, "replay", lambda *_, hands, tied: drove.append(set(hands)))  # fmt: skip
+    seconds = {"carried_s": 1.0, "held_s": 1.0, "on_its_way_s": 1.0}
+    monkeypatch.setattr(cli.verify, "report", lambda run, track: seconds)
+
+    def drives(*more) -> list[set]:
+        drove.clear()
+        assert run(folder, *more)[0] == 0
+        return drove[:]
+
+    own = "--gripper", f"right={hand / 'gripper.json'}"
+    assert drives() == [set(), set()]
+    assert drives() == []
+    assert drives(*own) == [{"right"}] * 2
+    assert drives(*own) == []
+    # Another file, and another mesh in the model that it names.
+    (hand / "gripper.json").write_text(json.dumps({**body, "pad_friction": [1.3, 0.007, 0.0002]}))  # fmt: skip
+    assert drives(*own) == [{"right"}] * 2
+    (hand / "finger.obj").write_text(corners.format(0.02) + sides)
+    assert drives(*own) == [{"right"}] * 2
+    assert drives(*own) == []
+    assert drives() == [set(), set()]
+    # A name that the recording does not have is said before anything is made.
+    assert run(folder, "--gripper", "left=gripper.json", "--again", "outlines")[0] == 1
+    assert (out / "stages" / "outlines.npz").exists()
+
+
 def test_the_track_is_in_the_recordings_own_world(folder):
     text = json.loads((folder / "out" / "stages" / "track.json").read_text())
     assert [s["mode"] for s in text["things"]["can"]["segments"]] == [

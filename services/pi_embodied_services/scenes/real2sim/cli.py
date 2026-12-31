@@ -24,7 +24,8 @@ was, on another machine too. ``--until`` ends after a stage. ``--again`` makes a
 another list, other corrections or other options is refused. With more ``--rounds`` the first three stages are gone through again (as ``outlines-2`` and so
 on), now that the things' own shapes tell them from their like beside them; what is seen as before keeps its shapes.
 
-``--gripper`` gives a model for the replay (``verify.py`` states its format); a gripper without one is its two pads. ``--device cuda`` draws
+``--gripper`` gives a model for the replay (``verify.py`` states its format); a gripper without one is its two pads. A replay by another
+model than this run's is made anew. ``--device cuda`` draws
 through nvdiffrast, in one process whatever ``--workers`` says. ``--patience`` gives CoACD that many times as long
 for each cut as it has: some seconds of two processors, whatever else they do.
 
@@ -107,6 +108,7 @@ class Job:
         self.said = corrections.read(args.corrections) if args.corrections else None
         known = corrections.parse(self.said) if self.said else corrections.Corrections()
         self.things, self.known = known.of(self.things, self.recording), known
+        self.hands = self._hands()
         self.drawer = render.drawer(args.device)
         # The graphics card's drawer stays in this process, and with it what draws.
         self.drawers = 1 if args.device == "cuda" else args.workers
@@ -115,6 +117,16 @@ class Job:
             if (stage := getattr(args, option)) not in (None, *self.order):
                 raise ValueError(f"--{option} {stage} is none of {', '.join(self.order)}")  # fmt: skip
         self._claim()
+
+    def _hands(self) -> dict[str, verify.Hand]:
+        """The models given for the recording's grippers."""
+        hands, known = {}, self.recording.grippers
+        for given in self.args.gripper or ():
+            name, _, path = given.partition("=")
+            if name not in known or not path:
+                raise ValueError(f"--gripper {given}: name one of the recording's grippers and its file, as {next(iter(known), 'right')}=gripper.json")  # fmt: skip
+            hands[name] = verify.load(path)
+        return hands
 
     def _claim(self) -> None:
         """The folder is this run's, or none's yet, and holds nothing of what is to be made again."""
@@ -270,21 +282,24 @@ class Job:
         kept.write(self.stages / "scene.json", _text({"shift": built.shift.tolist()}))
         kept.write(self.out / "reconstruction.json", _text(account))
 
+    def replayed(self) -> bool:
+        """There is a replay, and of these grippers."""
+        path = self.out / "replay.json"
+        return path.exists() and json.loads(path.read_text()).get("grippers") == self._models()  # fmt: skip
+
+    def _models(self) -> dict[str, str]:
+        return {name: hand.sha256 for name, hand in self.hands.items()}
+
     def replay(self, placing: Placing, track: Track) -> None:
         """``replay.json``: the recorded grippers through the scene, with what they carried tied to them and by friction alone."""
         shift = np.array(json.loads((self.stages / "scene.json").read_text())["shift"])
         raw = (self.out / "spec.json").read_bytes()
         made = base.load(raw, AssetStore(self.args.store))
         here, track = self.recording.moved(shift @ placing.level), track.moved(shift)
-        hands = {}
-        for given in self.args.gripper or ():
-            name, _, path = given.partition("=")
-            if name not in here.grippers or not path:
-                raise ValueError(f"--gripper {given}: name one of the recording's grippers and its file, as {next(iter(here.grippers), 'right')}=gripper.json")  # fmt: skip
-            hands[name] = verify.load(path)
         body = {"format": FORMAT, "spec_sha256": hashlib.sha256(raw).hexdigest()}
+        body["grippers"] = self._models()
         for way, tied in (("tied", True), ("friction", False)):
-            run = verify.replay(made, here, track, hands=hands, tied=tied)
+            run = verify.replay(made, here, track, hands=self.hands, tied=tied)
             body[way] = verify.report(run, track)
             logger.info("%s: carried for %.1f of %.1f s, on the recorded way for %.1f s", way, *(body[way][k] for k in ("carried_s", "held_s", "on_its_way_s")))  # fmt: skip
         kept.write(self.out / "replay.json", _text(body))
@@ -316,7 +331,7 @@ class Job:
             self.scene(got, shaped, placing, colliders, track, room)
         if self.ends("scene") or not self.recording.grippers:
             return account
-        if not (self.out / "replay.json").exists():
+        if not self.replayed():
             self.replay(placing, track)
         return account
 

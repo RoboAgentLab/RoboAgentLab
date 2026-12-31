@@ -1306,7 +1306,8 @@ driven through it (`--until scene`); what friction alone holds is said and decid
 Without `--gripper` a recorded gripper is its two pads in the replay. With `--gripper <name>=<file>` it is a MuJoCo model
 of the user's own (`scenes/real2sim/verify.py` states the file: the model, the body the track is of, the joint of each
 finger with its places by opening, and the friction of its pads). Each finger's collision mesh is cut into slices, because the hull of a whole finger
-fills the opening behind its pad. The contacts of the replay are firmer than those of the scene as it is compiled, which are MuJoCo's
+fills the opening behind its pad. `replay.json` names what it was made with by its digest, and a run with another model makes
+it anew. The contacts of the replay are firmer than those of the scene as it is compiled, which are MuJoCo's
 defaults as in every scene here: by those 20 N press a carton of 150 g through a board of 3 cm.
 
 The job runs on the CPU. `--device cuda` draws through nvdiffrast instead, which NVIDIA licenses for non-commercial use
