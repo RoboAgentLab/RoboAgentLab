@@ -329,12 +329,16 @@ def test_a_hold_near_nothing_is_of_a_thing_the_list_missed(bench):
 @pytest.fixture(scope="module")
 def begun(tmp_path_factory):
     """A recording that begins while the gripper has the can."""
-    rec, _ = made.make(tmp_path_factory.mktemp("begun"), before=1, after=4, held=4)
-    hand = rec.grippers["right"]
-    late = hand.time_s >= made.FROM_S + 0.2
-    rec.pictures = [p for p in rec.pictures if p.time_s >= made.FROM_S + 0.2]
-    rec.grippers = {"right": replace(hand, **{k: getattr(hand, k)[late] for k in ("time_s", "base", "width", "force")})}  # fmt: skip
-    return rec
+    rec, _ = made.make(tmp_path_factory.mktemp("begun"), before=1, after=4, held=6)
+    return during(rec, made.FROM_S + 0.2, 60)
+
+
+def during(rec, from_s: float, to_s: float):
+    out, hand = copy.copy(rec), rec.grippers["right"]
+    here = (hand.time_s >= from_s) & (hand.time_s <= to_s)
+    out.pictures = [p for p in rec.pictures if from_s <= p.time_s <= to_s]
+    out.grippers = {"right": replace(hand, **{k: getattr(hand, k)[here] for k in ("time_s", "base", "width", "force")})}  # fmt: skip
+    return out
 
 
 def test_what_a_gripper_has_at_first_is_the_thing_that_is_found_where_it_let_go(begun):
@@ -345,6 +349,13 @@ def test_what_a_gripper_has_at_first_is_the_thing_that_is_found_where_it_let_go(
     # Its guess is where it was at the first moment, not where the pictures found it.
     middle = np.mean(begun.grippers["right"].pinch(made.FROM_S + 0.2), axis=0)
     assert np.linalg.norm(got.guesses[made.TAKEN].middle - middle) < 0.03
+    # One that it has from the first moment to the last is found on its way.
+    never = during(begun, 0, 2.5)
+    way = outlines.guessed(never, made.Colours(), [CAN, CARTON], outlines.holds_of(never, {}), {})  # fmt: skip
+    assert way[made.TAKEN].by == "its name"
+    got = outlines.found(never, made.Colours(), [CAN, CARTON])
+    assert [h.thing for h in got.holds] == [made.TAKEN]
+    assert got.missed == got.left_out == [] and got.guesses[made.TAKEN].by == "a gripper"  # fmt: skip
     # What the list does not have is a thing of its own, for all of the list's stand where they did.
     got = outlines.found(begun, made.Colours(), [CARTON])
     assert got.missed == ["held_right_1"] and got.left_out == []
