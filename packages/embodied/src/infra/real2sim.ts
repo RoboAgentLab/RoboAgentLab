@@ -69,6 +69,7 @@ export type Reconstruction = {
 	left_out: LeftOut[];
 	/** The room: null where the recording has no depth. */
 	room: { asset: string; pieces: number } | null;
+	/** By gripper; empty for a recording without one. */
 	holds: Record<string, Hold[]>;
 	made_with: Record<string, string | null>;
 	options: Record<string, unknown>;
@@ -137,6 +138,7 @@ export function accountError(t: unknown): string | undefined {
 	const left = a.left_out;
 	if (!Array.isArray(left) || left.some((g) => typeof g?.name !== "string" || typeof g.why !== "string"))
 		return "left_out is not a list of things with the reason";
+	if (!isObject(a.holds)) return "holds does not name the grippers";
 	if (!isObject(a.made_with) || !isObject(a.options)) return "made_with or options is missing";
 	return undefined;
 }
@@ -193,13 +195,17 @@ export function readReconstruction(dir: string): { made: Reconstruction; replay:
 
 const percent = (share: number) => `${(100 * share).toFixed(0)}%`;
 
-/** Why a scene that stands is no more than `partial`: what has no shape, what came out badly, and which holds are lost. */
+/**
+ * Why a scene that stands is no more than `partial`: what has no shape, what came out badly, which holds are lost, and
+ * that nobody drove the recorded grippers through it.
+ */
 export const shortfalls = ({ made, replay }: { made: Reconstruction; replay: Replay | null }): string[] => [
 	...made.left_out.map((g) => `${g.name} is left out: ${g.why}`),
 	...Object.entries(made.things).flatMap(([name, o]) => [
 		...(o.fit.overlap < OVERLAP ? [`${name} fills ${percent(o.fit.overlap)} of its outlines`] : []),
 		...(o.collider.good ? [] : [`the collider of ${name} is not its shape: ${percent(o.collider.hollow_kept)} of its hollows are kept, it sticks out ${o.collider.sticks_out_mm} mm, and ${percent(o.collider.missed_share)} of it is missed`]), // biome-ignore format: one line
 	]),
+	...(!replay && Object.keys(made.holds).length ? ["the replay was not made"] : []),
 	...(replay?.tied.holds ?? [])
 		.filter((h) => Math.max(h.carried_s, h.on_its_way_s) < CARRIED * h.of_s)
 		.map((h) => `tied to it, ${h.thing} goes with the ${h.gripper} gripper for ${h.carried_s} s and is on its recorded way for ${h.on_its_way_s} s of the ${h.of_s} s from ${h.from_s} s on`), // biome-ignore format: one line

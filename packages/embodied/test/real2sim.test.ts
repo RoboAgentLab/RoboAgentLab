@@ -141,6 +141,7 @@ test("an account that is no reconstruction's is refused, field by field", () => 
 		[(a) => { a.things.can.mass_kg = null; }, "can has no mass, friction or pieces"],
 		[(a) => { delete a.corrections; }, "corrections is neither null nor an object"],
 		[(a) => { a.left_out = [{ name: "cup" }]; }, "left_out is not a list of things with the reason"],
+		[(a) => { delete a.holds; }, "holds does not name the grippers"],
 		[(a) => { delete a.options; }, "made_with or options is missing"],
 	]; // biome-ignore format: a table
 	for (const [change, reason] of cases) assert.equal(accountError(account("bench", change)), reason);
@@ -155,7 +156,8 @@ test("an account that is no reconstruction's is refused, field by field", () => 
 
 test("what is left out, fits badly, collides as something else or is lost makes a scene partial; friction alone does not", () => {
 	assert.deepEqual(shortfalls({ made: account(), replay: replay("bench", 2, 0) }), []);
-	assert.deepEqual(shortfalls({ made: account(), replay: null }), []);
+	assert.deepEqual(shortfalls({ made: account(), replay: null }), ["the replay was not made"]);
+	assert.deepEqual(shortfalls({ made: account("bench", (a) => { a.holds = {}; }), replay: null }), []); // biome-ignore format: one line
 	// One that slides in the hand as it did in the recording is not lost.
 	assert.deepEqual(shortfalls({ made: account(), replay: { ...replay(), tied: run(0.7, 2) } }), []);
 	const made = account("bench", (a) => {
@@ -276,6 +278,10 @@ test("a partial scene is kept only when asked for, and a failed or a refused one
 	assert.match(partial.stdout, /^partial: bench \(can fills 60% of its outlines\)\n {2}can: 60 x 60 x 90 mm/);
 	again();
 	assert.equal(launch(work, [...WORDS, "--keep-partial"]).status, 0);
+	again();
+	python(work, { "scenes.real2sim": reconstructed(account(), null), "scenes.gen": scene() });
+	const early = JSON.parse(launch(work, [...WORDS, "--until", "scene"]).stdout);
+	assert.deepEqual([early.status, early.reasons], ["partial", ["the replay was not made"]]);
 	again();
 	const fell = sceneOf("bench", { passed: false, reasons: ["can left the world"] });
 	python(work, { "scenes.real2sim": reconstructed(), "scenes.gen": scene(fell) });

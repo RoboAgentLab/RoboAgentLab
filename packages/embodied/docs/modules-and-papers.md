@@ -1299,8 +1299,8 @@ one early and `--again <stage>` makes one and all after it anew. The job writes 
 thing how well it fills its outlines, what its collider's gates say, what it stands on, its mass and where that is from) and
 `replay.json`. The launcher then has the scene audited. It is `passed` when nothing came out badly, and `partial`, kept
 only with `--keep-partial`, when a thing is left out, fills less than 75% of its outlines, has a collider that fails its gates
-or, tied to a gripper, neither goes with it nor is on its recorded way for 90% of a hold; what friction alone holds is said and decides
-nothing. A stored `scene` record has a
+or, tied to a gripper, neither goes with it nor is on its recorded way for 90% of a hold, or when the recorded grippers were not
+driven through it (`--until scene`); what friction alone holds is said and decides nothing. A stored `scene` record has a
 `recording` block with these numbers.
 
 Without `--gripper` a recorded gripper is its two pads in the replay. With `--gripper <name>=<file>` it is a MuJoCo model

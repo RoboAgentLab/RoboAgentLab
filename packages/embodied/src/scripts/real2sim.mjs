@@ -24,8 +24,9 @@
  *
  * The status is `passed` when the scene passed its audit and nothing came out badly, `partial` when it passed but a
  * thing is left out, does not fill its outlines, has a collider that is not its shape or is lost by the gripper it is
- * tied to, `failed` when the audit failed it, and `refused` when the recording, the list or the scene is refused. What
- * friction alone holds is said, and decides nothing. A scene that passed is kept, and with --keep-partial a partial one
+ * tied to, or when the recording's grippers were not driven through it (--until scene), `failed` when the audit failed
+ * it, and `refused` when the recording, the list or the scene is refused. What friction alone holds is said, and
+ * decides nothing. A scene that passed is kept, and with --keep-partial a partial one
  * too: the command that trains a policy on it goes to stderr, and with a record store (--store, else
  * $PI_EMBODIED_DIRS_RECORDS) it is stored as a `scene` record that says what it was made from. --parent names the record
  * of the scene the recording was made in, if that was one.
