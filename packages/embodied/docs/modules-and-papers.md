@@ -1308,8 +1308,9 @@ Without `--gripper` a recorded gripper is its two pads in the replay. With `--gr
 of the user's own (`scenes/real2sim/verify.py` states the file: the model, the body the track is of, the joint of each
 finger with its places by opening, and the friction of its pads). Each finger's collision mesh is cut into slices, because the hull of a whole finger
 fills the opening behind its pad. `replay.json` names what it was made with by its digest, and a run with another model makes
-it anew. The contacts of the replay are firmer than those of the scene as it is compiled, which are MuJoCo's
-defaults as in every scene here: by those 20 N press a carton of 150 g through a board of 3 cm.
+it anew. The contacts of the replay are not those of the scene as it is compiled, which are MuJoCo's defaults as in every scene here. They are
+firmer (`solref` 0.006, `solimp` 0.95 0.99), because by the defaults 20 N press a carton of 150 g through a board of 3 cm, and their
+friction cone is elliptic with `impratio` 100, because by the defaults a held thing creeps out from between the pads.
 
 The job runs on the CPU. `--device cuda` draws through nvdiffrast instead, which NVIDIA licenses for non-commercial use
 only; SAM 3D Objects uses it too. That model's code and weights are under the SAM License, and the weights are gated: ask for
@@ -1322,6 +1323,26 @@ depth every thing of the list needs its `rough` place, and the scene has no room
 estimated from the pictures, mass and friction measured from the motion, and light (a texture keeps that of the recording, and
 the scene lights it once more). The tests hold each part against made-up recordings whose truth is known, and run all
 stages once with stand-ins for the two models.
+
+With both models three real recordings of 20 s each went through the job from start to end, on one GPU and four processor cores. Who had
+what when was given through the corrections, and either gripper was a model with the friction of its pads. The seconds are those of all holds in
+which the thing was on its recorded way:
+
+| recording | things | outlines filled, median and lowest | tied | by friction alone | by friction alone, contacts of the exported scene | minutes |
+| --- | --- | --- | --- | --- | --- | --- |
+| first | 4 | 96%, 93% | 9.6 of 9.6 s | 9.6 of 9.6 s | 1.9 of 9.6 s | 18 |
+| second | 6 | 92%, 90% | 14.7 of 16.8 s | 4.4 of 16.8 s | 0.2 of 16.8 s | 23 |
+| third | 13 | 91%, 70% | 7.5 of 10.8 s | 2.8 of 10.8 s | 2.2 of 10.8 s | 30 |
+
+The friction of the first two needs the contacts of the replay. The scene that is written out compiles to MuJoCo's defaults, and the last column
+but one is the same replay with those: little stays on its way in the first two, while the third, which loses most either way, hardly differs. A
+simulation in which a gripper has to hold such things has to set the elliptic cone and `impratio` 100 itself.
+
+By the launcher's rules the first is `passed` and the other two are `partial`: in each of them one collider fails its gates, in the third two things
+fill 70 and 71% of their outlines, and five of their fifteen holds lose the thing before the end, among them such in which it turns between the
+fingers, which is not followed yet. The first went through the launcher's command above too, as it stands there, with neither corrections nor a
+model of the grippers: its holds were read from the pads, and it is `passed` after 20 minutes. One thing falls 42 cm there once it is let go,
+because what it was put on was not rebuilt whole; how far each thing ends from its recorded place is in `replay.json` and decides nothing.
 
 `infra/curriculum` (`src/infra/curriculum.ts`) teaches a target task in stages, as CurricuLLM and Eurekaverse do. A
 proposer splits the task into stages of rising difficulty, the last being the task itself, and writes each stage's

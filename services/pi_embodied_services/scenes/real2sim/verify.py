@@ -12,7 +12,8 @@ a hold that needs no tie: RoboSkills, DexAgent, RoboShadow.)
 The gripper is the user's own MuJoCo model (:func:`load`), whose fingers collide as slices, since the hull of a whole finger fills the
 opening behind its pad. Without one it is what the recording says of it: two pads that stand where they stood, with nothing
 behind them. Either goes its way as strongly as an arm and no more: where something stands in its way it stays behind. The contacts
-are firmer than in the scene as it is compiled, whose are MuJoCo's defaults: by those a light thing sinks into what it is pressed on.
+are firmer than in the scene as it is compiled, whose are MuJoCo's defaults: by those a light thing sinks into what it is pressed on,
+and a held one creeps out of the fingers.
 
 Needs MuJoCo.
 """
