@@ -1271,7 +1271,7 @@ drawer its joint and its measured boards.
 
 What somebody who has looked at the recording knows better goes into one more file, `--corrections`
 (`scenes/real2sim/corrections.py` states it), and holds in every run: `drop` leaves things out and `add` puts more in, by where a gripper closes on them or by a
-pixel of a picture; `names` has other words for a thing; `held` says who has a thing when; and `first` turns a thing that came the wrong way
+pixel of a picture; `names` has other words for a thing (`unknown_words` in the account of a run are those SAM 3 found nothing by); `held` says who has a thing when; and `first` turns a thing that came the wrong way
 round, or was seen only after it had been tipped over, before it is fitted. The record of the scene keeps them.
 `lids` names the screw caps that come off, and a run that is given one is refused, since nothing cuts a cap from its bottle yet.
 
@@ -1284,7 +1284,7 @@ second way to do it. The code is written here; the works' methods are what it fo
 | `shapes` | SAM 3D Objects gives several shapes from several pictures, with the recording's own depth as its point map. Each is held against all the pictures, and only the best are worked out as meshes. A door or a drawer is its measured boards on its joint, a paper its own outline | RoboSkills (OpenRoboKit), SceneRig, Agentic Real2Sim, SIMPACT, StageCraft, LiteReality-Agent, RoboShadow, EmbodiedSWE |
 | `place` | One fit gives the size, the place, the shape and each hold's own small move together: the outlines of all pictures with what hides them left out, the depth, and the opening of the pads that closed on the thing. The feet of all the things say where the board is, and each is set down on what is under it | RoboSkills (OpenRoboKit), RoboShadow, SceneRig, SimFoundry, GALATEA, Agentic Real2Sim, SIMPACT, SceneMosaic, DexAgent |
 | `track` | A thing goes with the gripper that has it and rests otherwise. Its own way through the pictures is not followed yet | |
-| `colliders` | One hull where that is the shape, else convex pieces by CoACD from coarse to fine, until the hollows stay open, nothing sticks out and nothing is missed; flat sides are made flat | SceneRig, SimFoundry, EmbodiedSWE, EnRealWorld, LiteReality-Agent, RoboShadow, InSpatio-R2S2R, DexAgent |
+| `colliders` | One hull where that is the shape, cut through its middle into up to eight parts, because nothing rights a hull that leans on its one flat side and it creeps, else convex pieces by CoACD from coarse to fine, until the hollows stay open, nothing sticks out and nothing is missed; flat sides are made flat | SceneRig, SimFoundry, EmbodiedSWE, EnRealWorld, LiteReality-Agent, RoboShadow, InSpatio-R2S2R, DexAgent |
 | `room` | The depth of all pictures without the things is one surface. What is flat in it becomes slabs, the rest convex pieces, and what a picture looks through stays open | EmbodiedSWE, StageCraft, LiteReality-Agent, HomeBody, SceneRig, RoboSkills (OpenRoboKit) |
 | `scene` | The pictures become textures, the material gives density and friction, overlaps are parted, and everything comes to rest before it is written as asset records and a scene spec | RoboSkills (OpenRoboKit), SceneRig, LiteReality-Agent, SimFoundry, DexAgent, Agentic Real2Sim, InSpatio-R2S2R |
 | `replay` | The recorded grippers go their ways through the scene twice, with the strength of an arm (80 N), so that they stay behind where something is in their way. First what they carried is tied to them and led along its recorded way until they let it go; then friction alone has to hold it. For either it counts the seconds a thing went with its gripper, those it was within 3 cm and 30 degrees of its recorded way, and how far it was from that in the end | RoboSimStudio, DexAgent, RoboShadow, RoboSkills (OpenRoboKit), Real2SimLab, Video2World |
@@ -1302,7 +1302,7 @@ nothing. A stored `scene` record has a
 
 Without `--gripper` a recorded gripper is its two pads in the replay. With `--gripper <name>=<file>` it is a MuJoCo model
 of the user's own (`scenes/real2sim/verify.py` states the file: the model, the body the track is of, the joint of each
-finger with its places by opening). Each finger's collision mesh is cut into slices, because the hull of a whole finger
+finger with its places by opening, and the friction of its pads). Each finger's collision mesh is cut into slices, because the hull of a whole finger
 fills the opening behind its pad. The contacts of the replay are firmer than those of the scene as it is compiled, which are MuJoCo's
 defaults as in every scene here: by those 20 N press a carton of 150 g through a board of 3 cm.
 

@@ -190,6 +190,8 @@ class Job:
             things = [t for t in before[0].things if t.name not in before[0].missed or t.name in known]  # fmt: skip
         a, b, c = (_named(s, n) for s in ROUND)
         got = self.done(a, lambda: outlines.found(self.recording, self.segmenter, things, known, self.known.held, self.known.dropped))  # fmt: skip
+        for words in got.unknown:
+            logger.warning("SAM 3 finds nothing by %r: give what it is of other words (names in --corrections)", words)  # fmt: skip
         if self.ends(a):
             return None
         shaped = self.shapes_of(b, got, _named("shapes", n - 1) if n > 1 else None)
@@ -251,6 +253,7 @@ class Job:
             },
             "corrections": self.said and json.loads(self.said),
             "missed": got.missed,
+            "unknown_words": got.unknown,
             "left_out": placing.left_out + built.left_out,
             "ground": placing.ground,
             "room": built.room,

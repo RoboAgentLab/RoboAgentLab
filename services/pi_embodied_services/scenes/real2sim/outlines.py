@@ -68,6 +68,9 @@ class Outlines:
     #: Things no picture shows: nothing can be made of them.
     lost: list[str] = field(default_factory=list)
     missed: list[str] = field(default_factory=list)
+    #: The words of the list SAM 3 finds nothing by in any of these pictures: what they are of was found by pixels, if at all, and does better
+    #: under another name.
+    unknown: list[str] = field(default_factory=list)
 
 
 def phase(way: Way, thing: Thing, time_s: float) -> int | None:
@@ -307,6 +310,8 @@ class Outliner:
         self.points = {n: guesses[n].points for n in self.things}
         self.ways, self.missed = ways, set(missed)
         self.number = {t.name: n for n, t in enumerate(things, 1)}
+        #: The words that have found something.
+        self.known: set[str] = set()
 
     def phase(self, name: str, p: Picture) -> int | None:
         return phase(self.ways[name], self.things[name], p.time_s)
@@ -323,6 +328,7 @@ class Outliner:
         rough = {n: guess.silhouette(self.points[n], q) for n, q in eyes.items()}
         far = {n: float(np.median(rigid.put(rigid.inverse(q.cam2world), self.points[n])[:, 2])) for n, q in eyes.items()}  # fmt: skip
         found = {w: self.segmenter.named(rgb, w, 0.35) for w in sorted({self.things[n].prompt for n in eyes})}  # fmt: skip
+        self.known |= {words for words, got in found.items() if got}
         gripper = self.recording.hidden(p)
         hide = gripper | self._hands(rgb)
         fingers = Fingers(self.recording, p, gripper if gripper.any() else hide)
@@ -461,4 +467,5 @@ def found(recording: Recording, segmenter: Segmenter, things: list[Thing], known
         labels.of[p.index] = outliner.label(p)
     shown = {n for n in guesses if any((of == labels.number(n)).any() for of in labels.of.values())}  # fmt: skip
     lost = [t.name for t in things if t.name not in shown and not t.boards]
-    return Outlines(labels, things, guesses, named, ways, lost, missed)
+    unknown = sorted({t.prompt for t in things if t.name in guesses and t.name not in missed} - outliner.known)  # fmt: skip
+    return Outlines(labels, things, guesses, named, ways, lost, missed, unknown)

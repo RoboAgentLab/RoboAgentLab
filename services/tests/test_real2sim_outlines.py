@@ -45,7 +45,7 @@ def about(thing: Thing, at: np.ndarray, size, off) -> Thing:
 def test_things_are_found_by_their_names(bench):
     rec, masks = bench
     got = outlines.found(rec, made.Colours(), [CAN, CARTON])
-    assert got.lost == got.missed == []
+    assert got.lost == got.missed == got.unknown == []
     for name, at in ((made.TAKEN, made.CAN_AT), (made.STAYS, made.CARTON_AT)):
         g = got.guesses[name]
         assert g.sure and g.by == "its name" and g.found >= 2
@@ -86,6 +86,7 @@ def test_what_no_name_finds_is_felt_for(bench):
     g = got.guesses[made.TAKEN]
     assert g.sure and g.by == "a pixel"
     assert np.linalg.norm(g.middle - made.CAN_AT[:3, 3]) < 0.02
+    assert got.unknown == [made.TAKEN]
     # And its outline comes by a pixel too.
     first = rec.pictures[0]
     assert np.array_equal(got.labels.shows(first.index, made.TAKEN), masks[first.index][made.TAKEN])  # fmt: skip
