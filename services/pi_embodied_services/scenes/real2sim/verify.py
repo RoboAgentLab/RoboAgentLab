@@ -597,11 +597,11 @@ def replay(scene: Scene, recording: Recording, track: Track, *, hands: Mapping[s
             mujoco.mj_forward(model, data)
             near = world.far(n, h.object) if h.object in world.things else None
             mine = h.role == CARRIES and near is not None and near < NEAR
-            if tied and mine and all(thing != h.object for _, thing in world.has.values()):  # fmt: skip
+            during = times[i:][times[i:] + dt / 2 < h.to_s]
+            if tied and mine and len(during) and all(thing != h.object for _, thing in world.has.values()):  # fmt: skip
                 world.tie(n, h.object)
                 open_until[n] = h.to_s
                 if h.object in ways.stretches:
-                    during = times[i:][times[i:] < h.to_s]
                     want = rigid.inverse(recording.grippers[n].at(during)) @ ways.gone(h.object, during) @ first[h.object]  # fmt: skip
                     middle = model.body_ipos[world.things[h.object]]
                     leads[n] = i, _onto(world.held(n, h.object), want, during - now, middle)  # fmt: skip

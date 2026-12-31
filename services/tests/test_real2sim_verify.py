@@ -114,6 +114,18 @@ def shown(rec, followed, change):
     return replace(followed, pictures=np.arange(len(t)), time_s=t, moves=moves, agreement=np.full(moves.shape[:2], 0.9))  # fmt: skip
 
 
+def test_a_hold_that_ends_before_a_step_begins_is_none(parts, bench):
+    rec, _, placed, *_ = parts
+    whole, moved, _, shift = bench
+    late = made.TO_S + 0.0015, made.TO_S + 0.0018
+    holds = [Hold("right", made.FROM_S, made.TO_S, made.TAKEN), Hold("right", *late, made.TAKEN)]  # fmt: skip
+    ways, named = tracks.assigned(rec.grippers, {p.thing.name: (p.thing, p.vertices) for p in placed}, holds)  # fmt: skip
+    followed = tracks.by_holds(rec, ways, named)
+    got = verify.report(verify.replay(whole, moved, followed.moved(shift)), followed)
+    first, last = got["holds"]
+    assert first["carried_s"] == first["of_s"] == 2 and last["of_s"] == 0
+
+
 def test_a_tied_thing_is_led_as_the_pictures_show_it_slide(bench):
     whole, rec, followed, _ = bench
     # While it is carried it slides 12 mm back along the fingers, and down again.
