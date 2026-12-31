@@ -256,7 +256,9 @@ test("the launcher takes a recording to an audited scene and stores it", (t) => 
 	const said = JSON.parse(ran.stdout);
 	assert.equal(said.status, "passed");
 	assert.deepEqual(said.reasons, []);
-	assert.match(said.train, /rl-train\.mjs .*--env PiScene-v0/);
+	// The environment of a scene's training line is a puck that sees no assets, so there is none.
+	assert.ok(!("train" in said));
+	assert.doesNotMatch(ran.stderr, /rl-train/);
 	assert.deepEqual(JSON.parse(readFileSync(join(work, "out", "real2sim.json"), "utf8")), said);
 	const [stored] = listArtifacts(join(work, "records"));
 	assert.equal(stored.id, said.record);

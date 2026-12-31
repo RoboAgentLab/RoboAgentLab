@@ -26,10 +26,9 @@
  * thing is left out, does not fill its outlines, has a collider that is not its shape or is lost by the gripper it is
  * tied to, or when the recording's grippers were not driven through it (--until scene), `failed` when the audit failed
  * it, and `refused` when the recording, the list or the scene is refused. What friction alone holds is said, and
- * decides nothing. A scene that passed is kept, and with --keep-partial a partial one
- * too: the command that trains a policy on it goes to stderr, and with a record store (--store, else
- * $PI_EMBODIED_DIRS_RECORDS) it is stored as a `scene` record that says what it was made from. --parent names the record
- * of the scene the recording was made in, if that was one.
+ * decides nothing. A scene that passed is kept, and with --keep-partial a partial one too: with a record store (--store,
+ * else $PI_EMBODIED_DIRS_RECORDS) it is stored as a `scene` record that says what it was made from. --parent names the
+ * record of the scene the recording was made in, if that was one.
  *
  * <dir> gets `reconstruction/` (the job's), the scene job's directory `scene/`, and real2sim.json, which is printed at the
  * end (--text: the scene and a line per thing). A run that is refused is printed and leaves no real2sim.json. One that is
@@ -39,9 +38,8 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { auditLine, EXIT_REFUSED, jobReason, readScene, sceneRecord, settleArgs, shellLine, trainArgs } from "../infra/gen-scene.ts"; // biome-ignore format: one line
+import { auditLine, EXIT_REFUSED, jobReason, readScene, sceneRecord, settleArgs } from "../infra/gen-scene.ts";
 import { readReconstruction, recordingOf, recordingText, shortfalls } from "../infra/real2sim.ts";
 import { readArtifact, writeArtifact } from "../infra/records.ts";
 import { jobAt, jobPython } from "../infra/rl-train.ts";
@@ -121,7 +119,8 @@ try {
 	// An audit that is there is of a run that was stopped after it; that it is of this spec is seen to below.
 	if (read && !existsSync(join(out, "scene.json")))
 		error = await job("scenes.gen", ["--spec", join(work, read.made.spec.file), "--out", out, "--store", assets, ...audit]); // biome-ignore format: one line
-	const result = { status: "refused", error: error ?? null, reasons: [], recording: null, scene: null, record: null, train: null }; // biome-ignore format: one line
+	const result = { status: "refused", error: error ?? null, reasons: [], recording: null, scene: null, record: null }; // biome-ignore format: one line
+	let kept = false;
 	if (read && !error) {
 		const scene = readScene(out);
 		const a = scene.account;
@@ -133,17 +132,11 @@ try {
 		result.recording = recordingOf(read, a);
 		result.scene = { dir: "scene", name: a.name, assets: a.assets ?? 0, spec_sha256: a.spec.sha256, xml: a.xml.file, xml_sha256: a.xml.sha256, mujoco: a.mujoco, at_rest: a.audit.at_rest ?? null }; // biome-ignore format: one line
 		console.error(`the audit: ${auditLine(a)}`);
-		if (result.status === "passed" || (result.status === "partial" && values["keep-partial"])) {
-			if (store) {
-				const stored = writeArtifact(store, sceneRecord(out, scene, read.made.options, parent ? [parent] : [], result.recording)); // biome-ignore format: one line
-				result.record = stored.record.id;
-				console.error(`${stored.existed ? "already stored" : "stored"} ${stored.record.id} in ${store}`);
-			}
-			const trainer = fileURLToPath(new URL("./rl-train.mjs", import.meta.url));
-			// Only an interpreter named on this line goes into the command: any other is what rl-train.mjs finds by itself.
-			const named = values.python?.trim() || undefined;
-			result.train = shellLine(["node", trainer, ...trainArgs(join(dir, "train"), join(out, a.xml.file), named)]);
-			console.error(`train on it: ${result.train}`);
+		kept = result.status === "passed" || (result.status === "partial" && values["keep-partial"] === true);
+		if (kept && store) {
+			const stored = writeArtifact(store, sceneRecord(out, scene, read.made.options, parent ? [parent] : [], result.recording)); // biome-ignore format: one line
+			result.record = stored.record.id;
+			console.error(`${stored.existed ? "already stored" : "stored"} ${stored.record.id} in ${store}`);
 		}
 	}
 	if (result.status !== "refused") writeFileSync(summary, `${JSON.stringify(result, null, 2)}\n`);
@@ -153,7 +146,7 @@ try {
 			? [`${result.status}${result.scene ? `: ${result.scene.name}` : ""}${why.length ? ` (${why.join("; ")})` : ""}`, ...(result.recording ? [recordingText(result.recording)] : [])].join("\n") // biome-ignore format: one line
 			: JSON.stringify(result, null, 2),
 	);
-	if (result.train === null) process.exit(1);
+	if (!kept) process.exit(1);
 } catch (e) {
 	console.error(`real2sim: ${e instanceof Error ? e.message : e}`);
 	process.exit(1);
