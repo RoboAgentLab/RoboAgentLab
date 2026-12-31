@@ -82,6 +82,7 @@ def test_the_pads_face_each_other():
             lambda b: b["cameras"]["wrist"].update(on="left"),
             "no gripper of the recording",
         ),  # fmt: skip
+        (lambda b: b["cameras"]["head"].update(size=[4160, 3120]), r"head.size\[0\]"),
         (lambda b: b["cameras"]["head"]["K"][0].__setitem__(1, 3.0), "no pinhole's"),
         (lambda b: b["pictures"][0].update(camera="tail"), "none of the recording's"),
         (lambda b: b["pictures"][0]["cam2world"][0].__setitem__(0, 5.0), "no pose"),

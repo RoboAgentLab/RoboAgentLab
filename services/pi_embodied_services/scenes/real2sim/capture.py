@@ -75,7 +75,8 @@ MAX_PICTURES = 4096
 MAX_CAMERAS = 16
 MAX_GRIPPERS = 4
 MAX_HOLDS = 1024
-MAX_SIDE = 8192
+#: A scene has the recording's cameras, with their pixels.
+MAX_SIDE = base.PIXELS[1]
 #: Bounds of a focal length (pixels), of a place (m) and of a time (s).
 FOCAL = (1.0, 1e6)
 FAR = 1e3
