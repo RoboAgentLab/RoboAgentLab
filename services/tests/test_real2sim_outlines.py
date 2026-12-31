@@ -126,18 +126,30 @@ class Loose(made.Colours):
         return [(mask, 0.9 if name == text_prompt else 0.4) for name in both for mask, _ in ask(rgb, least, text_prompt=name)]  # fmt: skip
 
 
-def test_a_name_that_finds_the_neighbour_too_is_not_given_to_it(tmp_path):
-    # Three of the pictures show both, two the carton alone.
+def one_apart(folder):
+    """Three pictures that show both of the things, and two that show the carton alone."""
     views = [(eye, (0, 0, 0.02)) for eye in made.ring(3)]
     views += [((-0.12, 0.32, 0.25), (-0.18, 0.08, 0.02)), ((-0.05, 0.35, 0.25), (-0.20, 0.08, 0.02))]  # fmt: skip
     shots = [made.shoot("head", 0.1 * k, *v, times=2) for k, v in enumerate(views)]
     head = {"K": made.lens(2), "size": [2 * n for n in made.SIZE]}
-    rec = capture.write(tmp_path, "bench", {"head": head}, [s for s, _ in shots])
+    rec = capture.write(folder, "bench", {"head": head}, [s for s, _ in shots])
     assert [bool(m[made.TAKEN].any()) for _, m in shots] == [True] * 3 + [False] * 2
+    return rec
+
+
+def test_a_name_that_finds_the_neighbour_too_is_not_given_to_it(tmp_path):
+    rec = one_apart(tmp_path)
     for things in ([CAN, CARTON], [CARTON, CAN]):
         got = outlines.found(rec, Loose(), things)
         for name, at in ((made.TAKEN, made.CAN_AT), (made.STAYS, made.CARTON_AT)):
             assert np.linalg.norm(got.guesses[name].middle - at[:3, 3]) < 0.015
+
+
+def test_of_two_places_a_name_goes_to_the_one_it_fits_better(tmp_path):
+    # The name of the can finds the carton as well, in two pictures more: those in which the can is not to be seen.
+    rec = one_apart(tmp_path)
+    got = outlines.found(rec, Loose(), [CAN]).guesses[made.TAKEN]
+    assert got.sure and np.linalg.norm(got.middle - made.CAN_AT[:3, 3]) < 0.015
 
 
 def in_hand(folder, thing=(), when=0.5):

@@ -46,8 +46,9 @@ BESIDE = 0.012
 SHOWS, ITS_OWN = 0.25, 0.4
 #: What the depths of so many of the pictures say of a place, against what the outlines of all of them say.
 BY_DEPTH = 0.2
-#: The most places that are looked into for one thing.
-PLACES = 6
+#: The most places that are looked into for one thing, the pixels at which a picture has one in view, and the score of an outline that is
+#: as good as any.
+PLACES, IN_VIEW, SURE = 6, 40, 0.7
 
 
 @dataclass(frozen=True)
@@ -332,12 +333,17 @@ def _best_place(rows: list[Sighting]) -> tuple[np.ndarray, int] | None:
         points = points[inside] if inside.sum() >= 8 else points
         points = points[:: max(len(points) // 1500, 1)]
         there = {i: silhouette(points, p) for i, p in pictures.items()}
-        shown = dict.fromkeys(pictures, 0.0)
+        shown = {i: (0.0, 0.0) for i, p in pictures.items() if there[i].sum() >= IN_VIEW * (p.camera.size[0] / WIDE) ** 2}  # fmt: skip
         for s in rows:
-            shown[s.picture.index] = max(shown[s.picture.index], s.overlap(there[s.picture.index]))  # fmt: skip
-        worth = float(np.mean(list(shown.values()))) + BY_DEPTH * len(mine) / deep
+            if (i := s.picture.index) in shown:
+                over = s.overlap(there[i])
+                shown[i] = max(shown[i], (over * min(s.score / SURE, 1.0), over))
+        if not shown:
+            continue
+        # A picture that looks elsewhere says nothing against a place.
+        worth = float(np.mean([x for x, _ in shown.values()])) + BY_DEPTH * len(mine) / deep  # fmt: skip
         if best is None or worth > best[0]:
-            best = worth, points, sum(x > SHOWS for x in shown.values())
+            best = worth, points, sum(over > SHOWS for _, over in shown.values())
     return best and best[1:]
 
 
