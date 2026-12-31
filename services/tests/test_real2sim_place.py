@@ -23,7 +23,7 @@ from pi_embodied_services.scenes.real2sim import (
 )
 from pi_embodied_services.scenes.real2sim.labels import Labels
 from pi_embodied_services.scenes.real2sim.placed import Placed, Shape
-from pi_embodied_services.scenes.real2sim.things import Thing
+from pi_embodied_services.scenes.real2sim.things import Board, Joint, Thing
 from pi_embodied_services.scenes.real2sim.votes import HAND
 
 DRAWER = render.Cpu()
@@ -294,6 +294,20 @@ def test_every_thing_is_where_it_stood_and_on_the_board(placing):
         assert p.account["stands_on"] == "board" and p.overlap > 0.95
         assert abs(p.vertices[:, 2].min()) < 0.001
         assert p.in_hand is None
+
+
+def test_a_drawer_that_no_picture_shows_stays_where_it_was_measured(bench):
+    rec, got = bench
+    front = Board(np.array([0.0, 1.5, 0.3]), np.array([0.4, 0.018, 0.15]))
+    joint = Joint("slide", front.centre, np.array([0.0, 1, 0]), (0.0, 0.3))
+    drawer = Thing("drawer", "drawer", "slide", joint=joint, boards=(front,))
+    got = outlines.found(rec, made.Colours(), [*got.things, drawer])
+    given = shapes.of(made.Lots(), rec, got.labels, got.guesses["drawer"], got.ways["drawer"], [])  # fmt: skip
+    placed = place.of(rec, got, {"drawer": given}, DRAWER)
+    (p,) = placed.things
+    assert p.thing.name == "drawer" and p.overlap == 0 and p.account["pictures"] == 0
+    v = rigid.put(rigid.inverse(placed.level), p.vertices)
+    assert np.allclose([v.min(axis=0), v.max(axis=0)], [front.centre - front.size / 2, front.centre + front.size / 2])  # fmt: skip
 
 
 def test_the_gripper_finds_the_thing_where_it_has_it(placing):

@@ -107,8 +107,9 @@ class Views:
 
     @property
     def first(self) -> int:
-        """The hold whose place is the thing's place: none if anything shows it at rest, else the earliest."""
-        return int(self.hold.min())
+        """The hold whose place is the thing's place: none if anything shows it at rest or nothing shows it at all, else the
+        earliest."""
+        return int(self.hold.min()) if len(self) else 0
 
     @property
     def further(self) -> list[int]:
