@@ -168,6 +168,24 @@ def test_a_thing_no_picture_has_whole_is_found_all_the_same(tmp_path):
     assert (off < np.array(made.CARTON) / 2 + 0.01).all()
 
 
+def test_what_is_never_touched_is_looked_for_in_later_pictures_too(tmp_path):
+    # Until the can is taken the head sees nothing but that.
+    views = [(0.1 * k, (0.0, -0.17 - 0.02 * k, 0.20), (0.15, -0.01, 0.03)) for k in range(2)]  # fmt: skip
+    views += [(1.0 + k, eye, (0, 0, 0.02)) for k, eye in enumerate(made.ring(3))]
+    shots = [made.shoot("head", when, eye, aim) for when, eye, aim in views]
+    assert [bool(m[made.STAYS].any()) for _, m in shots] == [False] * 2 + [True] * 3
+    lens = {"K": made.K, "size": list(made.SIZE)}
+    grippers = {"right": {"track": made.track(), "pads": made.PADS}}
+    rec = capture.write(tmp_path, "bench", {"head": lens}, [s for s, _ in shots], grippers=grippers)  # fmt: skip
+    hold = Hold("right", 0.6, 5.0, made.TAKEN)
+    got = outlines.guessed(rec, made.Colours(), [CAN, CARTON], [hold], {})
+    for name, at in ((made.TAKEN, made.CAN_AT), (made.STAYS, made.CARTON_AT)):
+        assert got[name].sure and np.linalg.norm(got[name].middle - at[:3, 3]) < 0.015
+    # What is touched as well is not looked for from then on.
+    got = outlines.guessed(rec, made.Colours(), [CAN, CARTON], [hold, Hold("right", 0.9, 2.0, made.STAYS)], {})  # fmt: skip
+    assert made.STAYS not in got
+
+
 def in_hand(folder, thing=(), when=0.5):
     """A picture by a camera on the gripper that sees its two fingers and what is between them; and the pixels of the room there."""
     got = made.track()

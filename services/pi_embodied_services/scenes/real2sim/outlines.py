@@ -135,6 +135,14 @@ def _spread(pictures: list[Picture], n: int) -> list[Picture]:
     return [pictures[i] for i in np.unique(np.linspace(0, len(pictures) - 1, n).round().astype(int))] if pictures else []  # fmt: skip
 
 
+def _from_before(pictures: list[Picture], first: float, last: float, n: int) -> list[Picture]:  # fmt: skip
+    """Up to ``n`` pictures from before the first of the things is touched, and where they are fewer some from before the last of those that
+    are looked for is: what is touched late, or never, stands where it was all that time."""
+    out = _spread([p for p in pictures if p.time_s < first], n)
+    out += _spread([p for p in pictures if first <= p.time_s < last], n - len(out))
+    return out or _spread(pictures, n)
+
+
 def first_moment(recording: Recording) -> float:
     """When the recording begins."""
     return min([p.time_s for p in recording.pictures[:1]] + [float(g.time_s[0]) for g in recording.grippers.values()], default=0.0)  # fmt: skip
@@ -159,20 +167,20 @@ def guessed(recording: Recording, segmenter: Segmenter, things: list[Thing], giv
             guesses = guess.along_with(guesses, before)
         unplaced = [t for t in things if t.name not in before and t.name not in spots]
         words = {t.prompt for t in unplaced} | {g.thing.prompt for g in guesses if not g.sure}  # fmt: skip
-        touched = min(until.values(), default=math.inf)
-        early = [p for p in pictures if p.time_s < touched] or pictures
-        seen = guess.sightings(recording, segmenter, words, _spread(early, ASKED))
+        wanted = {t.name for t in unplaced} | {g.thing.name for g in guesses if not g.sure}  # fmt: skip
+        ends = min(until.values(), default=math.inf), max((until.get(n, math.inf) for n in wanted), default=math.inf)  # fmt: skip
+        seen = guess.sightings(recording, segmenter, words, _from_before(pictures, *ends, ASKED))  # fmt: skip
         # What the list has no place for the cameras on the grippers see from other sides.
         for name in [c.name for c in recording.cameras.values() if c.on and unplaced]:
-            beside = [p for p in recording.pictures if p.camera.name == name and p.time_s < touched]  # fmt: skip
-            seen += guess.sightings(recording, segmenter, {t.prompt for t in unplaced}, _spread(beside, ASKED_BESIDE))  # fmt: skip
+            beside = [p for p in recording.pictures if p.camera.name == name]
+            seen += guess.sightings(recording, segmenter, {t.prompt for t in unplaced}, _from_before(beside, *ends, ASKED_BESIDE))  # fmt: skip
         seen = guess.settled(seen, things)
         guesses = guess.located(guesses, seen, until)
         guesses += guess.named(unplaced, guesses, seen, until)
         # What a gripper has at the first moment is not looked for on the table.
         soon = {h.thing for h in given if h.from_s < first + AT_FIRST}
         guesses = guess.along_with(guesses, {**before, **{g.thing.name: g.middle for g in guesses if g.thing.name not in before and g.thing.name not in spots}})  # fmt: skip
-        guesses = guess.felt(guesses, recording, segmenter, _spread(early, ASKED_AGAIN), until, soon)  # fmt: skip
+        guesses = guess.felt(guesses, recording, segmenter, _from_before(pictures, *ends, ASKED_AGAIN), until, soon)  # fmt: skip
     return {g.thing.name: g for g in guesses}
 
 
