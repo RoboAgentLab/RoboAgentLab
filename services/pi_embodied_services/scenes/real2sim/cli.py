@@ -25,8 +25,8 @@ another list, other corrections or other options is refused. With more ``--round
 on), now that the things' own shapes tell them from their like beside them; what is seen as before keeps its shapes.
 
 ``--gripper`` gives a model for the replay (``verify.py`` states its format); a gripper without one is its two pads. ``--device cuda`` draws
-through nvdiffrast, in one process whatever ``--workers`` says. ``--patience`` is by how much longer CoACD may take over a cut than it
-is given.
+through nvdiffrast, in one process whatever ``--workers`` says. ``--patience`` gives CoACD that many times as long
+for each cut as it has: some seconds of two processors, whatever else they do.
 
 Exit 0 when the last stage asked for is done, and the path of what it made is the last line printed; 4 when the recording, the list, the
 corrections or the scene is refused; 1 on anything else. The reason is the last line of stderr.

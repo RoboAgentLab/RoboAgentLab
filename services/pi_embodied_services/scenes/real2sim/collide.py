@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -64,15 +65,23 @@ HOLLOW_KEPT = 0.85
 OUT = (0.004, 0.03)
 MISSED = 0.08
 #: CoACD from coarse to fine: threshold, most pieces, triangles it is given, its preprocessing's resolution, its search's
-#: iterations, and the seconds it has. The last is for a mesh none of the others gets done.
+#: iterations, and the seconds it has on two cores.
 LADDER = (
     (0.05, 32, 6000, 60, 60, 60),
     (0.025, 48, 8000, 70, 60, 75),
     (0.012, 64, 12000, 90, 80, 90),
-    (0.10, 24, 2500, 40, 30, 60),
 )
+#: What takes too long takes longer yet when it is finer: after a cut that was not done these are tried instead, with less to cut.
+QUICK = (0.05, 32, 2500, 40, 30, 60), (0.10, 24, 2500, 40, 30, 60)
 #: A finer cut goes on being tried while it betters the score by this.
 BETTER = 0.02
+#: Said before a cut: it has so much of the processors' time, whatever else they do, so that a busy machine cuts a mesh as an idle one does.
+#: The clock ends it only after so many times as long.
+_LIMITED = """
+import resource, sys
+resource.setrlimit(resource.RLIMIT_CPU, (int(sys.argv[4]), int(sys.argv[4]) + 2))
+"""
+LONGER = 4
 _CUT = """
 import json, sys
 import coacd, fast_simplification, numpy as np
@@ -456,14 +465,24 @@ def cut(vertices: np.ndarray, faces: np.ndarray, *, threshold: float, most: int,
         np.savez(given, v=vertices, f=faces)
         try:
             ran = subprocess.run(
-                [sys.executable, "-c", _CUT, given, out, json.dumps(options)],
+                [
+                    sys.executable,
+                    "-c",
+                    _LIMITED + _CUT,
+                    given,
+                    out,
+                    json.dumps(options),
+                    str(max(round(2 * seconds), 1)),
+                ],  # fmt: skip
                 capture_output=True,
                 text=True,
-                timeout=seconds,
+                timeout=LONGER * seconds,
                 env={"OMP_NUM_THREADS": "2", **os.environ},
             )
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"not done in {seconds:g} s") from None
+        if ran.returncode == -signal.SIGXCPU:
+            raise RuntimeError(f"not done in {seconds:g} s")
         if "No module named" in ran.stderr:
             raise ImportError(
                 "cutting a mesh into convex pieces needs coacd and fast-simplification (services/setup.sh real2sim)"
@@ -483,7 +502,7 @@ def _solid_pieces(parts: list[np.ndarray]) -> list[Mesh]:
 
 def collider(vertices: np.ndarray, faces: np.ndarray, *, cells: int = CELLS, patience: float = 1.0) -> Collider:  # fmt: skip
     """The convex pieces of a mesh: one hull, in parts, where that is as good as the mesh, else the first cut that passes the
-    gates, or the best of them. ``patience`` stretches the seconds each cut has, on a machine with other work."""
+    gates, or the best of them. ``patience`` stretches the seconds each cut has."""
     body = solid(vertices, faces, cells)
     length = float(np.ptp(body.vertices, axis=0).max())
     volume, centre, inertia = body.weigh()
@@ -492,11 +511,10 @@ def collider(vertices: np.ndarray, faces: np.ndarray, *, cells: int = CELLS, pat
     gates = {"how": "one hull", **measure(best, body)}
     tried = [gates]
     simple = fills > FULL and gates["sticks_out_mm"] <= 1000 * max(ONE_HULL_OUT[0], ONE_HULL_OUT[1] * length)  # fmt: skip
-    last = None
-    for threshold, most, triangles, resolution, search, seconds in () if simple else LADDER:  # fmt: skip
-        if threshold > LADDER[0][0] and gates["how"] != "one hull":
-            break
-        how = f"CoACD {threshold:g}"
+    last, rungs, quick = None, () if simple else LADDER, QUICK
+    while rungs:
+        (threshold, most, triangles, resolution, search, seconds), *rungs = rungs
+        how = f"CoACD {threshold:g}" + ("" if quick else ", coarse")
         try:
             parts = _solid_pieces(
                 cut(
@@ -512,6 +530,7 @@ def collider(vertices: np.ndarray, faces: np.ndarray, *, cells: int = CELLS, pat
             )
         except RuntimeError as e:
             tried.append({"how": how, "failed": str(e)})
+            rungs, quick = quick or rungs, ()
             continue
         now = {"how": how, **measure(parts, body)}
         tried.append(now)

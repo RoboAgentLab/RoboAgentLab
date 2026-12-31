@@ -172,16 +172,17 @@ def test_the_ladder_takes_the_first_good_cut_and_says_what_failed(monkeypatch):
     v, f, _ = cup()
     asked = []
 
-    def cut(vertices, faces, *, threshold, seconds, **_):
-        asked.append((threshold, seconds))
-        if threshold == 0.05:
+    def cut(vertices, faces, *, threshold, triangles, seconds, **_):
+        asked.append((threshold, triangles, seconds))
+        if triangles > 2500:
             raise RuntimeError("not done in 120 s")
         return in_staves()
 
     monkeypatch.setattr(collide, "cut", cut)
     got = collide.collider(v, f, cells=70, patience=2.0)
-    assert asked == [(0.05, 120.0), (0.025, 150.0)]
-    assert got.account["how"] == "CoACD 0.025" and got.account["good"]
+    # After one that takes too long none is finer.
+    assert asked == [(0.05, 6000, 120.0), (0.05, 2500, 120.0)]
+    assert got.account["how"] == "CoACD 0.05, coarse" and got.account["good"]
     assert got.account["tried"][1] == {"how": "CoACD 0.05", "failed": "not done in 120 s"}  # fmt: skip
     assert len(got.pieces) == got.account["pieces"] == 25
 
@@ -196,9 +197,20 @@ def test_when_no_cut_ends_the_hull_stands_and_is_not_called_good(monkeypatch):
 
     monkeypatch.setattr(collide, "cut", cut)
     got = collide.collider(v, f, cells=50)
-    # The coarse one is for this case only.
-    assert asked == [0.05, 0.025, 0.012, 0.10]
+    assert asked == [0.05, 0.05, 0.10]
     assert got.account["how"] == "one hull" and not got.account["good"]
+
+
+def test_a_cut_has_so_much_of_the_processors_time(monkeypatch):
+    corners = box_mesh((0.1, 0.1, 0.1))[0]
+    given = dict(threshold=0.05, most=4, triangles=100, resolution=50, search=20)
+    done = "import time, numpy as np; time.sleep(1.2); np.savez(sys.argv[2], points=np.zeros((4, 3)), sizes=[4])"  # fmt: skip
+    # Waiting for a processor is no work: this one has half a second, and is not done before 1.2.
+    monkeypatch.setattr(collide, "_CUT", done)
+    assert len(collide.cut(corners, corners, seconds=0.5, **given)) == 1
+    monkeypatch.setattr(collide, "_CUT", "while True: pass")
+    with pytest.raises(RuntimeError, match="not done in 0.5 s"):
+        collide.cut(corners, corners, seconds=0.5, **given)
 
 
 @pytest.mark.timeout(300)
