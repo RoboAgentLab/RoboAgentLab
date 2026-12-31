@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -187,6 +188,22 @@ def test_an_outline_is_cut_into_convex_parts():
     two = np.zeros((40, 40), bool)
     two[2:12, 2:12] = two[20:35, 20:35] = two[38, 38] = True
     assert len(flats.convex_parts(two, 0.006)) == 2
+
+
+def test_a_large_room_is_not_held_against_a_round_thing_all_at_once():
+    rng = np.random.default_rng(0)
+    ball = rng.normal(size=(2000, 3))
+    ball *= 0.05 / np.linalg.norm(ball, axis=1, keepdims=True)
+    at = rng.uniform(-1, 1, (300_000, 3))
+    at[:20_000] *= 0.07
+    tracemalloc.start()
+    got = surroundings._within(at, ball, 0.008)
+    most = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    far = np.linalg.norm(at, axis=1)
+    assert got[far < 0.057].all() and not got[far > 0.0585].any() and got.sum() > 1000
+    # All the places against all the planes are 9 GB, and those about the ball alone 0.6 GB.
+    assert most < 4e8
 
 
 def test_a_piece_makes_room_for_a_thing():

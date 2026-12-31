@@ -54,6 +54,8 @@ SMALL, LUMPS = 0.25, 60
 LUMP_OFF, SECONDS = 0.024, 60.0
 #: Corners of a lump's piece, and the share of it that has to be left once it makes room for the things.
 CORNERS, LEFT = 40, 0.25
+#: Places times planes that are worked out at once.
+AT_ONCE = 20_000_000
 
 
 @dataclass(frozen=True)
@@ -236,9 +238,7 @@ def _thickened(p: Patches, solids: list[np.ndarray]) -> tuple[np.ndarray, np.nda
     ij = np.argwhere(cells)
     at = ij * LUMP_CELL + low
     for solid in solids:
-        rows = np.flatnonzero(((at > solid.min(axis=0) - 0.006) & (at < solid.max(axis=0) + 0.006)).all(axis=1))  # fmt: skip
-        inside = _over(at[rows], solid) < 0.005
-        cells[tuple(ij[rows[inside]].T)] = False
+        cells[tuple(ij[_within(at, solid, 0.005)].T)] = False
     return cells, low
 
 
@@ -248,7 +248,18 @@ def _over(at: np.ndarray, corners: np.ndarray) -> np.ndarray:
         planes = ConvexHull(corners).equations
     except QhullError:
         return np.full(len(at), np.inf)
-    return (at @ planes[:, :3].T + planes[:, 3]).max(axis=1)
+    parts = np.array_split(at, len(at) * len(planes) // AT_ONCE + 1)
+    return np.concatenate([(p @ planes[:, :3].T + planes[:, 3]).max(axis=1) for p in parts])  # fmt: skip
+
+
+def _within(at: np.ndarray, corners: np.ndarray, reach: float) -> np.ndarray:
+    """Which places are in a convex body or less than ``reach`` outside of its planes. A room has millions of places, and the hull of a
+    round thing thousands of planes: only the places about it are held against them."""
+    out = np.zeros(len(at), bool)
+    low, high = corners.min(axis=0) - reach, corners.max(axis=0) + reach
+    rows = np.flatnonzero(((at > low) & (at < high)).all(axis=1))
+    out[rows] = _over(at[rows], corners) < reach
+    return out
 
 
 def _held_up(at: np.ndarray, board: cKDTree | None, slabs: list[np.ndarray]) -> bool:
@@ -419,8 +430,7 @@ def _not_the_rooms(at: np.ndarray, use: np.ndarray, flat: np.ndarray, votes: Vot
     rows = np.flatnonzero(use & ~flat)
     for t in things:
         if t.movable:
-            inside = _over(at[rows], t.vertices) < IN_THING
-            out["in a thing"][rows[inside]] = True
+            out["in a thing"][rows[_within(at[rows], t.vertices, IN_THING)]] = True
     say = votes.ask(at[rows])
     out["a thing's by its outline"][rows] = (say.owned >= 1) & (2 * say.owned > say.shown)  # fmt: skip
     out["looked through"][rows] = (say.through >= 2) & (say.through > 0.7 * say.there)
