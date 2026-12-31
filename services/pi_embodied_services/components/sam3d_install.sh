@@ -16,7 +16,9 @@
 #
 # Licences: SAM 3D Objects, code and weights, is under Meta's SAM License; nvdiffrast is under NVIDIA's Source Code License,
 # for research and evaluation only (scenes/real2sim uses it for --device cuda; SAM 3D Objects for textures, which the
-# server leaves out); PyTorch3D BSD-3-Clause; DINOv2, kaolin and spconv Apache-2.0 or MIT; MoGe and utils3d MIT.
+# server leaves out); PyTorch3D BSD-3-Clause; DINOv2, kaolin and spconv Apache-2.0 or MIT; MoGe and utils3d MIT. Three
+# packages are under the GPL: igraph (2.0 or later) and pymeshfix (3.0), by which SAM 3D Objects mends meshes, and plyfile
+# (3.0 or later), by which it writes splats. It imports them when it is loaded, and the server asks for neither.
 #
 # Prints the server's environment (SAM3D_ROOT, SAM3D_DINOV2, SAM3D_CHECKPOINTS) at the end. Idempotent: existing checkouts,
 # built modules and complete downloads are kept.

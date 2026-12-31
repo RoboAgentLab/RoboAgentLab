@@ -179,8 +179,8 @@ services/setup.sh real2sim && source services/.venv-real2sim/pi-embodied.env
 # SAM 3D Objects (components/sam3d_server.py): Python 3.10, torch 2.6 for CUDA 12.4, and PyTorch3D and nvdiffrast compiled, so
 # it needs nvcc. The model's code and weights are under the SAM License, the weights gated (ask for them on
 # huggingface.co/facebook/sam-3d-objects with your own account and log in; --weights then downloads 12 GB); nvdiffrast is
-# under the NVIDIA Source Code License, for non-commercial use only. The venv has [real2sim] too: run from it, the job draws on
-# the GPU (--device cuda)
+# under the NVIDIA Source Code License, for non-commercial use only; igraph, pymeshfix and plyfile, which the model's code imports,
+# are under the GPL. The venv has [real2sim] too: run from it, the job draws on the GPU (--device cuda)
 services/setup.sh sam3d --weights && source services/.venv-sam3d/pi-embodied.env
 
 # The pose of known shapes and the followed points of pi's --spatial (spatial/): two CPU libraries in the robot's own venv.
