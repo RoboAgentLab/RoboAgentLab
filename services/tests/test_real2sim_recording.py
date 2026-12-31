@@ -259,6 +259,15 @@ def test_a_light_touch_stays_a_hold_until_the_jaw_opens():
     assert spans(f, w) == [(1.0, 2.0)]
 
 
+def test_a_jaw_that_closes_on_what_was_a_hold_has_it_no_more():
+    # A fitting is let go lying along the jaw, 29 mm, and the fingers close to 23 beside it; then they take it across, 16 mm.
+    f, w = signal((1, 0, 0.05), (1, 3, 0.029), (0.3, 0, 0.029), (1, 0, 0.023), (1, 3, 0.016), (1, 0, 0.05))  # fmt: skip
+    assert spans(f, w) == [(1.0, 2.3), (3.3, 4.3)]
+    # What gives a little under a touch that sinks is held on.
+    f, w = signal((1, 0, 0.05), (1, 3, 0.029), (1, 0, 0.026), (1, 0, 0.05))
+    assert spans(f, w) == [(1.0, 3.0)]
+
+
 def test_pads_that_only_look_pressed_have_let_go_when_the_jaw_opens():
     t = np.arange(0, 6, 0.02)
     # Shut on a cup of 40 mm that gives a little, open at 2.5 s, shut at 4 s on a stick of 15 mm; the pads look pressed throughout.

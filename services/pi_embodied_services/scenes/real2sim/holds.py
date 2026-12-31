@@ -25,7 +25,7 @@ THIN = 0.005
 #: Over this share of the widest opening there is no room to let go by opening.
 WIDE = 0.9
 #: How much wider the jaw may stand, and how much tighter, while it still has what it had (m).
-WIDER, TIGHTER = 0.005, 0.010
+WIDER, TIGHTER = 0.005, 0.005
 #: A jaw this much wider than it was under load has let go (m).
 LET_GO = 0.0075
 #: A jaw this much wider than it stood shut has let go, and holds the next thing once it has closed again by this much (m). Up to so
