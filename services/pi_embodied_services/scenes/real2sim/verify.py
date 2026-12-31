@@ -59,6 +59,9 @@ PAD_FRICTION, PAD_SOLREF = (1.5, 0.05, 0.001), (0.004, 1.0)
 #: What everything else is to a contact: the time one takes, and how little it gives. By MuJoCo's defaults 20 N press a carton of 150 g
 #: through a board of 3 cm.
 FIRM = (0.006, 1.0), (0.95, 0.99, 0.001)
+#: By how much harder a contact holds against sliding and spinning than against pressing. MuJoCo's friction gives way slowly under any
+#: load: at 10 a can that pads touch at one point each turns between them by 5 degrees a second, with a third of what they could hold.
+HOLDS_STILL = 100
 #: Bare pads: their thickness and their weight (m, kg).
 PLATE, PLATE_MASS = 0.006, 0.05
 PADS = ("pad_0", "pad_1")
@@ -309,8 +312,10 @@ class _World:
         self.mujoco, self.grippers, self.hands = mujoco, recording.grippers, hands
         kinds, objects = mujoco.mjtEq, mujoco.mjtObj
         spec = mujoco.MjSpec.from_string(compiler.unpainted(compiler.to_mjcf(scene)))
-        # A grasp by friction needs contacts that hold sideways as hard as they press.
-        spec.option.cone, spec.option.impratio = mujoco.mjtCone.mjCONE_ELLIPTIC, 10
+        spec.option.cone, spec.option.impratio = (
+            mujoco.mjtCone.mjCONE_ELLIPTIC,
+            HOLDS_STILL,
+        )
         spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
         for geom in spec.geoms:
             geom.solref, geom.solimp[:3] = FIRM

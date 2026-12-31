@@ -304,6 +304,27 @@ def test_pads_hold_by_their_own_friction_whatever_they_touch(bench, tmp_path):
             assert np.allclose(pad.friction, friction) and pad.priority[0] == 1
 
 
+def test_what_a_pad_touches_at_one_point_does_not_turn_slowly_in_it(parts, tmp_path):
+    rec, labels, placed, colliders, followed, room = parts
+    # The can bulges by a millimetre where the pads close on it, 2 cm above its middle, and is heavier on one side.
+    can = colliders[made.TAKEN]
+    bulge = np.array([[0, s * (made.CAN[0] + 0.001), 0.02] for s in (-1, 1)])
+    whole = np.concatenate([*(p.vertices for p in can.pieces), bulge])
+    heavy = replace(can, pieces=[collide.piece(whole)], centre=np.array([-0.015, 0, 0]))
+    store = AssetStore(tmp_path / "store")
+    got = scenes.build(rec, labels, placed, {**colliders, made.TAKEN: heavy}, followed, room, store, drawer=render.Cpu())  # fmt: skip
+    path, body = gripper(tmp_path)
+    path.write_text(json.dumps({**body, "pad_friction": [1.3, 0.007, 0.0002]}))
+    followed = followed.moved(got.shift)
+    run = verify.replay(spec.load(json.dumps(got.spec), store), rec.moved(got.shift), followed, hands={"right": verify.load(path)}, tied=False)  # fmt: skip
+    said = verify.report(run, followed)
+    assert said["carried_s"] == pytest.approx(said["held_s"], abs=0.05)
+    # Its weight turns it with 0.02 N m, a third of what the pads can hold.
+    first, last = np.searchsorted(run.time_s, (made.FROM_S + 0.4, made.TO_S - 0.1))
+    a, b = (rigid.inverse(run.grippers["right"][k]) @ run.things[made.TAKEN][k] for k in (first, last))  # fmt: skip
+    assert np.degrees(rigid.angle(rigid.inverse(a) @ b)) < 3
+
+
 def verify_distance(model, data, g, at):
     """From a place to the corners of a slice's mesh, which are millimetres apart."""
     k = model.geom_dataid[g]
