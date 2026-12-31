@@ -260,7 +260,7 @@ def record_matrix(six):
 def test_a_scene_holds_only_so_much(bench, room, at_once, tmp_path, monkeypatch):
     rec, labels, placed, colliders, followed = bench
     monkeypatch.setattr(spec, "MAX_WIDE_ASSETS", 2)
-    monkeypatch.setattr(spec, "MAX_SHAPES", 2)
+    monkeypatch.setattr(spec, "MAX_SHAPES", len(colliders[made.TAKEN].pieces) + 1)
     got = scene.build(rec, labels, placed, colliders, followed, room, AssetStore(tmp_path), drawer=render.Cpu())  # fmt: skip
     assert [a["name"] for a in got.spec["assets"]] == ["room", made.TAKEN]
     assert got.left_out == [{"name": made.STAYS, "why": "a scene holds 2 assets"}]
