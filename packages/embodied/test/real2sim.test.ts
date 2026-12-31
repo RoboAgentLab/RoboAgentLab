@@ -211,6 +211,7 @@ const python = (
 	jobs: Record<string, { files?: Record<string, string>; says?: string; status?: number }>,
 ) => {
 	const answers = join(work, "answers");
+	rmSync(answers, { recursive: true, force: true });
 	for (const [job, { files = {}, says = "", status = 0 }] of Object.entries(jobs)) {
 		mkdirSync(join(answers, job), { recursive: true });
 		for (const [name, body] of Object.entries(files)) writeFileSync(join(answers, job, name), body);
@@ -236,7 +237,7 @@ exit "$(cat "${answers}/$job.status")"
 	return exe;
 };
 const scene = (a = sceneOf(), name = "bench") => ({ files: { "scene.json": JSON.stringify(a), "spec.json": text(name), [a.xml.file]: `<mujoco model="${name}"/>\n` } }); // biome-ignore format: one line
-const reconstructed = (a = account(), r: Replay | null = replay()) => ({ files: { "reconstruction.json": JSON.stringify(a), "spec.json": text("bench"), ...(r ? { "replay.json": JSON.stringify(r) } : {}) }, says: "outlines: 40 s\n" }); // biome-ignore format: one line
+const reconstructed = (a = account(), r: Replay | null = replay(a.name)) => ({ files: { "reconstruction.json": JSON.stringify(a), "spec.json": text(a.name), ...(r ? { "replay.json": JSON.stringify(r) } : {}) }, says: "outlines: 40 s\n" }); // biome-ignore format: one line
 const launch = (work: string, args: string[], env: Record<string, string> = {}) =>
 	spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, join(work, "out"), ...args], {
 		encoding: "utf8",
@@ -300,6 +301,40 @@ test("a partial scene is kept only when asked for, and a failed or a refused one
 	assert.equal(broke.status, 1);
 	assert.match(broke.stderr, /real2sim: the scenes\.real2sim job exited 1: no answer from http/);
 	assert.ok(!existsSync(join(work, "out", "real2sim.json")));
+});
+
+test("a refused run leaves no real2sim.json, and --again and --keep-partial replace one that is there", (t) => {
+	const work = tmp(t);
+	const file = join(work, "out", "real2sim.json");
+	const refusal = (says: string) => ({ says: `${says}\n`, status: EXIT_REFUSED });
+	// Refused by either job, the line it advises goes on.
+	python(work, { "scenes.real2sim": refusal("scenes.real2sim: another list: begin --again outlines") });
+	assert.match(launch(work, WORDS).stdout, /another list: begin --again outlines/);
+	assert.ok(!existsSync(file));
+	python(work, { "scenes.real2sim": reconstructed(), "scenes.gen": refusal("scenes.gen: too large") });
+	assert.match(launch(work, [...WORDS, "--again", "outlines"]).stdout, /too large/);
+	assert.ok(!existsSync(file));
+	// A partial scene is kept later on, by the audit that is there.
+	const poor = account("bench", (a) => { a.things.can.fit.overlap = 0.6; }); // biome-ignore format: one line
+	python(work, { "scenes.real2sim": reconstructed(poor), "scenes.gen": scene() });
+	assert.equal(launch(work, WORDS).status, 1);
+	assert.match(launch(work, WORDS).stderr, /real2sim\.json already exists/);
+	const kept = launch(work, [...WORDS, "--keep-partial", "--store", join(work, "records")]);
+	assert.equal(kept.status, 0, kept.stderr);
+	assert.equal(JSON.parse(readFileSync(file, "utf8")).record, listArtifacts(join(work, "records"))[0].id);
+	const audits = () => readFileSync(join(work, "calls"), "utf8").match(/^scenes\.gen$/gm)?.length;
+	assert.equal(audits(), 2);
+	// Made anew it is another scene with an audit of its own, also when the run was stopped on the way.
+	python(work, { "scenes.real2sim": reconstructed(account("other")), "scenes.gen": scene(sceneOf("other"), "other") });
+	assert.equal(launch(work, [...WORDS, "--again", "outlines", "--until", "place"]).status, 0);
+	assert.ok(!existsSync(file));
+	const anew = launch(work, WORDS);
+	assert.equal(anew.status, 0, anew.stderr);
+	assert.equal(JSON.parse(readFileSync(file, "utf8")).scene.name, "other");
+	python(work, { "scenes.real2sim": reconstructed(), "scenes.gen": scene() });
+	assert.equal(launch(work, [...WORDS, "--again", "place"]).status, 0);
+	assert.equal(JSON.parse(readFileSync(file, "utf8")).scene.name, "bench");
+	assert.equal(audits(), 4);
 });
 
 test("a run goes on where it was stopped, ends after a stage, and never takes the audit of another spec", (t) => {

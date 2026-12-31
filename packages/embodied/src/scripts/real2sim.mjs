@@ -30,12 +30,13 @@
  * $PI_EMBODIED_DIRS_RECORDS) it is stored as a `scene` record that says what it was made from. --parent names the record
  * of the scene the recording was made in, if that was one.
  *
- * <dir> must not hold a real2sim.json yet. It gets `reconstruction/` (the job's), the scene job's directory `scene/`, and
- * real2sim.json, which is printed at the end (--text: the scene and a line per thing). Exit 1 on a usage error, a job
- * that does not answer, or no scene that was kept.
+ * <dir> gets `reconstruction/` (the job's), the scene job's directory `scene/`, and real2sim.json, which is printed at the
+ * end (--text: the scene and a line per thing). A run that is refused is printed and leaves no real2sim.json. One that is
+ * there is replaced only with --again, which has the scene made and audited anew, or --keep-partial. Exit 1 on a usage
+ * error, a job that does not answer, or no scene that was kept.
  */
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -73,7 +74,9 @@ try {
 		if (readArtifact(store, parent).kind !== "scene") throw new Error(`--parent ${parent} is no scene`);
 	}
 	const dir = resolve(positionals[0]);
-	if (existsSync(join(dir, "real2sim.json"))) throw new Error(`${join(dir, "real2sim.json")} already exists: a run never overwrites another's`); // biome-ignore format: one line
+	const summary = join(dir, "real2sim.json");
+	if (existsSync(summary) && values.again === undefined && !values["keep-partial"])
+		throw new Error(`${summary} already exists: --again <stage> makes the scene anew, and --keep-partial keeps a partial one`); // biome-ignore format: one line
 	const { python, env } = jobAt(jobPython(values.python?.trim() || process.env.PI_EMBODIED_REAL2SIM_PYTHON));
 	const assets = resolve(values.assets);
 	const work = join(dir, "reconstruction");
@@ -104,6 +107,10 @@ try {
 		return `--gripper=${name}=${resolve(file)}`;
 	});
 	const known = values.corrections?.trim() ? [`--corrections=${resolve(values.corrections)}`] : [];
+	// What was said of the scene goes before it is made anew, so that a run that is stopped then goes on without --again.
+	if (values.again !== undefined)
+		for (const old of [summary, ...["scene.json", "scene.xml", "rejected.xml"].map((name) => join(out, name))])
+			rmSync(old, { force: true });
 	let error = await job("scenes.real2sim", [`--recording=${resolve(values.recording)}`, `--things=${resolve(values.things)}`, ...known, `--store=${assets}`, `--out=${work}`, ...given, ...grippers]); // biome-ignore format: one line
 	if (!error && values.until !== undefined && !["scene", "replay"].includes(values.until)) {
 		console.error(`${work} is done up to ${values.until}`);
@@ -138,7 +145,7 @@ try {
 			console.error(`train on it: ${result.train}`);
 		}
 	}
-	writeFileSync(join(dir, "real2sim.json"), `${JSON.stringify(result, null, 2)}\n`);
+	if (result.status !== "refused") writeFileSync(summary, `${JSON.stringify(result, null, 2)}\n`);
 	const why = [result.error, ...result.reasons].filter(Boolean);
 	console.log(
 		values.text
