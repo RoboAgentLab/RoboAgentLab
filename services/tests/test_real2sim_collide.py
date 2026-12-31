@@ -74,10 +74,42 @@ def test_what_is_nearly_convex_is_one_hull(monkeypatch):
     monkeypatch.setattr(collide, "cut", lambda *a, **k: pytest.fail("nothing to cut"))
     v, f = cylinder_mesh(0.03, 0.12)
     got = collide.collider(v @ pose((0, 0, 0), (30, 20, 0))[:3, :3].T, f, cells=60)
-    assert got.account["how"] == "one hull" and got.account["good"] and len(got.pieces) == 1  # fmt: skip
-    assert len(got.pieces[0].vertices) <= 64
-    mesh.convex(got.pieces[0], "the hull")
+    assert got.account["how"] == "one hull" and got.account["good"]
     assert np.isclose(got.volume, np.pi * 0.03**2 * 0.12, rtol=0.03)
+    # Its parts are convex, and the same hull together.
+    assert len(got.pieces) == got.account["pieces"] == 8
+    for p in got.pieces:
+        mesh.convex(p, "a part")
+    whole = ConvexHull(np.concatenate([p.vertices for p in got.pieces]).astype(float))
+    assert np.isclose(sum(p.volume for p in got.pieces), whole.volume, rtol=1e-3)
+    assert np.isclose(whole.volume, got.volume, rtol=0.03)
+
+
+def test_a_hull_is_not_cut_thinner_than_a_piece_may_be():
+    for size, n in (((0.09, 0.05, 0.004), 4), ((0.09, 0.05, 0.005), 8), ((0.09, 0.004, 0.003), 2)):  # fmt: skip
+        got = collide.in_parts(box_mesh(size)[0])
+        assert len(got) == n
+        assert np.isclose(sum(ConvexHull(p).volume for p in got), np.prod(size))
+        assert min(np.ptp(p, axis=0).min() for p in got) >= collide.WALL
+
+
+def test_what_stands_on_one_flat_side_stays_put():
+    """As one hull this carton rocks from corner to corner and goes 2 mm to the side in three seconds."""
+    mujoco = pytest.importorskip("mujoco")
+    got = collide.collider(*box_mesh((0.30, 0.22, 0.12)), cells=60)
+    spec = mujoco.MjSpec()
+    spec.option.enableflags |= int(mujoco.mjtEnableBit.mjENBL_MULTICCD)
+    carton = spec.worldbody.add_body(name="carton", pos=[0, 0, 0.0601])
+    carton.add_freejoint()
+    board = [(spec.worldbody, box_mesh((0.6, 0.6, 0.04), (0, 0, -0.02))[0])]
+    for k, (body, points) in enumerate(board + [(carton, p.vertices) for p in got.pieces]):  # fmt: skip
+        spec.add_mesh(name=f"m{k}", uservert=np.asarray(points, float).ravel().tolist())  # fmt: skip
+        body.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"m{k}", density=400, friction=[0.6, 0.005, 0.0001])  # fmt: skip
+    model = spec.compile()
+    data = mujoco.MjData(model)
+    for _ in range(1500):
+        mujoco.mj_step(model, data)
+    assert np.linalg.norm(data.body("carton").xpos[:2]) < 0.0003
 
 
 def test_the_corners_of_a_wide_board_are_no_sheets():

@@ -397,6 +397,37 @@ def piece(points: np.ndarray, what: str = "a piece", most: int = CORNERS) -> Mes
     return mesh.hull(thick_enough(kept.vertices.astype(np.float64)), what)
 
 
+def in_parts(corners: np.ndarray, least: float = WALL) -> list[np.ndarray]:
+    """A convex body cut through its middle across each of its own axes: the corners of up to eight parts, which together are the same
+    body. What a cut would leave thinner than ``least`` stays whole.
+
+    A simulator says how deep two convex shapes are in each other by one number, wherever they touch. So nothing rights what stands on
+    one flat side when it leans, and it rocks and creeps; in parts, each has a number of its own."""
+    _, _, ways = np.linalg.svd(corners - corners.mean(axis=0), full_matrices=False)
+    out = [corners]
+    for way in ways:
+        along = corners @ way
+        middle = (along.min() + along.max()) / 2
+        halved = []
+        for part in out:
+            two = [_half(part, side * way, side * middle, least) for side in (1, -1)]
+            halved += [part] if any(p is None for p in two) else two
+        out = halved
+    return out
+
+
+def _half(corners: np.ndarray, way: np.ndarray, height: float, least: float) -> np.ndarray | None:  # fmt: skip
+    """The corners of the part of a convex body on the near side of a plane; None when it is thinner than ``least`` anywhere across."""
+    points = clipped(corners, way, height)
+    try:
+        hull = ConvexHull(points) if len(points) >= 4 else None
+    except QhullError:
+        return None
+    if hull is None or np.ptp(points @ hull.equations[:, :3].T, axis=0).min() < least:
+        return None
+    return points[hull.vertices]
+
+
 def cut(vertices: np.ndarray, faces: np.ndarray, *, threshold: float, most: int, triangles: int, resolution: int, search: int, seconds: float) -> list[np.ndarray]:  # fmt: skip
     """The corners of CoACD's convex pieces, from a process of its own. RuntimeError, with what it said, when it does not
     end in time or ends badly."""
@@ -438,8 +469,8 @@ def _solid_pieces(parts: list[np.ndarray]) -> list[Mesh]:
 
 
 def collider(vertices: np.ndarray, faces: np.ndarray, *, cells: int = CELLS, patience: float = 1.0) -> Collider:  # fmt: skip
-    """The convex pieces of a mesh: one hull where that is as good as the mesh, else the first cut that passes the gates,
-    or the best of them. ``patience`` stretches the seconds each cut has, on a machine with other work."""
+    """The convex pieces of a mesh: one hull, in parts, where that is as good as the mesh, else the first cut that passes the
+    gates, or the best of them. ``patience`` stretches the seconds each cut has, on a machine with other work."""
     body = solid(vertices, faces, cells)
     length = float(np.ptp(body.vertices, axis=0).max())
     volume, centre, inertia = body.weigh()
@@ -477,8 +508,11 @@ def collider(vertices: np.ndarray, faces: np.ndarray, *, cells: int = CELLS, pat
         if good(now, length) or stuck:
             break
         last = now
+    if len(best) == 1:
+        best = [mesh.few(p, CORNERS, "a part")[0] for p in in_parts(best[0].vertices.astype(np.float64))]  # fmt: skip
     account = {
         **gates,
+        "pieces": len(best),
         "good": good(gates, length),
         "fills_its_hull": round(fills, 3),
         "sheet_share": round(body.sheet_share, 2),
