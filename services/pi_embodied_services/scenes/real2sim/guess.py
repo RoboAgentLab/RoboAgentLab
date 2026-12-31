@@ -131,11 +131,13 @@ class Sighting:
     window: np.ndarray
     corner: tuple[int, int]
     #: The middle of what is seen of it, in the world, and its size as a :class:`Sight` has it. None where the picture has no
-    #: depth, or not all of the thing.
+    #: depth.
     place: np.ndarray | None = None
     size: float = 0.0
     #: Some of what is seen of it.
     points: np.ndarray | None = None
+    #: Whether the picture's edge leaves all of it in.
+    whole: bool = True
 
     def overlap(self, mask: np.ndarray) -> float:
         """How much of its outline and a mask of the same picture is in both."""
@@ -151,9 +153,9 @@ class Sighting:
         return out
 
 
-def _under(mask: np.ndarray, p: Picture, depth: np.ndarray, hide: np.ndarray, least: int) -> tuple[np.ndarray, float, np.ndarray] | None:  # fmt: skip
-    """The place, the size and some points of what a mask shows; None when it is too small, cut off by the picture's edge,
-    or behind a hand."""
+def _under(mask: np.ndarray, p: Picture, depth: np.ndarray, hide: np.ndarray, least: int) -> tuple[np.ndarray, float, np.ndarray, bool] | None:  # fmt: skip
+    """The place, the size and some points of what a mask shows, and whether the picture's edge leaves all of it in; None when it is too
+    small, or behind a hand."""
     (w, h), K = p.camera.size, p.camera.K
     count, edge = int(mask.sum()), 4 * w / WIDE
     if not count or (mask & hide).sum() > 0.3 * count:
@@ -162,13 +164,12 @@ def _under(mask: np.ndarray, p: Picture, depth: np.ndarray, hide: np.ndarray, le
     rows, cols = np.nonzero(inside & (depth > NEAR) & (depth < FAR))
     if len(rows) < least * (w / WIDE) ** 2 or len(rows) < 4:
         return None
-    if min(rows.min(), cols.min()) < edge or cols.max() > w - 1 - edge or rows.max() > h - 1 - edge:  # fmt: skip
-        return None
+    whole = bool(min(rows.min(), cols.min()) >= edge and cols.max() <= w - 1 - edge and rows.max() <= h - 1 - edge)  # fmt: skip
     z = depth[rows, cols].astype(np.float64)
     at = np.column_stack([(cols - K[0, 2]) / K[0, 0] * z, (rows - K[1, 2]) / K[1, 1] * z, z])  # fmt: skip
     middle = np.median(at, axis=0)
     size = math.sqrt(count) * middle[2] / K[0, 0]
-    return rigid.put(p.cam2world, middle), size, rigid.put(p.cam2world, at[:: max(len(at) // 300, 1)])  # fmt: skip
+    return rigid.put(p.cam2world, middle), size, rigid.put(p.cam2world, at[:: max(len(at) // 300, 1)]), whole  # fmt: skip
 
 
 def sightings(recording: Recording, segmenter: Segmenter, words: Iterable[str], pictures: list[Picture]) -> list[Sighting]:  # fmt: skip
@@ -229,7 +230,7 @@ def located(guesses: list[Guess], seen: list[Sighting], until: Mapping[str, floa
     sights: dict[tuple[int, int], Sight | None] = {}
     for i, s in enumerate(seen):
         for j, g in enumerate(guesses):
-            if g.sure or s.place is None or g.thing.prompt != s.words or s.picture.time_s >= until.get(g.thing.name, math.inf):  # fmt: skip
+            if g.sure or s.place is None or not s.whole or g.thing.prompt != s.words or s.picture.time_s >= until.get(g.thing.name, math.inf):  # fmt: skip
                 continue
             key = j, s.picture.index
             if key not in sights:
@@ -320,6 +321,8 @@ def _best_place(rows: list[Sighting]) -> tuple[np.ndarray, int] | None:
     """Points on the thing the sightings are of, where most of them have it, and how many pictures do."""
     pictures = {s.picture.index: s.picture for s in rows}
     left, best = [s for s in rows if s.place is not None], None
+    # Of a thing that no picture has whole, the parts that they show.
+    left = [s for s in left if s.whole] or left
     deep = len({s.picture.index for s in left})
     for _ in range(PLACES):
         mine = _one_place(left)
@@ -456,7 +459,7 @@ def _by_pixels(segmenter: Segmenter, p: Picture, rgb: np.ndarray, depth: np.ndar
                 continue
             done.add(key)
             got = _under(mask, p, depth, hide, 20)
-            if got is None or any((mask & o).sum() > max(0.5 * count, 0.4 * o.sum()) for o in others):  # fmt: skip
+            if got is None or not got[3] or any((mask & o).sum() > max(0.5 * count, 0.4 * o.sum()) for o in others):  # fmt: skip
                 continue
             shift, larger = got[0] - v.place, math.log(got[1] / max(v.size, 1e-6))
             aside = float(np.hypot(*shift[:2]))

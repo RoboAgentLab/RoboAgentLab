@@ -152,6 +152,22 @@ def test_of_two_places_a_name_goes_to_the_one_it_fits_better(tmp_path):
     assert got.sure and np.linalg.norm(got.middle - made.CAN_AT[:3, 3]) < 0.015
 
 
+def test_a_thing_no_picture_has_whole_is_found_all_the_same(tmp_path):
+    # The carton runs out of all three pictures.
+    views = [((0.40, 0.02 * k, 0.35), (0.05, -0.16, 0.0)) for k in range(3)]
+    shots = [made.shoot("head", 0.1 * k, *v, times=2) for k, v in enumerate(views)]
+    for _, masks in shots:
+        rim = np.concatenate([masks[made.STAYS][:, 0], masks[made.STAYS][:, -1], masks[made.STAYS][0], masks[made.STAYS][-1]])  # fmt: skip
+        assert masks[made.STAYS].sum() > 200 and rim.any()
+    lens = {"K": made.lens(2), "size": [2 * n for n in made.SIZE]}
+    rec = capture.write(tmp_path, "bench", {"head": lens}, [s for s, _ in shots])
+    got = outlines.found(rec, made.Colours(), [CARTON])
+    g = got.guesses[made.STAYS]
+    assert g.sure and g.found == 3 and got.labels.shows(0, made.STAYS).any()
+    off = np.abs(rigid.put(rigid.inverse(made.CARTON_AT), g.points))
+    assert (off < np.array(made.CARTON) / 2 + 0.01).all()
+
+
 def in_hand(folder, thing=(), when=0.5):
     """A picture by a camera on the gripper that sees its two fingers and what is between them; and the pixels of the room there."""
     got = made.track()
