@@ -68,7 +68,7 @@ from pi_embodied_services.scenes.real2sim import (
 )
 from pi_embodied_services.scenes.real2sim import things as listed
 from pi_embodied_services.scenes.real2sim import track as tracks
-from pi_embodied_services.scenes.real2sim.capture import Recording
+from pi_embodied_services.scenes.real2sim.capture import Recording, span
 from pi_embodied_services.scenes.real2sim.collide import Collider
 from pi_embodied_services.scenes.real2sim.crew import each
 from pi_embodied_services.scenes.real2sim.outlines import Outlines
@@ -107,7 +107,8 @@ class Job:
         self.things = listed.parse(self.list)
         self.said = corrections.read(args.corrections) if args.corrections else None
         known = corrections.parse(self.said) if self.said else corrections.Corrections()
-        self.things, self.known = known.of(self.things, self.recording), known
+        self.things = known.of(self.things, self.recording)
+        self.known = known.during(span(self.recording))
         self.hands = self._hands()
         self.drawer = render.drawer(args.device)
         # The graphics card's drawer stays in this process, and with it what draws.

@@ -91,6 +91,10 @@ def test_the_pads_face_each_other():
             "ends before it begins",
         ),  # fmt: skip
         (
+            lambda b: b.update(holds=[{"gripper": "right", "from_s": 90, "to_s": 95}]),
+            r"holds\[0\] is from 90 to 95 s, and the recording from 0 to 4 s",
+        ),  # fmt: skip
+        (
             lambda b: b["grippers"]["right"]["pads"].update(along=[0, 1, 0]),
             "square to each other",
         ),  # fmt: skip
@@ -105,6 +109,15 @@ def test_a_recording_that_is_none_is_refused_by_name(tmp_path, change, says):
     made.make(tmp_path, before=1, after=0)
     with pytest.raises(SpecError, match=says):
         rewritten(tmp_path, change)
+
+
+def test_a_hold_goes_no_further_than_the_recording(tmp_path):
+    made.make(tmp_path, before=1, after=0)
+    noted = [{"gripper": "right", "from_s": -3, "to_s": 1.5}, {"gripper": "right", "from_s": 2, "to_s": 1e5}]  # fmt: skip
+    rewritten(tmp_path, lambda b: b.update(holds=noted))
+    rec = capture.Recording.load(tmp_path)
+    assert capture.span(rec) == (0.0, 4.0)
+    assert [(h.from_s, h.to_s) for h in rec.noted] == [(0.0, 1.5), (2.0, 4.0)]
 
 
 def test_files_are_held_to_what_the_recording_says(tmp_path):

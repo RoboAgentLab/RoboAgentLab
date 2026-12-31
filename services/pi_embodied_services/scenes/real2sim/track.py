@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass, replace
 import numpy as np
 
 from pi_embodied_services.scenes.real2sim import rigid
-from pi_embodied_services.scenes.real2sim.capture import Gripper, Hold, Recording
+from pi_embodied_services.scenes.real2sim.capture import Gripper, Hold, Recording, span
 from pi_embodied_services.scenes.real2sim.holds import SHORTEST
 from pi_embodied_services.scenes.real2sim.things import Joint, Thing
 
@@ -292,8 +292,7 @@ def by_holds(recording: Recording, ways: Mapping[str, Way], holds: Iterable[Hold
     """The track of things that rest unless a gripper has them. ``holds`` name what was held where that is known, and ``inside``
     the door or the drawer a thing is in at first."""
     times = np.array([p.time_s for p in recording.pictures])
-    clock = np.concatenate([times, *(g.time_s for g in recording.grippers.values())])
-    first, last = float(clock.min()), float(clock.max())
+    first, last = span(recording)
     things = {n: _segments(way, (inside or {}).get(n), first, last) for n, way in ways.items()}  # fmt: skip
     had: dict[str, list[Held]] = {name: [] for name in recording.grippers}
     for h in sorted(holds, key=lambda h: h.from_s):

@@ -52,6 +52,13 @@ def test_the_list_as_it_is_known_better():
     assert corrections.Corrections().of(LIST, Rec()) == LIST
 
 
+def test_what_is_said_of_a_hold_goes_no_further_than_the_recording():
+    known = said(held={"mug": [{"mode": "right", "from_s": -1, "to_s": 5}, {"mode": "rest", "from_s": 5, "to_s": 60}]})  # fmt: skip
+    assert known.during((0.0, 9.5)).held == {"mug": [Segment("right", 0.0, 5.0), Segment(REST, 5.0, 9.5)]}  # fmt: skip
+    with pytest.raises(SpecError, match=r"held.mug\[1\] is from 5 to 60 s, and the recording from 0 to 4 s"):  # fmt: skip
+        known.during((0.0, 4.0))
+
+
 @pytest.mark.parametrize(
     ("changes", "says"),
     [

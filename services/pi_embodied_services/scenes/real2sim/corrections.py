@@ -36,7 +36,7 @@ import numpy as np
 
 from pi_embodied_services.scenes import spec as base
 from pi_embodied_services.scenes.real2sim import things as listed
-from pi_embodied_services.scenes.real2sim.capture import SECONDS, Recording
+from pi_embodied_services.scenes.real2sim.capture import SECONDS, Recording, within
 from pi_embodied_services.scenes.real2sim.things import MAX_THINGS, Thing
 from pi_embodied_services.scenes.real2sim.track import REST, Segment
 from pi_embodied_services.scenes.spec import SpecError
@@ -72,6 +72,14 @@ class Corrections:
     def dropped(self) -> frozenset[str]:
         """The names of ``drop`` that a gripper's holds would get."""
         return frozenset(n for n in self.drop if BY_A_GRIPPER.fullmatch(n))
+
+    def during(self, span: tuple[float, float]) -> Corrections:
+        """The same with the times of ``held`` cut to those of the recording."""
+        held = {}
+        for name, rows in self.held.items():
+            times = [within(span, s.from_s, s.to_s, f"corrections.held.{name}[{i}]") for i, s in enumerate(rows)]  # fmt: skip
+            held[name] = [replace(s, from_s=a, to_s=b) for s, (a, b) in zip(rows, times)]  # fmt: skip
+        return replace(self, held=held)
 
     def of(self, things: list[Thing], recording: Recording) -> list[Thing]:
         """The things of a list with what is known better of them; SpecError where the corrections are not of this list or recording."""

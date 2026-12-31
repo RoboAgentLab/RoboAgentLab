@@ -38,8 +38,8 @@ degrees and 25 cm off.
   ``[width, x, y, z]`` or ``[width, x, y, z, lean]``, where ``lean`` is how far (rad) the faces lean to each other.
   ``force_from`` is ``"sensor"``, or ``"pictures"`` where the force was read from pictures of the pads' faces, which can go on
   looking pressed after a thing was let go (``holds.py`` knows of that).
-- **holds** are the times a gripper had something in it, where somebody noted them. Left out, they are read from the
-  pads and the jaw (``holds.py``).
+- **holds** are the times a gripper had something in it, where somebody noted them, as far as they are in the recording. Left
+  out, they are read from the pads and the jaw (``holds.py``).
 
 Everything but the images is optional. Without depth the things are placed by their outlines alone, each has to be listed with
 a ``rough`` place (``things.py``), and the scene has no room; without a gripper by the cameras alone. The folder may come from anywhere: a file is looked for below it and never through a symbolic
@@ -241,6 +241,21 @@ class Gripper:
         return faces[0, :3, 3], faces[1, :3, 3]
 
 
+def span(recording: Recording) -> tuple[float, float]:
+    """The first and the last moment of a recording, by its pictures and its grippers."""
+    times = [np.array([p.time_s for p in recording.pictures])]
+    times = np.concatenate([*times, *(g.time_s for g in recording.grippers.values())])
+    return float(times.min()), float(times.max())
+
+
+def within(span: tuple[float, float], from_s: float, to_s: float, what: str) -> tuple[float, float]:  # fmt: skip
+    """As much of a time that somebody noted as is in a recording's; SpecError when nothing is."""
+    a, b = max(from_s, span[0]), min(to_s, span[1])
+    if b <= a:
+        raise SpecError(f"{what} is from {from_s:g} to {to_s:g} s, and the recording from {span[0]:g} to {span[1]:g} s")  # fmt: skip
+    return a, b
+
+
 class Recording:
     """A recording as read: every pose a rigid motion, every file named below its folder. Images, depths and masks are
     read when they are asked for."""
@@ -354,6 +369,7 @@ class Recording:
         a, b = (base._number(value[k], f"{at}.{k}", -SECONDS, SECONDS) for k in ("from_s", "to_s"))  # fmt: skip
         if b <= a:
             raise SpecError(f"{at} ends before it begins")
+        a, b = within(span(self), a, b, at)
         thing = value.get("thing")
         return Hold(value["gripper"], a, b, None if thing is None else base._name(thing, f"{at}.thing"))  # fmt: skip
 
