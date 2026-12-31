@@ -326,6 +326,45 @@ def test_a_hold_near_nothing_is_of_a_thing_the_list_missed(bench):
     assert got.guesses[made.TAKEN].by == "a gripper"
 
 
+@pytest.fixture(scope="module")
+def begun(tmp_path_factory):
+    """A recording that begins while the gripper has the can."""
+    rec, _ = made.make(tmp_path_factory.mktemp("begun"), before=1, after=4, held=4)
+    hand = rec.grippers["right"]
+    late = hand.time_s >= made.FROM_S + 0.2
+    rec.pictures = [p for p in rec.pictures if p.time_s >= made.FROM_S + 0.2]
+    rec.grippers = {"right": replace(hand, **{k: getattr(hand, k)[late] for k in ("time_s", "base", "width", "force")})}  # fmt: skip
+    return rec
+
+
+def test_what_a_gripper_has_at_first_is_the_thing_that_is_found_where_it_let_go(begun):
+    got = outlines.found(begun, made.Colours(), [CAN, CARTON])
+    assert [h.thing for h in got.holds] == [made.TAKEN]
+    assert [t.name for t in got.things] == [made.TAKEN, made.STAYS]
+    assert got.missed == got.left_out == got.lost == []
+    # Its guess is where it was at the first moment, not where the pictures found it.
+    middle = np.mean(begun.grippers["right"].pinch(made.FROM_S + 0.2), axis=0)
+    assert np.linalg.norm(got.guesses[made.TAKEN].middle - middle) < 0.03
+    # What the list does not have is a thing of its own, for all of the list's stand where they did.
+    got = outlines.found(begun, made.Colours(), [CARTON])
+    assert got.missed == ["held_right_1"] and got.left_out == []
+
+
+def test_what_a_gripper_has_at_first_is_not_made_where_it_may_be_of_the_list(begun):
+    # Before it lets go no picture shows the place where the can is found.
+    rec = copy.copy(begun)
+    rec.pictures = [p for p in begun.pictures if p.camera.on or p.time_s > made.TO_S]
+    got = outlines.found(rec, made.Colours(), [CAN, CARTON])
+    (left,) = got.left_out
+    assert left["name"] == "held_right_1" and left["why"].endswith("whether it is can")
+    assert [h.thing for h in got.holds] == [None] and got.missed == []
+    assert np.linalg.norm(got.guesses[made.TAKEN].middle - made.CAN_LATER[:3, 3]) < 0.02
+    # Whoever knows says so in the recording, and that holds.
+    rec.noted = [Hold("right", made.FROM_S + 0.2, made.TO_S, made.TAKEN)]
+    got = outlines.found(rec, made.Colours(), [CAN, CARTON])
+    assert got.left_out == [] and [h.thing for h in got.holds] == [made.TAKEN]
+
+
 def test_a_hand_is_no_thing(bench):
     rec, _ = bench
 

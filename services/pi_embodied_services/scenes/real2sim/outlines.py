@@ -21,7 +21,12 @@ from scipy import ndimage
 
 from pi_embodied_services.scenes.real2sim import guess, holds, render, rigid
 from pi_embodied_services.scenes.real2sim import track as tracks
-from pi_embodied_services.scenes.real2sim.capture import Hold, Picture, Recording
+from pi_embodied_services.scenes.real2sim.capture import (
+    Gripper,
+    Hold,
+    Picture,
+    Recording,
+)
 from pi_embodied_services.scenes.real2sim.fingers import Fingers
 from pi_embodied_services.scenes.real2sim.guess import WIDE, Guess
 from pi_embodied_services.scenes.real2sim.labels import Labels
@@ -53,6 +58,9 @@ AT_FIRST = 1.0
 UNTOUCHED, SETTLED = 0.2, (0.06, 0.1)
 #: A hold of nothing known has to last this long to be a thing of its own (s), and this is how large that is taken to be (m).
 MISSED, MISSED_RADIUS = 1.0, 0.022
+#: Pictures that are asked what a gripper has at the first moment: from before it lets go, and from after. While its fingers are this near
+#: to a place (m), what shows there may be what they have, and what they let go of there lies no farther from them.
+ASKED_FIRST, AT_FINGERS = 8, 0.1
 #: The least pixels of an outline, in a picture of the usual width.
 LEAST = 40
 
@@ -73,6 +81,8 @@ class Outlines:
     #: The words of the list SAM 3 finds nothing by in any of these pictures: what they are of was found by pixels, if at all, and does better
     #: under another name.
     unknown: list[str] = field(default_factory=list)
+    #: What a gripper has and nothing is made of, with the reason.
+    left_out: list[dict] = field(default_factory=list)
 
 
 def phase(way: Way, thing: Thing, time_s: float) -> int | None:
@@ -195,6 +205,51 @@ def holds_of(recording: Recording, held: Mapping[str, list[Segment]]) -> list[Ho
     # What a gripper holds soon after the first moment it held then, whatever moment its pads speak.
     given = [replace(h, from_s=start) if h.from_s < start + AT_FIRST else h for h in holds.of(recording)]  # fmt: skip
     return tracks.settled(given, held)
+
+
+def _at_fingers(gripper: Gripper, g: Guess, time_s: float) -> bool:
+    """Whether a thing's place is where the fingers are at a moment."""
+    middle = np.mean(gripper.pinch(time_s), axis=0)
+    return np.linalg.norm(g.points - middle, axis=1).min() < AT_FINGERS
+
+
+def first_held(recording: Recording, segmenter: Segmenter, things: list[Thing], guesses: dict[str, Guess], given: list[Hold], held: Mapping[str, list[Segment]] | None = None, dropped: Collection[str] = ()) -> tuple[dict[str, Guess], list[Hold], list[dict]]:  # fmt: skip
+    """The guesses and the holds, with a name for what a gripper has at the first moment. That stands nowhere then, but the pictures
+    may have found it where it was set down: it is the thing they show in its place after the hold and not before. The guess
+    goes, for it is of a later time. Where they do not tell, nothing is made of the hold, or a thing might be there twice; the last value says
+    so."""
+    start, held = first_moment(recording), held or {}
+    guesses, given, left_out = dict(guesses), list(given), []
+    near = {n: (g.thing, g.points) for n, g in guesses.items()}
+    named = tracks.assigned(recording.grippers, near, given, held=held)[1]
+    pictures = [p for p in recording.pictures if p.camera.on is None and p.depth is not None]  # fmt: skip
+    for h in named:
+        name, gripper = f"held_{h.gripper}_1", recording.grippers[h.gripper]
+        if h.thing is not None or h.from_s > start or h.to_s - h.from_s <= MISSED or name in dropped:  # fmt: skip
+            continue
+        # It is none that another gripper took from its place meanwhile, none that lies in a drawer and none that is known better.
+        taken = {*held, *(k.thing for k in named if k.from_s < h.to_s)}
+        free = [n for n, g in guesses.items() if g.thing.movable and g.thing.inside is None and n not in taken]  # fmt: skip
+        asked = [p for over in (False, True) for p in _spread([p for p in pictures if (p.time_s >= h.to_s) == over], ASKED_FIRST)]  # fmt: skip
+        seen = guess.settled(guess.sightings(recording, segmenter, {guesses[n].thing.prompt for n in free}, asked), things)  # fmt: skip
+        said = {n: ([], []) for n in free}
+        for p in asked:
+            depth, hide, over = recording.depth(p), recording.hidden(p), p.time_s >= h.to_s  # fmt: skip
+            for n in free:
+                if over or not _at_fingers(gripper, guesses[n], p.time_s):
+                    said[n][over].append(guess.shows(p, guesses[n], seen, depth, hide))
+        rest = [n for n, (before, _) in said.items() if True not in before]
+        came = [n for n in rest if False in said[n][0] and True in said[n][1]]
+        if len(came) > 1:
+            came = [n for n in came if _at_fingers(gripper, guesses[n], h.to_s)] or came  # fmt: skip
+        nowhere = [t for t in things if t.name not in guesses and t.movable]
+        maybe = came or [n for n in rest if _at_fingers(gripper, guesses[n], h.to_s) and len(nowhere) != 1]  # fmt: skip
+        if len(came) == 1:
+            given = [replace(k, thing=came[0]) if (k.gripper, k.from_s) == (h.gripper, h.from_s) else k for k in given]  # fmt: skip
+            del guesses[came[0]]
+        elif maybe:
+            left_out.append({"name": name, "why": f"{h.gripper} has it from the first moment on, and the pictures do not tell whether it is {' or '.join(maybe)}"})  # fmt: skip
+    return guesses, given, left_out
 
 
 def handled(recording: Recording, things: list[Thing], guesses: dict[str, Guess], given: list[Hold], held: Mapping[str, list[Segment]] | None = None, dropped: Collection[str] = ()) -> tuple[list[Thing], dict[str, Guess], list[Hold], dict[str, Way], list[str]]:  # fmt: skip
@@ -465,6 +520,8 @@ def found(recording: Recording, segmenter: Segmenter, things: list[Thing], known
     and ``dropped`` names what is not to be made of a gripper's holds."""
     given = holds_of(recording, held or {})
     guesses = guessed(recording, segmenter, things, given, known or {})
+    guesses, given, left_out = first_held(recording, segmenter, things, guesses, given, held, dropped)  # fmt: skip
+    dropped = {*dropped, *(x["name"] for x in left_out)}
     things, guesses, named, ways, missed = handled(recording, things, guesses, given, held, dropped)  # fmt: skip
     outliner = Outliner(recording, segmenter, things, guesses, ways, missed)
     sharp = Sharp(recording)
@@ -474,4 +531,4 @@ def found(recording: Recording, segmenter: Segmenter, things: list[Thing], known
     shown = {n for n in guesses if any((of == labels.number(n)).any() for of in labels.of.values())}  # fmt: skip
     lost = [t.name for t in things if t.name not in shown and not t.boards]
     unknown = sorted({t.prompt for t in things if t.name in guesses and t.name not in missed} - outliner.known)  # fmt: skip
-    return Outlines(labels, things, guesses, named, ways, lost, missed, unknown)
+    return Outlines(labels, things, guesses, named, ways, lost, missed, unknown, left_out)  # fmt: skip

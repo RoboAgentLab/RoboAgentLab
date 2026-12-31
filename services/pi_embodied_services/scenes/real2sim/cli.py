@@ -268,7 +268,7 @@ class Job:
             "corrections": self.said and json.loads(self.said),
             "missed": got.missed,
             "unknown_words": got.unknown,
-            "left_out": placing.left_out + built.left_out,
+            "left_out": got.left_out + placing.left_out + built.left_out,
             "ground": placing.ground,
             "room": built.room,
             "holds": track.text()["holds"],

@@ -44,6 +44,8 @@ BESIDE = 0.012
 #: An outline shows a thing that is taken to be somewhere when they have this much in common; and it shows nothing else beside it
 #: from there on.
 SHOWS, ITS_OWN = 0.25, 0.4
+#: What is measured this much nearer than a thing's near side stands before it (m).
+BEFORE = 0.02
 #: What the depths of so many of the pictures say of a place, against what the outlines of all of them say.
 BY_DEPTH = 0.2
 #: The most places that are looked into for one thing, the pixels at which a picture has one in view, and the score of an outline that is
@@ -389,6 +391,19 @@ def _same(s: Sighting, g: Guess) -> bool:
     if s.place is not None and np.linalg.norm(g.points - s.place, axis=1).min() < reach:
         return True
     return s.overlap(silhouette(g.points, s.picture)) > ITS_OWN
+
+
+def shows(p: Picture, g: Guess, seen: Iterable[Sighting], depth: np.ndarray, hide: np.ndarray) -> bool | None:  # fmt: skip
+    """Whether a picture has a thing in its place, by the sightings of its name; None when it does not say, for the place is out
+    of view or something stands before it."""
+    mine = (s for s in seen if s.picture.index == p.index and s.words == g.thing.prompt)
+    if any(_same(s, g) for s in mine):
+        return True
+    there = silhouette(g.points, p)
+    near = rigid.put(rigid.inverse(p.cam2world), g.points)[:, 2].min()
+    clear = int((there & ~hide & (depth > near - BEFORE)).sum())
+    least = IN_VIEW * (p.camera.size[0] / WIDE) ** 2
+    return False if clear >= max(least, 0.7 * there.sum()) else None
 
 
 # ---------------------------------------------------------------------------
