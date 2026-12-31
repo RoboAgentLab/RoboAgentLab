@@ -41,8 +41,8 @@ SEEDS, KEEP, ENOUGH = 2, 2, 0.78
 OFF, OFF_AT_MOST = 1.5, 0.2
 #: What is taken for the distance of the measured points where there are none.
 UNMEASURED = 0.1
-#: With this many pictures of a thing where it stood at first, those alone judge its shape.
-AT_REST = 8
+#: So many pictures are enough to judge a shape: those of the thing where it stood at first, then those of its first hold, and so on.
+ENOUGH_LOOKS = 8
 #: Measured points of a picture that lots are held against, and that a cut-out without a depth gets its own from.
 MEASURED, LAID = 800, 6000
 #: The pixels of an outline that need a depth, and the share of a cut-out that has one if the camera measures any.
@@ -121,7 +121,7 @@ class Evidence:
     LOOKED = WIDE // 2
 
     def __init__(self, recording: Recording, labels: Labels, thing: Thing, way: Way):
-        at_rest, held = [], []
+        looks: dict[int, list[_Look]] = {}
         for p in recording.pictures:
             if p.index not in labels.of:
                 continue
@@ -137,8 +137,11 @@ class Evidence:
             K = p.camera.K / [[step], [step], [1]]
             other = (labels.of[p.index] > 0) & ~mask
             look = _Look(rigid.inverse(q.cam2world), K, mask[::step, ::step], other[::step, ::step], points)  # fmt: skip
-            (held if at else at_rest).append(look)
-        self.looks = at_rest if len(at_rest) >= AT_REST else at_rest + held
+            looks.setdefault(at, []).append(look)
+        # A hold is counted on from the one before it: whatever a thing did in between, the later ones have it somewhere else.
+        self.looks: list[_Look] = []
+        for at in sorted(looks):
+            self.looks += looks[at] if len(self.looks) < ENOUGH_LOOKS else []
         rng = np.random.default_rng(0)
         self.points = [x.points[rng.permutation(len(x.points))[:MEASURED]] for x in self.looks]  # fmt: skip
 

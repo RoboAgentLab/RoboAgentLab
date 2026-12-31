@@ -21,6 +21,7 @@ from pi_embodied_services.scenes.real2sim import (
     shapes,
 )
 from pi_embodied_services.scenes.real2sim.things import Board, Joint, Thing
+from pi_embodied_services.scenes.real2sim.track import Way
 from pi_embodied_services.utils.rpc.http_rpc import HttpRpcServer
 from pi_embodied_services.utils.rpc.rpc_client import RpcError
 
@@ -61,6 +62,20 @@ def test_all_the_pictures_judge_a_shape_not_the_one_it_was_made_from(bench):
     ]
     assert all(o < overlap - 0.15 for o, _ in worse)
     assert all(o > 2 * off for _, o in worse[1:])
+
+
+def test_a_later_hold_judges_a_shape_only_while_there_are_few_pictures(bench, monkeypatch):  # fmt: skip
+    # The can is put down in the middle of its hold, and is turned round before the gripper has it again.
+    rec, got, _ = bench
+    (g,), thing = got.ways["can"].grasps, got.guesses["can"].thing
+    half, turned = (g.from_s + g.to_s) / 2, rigid.motion([0, 0.8, 0], [0.02, 0, 0.03])
+    way = Way((replace(g, to_s=half), replace(g, from_s=half, base=turned @ g.base)))
+    counts = {}
+    for enough in (5, 6, 20):
+        monkeypatch.setattr(shapes, "ENOUGH_LOOKS", enough)
+        counts[enough] = len(shapes.Evidence(rec, got.labels, thing, way).looks)
+    # Where it stood; with the first hold; with both.
+    assert counts[5] == 5 < counts[6] < counts[20] <= 5 + 6
 
 
 def test_more_lots_are_drawn_until_the_pictures_agree_with_one(bench):
