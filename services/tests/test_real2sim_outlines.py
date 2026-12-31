@@ -13,6 +13,7 @@ from analytic_depth import box_mesh, cylinder_mesh, pose
 from scipy import ndimage
 
 from pi_embodied_services.scenes.real2sim import (
+    capture,
     cutouts,
     guess,
     outlines,
@@ -113,6 +114,50 @@ def test_like_things_each_get_their_own_place(tmp_path):
             assert np.array_equal(got.labels.shows(i, f"cup_{k}"), masks[i][f"cup_{k}"])
 
 
+class Loose(made.Colours):
+    """By either of two names it finds both of the things, the wrong one less surely."""
+
+    def _ask(self, rgb, least, *, text_prompt=None, point=None):
+        both, ask = (made.TAKEN, made.STAYS), super()._ask
+        if text_prompt not in both:
+            return ask(rgb, least, text_prompt=text_prompt, point=point)
+        return [(mask, 0.9 if name == text_prompt else 0.4) for name in both for mask, _ in ask(rgb, least, text_prompt=name)]  # fmt: skip
+
+
+def test_a_name_that_finds_the_neighbour_too_is_not_given_to_it(tmp_path):
+    # Three of the pictures show both, two the carton alone.
+    views = [(eye, (0, 0, 0.02)) for eye in made.ring(3)]
+    views += [((-0.12, 0.32, 0.25), (-0.18, 0.08, 0.02)), ((-0.05, 0.35, 0.25), (-0.20, 0.08, 0.02))]  # fmt: skip
+    shots = [made.shoot("head", 0.1 * k, *v, times=2) for k, v in enumerate(views)]
+    head = {"K": made.lens(2), "size": [2 * n for n in made.SIZE]}
+    rec = capture.write(tmp_path, "bench", {"head": head}, [s for s, _ in shots])
+    assert [bool(m[made.TAKEN].any()) for _, m in shots] == [True] * 3 + [False] * 2
+    for things in ([CAN, CARTON], [CARTON, CAN]):
+        got = outlines.found(rec, Loose(), things)
+        for name, at in ((made.TAKEN, made.CAN_AT), (made.STAYS, made.CARTON_AT)):
+            assert np.linalg.norm(got.guesses[name].middle - at[:3, 3]) < 0.015
+
+
+def test_what_the_depth_has_wrong_the_other_cameras_put_right(tmp_path):
+    # The head hardly moves, and in three of its five pictures the can is 12 cm behind itself.
+    shots = []
+    for k in range(5):
+        shot, masks = made.shoot("head", 0.1 * k, (0.45, 0.02 * k, 0.40), (0, 0, 0.02), times=2)  # fmt: skip
+        if k > 1:
+            shot["depth"] = shot["depth"] + 0.12 * masks[made.TAKEN]
+        shots.append(shot)
+    for k, eye in enumerate([(0.0, 0.5, 0.3), (-0.1, 0.5, 0.35), (-0.45, 0.1, 0.4)]):
+        shot, _ = made.shoot("wrist", 0.05 + 0.1 * k, eye, (0, 0, 0.02), times=2)
+        shots.append({k: v for k, v in shot.items() if k != "depth"})
+    lens = {"K": made.lens(2), "size": [2 * n for n in made.SIZE]}
+    cameras = {"head": lens, "wrist": {**lens, "on": "right"}}
+    grippers = {"right": {"track": made.track(), "pads": made.PADS}}
+    rec = capture.write(tmp_path, "bench", cameras, shots, grippers=grippers)
+    got = outlines.found(rec, made.Colours(), [CAN, CARTON]).guesses[made.TAKEN]
+    assert np.linalg.norm(got.middle - made.CAN_AT[:3, 3]) < 0.02
+    assert got.sure and got.found >= 7
+
+
 def test_a_hold_near_nothing_is_of_a_thing_the_list_missed(bench):
     rec, masks = bench
     got = outlines.found(rec, made.Colours(), [CARTON])
@@ -156,8 +201,6 @@ def test_when_a_picture_says_where_a_thing_is():
 
 
 def made_gripper():
-    from pi_embodied_services.scenes.real2sim import capture
-
     got = made.track()
     return capture.Gripper("right", got["time_s"], got["base"], got["width"], got["force"], capture._pads(made.PADS, "pads"))  # fmt: skip
 
@@ -166,8 +209,6 @@ def test_the_list_is_taken_at_its_word_without_a_depth(tmp_path):
     shots = [made.shoot("head", 0.1 * k, eye, (0, 0, 0.02))[0] for k, eye in enumerate(made.ring(3))]  # fmt: skip
     for s in shots:
         del s["depth"]
-    from pi_embodied_services.scenes.real2sim import capture
-
     rec = capture.write(tmp_path, "bench", {"head": {"K": made.K, "size": list(made.SIZE)}}, shots)  # fmt: skip
     things = [about(CAN, made.CAN_AT, (0.06, 0.06, 0.09), (0.004, 0, 0)), CARTON]
     got = outlines.found(rec, made.Colours(), things)

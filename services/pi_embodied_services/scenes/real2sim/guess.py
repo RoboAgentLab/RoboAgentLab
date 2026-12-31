@@ -5,8 +5,10 @@ The list of things may say so (``rough``), but what is read off a picture is cen
 its neighbour's outline. So SAM 3 is asked for the things by their names in pictures from before they were touched, and
 the depth under its outlines says where such things are. :func:`located` moves the whole list by the one shift most of its
 things agree on, and then each thing by what is left when it is found again and again in one place. :func:`named` gives
-those the list has no place for the places their name is found at. :func:`felt` looks for what no name finds, by single
-pixels around the place it is expected at.
+those the list has no place for the places their name is found at. A depth can be wrong by a hand's breadth all over a shiny thing, and
+in most of the pictures: of the places it says, the one counts that the outlines of all the cameras agree on. SAM 3 finds the
+red can for "orange can" too, if less surely: :func:`settled` leaves an outline to the name that fits it best. :func:`felt` looks for what
+no name finds, by single pixels around the place it is expected at.
 
 Without a depth none of this can be done: then the list is taken at its word, and every thing needs its ``rough``.
 """
@@ -24,7 +26,7 @@ from scipy.spatial import ConvexHull, QhullError
 
 from pi_embodied_services.scenes.real2sim import render, rigid
 from pi_embodied_services.scenes.real2sim.capture import Picture, Recording
-from pi_embodied_services.scenes.real2sim.segment import Segmenter
+from pi_embodied_services.scenes.real2sim.segment import ALIKE, Segmenter
 from pi_embodied_services.scenes.real2sim.things import Thing
 
 #: Pixels below are those of a picture this wide; in another they go with its width.
@@ -39,6 +41,13 @@ APART = 0.014
 ALL_FAR, ONE_FAR = 0.17, 0.05
 #: Two things are not in one place: the least distance of their middles (m).
 BESIDE = 0.012
+#: An outline shows a thing that is taken to be somewhere when they have this much in common; and it shows nothing else beside it
+#: from there on.
+SHOWS, ITS_OWN = 0.25, 0.4
+#: What the depths of so many of the pictures say of a place, against what the outlines of all of them say.
+BY_DEPTH = 0.2
+#: The most places that are looked into for one thing.
+PLACES = 6
 
 
 @dataclass(frozen=True)
@@ -117,11 +126,28 @@ class Sighting:
     picture: Picture
     words: str
     score: float
-    #: The middle of what is seen of it, in the world, and its size as a :class:`Sight` has it.
-    place: np.ndarray
-    size: float
+    #: Its outline: the window of the mask that holds all of it, and the row and the column that begins at.
+    window: np.ndarray
+    corner: tuple[int, int]
+    #: The middle of what is seen of it, in the world, and its size as a :class:`Sight` has it. None where the picture has no
+    #: depth, or not all of the thing.
+    place: np.ndarray | None = None
+    size: float = 0.0
     #: Some of what is seen of it.
-    points: np.ndarray
+    points: np.ndarray | None = None
+
+    def overlap(self, mask: np.ndarray) -> float:
+        """How much of its outline and a mask of the same picture is in both."""
+        (row, col), (h, w) = self.corner, self.window.shape
+        both = int((mask[row : row + h, col : col + w] & self.window).sum())
+        return both / max(int(mask.sum()) + int(self.window.sum()) - both, 1)
+
+    @property
+    def mask(self) -> np.ndarray:
+        (row, col), (h, w) = self.corner, self.window.shape
+        out = np.zeros(self.picture.camera.size[::-1], bool)
+        out[row : row + h, col : col + w] = self.window
+        return out
 
 
 def _under(mask: np.ndarray, p: Picture, depth: np.ndarray, hide: np.ndarray, least: int) -> tuple[np.ndarray, float, np.ndarray] | None:  # fmt: skip
@@ -145,18 +171,49 @@ def _under(mask: np.ndarray, p: Picture, depth: np.ndarray, hide: np.ndarray, le
 
 
 def sightings(recording: Recording, segmenter: Segmenter, words: Iterable[str], pictures: list[Picture]) -> list[Sighting]:  # fmt: skip
-    """What each of the names finds in the pictures that have a depth."""
+    """What each of the names finds in the pictures."""
     out, words = [], sorted(set(words))
     for p in pictures:
-        depth = recording.depth(p)
-        if depth is None:
-            continue
-        rgb, hide = recording.image(p), recording.hidden(p)
+        rgb, depth, hide = recording.image(p), recording.depth(p), recording.hidden(p)
         for name in words:
             for mask, score in segmenter.named(rgb, name, BY_NAME):
-                got = None if mask.mean() > 0.3 else _under(mask, p, depth, hide, 40)
-                if got is not None:
-                    out.append(Sighting(p, name, score, *got))
+                count = int(mask.sum())
+                if count < 40 * (p.camera.size[0] / WIDE) ** 2 or mask.mean() > 0.3 or (mask & hide).sum() > 0.3 * count:  # fmt: skip
+                    continue
+                rows, cols = (np.flatnonzero(mask.any(axis=k)) for k in (1, 0))
+                window = mask[rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1].copy()
+                got = None if depth is None else _under(mask, p, depth, hide, 40)
+                out.append(Sighting(p, name, score, window, (int(rows[0]), int(cols[0])), *(got or ())))  # fmt: skip
+    return out
+
+
+def settled(seen: list[Sighting], things: Iterable[Thing]) -> list[Sighting]:
+    """The sightings without those whose outline another name of the list fits better. In each picture every thing gets one outline at
+    most, all of them so that their scores add up to the most; what is left over goes to the surest name."""
+    slots = [t.prompt for t in things]
+    pictures: dict[int, list[Sighting]] = {}
+    for s in seen:
+        pictures.setdefault(s.picture.index, []).append(s)
+    out = []
+    for rows in pictures.values():
+        groups: list[list[Sighting]] = []
+        for s in rows:
+            mask = s.mask
+            mine = next((g for g in groups if g[0].overlap(mask) >= ALIKE), None)
+            if mine is None:
+                groups.append([s])
+            else:
+                mine.append(s)
+        score = np.zeros((len(slots), len(groups)))
+        for k, group in enumerate(groups):
+            for s in group:
+                for i, words in enumerate(slots):
+                    if words == s.words:
+                        score[i, k] = max(score[i, k], s.score)
+        of = {k: slots[i] for i, k in zip(*linear_sum_assignment(score, maximize=True)) if score[i, k] > 0}  # fmt: skip
+        for k, group in enumerate(groups):
+            words = of.get(k) or max(group, key=lambda s: s.score).words
+            out += [s for s in group if s.words == words]
     return out
 
 
@@ -171,7 +228,7 @@ def located(guesses: list[Guess], seen: list[Sighting], until: Mapping[str, floa
     sights: dict[tuple[int, int], Sight | None] = {}
     for i, s in enumerate(seen):
         for j, g in enumerate(guesses):
-            if g.sure or g.thing.prompt != s.words or s.picture.time_s >= until.get(g.thing.name, math.inf):  # fmt: skip
+            if g.sure or s.place is None or g.thing.prompt != s.words or s.picture.time_s >= until.get(g.thing.name, math.inf):  # fmt: skip
                 continue
             key = j, s.picture.index
             if key not in sights:
@@ -246,23 +303,42 @@ def _agreed(index: np.ndarray, number: np.ndarray, off: np.ndarray, weight: np.n
 def named(things: list[Thing], taken: list[Guess], seen: list[Sighting], until: Mapping[str, float]) -> list[Guess]:  # fmt: skip
     """A guess for each of the things that is found by its name. Of like things the surest place goes to the first of the list.
     What a guess of ``taken`` explains is not taken for another thing."""
-    out, chosen, used = [], list(taken), set()
+    out, chosen = [], list(taken)
+    least = max(min(2, len({s.picture.index for s in seen})), 1)
     for thing in things:
-        rows = [s for i, s in enumerate(seen) if i not in used and s.words == thing.prompt and s.picture.time_s < until.get(thing.name, math.inf)]  # fmt: skip
-        rows = [s for s in rows if not any(_same(s, g) for g in chosen)]
-        mine = _one_place(rows)
-        if len(mine) < max(min(2, len({s.picture.index for s in seen})), 1):
-            continue
-        used |= {i for i, s in enumerate(seen) if any(s is m for m in mine)}
+        rows = [s for s in seen if s.words == thing.prompt and s.picture.time_s < until.get(thing.name, math.inf)]  # fmt: skip
+        got = _best_place([s for s in rows if not any(_same(s, g) for g in chosen)])
+        if got is not None and got[1] >= least:
+            guess = Guess(thing, got[0], "its name", True, got[1])
+            out.append(guess)
+            chosen.append(guess)
+    return out
+
+
+def _best_place(rows: list[Sighting]) -> tuple[np.ndarray, int] | None:
+    """Points on the thing the sightings are of, where most of them have it, and how many pictures do."""
+    pictures = {s.picture.index: s.picture for s in rows}
+    left, best = [s for s in rows if s.place is not None], None
+    deep = len({s.picture.index for s in left})
+    for _ in range(PLACES):
+        mine = _one_place(left)
+        if not mine:
+            break
+        left = [s for s in left if not any(s is m for m in mine)]
         points = np.concatenate([s.points for s in mine])
         # The depth runs over at an outline's edge.
         low, high = np.percentile(points, [3, 97], axis=0)
         inside = ((points >= low) & (points <= high)).all(axis=1)
         points = points[inside] if inside.sum() >= 8 else points
-        guess = Guess(thing, points[:: max(len(points) // 1500, 1)], "its name", True, len(mine))  # fmt: skip
-        out.append(guess)
-        chosen.append(guess)
-    return out
+        points = points[:: max(len(points) // 1500, 1)]
+        there = {i: silhouette(points, p) for i, p in pictures.items()}
+        shown = dict.fromkeys(pictures, 0.0)
+        for s in rows:
+            shown[s.picture.index] = max(shown[s.picture.index], s.overlap(there[s.picture.index]))  # fmt: skip
+        worth = float(np.mean(list(shown.values()))) + BY_DEPTH * len(mine) / deep
+        if best is None or worth > best[0]:
+            best = worth, points, sum(x > SHOWS for x in shown.values())
+    return best and best[1:]
 
 
 def _one_place(rows: list[Sighting]) -> list[Sighting]:
@@ -298,7 +374,9 @@ def _one_place(rows: list[Sighting]) -> list[Sighting]:
 def _same(s: Sighting, g: Guess) -> bool:
     """Whether a sighting is of a thing that has its place already."""
     reach = max(BESIDE, 0.35 * min(s.size, g.length))
-    return bool(np.linalg.norm(g.points - s.place, axis=1).min() < reach)
+    if s.place is not None and np.linalg.norm(g.points - s.place, axis=1).min() < reach:
+        return True
+    return s.overlap(silhouette(g.points, s.picture)) > ITS_OWN
 
 
 # ---------------------------------------------------------------------------

@@ -31,8 +31,9 @@ from pi_embodied_services.scenes.spec import SpecError
 
 #: What takes the pictures belongs to no place, nor does what works in them.
 HANDS = ("person", "hand", "arm", "robot gripper", "handheld device")
-#: Pictures asked where the things are about, and asked pixel by pixel for those no name finds.
-ASKED, ASKED_AGAIN = 18, 40
+#: Pictures asked where the things are about, those of each camera on a gripper beside them, and pictures asked pixel by pixel for what
+#: no name finds.
+ASKED, ASKED_BESIDE, ASKED_AGAIN = 18, 6, 40
 #: Pictures that get outlines: of the cameras no gripper carries, and of each that one carries. Half as many again after
 #: the first touch.
 FREE_PICTURES, OWN_PICTURES = 28, 14
@@ -156,9 +157,14 @@ def guessed(recording: Recording, segmenter: Segmenter, things: list[Thing], giv
             guesses = guess.along_with(guesses, before)
         unplaced = [t for t in things if t.name not in before and t.name not in spots]
         words = {t.prompt for t in unplaced} | {g.thing.prompt for g in guesses if not g.sure}  # fmt: skip
-        early = [p for p in pictures if p.time_s < min(until.values(), default=math.inf)]  # fmt: skip
-        early = early or pictures
+        touched = min(until.values(), default=math.inf)
+        early = [p for p in pictures if p.time_s < touched] or pictures
         seen = guess.sightings(recording, segmenter, words, _spread(early, ASKED))
+        # What the list has no place for the cameras on the grippers see from other sides.
+        for name in [c.name for c in recording.cameras.values() if c.on and unplaced]:
+            beside = [p for p in recording.pictures if p.camera.name == name and p.time_s < touched]  # fmt: skip
+            seen += guess.sightings(recording, segmenter, {t.prompt for t in unplaced}, _spread(beside, ASKED_BESIDE))  # fmt: skip
+        seen = guess.settled(seen, things)
         guesses = guess.located(guesses, seen, until)
         guesses += guess.named(unplaced, guesses, seen, until)
         # What a gripper has at the first moment is not looked for on the table.
