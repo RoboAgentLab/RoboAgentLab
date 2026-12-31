@@ -285,8 +285,33 @@ def test_a_scene_holds_only_so_much(bench, room, at_once, tmp_path, monkeypatch)
     assert got.room["pieces"] == 1 and got.room["pieces_left_out"] == len(room.pieces) - 1  # fmt: skip
 
 
-def test_without_any_depth_the_things_stand_on_the_ground(bench, at_once, tmp_path):
+def lowest(value, store) -> dict[str, float]:
+    """The height of each asset's lowest point in a scene that the platform takes."""
+    whole = spec.load(json.dumps(value), store)
+    boxes = lambda a: asset_spec.rest_boxes(a["spec"], a["pos"], a["quat"])  # noqa: E731
+    return {a["name"]: min(low[2] for _, _, low, _ in boxes(a)) for a in whole.assets}
+
+
+def test_without_any_depth_the_things_stand_on_the_ground(bench, tmp_path):
+    pytest.importorskip("mujoco")
     rec, labels, placed, colliders, followed = bench
-    got = scene.build(rec, labels, placed, colliders, followed, None, AssetStore(tmp_path), drawer=render.Cpu())  # fmt: skip
+    store = AssetStore(tmp_path)
+    got = scene.build(rec, labels, placed, colliders, followed, None, store, drawer=render.Cpu())  # fmt: skip
     assert [a["name"] for a in got.spec["assets"]] == [made.TAKEN, made.STAYS]
     assert got.room is None and got.shift[2, 3] == pytest.approx(0, abs=1e-3)
+    assert all(t["stands"] for t in got.things.values())
+    assert all(-1e-9 <= z < 1e-4 for z in lowest(got.spec, store).values())
+
+
+def test_what_sank_into_the_ground_is_lifted_out_of_it(bench, at_once, tmp_path):
+    rec, labels, placed, colliders, followed = bench
+    store = AssetStore(tmp_path)
+    got = scene.build(rec, labels, placed, colliders, followed, None, store, drawer=render.Cpu())  # fmt: skip
+    whole = spec.load(json.dumps(got.spec), store)
+    # The can leans a little and is a millimetre in the ground, the carton as much over it.
+    can, carton = (rigid.motion(shift=a["pos"]) for a in whole.assets)
+    leans = can @ rigid.motion([0.0, 0.02, 0.0], [0, 0, 0.03 * np.sin(0.02) - 0.001])
+    after = scene._at_rest(got.spec, whole, {made.TAKEN: leans, made.STAYS: rigid.motion(shift=[0, 0, 0.001]) @ carton})  # fmt: skip
+    low, first = lowest(after, store), lowest(got.spec, store)
+    assert low[made.TAKEN] == pytest.approx(0, abs=1e-9)
+    assert low[made.STAYS] == pytest.approx(first[made.STAYS] + 0.001, abs=1e-9)

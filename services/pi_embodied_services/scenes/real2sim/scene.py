@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from pi_embodied_services.scenes import export
+from pi_embodied_services.scenes import asset_spec, export
 from pi_embodied_services.scenes import spec as base
 from pi_embodied_services.scenes.asset_store import AssetStore
 from pi_embodied_services.scenes.real2sim import (
@@ -107,8 +107,9 @@ def build(recording: Recording, labels: Labels, placed: list[Placed], colliders:
     layout = Layout(recording.name, assets, every.min(axis=0), every.max(axis=0), record.cameras_of(recording))  # fmt: skip
     spec = layout.spec()
     held = {p.thing.name for p in single if p.in_hand is not None}
-    rest = stand.settled(base.validate(spec, store), held)
-    spec = _at_rest(spec, rest.poses)
+    whole = base.validate(spec, store)
+    rest = stand.settled(whole, held)
+    spec = _at_rest(spec, whole, rest.poses)
     base.validate(spec, store)
 
     things = {}
@@ -131,11 +132,15 @@ def build(recording: Recording, labels: Labels, placed: list[Placed], colliders:
     return Scene(spec, rigid.motion(shift=layout.shift), things, around, left_out)
 
 
-def _at_rest(spec: dict, poses: dict[str, np.ndarray]) -> dict:
-    """The spec with the things where they came to rest."""
+def _at_rest(spec: dict, whole: base.Scene, poses: dict[str, np.ndarray]) -> dict:
+    """The spec, which ``whole`` is as read, with the things where they came to rest. What stands on the ground has sunk into it by
+    some hundredths of a millimetre, as things do in MuJoCo, and a spec takes nothing from under it: so much it is lifted."""
     out = copy.deepcopy(spec)
-    for asset in out["assets"]:
+    for asset, read in zip(out["assets"], whole.assets):
         if asset["name"] in poses:
             pose = poses[asset["name"]]
-            asset["pos"], asset["quat"] = pose[:3, 3].tolist(), export.quaternion(pose[:3, :3])  # fmt: skip
+            at, quat = pose[:3, 3].tolist(), export.quaternion(pose[:3, :3])
+            boxes = asset_spec.rest_boxes(read["spec"], at, quat)
+            at[2] -= min(0.0, *(low[2] for _, _, low, _ in boxes))
+            asset["pos"], asset["quat"] = at, quat
     return out
