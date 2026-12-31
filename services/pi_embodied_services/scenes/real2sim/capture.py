@@ -282,6 +282,8 @@ class Recording:
             raise SpecError("pictures must hold at least one")
         made = [self._picture(i, v) for i, v in enumerate(given)]
         self.pictures = sorted(made, key=lambda p: (p.time_s, p.index))
+        #: The files the recording names, each once.
+        self.named = [*dict.fromkeys([g["track"] for g in grippers.values()] + [f for p in made for f in (p.image, p.depth, p.sure, p.hide) if f])]  # fmt: skip
         holds = body.get("holds")
         #: The holds somebody noted; None when nobody did.
         self.noted = None if holds is None else [self._hold(i, v) for i, v in enumerate(_list(holds, "holds", MAX_HOLDS))]  # fmt: skip
@@ -291,6 +293,15 @@ class Recording:
         root = Path(folder)
         raw = read_below(root, NAME, RECORDING_BYTES)
         return cls(root, base.parse(raw, RECORDING_BYTES), hashlib.sha256(raw).hexdigest())  # fmt: skip
+
+    def files(self) -> str:
+        """The digest of what all the files hold that the recording names."""
+        said = hashlib.sha256()
+        for name in self.named:
+            said.update(
+                hashlib.sha256(read_below(self.root, name, TRACK_BYTES)).digest()
+            )
+        return said.hexdigest()
 
     def moved(self, frame: np.ndarray) -> Recording:
         """The same recording in another world: ``frame`` is that one from its own."""

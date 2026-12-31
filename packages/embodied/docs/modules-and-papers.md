@@ -1295,7 +1295,8 @@ second way to do it. The code is written here; the works' methods are what it fo
 Of the other catalogued works of this kind ABot-N1, EmbodiVerse, Recova, RoboUniverse-10K, RobotAgentBench, RobotArena Infinity, RobotArena∞ 360 and SkillWeaver do not publish the code that rebuilt their scenes; Nebius Physical AI has a guide to neural reconstruction; Genie Sim rebuilds places as Gaussian splats, which the module does not do yet; BART (Berkeley Agentic Robotics Toolkit) rebuilds a scene by RoboSimStudio, which is above; Code2RSI, DemoFoundry, Gemini Robotics Plugin for Antigravity, PyRUA-DataFarm and STRING have an agent make the scene, by instructions or as a program, which leaves no function to take over; Articulate-Anything, DiagGen and RoboSimGS have a model name the parts, the joints or the materials of one object: here the list of things does; EMPIRIC, LLMPhy, RoboBuilder and Swim2Real fit a simulator's numbers to what was recorded: not in the module yet; IKER writes a reward in a scene it is given; ChatSim and DrivingBench are about driving.
 
 Every stage leaves its result in `<dir>/reconstruction/stages`, so a run goes on where it was stopped, `--until <stage>` ends
-one early and `--again <stage>` makes one and all after it anew. The job writes `spec.json`, `reconstruction.json` (for each
+one early and `--again <stage>` makes one and all after it anew; a run whose recording, list, corrections or options have changed since is
+refused. The job writes `spec.json`, `reconstruction.json` (for each
 thing how well it fills its outlines, what its collider's gates say, what it stands on, its mass and where that is from) and
 `replay.json`. The launcher then has the scene audited. It is `passed` when nothing came out badly, and `partial`, kept
 only with `--keep-partial`, when a thing is left out, fills less than 75% of its outlines, has a collider that fails its gates

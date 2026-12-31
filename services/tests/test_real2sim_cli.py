@@ -88,6 +88,14 @@ def test_a_folder_of_another_run_is_refused(folder, capsys):
     assert "differs in its corrections" in capsys.readouterr().err
     assert run(folder, "--until", "room", known={"drop": ["cup"]})[0] == gen.EXIT_REFUSED  # fmt: skip
     assert "corrections.drop has cup" in capsys.readouterr().err
+    # So do other files under the names that the recording has.
+    depth = next((folder / "rec").glob("**/*.npy"))
+    raw = depth.read_bytes()
+    depth.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+    assert run(folder, "--until", "room")[0] == gen.EXIT_REFUSED
+    assert "differs in its files" in capsys.readouterr().err
+    depth.write_bytes(raw)
+    assert run(folder, "--until", "room")[0] == 0
 
 
 GRIPPER = """<mujoco><worldbody><body name="palm">

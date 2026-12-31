@@ -20,8 +20,8 @@ to, and which ``scenes.gen`` then needs with the spec. ``--sam3`` and ``--sam3d`
 ``components/sam3d_server.py``; each is only asked by the stages that name it above.
 
 ``<out>`` keeps what every stage made under ``stages/``, and one that is there is not made again: a run that was stopped goes on where it
-was, on another machine too. ``--until`` ends after a stage. ``--again`` makes a stage and all after it anew. A folder of another recording,
-another list, other corrections or other options is refused. With more ``--rounds`` the first three stages are gone through again (as ``outlines-2`` and so
+was, on another machine too. ``--until`` ends after a stage. ``--again`` makes a stage and all after it anew. A folder of another recording
+or of one whose files have changed, of another list, other corrections or other options is refused. With more ``--rounds`` the first three stages are gone through again (as ``outlines-2`` and so
 on), now that the things' own shapes tell them from their like beside them; what is seen as before keeps its shapes.
 
 ``--gripper`` gives a model for the replay (``verify.py`` states its format); a gripper without one is its two pads. A replay by another
@@ -131,7 +131,8 @@ class Job:
 
     def _claim(self) -> None:
         """The folder is this run's, or none's yet, and holds nothing of what is to be made again."""
-        mine = {"recording": self.recording.sha256, "things": hashlib.sha256(self.list).hexdigest()}  # fmt: skip
+        mine = {"recording": self.recording.sha256, "files": self.recording.files()}
+        mine["things"] = hashlib.sha256(self.list).hexdigest()
         mine["corrections"] = self.said and hashlib.sha256(self.said).hexdigest()
         mine |= {o: getattr(self.args, o) for o in OPTIONS}
         path = self.stages / "run.json"
