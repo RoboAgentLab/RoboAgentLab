@@ -277,12 +277,29 @@ def record_matrix(six):
 
 def test_a_scene_holds_only_so_much(bench, room, at_once, tmp_path, monkeypatch):
     rec, labels, placed, colliders, followed = bench
-    monkeypatch.setattr(spec, "MAX_WIDE_ASSETS", 2)
-    monkeypatch.setattr(spec, "MAX_SHAPES", len(colliders[made.TAKEN].pieces) + 1)
-    got = scene.build(rec, labels, placed, colliders, followed, room, AssetStore(tmp_path), drawer=render.Cpu())  # fmt: skip
-    assert [a["name"] for a in got.spec["assets"]] == ["room", made.TAKEN]
-    assert got.left_out == [{"name": made.STAYS, "why": "a scene holds 2 assets"}]
-    assert got.room["pieces"] == 1 and got.room["pieces_left_out"] == len(room.pieces) - 1  # fmt: skip
+    build = lambda room: scene.build(rec, labels, placed, colliders, followed, room, AssetStore(tmp_path), drawer=render.Cpu())  # fmt: skip  # noqa: E731
+    slabs, (can, carton) = room.account["slabs"], [len(colliders[n].pieces) for n in (made.TAKEN, made.STAYS)]  # fmt: skip
+    room = replace(room, pieces=room.pieces * 3)
+    with monkeypatch.context() as m:
+        m.setattr(spec, "MAX_WIDE_ASSETS", 2)
+        got = build(room)
+        assert [a["name"] for a in got.spec["assets"]] == ["room", made.TAKEN]
+        assert got.left_out == [{"name": made.STAYS, "why": "a scene holds 2 assets"}]
+        assert got.room["pieces"] == len(room.pieces)
+    # What the things stand on has its places first, then they, and what is left goes to the rest of the room.
+    with monkeypatch.context() as m:
+        m.setattr(spec, "MAX_SHAPES", slabs + can + carton)
+        got = build(room)
+        assert got.left_out == [] and got.room["pieces"] == slabs
+        assert got.room["pieces_left_out"] == len(room.pieces) - slabs
+        m.setattr(spec, "MAX_SHAPES", slabs + can + carton - 1)
+        got = build(room)
+        assert got.left_out == [{"name": made.STAYS, "why": f"a scene holds {slabs + can + carton - 1} pieces"}]  # fmt: skip
+        assert got.room["pieces"] == min(slabs + carton - 1, len(room.pieces))
+    # A depth that shows nothing near the work makes no room.
+    got = build(replace(room, pieces=[], tops=[], account={**room.account, "slabs": 0}))
+    assert [a["name"] for a in got.spec["assets"]] == [made.TAKEN, made.STAYS]
+    assert got.room is None and got.left_out == []
 
 
 def lowest(value, store) -> dict[str, float]:

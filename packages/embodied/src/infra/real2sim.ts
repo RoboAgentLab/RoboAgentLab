@@ -67,7 +67,7 @@ export type Reconstruction = {
 	 * when nothing was. */
 	corrections: Record<string, unknown> | null;
 	left_out: LeftOut[];
-	/** The room: null where the recording has no depth. */
+	/** The room: null where no depth shows anything near the work. */
 	room: { asset: string; pieces: number } | null;
 	/** By gripper; empty for a recording without one. */
 	holds: Record<string, Hold[]>;

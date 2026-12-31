@@ -60,16 +60,29 @@ def _room_skins(recording: Recording, labels: Labels, room: Surroundings | None,
     return out if far is None else {**out, "behind": far}
 
 
+def _as_many_as_fit(placed: list[Placed], colliders: dict[str, Collider], slabs: int) -> tuple[list[Placed], list[dict]]:  # fmt: skip
+    """The things a scene has places for, in the order of the list and beside the room with its ``slabs``, which they stand on; and of the
+    others why not."""
+    kept, left_out, assets, pieces = [], [], 1, slabs
+    for p in placed:
+        own, parts = p.way.joint is None, len(colliders[p.thing.name].pieces)
+        if assets + own <= base.MAX_WIDE_ASSETS and pieces + parts <= base.MAX_SHAPES:
+            kept.append(p)
+            assets, pieces = assets + own, pieces + parts
+        else:
+            full = pieces + parts > base.MAX_SHAPES
+            holds = f"{base.MAX_SHAPES} pieces" if full else f"{base.MAX_WIDE_ASSETS} assets"  # fmt: skip
+            left_out.append({"name": p.thing.name, "why": f"a scene holds {holds}"})
+    return kept, left_out
+
+
 def build(recording: Recording, labels: Labels, placed: list[Placed], colliders: dict[str, Collider], track: Track, room: Surroundings | None, store: AssetStore, *, drawer, model: str | None = None) -> Scene:  # fmt: skip
     """The scene of a levelled recording. ``model`` is what made the things' shapes."""
     maker = Maker(recording, store, model)
     taken = Taken(recording, labels, placed, track, drawer)
-    left_out = []
-    single = [p for p in placed if p.way.joint is None]
-    for p in single[base.MAX_WIDE_ASSETS - 1 :]:
-        left_out.append({"name": p.thing.name, "why": f"a scene holds {base.MAX_WIDE_ASSETS} assets"})  # fmt: skip
-    single = single[: base.MAX_WIDE_ASSETS - 1]
-    jointed = [p for p in placed if p.way.joint is not None]
+    kept, left_out = _as_many_as_fit(placed, colliders, 0 if room is None else room.account["slabs"])  # fmt: skip
+    single = [p for p in kept if p.way.joint is None]
+    jointed = [p for p in kept if p.way.joint is not None]
     kept = [*single, *jointed]
     most = min(skin.THING_FACES, skin.THINGS_FACES // max(len(kept), 1))
     skins = {p.thing.name: skin.of_thing(recording, labels, p, track, drawer, most) for p in single}  # fmt: skip
@@ -86,10 +99,11 @@ def build(recording: Recording, labels: Labels, placed: list[Placed], colliders:
             rigid.put(p.pose, c.vertices) for c in colliders[p.thing.name].pieces
         ]
     around = None
-    if room is not None or jointed:
-        free = base.MAX_SHAPES - sum(len(colliders[p.thing.name].pieces) for p in kept)
-        # The slabs come first, then the rest from the largest to the smallest.
-        pieces = [] if room is None else room.pieces[:free]
+    # The slabs come first, then the rest from the largest to the smallest.
+    free = base.MAX_SHAPES - sum(len(colliders[p.thing.name].pieces) for p in kept)
+    pieces = [] if room is None else room.pieces[:free]
+    # No asset is without a collider: where the depth shows nothing near the work there is no room.
+    if pieces or jointed:
         free = skin.CORNERS - sum(len(s.mesh.vertices) for s in skins.values())
         seen = _room_skins(recording, labels, room, placed, taken, drawer, free)  # fmt: skip
         parts = [(p, colliders[p.thing.name], skins[p.thing.name]) for p in jointed]
