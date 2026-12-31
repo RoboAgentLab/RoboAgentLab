@@ -224,6 +224,21 @@ def test_something_beside_a_thing_was_taken_for_it(bench):
     assert np.abs(box[1] - box[0] - (0.06, 0.06, 0.09)).max() < 0.003
 
 
+def test_hands_whose_pictures_agree_with_nothing_change_no_shape(bench):
+    rec, got = bench
+    n = got.labels.number("can")
+    # The outlines of the hold are now to one side of the can and now to the other.
+    of = dict(got.labels.of)
+    held = [p.index for p in rec.pictures if p.index in of and made.FROM_S < p.time_s < made.TO_S]  # fmt: skip
+    for k, i in enumerate(held):
+        wide = np.ptp(np.nonzero(of[i] == n)[1])
+        of[i] = np.uint8(n) * np.roll(of[i] == n, (0.8 * wide * (-1) ** k).astype(int), axis=1)  # fmt: skip
+    pictures = pictures_of(bench, "can", labels=Labels(got.labels.names, of))
+    found = place.fitted(candidate("can", (1.1, 1.1, 0.95)), got.guesses["can"].thing, pictures, DRAWER)  # fmt: skip
+    assert not {"shape_by_the_hands", "not_at_rest_there"} & set(found.account)
+    assert off_mm("can", found.points) < 3
+
+
 @pytest.fixture(scope="module")
 def placing(bench):
     """All of it, from a recording whose world is neither level nor at the board's height."""

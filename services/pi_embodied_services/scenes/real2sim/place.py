@@ -60,8 +60,8 @@ TURNS = (-60, -40, -22, 22, 40, 60, 90, 180)
 #: Starts within this of the best that go on through all the pictures, and how many.
 CLOSE, STARTS = 0.12, 4
 #: A shape that explains the pictures in the hands less well than this is fitted to them alone; that has to be better by so much, and
-#: as good as this where the thing stood at first.
-EXPLAINS, BETTER, THERE_TOO = 0.85, 0.03, 0.80
+#: as good as this, for else they say nothing of it; and as good as that where the thing stood at first.
+EXPLAINS, BETTER, SAYS, THERE_TOO = 0.85, 0.03, 0.65, 0.80
 #: What a gripper's own camera says of the first seconds (s) of a hold is taken when its overlap is this, up to so far (m, degrees); and
 #: farther when it is sure: this overlap, by so much better than before, in so many pictures.
 EARLY, BY_GRASP, GRASP_FAR = 2.0, 0.5, (0.030, 20.0)
@@ -349,7 +349,7 @@ def _by_the_hands(own, faces, pictures: Pictures, p: Shaped, s: Stand, drawer) -
     alone = Shaped(own, faces, alone.only(in_hands(alone)), drawer, Wish(fit.LIKELY_IN_HAND))  # fmt: skip
     starts = _sized(alone, replace(s, moves={}))
     after, q, t, lost = max((_through(own, faces, pictures, x, drawer, in_hands) for x in starts), key=lambda x: x[0])  # fmt: skip
-    if after <= before + BETTER:
+    if after <= before + BETTER or after < SAYS:
         return None
     rest = pictures.around(t.points(own))
     rest = Shaped(own, faces, rest.only(rest.hold == 0), drawer)
