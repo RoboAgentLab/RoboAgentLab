@@ -23,7 +23,7 @@ BEHIND, NEAR, GRIPPER, ROOM = 0.006, 12, 2000, 400
 MIDDLE = 0.3
 #: An outline is of the room when the two have this much in common within the gripper's hull, this much of it lies in the room, and this share
 #: of its pixels there has a colour of beside the fingers.
-FILLS, INSIDE, LIKE = 0.55, 0.60, 0.62
+FILLS, INSIDE, LIKE = 0.55, 0.60, 0.50
 #: Beside the fingers: between so many pixels from the gripper. A colour is seen there when this share of it is this near (CIE Lab, whose lightness
 #: counts a little more: a shadow lies on the table as well).
 BESIDE, SEEN, ALIKE, LIGHT = (6, 60), 0.03, 7.0, 1.15

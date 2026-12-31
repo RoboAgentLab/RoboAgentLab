@@ -172,6 +172,10 @@ def test_the_empty_room_between_the_fingers_is_no_thing(tmp_path):
     _, seen, full = in_hand(tmp_path / "full", [bottle])
     assert (seen["bottle"] & full.room).sum() > 0.5 * full.room.sum()
     assert not full.empty(full.room)
+    # A shadow of the fingers' own lies over a part of it.
+    shade = ("shade", box_mesh((0.05, 0.05, 0.002)), (0, 0, 0.150), (70, 55, 40))
+    _, _, dark = in_hand(tmp_path / "dark", [shade])
+    assert 0.5 < dark._like_beside(dark.room) < 0.62 and dark.empty(dark.room)
     fitting = ("fitting", box_mesh((0.012, 0.048, 0.01)), (0, 0, 0.128), (40, 40, 45))
     _, seen, held = in_hand(tmp_path / "held", [fitting])
     assert seen["fitting"].sum() > 200 and not held.empty(seen["fitting"])
