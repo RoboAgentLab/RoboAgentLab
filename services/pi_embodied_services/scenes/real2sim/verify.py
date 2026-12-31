@@ -586,7 +586,8 @@ def replay(scene: Scene, recording: Recording, track: Track, *, hands: Mapping[s
     for i, now in enumerate(times):
         for n in world.grips:
             world.grip(n, float(width[n][i]), float(press[n][0][i]), float(press[n][1][i]))  # fmt: skip
-        for n in [n for n, until in open_until.items() if until <= now]:
+        # A hold begins and ends at the step that is nearest: of two that follow each other the first is over when the next begins.
+        for n in [n for n, until in open_until.items() if until <= now + dt / 2]:
             world.let_go(n)
             del open_until[n]
         while due and due[0][0] <= now + dt / 2:

@@ -74,6 +74,31 @@ def test_friction_alone_carries_it_too(bench):
     assert np.allclose(at_the_end(run, shift)[:2, 3], made.CAN_LATER[:2, 3], atol=3e-3)
 
 
+@pytest.mark.parametrize("handed_s", [2.0, 2.0005])
+def test_a_thing_goes_on_with_the_gripper_it_is_handed_to(parts, bench, handed_s):
+    rec, _, placed, *_ = parts
+    whole, _, _, shift = bench
+    right = rec.grippers["right"]
+    t = right.time_s
+    # The other one comes from beside it, and both have the can for a fifth of a second.
+    quarter = rigid.motion([0, 0, np.pi / 2])
+    beside = [made.can_at(s) @ quarter @ rigid.inverse(made.can_at(s)) @ b for s, b in zip(t, right.base)]  # fmt: skip
+    shut = lambda a, b: np.where((t >= a) & (t < b), 2 * made.CAN[0], made.OPEN)  # noqa: E731
+    here = rec.moved(np.eye(4))
+    here.grippers = {
+        "right": replace(right, width=shut(made.FROM_S, handed_s)),
+        "left": replace(right, name="left", base=np.array(beside), width=shut(handed_s - 0.2, made.TO_S)),
+    }  # fmt: skip
+    holds = [Hold("right", made.FROM_S, handed_s, made.TAKEN), Hold("left", handed_s - 0.2, made.TO_S, made.TAKEN)]  # fmt: skip
+    ways, named = tracks.assigned(here.grippers, {p.thing.name: (p.thing, p.vertices) for p in placed}, holds)  # fmt: skip
+    followed = tracks.by_holds(here, ways, named)
+    run = verify.replay(whole, here.moved(shift), followed.moved(shift))
+    got = verify.report(run, followed)
+    assert [h["gripper"] for h in got["holds"]] == ["right", "left"]
+    assert all(h["carried_s"] == h["of_s"] for h in got["holds"])
+    assert got["places"][0]["end_mm"] < 2
+
+
 def shown(rec, followed, change):
     """The track with a picture every twentieth of a second. ``change`` is what the can does in the gripper that carries it: a motion for
     each share of the hold."""
