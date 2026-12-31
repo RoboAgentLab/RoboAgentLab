@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import real2sim_recording as made
 from analytic_depth import box_mesh, cylinder_mesh, pose
+from scipy.spatial import cKDTree
 
 from pi_embodied_services.scenes.real2sim import (
     cutouts,
@@ -237,6 +238,27 @@ def test_hands_whose_pictures_agree_with_nothing_change_no_shape(bench):
     found = place.fitted(candidate("can", (1.1, 1.1, 0.95)), got.guesses["can"].thing, pictures, DRAWER)  # fmt: skip
     assert not {"shape_by_the_hands", "not_at_rest_there"} & set(found.account)
     assert off_mm("can", found.points) < 3
+
+
+def test_what_swung_between_the_pads_is_found_there(bench):
+    """By the gripper's track the can is upright between the pads; in the pictures it is turned by 50 degrees about the line from one to the
+    other."""
+    rec, got = bench
+    (grasp,) = got.ways["can"].grasps
+    faces = grasp.base @ rec.grippers["right"].pads.faces(2 * made.CAN[0])
+    swing = rigid.about(faces[:, :3, 3].mean(axis=0), np.radians(50) * faces[0, :3, 2])
+    way = got.ways["can"].off_by({1: rigid.inverse(swing)})
+    thing = got.guesses["can"].thing
+    found = place._best(rec, got.labels, thing, way, [candidate("can")], DRAWER)
+    assert found.lost == 0 and abs(found.account["swung_deg"][1]) in (45, 60)
+    base = found.way.off_by(found.stand.moves).grasps[0].base
+    (v, _), at = truth("can")
+    held = rigid.put(rigid.inverse(grasp.base) @ at, v)
+    off, _ = cKDTree(held).query(rigid.put(rigid.inverse(base), found.points))
+    assert off.max() < 0.005
+    # Where it stood is what the pictures from before say.
+    off, _ = cKDTree(rigid.put(at, v)).query(found.points)
+    assert off.max() < 0.005
 
 
 @pytest.fixture(scope="module")

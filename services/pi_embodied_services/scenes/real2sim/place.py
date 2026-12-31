@@ -5,7 +5,7 @@ The shapes of ``shapes.py`` come with a size and a place that one picture's dept
 1. each candidate is fitted to all pictures of its thing (``fit.py``), at rest and in every hold, and the one they agree with best
    is kept. What only hands show is tried in several sizes and turns, for the cameras tell little of its depth and the pads
    much. Where the shape as it stood does not explain the pictures in the hands, those are asked alone: something beside it
-   may have been taken for it;
+   may have been taken for it. What swung between the pads, about the line from one to the other, is looked for there;
 2. the feet of all that stand say where the board under them is (``ground.py``), and the recording is levelled by that;
 3. each is set down on the board, on the floor of the drawer it lies in, on the thing it lies over or on the surface around
    it, and fitted once more with that;
@@ -62,6 +62,9 @@ CLOSE, STARTS = 0.12, 4
 #: A shape that explains the pictures in the hands less well than this is fitted to them alone; that has to be better by so much, and
 #: as good as this, for else they say nothing of it; and as good as that where the thing stood at first.
 EXPLAINS, BETTER, SAYS, THERE_TOO = 0.85, 0.03, 0.65, 0.80
+#: The turns about the line between two pads (degrees) that are tried for a hold whose pictures the gripper's way does not explain, how much
+#: of the outlines one has to explain, and how much worse everything may fit with it.
+SWINGS, SWUNG, SWUNG_COSTS = range(-90, 91, 15), 0.5, 0.05
 #: What a gripper's own camera says of the first seconds (s) of a hold is taken when its overlap is this, up to so far (m, degrees); and
 #: farther when it is sure: this overlap, by so much better than before, in so many pictures.
 EARLY, BY_GRASP, GRASP_FAR = 2.0, 0.5, (0.030, 20.0)
@@ -119,6 +122,8 @@ class Found:
     lost: int
     score: float
     account: dict
+    #: Its way, where that is not the one the grippers' tracks give: it swung between the pads.
+    way: Way | None = None
 
     @property
     def points(self) -> np.ndarray:
@@ -126,7 +131,8 @@ class Found:
 
     def moved(self, frame: np.ndarray) -> Found:
         """The same in another world; its cut-outs stay as they were."""
-        return replace(self, stand=self.stand.moved(frame), pictures=self.pictures.moved(frame))  # fmt: skip
+        way = self.way and self.way.moved(frame)
+        return replace(self, stand=self.stand.moved(frame), pictures=self.pictures.moved(frame), way=way)  # fmt: skip
 
 
 # ---------------------------------------------------------------------------
@@ -366,6 +372,35 @@ def _by_the_hands(own, faces, pictures: Pictures, p: Shaped, s: Stand, drawer) -
 # What stands on what
 
 
+def _swung(recording: Recording, f: Found, way: Way) -> tuple[Way, dict[int, int]]:
+    """The way with the holds that had to be left out turned about the line between the pads, where that explains their pictures, and by how
+    many degrees. A thing swings there, and in no other way, when one gripper takes it from another or its own lets go a little."""
+    views, before, moves, by = f.pictures.around(f.points), np.eye(4), {}, {}
+    for h in views.further:
+        if h in f.views.hold:
+            before = f.stand.move(h)
+            continue
+        grasp = way.grasps[h - 1]
+        gripper = recording.grippers[grasp.gripper]
+        width = np.median(gripper.width_at(np.linspace(grasp.from_s, grasp.to_s, 15)))
+        faces = grasp.base @ gripper.pads.faces(float(width))
+        middle, line = faces[:, :3, 3].mean(axis=0), faces[0, :3, 2] - faces[1, :3, 2]
+        line /= np.linalg.norm(line)
+        there = Shaped(f.own, f.faces, views.only(views.hold == h), f.pictures.drawer)
+        tried = []
+        # It came into this hold as it was in the last one.
+        for start in (np.eye(4), before):
+            for turn in SWINGS:
+                move = rigid.about(middle, math.radians(turn) * line) @ start
+                fair = there.agreement(replace(f.stand, moves={h: move}), 2)[1]
+                tried.append((float(np.median(fair)), turn, move))
+        best = max(tried, key=lambda x: x[0])
+        if best[0] >= SWUNG:
+            by[h], moves[h] = best[1:]
+            before = moves[h]
+    return way.off_by(moves), by
+
+
 def _hull(points: np.ndarray) -> ConvexHull | None:
     try:
         return ConvexHull(points[:, :2])
@@ -603,11 +638,19 @@ def _best(recording: Recording, labels: Labels, thing: Thing, way: Way, candidat
     if thing.kind == "sheet":
         # A slab fits the outlines of a paper that bends up a little better than any sheet does.
         got = [f for f in got if _flat(np.ptp(f.own, axis=0) * np.exp(f.stand.size))] or got  # fmt: skip
-    return max(got, key=lambda f: f.score, default=None)
+    best = max(got, key=lambda f: f.score, default=None)
+    if best is None or not best.lost:
+        return best
+    way, by = _swung(recording, best, way)
+    again = fitted(best.candidate, thing, Pictures(recording, labels, thing, way, drawer), drawer) if by else None  # fmt: skip
+    if again is None or again.lost >= best.lost or again.score < best.score - SWUNG_COSTS:  # fmt: skip
+        return best
+    return replace(again, way=way, account={**again.account, "swung_deg": by})
 
 
 def _set_down(recording: Recording, labels: Labels, f: Found, foot: ground.Foot | None, under: Placed | None, surface: Surface, way: Way, drawer) -> Placed:  # fmt: skip
     """A thing of a levelled recording where it stands."""
+    way = f.way or way
     said = {"shape_by": f.candidate.how, **f.account}
     if f.thing.first is not None:
         turn, shift = f.thing.first
