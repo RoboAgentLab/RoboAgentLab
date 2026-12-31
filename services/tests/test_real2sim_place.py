@@ -122,6 +122,20 @@ def test_a_shape_that_is_nowhere_near_is_brought_to_its_outlines(bench):
     assert p.brought(s) is s
 
 
+@pytest.mark.parametrize("hands", [False, True])
+def test_a_size_does_not_run_away(bench, hands):
+    # The model made it a fifth of what the outlines are of: they are another thing's. Nearer to its own size it gets that.
+    name = "can" if hands else "carton"
+    views = pictures_of(bench, name).around(rigid.put(truth(name)[1], truth(name)[0][0]))  # fmt: skip
+    if hands:
+        views = replace(views.only(views.kind == fit.OWN), pads={})
+    most = fit.TIMES_IN_HAND if hands else fit.TIMES
+    for wants in (5.0, 0.8 * most):
+        own, f, s = wrong(name, (1 / wants,) * 3)
+        s = fit.Shaped(own, f, views, DRAWER).solve(s)
+        assert np.exp(s.size.mean()) == pytest.approx(min(wants, most), rel=0.05)
+
+
 def test_the_pads_say_how_large_a_thing_in_a_hand_is(bench):
     # To the camera beside the gripper a larger can farther away is the same.
     pictures = pictures_of(bench, "can")

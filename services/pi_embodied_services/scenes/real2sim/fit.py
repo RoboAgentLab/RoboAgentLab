@@ -62,6 +62,9 @@ OFF, FARTHEST, AGREES = (0.12, 0.015), (30.0, 0.05), 0.35
 #: How far the stretch along one axis is likely to be from the others': a shape seen from outside, and one seen in a hand, whose
 #: length away from the camera the model guessed.
 LIKELY, LIKELY_IN_HAND = 0.05, 0.20
+#: No thing is taken to be more than so many times as large or as small as its model had it, which had the depth to go by; and less where only the
+#: grippers' own cameras show it. How steep it is beyond that, by the logarithm of the size.
+TIMES, TIMES_IN_HAND, STEEP = 2.8, 2.1, 0.004
 
 #: The stages of a fit: the blur (pixels), the sizes that are free (none, one, three) and the rounds.
 WHOLE = ((7.0, 1, 6), (3.0, 1, 6), (1.2, 1, 6), (1.2, 3, 8))
@@ -566,6 +569,12 @@ class Shaped:
         rows[:3, 6:9] = (np.eye(3) - 1 / 3) / self.wish.likely
         rows[3, 6:9] = 1 / 3 / 0.5
         out.append((rows, rows[:, 6:9] @ s.size))
+        mean = float(s.size.mean())
+        most = math.log(TIMES if (self.views.kind == FREE).any() else TIMES_IN_HAND)
+        if abs(mean) > most:
+            rows = np.zeros((1, size))
+            rows[0, 6:9] = math.copysign(1 / 3, mean) / STEEP
+            out.append((rows, np.array([(abs(mean) - most) / STEEP])))
         for n, h in enumerate(self.further):
             rows = np.zeros((6, size))
             sd = np.repeat(OFF, 3)
