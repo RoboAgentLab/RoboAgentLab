@@ -19,8 +19,10 @@ from pi_embodied_services.scenes.real2sim import (
     outlines,
     render,
     rigid,
+    track,
 )
 from pi_embodied_services.scenes.real2sim.capture import Hold
+from pi_embodied_services.scenes.real2sim.fingers import Fingers
 from pi_embodied_services.scenes.real2sim.things import Board, Thing
 from pi_embodied_services.scenes.real2sim.votes import HAND
 
@@ -136,6 +138,66 @@ def test_a_name_that_finds_the_neighbour_too_is_not_given_to_it(tmp_path):
         got = outlines.found(rec, Loose(), things)
         for name, at in ((made.TAKEN, made.CAN_AT), (made.STAYS, made.CARTON_AT)):
             assert np.linalg.norm(got.guesses[name].middle - at[:3, 3]) < 0.015
+
+
+def in_hand(folder, thing=(), when=0.5):
+    """A picture by a camera on the gripper that sees its two fingers and what is between them; and the pixels of the room there."""
+    got = made.track()
+    base, wide = made.rigid.between(got["time_s"], got["base"], when), 0.05
+    got["width"] = np.full_like(got["width"], wide)
+    grey, table = (30, 30, 35), made.meshes(0)[0]
+    parts = [("palm", box_mesh((0.03, 0.10, 0.03)), pose((0, 0, 0.03)), grey)]
+    parts += [(f"finger_{k}", box_mesh((0.02, 0.012, 0.09)), pose((0, s * (wide / 2 + 0.006), 0.09)), grey) for k, s in enumerate((-1, 1))]  # fmt: skip
+    parts += [(n, m, pose(at), colour) for n, m, at, colour in thing]
+    eye, aim = rigid.put(base, np.array([[0.07, 0.0, -0.03], [0.0, 0.0, 0.11]]))
+    things = [table, *((n, m, base @ at, colour) for n, m, at, colour in parts)]
+    shot, masks = made.shoot("wrist", when, eye, aim, things=things, times=2)
+    hide = masks["palm"] | masks["finger_0"] | masks["finger_1"]
+    lens = {"K": made.lens(2), "size": [2 * n for n in made.SIZE], "on": "right"}
+    rec = capture.write(folder, "bench", {"wrist": lens}, [{**shot, "hide": hide}], grippers={"right": {"track": got, "pads": made.PADS}})  # fmt: skip
+    return rec, masks, Fingers(rec, rec.pictures[0], hide)
+
+
+def test_the_empty_room_between_the_fingers_is_no_thing(tmp_path):
+    rec, masks, empty = in_hand(tmp_path / "empty")
+    room = empty.room
+    # It is between the fingers and holds none of them.
+    assert room.sum() > 1500 and not (room & rec.hidden(rec.pictures[0])).any()
+    assert masks["table"][room].all()
+    assert empty.empty(room) and empty.empty(ndimage.binary_erosion(room, iterations=2))
+    # The whole table is not only there, and a small part at the fingers' ends does not fill it.
+    assert not empty.empty(masks["table"])
+    # What fills the room and is no table is a thing.
+    bottle = ("bottle", box_mesh((0.03, 0.048, 0.10)), (0, 0, 0.095), (20, 60, 160))
+    _, seen, full = in_hand(tmp_path / "full", [bottle])
+    assert (seen["bottle"] & full.room).sum() > 0.5 * full.room.sum()
+    assert not full.empty(full.room)
+    fitting = ("fitting", box_mesh((0.012, 0.048, 0.01)), (0, 0, 0.128), (40, 40, 45))
+    _, seen, held = in_hand(tmp_path / "held", [fitting])
+    assert seen["fitting"].sum() > 200 and not held.empty(seen["fitting"])
+
+
+class Blurred(made.Colours):
+    """To every question about a pixel it first answers with the room between the fingers."""
+
+    def _ask(self, rgb, least, *, text_prompt=None, point=None):
+        return [] if point is None else [(self.room, 0.9), *([(self.thing, 0.6)] if self.thing.any() else [])]  # fmt: skip
+
+
+@pytest.mark.parametrize("material", ["metal", "glass"])
+def test_a_thing_in_the_hand_is_not_the_room_around_it(tmp_path, material):
+    fitting = ("fitting", box_mesh((0.012, 0.048, 0.01)), (0, 0, 0.128), (40, 40, 45))
+    for name, things in (("empty", []), ("held", [fitting])):
+        rec, masks, fingers = in_hand(tmp_path / name, things)
+        seg = Blurred()
+        seg.room, seg.thing = fingers.room, masks.get("fitting", np.zeros_like(fingers.room))  # fmt: skip
+        thing = Thing("fitting", "pipe fitting", material=material)
+        guesses = {"fitting": guess.Guess(thing, outlines._ball(np.mean(rec.grippers["right"].pinch(0.5), axis=0), 0.03), "a gripper")}  # fmt: skip
+        ways = {"fitting": outlines.Way((track.Grasp("right", 0.0, 4.0, np.eye(4)),))}
+        got = outlines.Outliner(rec, seg, [thing], guesses, ways).label(rec.pictures[0]) == 1  # fmt: skip
+        # Through glass one sees the table: there the room may be the thing.
+        wanted = seg.room if material == "glass" else seg.thing
+        assert np.array_equal(got, wanted)
 
 
 def test_what_the_depth_has_wrong_the_other_cameras_put_right(tmp_path):

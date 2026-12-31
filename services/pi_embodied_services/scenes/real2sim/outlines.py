@@ -5,14 +5,15 @@
 2. Some pictures are picked: sharp ones all over the recording, more of them within the holds, where a thing is near and
    nothing hides it, and while a drawer stands open.
 3. In each, every thing that is known to be somewhere, at rest before it is first touched or in a gripper, gets the outline
-   that fits its place best: one its name finds, else one a pixel is part of.
+   that fits its place best: one its name finds, else one a pixel is part of. An outline of the empty room between the fingers
+   (``fingers.py``) is none.
 """
 
 from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -21,6 +22,7 @@ from scipy import ndimage
 from pi_embodied_services.scenes.real2sim import guess, holds, render, rigid
 from pi_embodied_services.scenes.real2sim import track as tracks
 from pi_embodied_services.scenes.real2sim.capture import Hold, Picture, Recording
+from pi_embodied_services.scenes.real2sim.fingers import Fingers
 from pi_embodied_services.scenes.real2sim.guess import WIDE, Guess
 from pi_embodied_services.scenes.real2sim.labels import Labels
 from pi_embodied_services.scenes.real2sim.segment import Segmenter
@@ -315,9 +317,13 @@ class Outliner:
         found = {w: self.segmenter.named(rgb, w, 0.35) for w in sorted({self.things[n].prompt for n in eyes})}  # fmt: skip
         gripper = self.recording.hidden(p)
         hide = gripper | self._hands(rgb)
+        fingers = Fingers(self.recording, p, gripper if gripper.any() else hide)
 
         out = np.zeros(p.camera.size[::-1], np.uint8)
         given: set[str] = set()
+
+        def nothing(name: str, mask: np.ndarray) -> bool:
+            return not self.things[name].clear and fingers.empty(mask)
 
         def give(name: str, mask: np.ndarray) -> None:
             out[mask & (out == 0)] = self.number[name]
@@ -325,7 +331,7 @@ class Outliner:
 
         # What the list had missed is in front of all the rest, and has no name to ask for.
         for name in [n for n in eyes if n in held and n in self.missed]:
-            mask = self._between_the_pads(p, rgb, gripper, name, least)
+            mask = self._between_the_pads(p, rgb, gripper, name, least, nothing)
             if mask is not None:
                 give(name, mask)
         named = [n for n in eyes if n not in self.missed and rough[n].sum() >= least]
@@ -333,13 +339,13 @@ class Outliner:
         for name in named:
             for mask, score in found[self.things[name].prompt]:
                 worth = _worth(mask, score, rough[name], bool(self.things[name].boards), depth, far[name], least)  # fmt: skip
-                if worth is not None:
+                if worth is not None and not nothing(name, mask):
                     offers.append((worth, name, mask))
         # Two like things side by side come back as one outline: where the best one fits badly a pixel is asked as well.
         for name in named:
             best = max((w for w, n, _ in offers if n == name), default=0.0)
             if 0 < best < 0.75:
-                offers += [(over + 0.10 * score, name, mask) for over, score, mask in self._at_the_middle(rgb, rough[name], hide, name in held, 0.5)]  # fmt: skip
+                offers += [(over + 0.10 * score, name, mask) for over, score, mask in self._at_the_middle(rgb, rough[name], hide, name in held, 0.5) if not nothing(name, mask)]  # fmt: skip
         for _, name, mask in sorted(offers, key=lambda x: -x[0]):
             if name in given:
                 continue
@@ -353,14 +359,14 @@ class Outliner:
             give(name, mask)
         for name in named:
             if name in held and name not in given:
-                mask = self._between_the_pads(p, rgb, gripper, name, least)
+                mask = self._between_the_pads(p, rgb, gripper, name, least, nothing)
                 mask = None if mask is None else mask & (out == 0)
                 if mask is not None and least <= mask.sum() and 0.15 < mask.sum() / rough[name].sum() < 5:  # fmt: skip
                     give(name, mask)
         for name in named:
             if name in given:
                 continue
-            got = [(over, mask) for over, _, mask in self._at_the_middle(rgb, rough[name], hide, name in held, 0.45)]  # fmt: skip
+            got = [(over, mask) for over, _, mask in self._at_the_middle(rgb, rough[name], hide, name in held, 0.45) if not nothing(name, mask)]  # fmt: skip
             if got:
                 mask = max(got, key=lambda x: x[0])[1]
                 if (mask & (out > 0)).sum() < 0.3 * mask.sum():
@@ -389,7 +395,7 @@ class Outliner:
                 out.append((float(over), score, mask))
         return out
 
-    def _between_the_pads(self, p: Picture, rgb: np.ndarray, gripper: np.ndarray, name: str, least: float) -> np.ndarray | None:  # fmt: skip
+    def _between_the_pads(self, p: Picture, rgb: np.ndarray, gripper: np.ndarray, name: str, least: float, nothing: Callable[[str, np.ndarray], bool]) -> np.ndarray | None:  # fmt: skip
         """The outline of what is between the fingers of the gripper that has a thing, and not that gripper's own."""
         grasp = self.ways[name].grasps[self.phase(name, p) - 1]
         a, b = self.recording.grippers[grasp.gripper].pinch(p.time_s)
@@ -406,7 +412,7 @@ class Outliner:
                 rows, cols = np.nonzero(mask)
                 own = (mask & gripper).sum() / max(len(rows), 1)
                 wide = max(np.ptp(rows), np.ptp(cols)) * metres if len(rows) else 0.0
-                if len(rows) < least or len(rows) * metres**2 < 6e-5 or wide > 0.35 or own > 0.45 or mask.mean() > 0.3:  # fmt: skip
+                if len(rows) < least or len(rows) * metres**2 < 6e-5 or wide > 0.35 or own > 0.45 or mask.mean() > 0.3 or nothing(name, mask):  # fmt: skip
                     continue
                 if best is None or score * (1 - own) > best[0]:
                     best = score * (1 - own), mask & ~gripper
