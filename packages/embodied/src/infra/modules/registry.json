@@ -595,11 +595,13 @@
 				"replay": ["RoboSimStudio", "DexAgent", "RoboShadow", "RoboSkills (OpenRoboKit)", "Real2SimLab", "Video2World"]
 			},
 			"apart": {
-				"publish no code that rebuilds a scene": ["ABot-N1", "EmbodiVerse", "Gemini Robotics Plugin for Antigravity", "Nebius Physical AI", "Recova", "RoboUniverse-10K", "RobotAgentBench", "RobotArena Infinity", "RobotArena∞ 360", "SkillWeaver"],
+				"do not publish the code that rebuilt their scenes": ["ABot-N1", "EmbodiVerse", "Recova", "RoboUniverse-10K", "RobotAgentBench", "RobotArena Infinity", "RobotArena∞ 360", "SkillWeaver"],
+				"has a guide to neural reconstruction": ["Nebius Physical AI"],
+				"rebuilds places as Gaussian splats, which the module does not do yet": ["Genie Sim"],
 				"rebuilds a scene by RoboSimStudio, which is above": ["BART (Berkeley Agentic Robotics Toolkit)"],
-				"have an agent write the scene as a program, which leaves no function to take over": ["Code2RSI", "DemoFoundry", "Genie Sim", "PyRUA-DataFarm", "RoboBuilder", "STRING"],
+				"have an agent make the scene, by instructions or as a program, which leaves no function to take over": ["Code2RSI", "DemoFoundry", "Gemini Robotics Plugin for Antigravity", "PyRUA-DataFarm", "STRING"],
 				"have a model name the parts, the joints or the materials of one object: here the list of things does": ["Articulate-Anything", "DiagGen", "RoboSimGS"],
-				"fit a simulator's numbers to a motion: not in the module yet": ["EMPIRIC", "LLMPhy", "Swim2Real"],
+				"fit a simulator's numbers to what was recorded: not in the module yet": ["EMPIRIC", "LLMPhy", "RoboBuilder", "Swim2Real"],
 				"writes a reward in a scene it is given": ["IKER"],
 				"are about driving": ["ChatSim", "DrivingBench"]
 			}
