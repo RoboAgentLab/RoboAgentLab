@@ -265,6 +265,32 @@ def test_a_thing_in_the_hand_is_not_the_room_around_it(tmp_path, material):
         assert np.array_equal(got, wanted)
 
 
+class Grouped(made.Colours):
+    """Asked about a pixel of the elbow it answers with that and the clip beside it, and more surely with the elbow alone."""
+
+    def _ask(self, rgb, least, *, text_prompt=None, point=None):
+        return [] if point is None else [(self.elbow | self.clip, 0.7), (self.elbow, 0.94)]  # fmt: skip
+
+
+def test_a_thing_is_not_taken_with_what_lies_beside_it(tmp_path):
+    lying = [
+        ("elbow", box_mesh((0.05, 0.03, 0.03)), pose((0, 0, 0.015)), (230, 230, 230)),
+        ("clip", box_mesh((0.025, 0.02, 0.01)), pose((0.0375, 0, 0.005)), (200, 170, 20)),
+    ]  # fmt: skip
+    rec, (masks,) = made.of(tmp_path, [made.meshes(0)[0], *lying], made.ring(1))
+    seg = Grouped()
+    seg.elbow, seg.clip = masks["elbow"], masks["clip"]
+    # The list has the size of a box around it, a little off to the side of the clip.
+    where = [np.linspace(a - s / 2, a + s / 2, 9) for a, s in zip((0.006, 0, 0.017), (0.062, 0.036, 0.034))]  # fmt: skip
+    thing = Thing("elbow", "white elbow")
+    around = guess.Guess(thing, np.stack(np.meshgrid(*where), axis=-1).reshape(-1, 3), "the list")  # fmt: skip
+    rough = guess.silhouette(around.points, rec.pictures[0])
+    over = lambda m: (m & rough).sum() / (m | rough).sum()  # noqa: E731
+    assert over(seg.elbow | seg.clip) > over(seg.elbow) > 0.45
+    line = outlines.Outliner(rec, seg, [thing], {"elbow": around}, {"elbow": outlines.Way(())})  # fmt: skip
+    assert np.array_equal(line.label(rec.pictures[0]) == 1, seg.elbow)
+
+
 def test_what_the_depth_has_wrong_the_other_cameras_put_right(tmp_path):
     # The head hardly moves, and in three of its five pictures the can is 12 cm behind itself.
     shots = []

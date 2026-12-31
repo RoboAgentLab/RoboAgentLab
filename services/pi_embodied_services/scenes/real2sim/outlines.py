@@ -33,6 +33,8 @@ from pi_embodied_services.scenes.spec import SpecError
 
 #: What takes the pictures belongs to no place, nor does what works in them.
 HANDS = ("person", "hand", "arm", "robot gripper", "handheld device")
+#: What SAM 3's score for what a pixel is part of counts for beside how well that fits the place.
+SURE = 0.5
 #: Pictures asked where the things are about, those of each camera on a gripper beside them, and pictures asked pixel by pixel for what
 #: no name finds.
 ASKED, ASKED_BESIDE, ASKED_AGAIN = 18, 6, 40
@@ -359,7 +361,7 @@ class Outliner:
         for name in named:
             best = max((w for w, n, _ in offers if n == name), default=0.0)
             if 0 < best < 0.75:
-                offers += [(over + 0.10 * score, name, mask) for over, score, mask in self._at_the_middle(rgb, rough[name], hide, name in held, 0.5) if not nothing(name, mask)]  # fmt: skip
+                offers += [(worth, name, mask) for worth, mask in self._at_the_middle(rgb, rough[name], hide, name in held, 0.5) if not nothing(name, mask)]  # fmt: skip
         for _, name, mask in sorted(offers, key=lambda x: -x[0]):
             if name in given:
                 continue
@@ -380,7 +382,7 @@ class Outliner:
         for name in named:
             if name in given:
                 continue
-            got = [(over, mask) for over, _, mask in self._at_the_middle(rgb, rough[name], hide, name in held, 0.45) if not nothing(name, mask)]  # fmt: skip
+            got = [(worth, mask) for worth, mask in self._at_the_middle(rgb, rough[name], hide, name in held, 0.45) if not nothing(name, mask)]  # fmt: skip
             if got:
                 mask = max(got, key=lambda x: x[0])[1]
                 if (mask & (out > 0)).sum() < 0.3 * mask.sum():
@@ -396,8 +398,8 @@ class Outliner:
                     out |= mask
         return out
 
-    def _at_the_middle(self, rgb: np.ndarray, rough: np.ndarray, hide: np.ndarray, held: bool, least: float) -> list[tuple[float, float, np.ndarray]]:  # fmt: skip
-        """What the pixel in the middle of where a thing should be is part of: how well each fits there, its score, and the mask."""
+    def _at_the_middle(self, rgb: np.ndarray, rough: np.ndarray, hide: np.ndarray, held: bool, least: float) -> list[tuple[float, np.ndarray]]:  # fmt: skip
+        """What the pixel in the middle of where a thing should be is part of, and how well each fits there."""
         rows, cols = np.nonzero(rough)
         row, col = int(np.median(rows)), int(np.median(cols))
         if not held and (hide[row, col] or (hide & rough).sum() > 0.5 * rough.sum()):
@@ -406,7 +408,9 @@ class Outliner:
         for mask, score in self.segmenter.at(rgb, row, col, 0.30):
             over = (mask & rough).sum() / max((mask | rough).sum(), 1)
             if over > least:
-                out.append((float(over), score, mask))
+                # The answers are the thing and the group it lies in, and its place is known too roughly to tell them apart by that alone.
+                # SAM 3 is surer of the one that is a thing.
+                out.append((float(over) + SURE * (score - 0.8), mask))
         return out
 
     def _between_the_pads(self, p: Picture, rgb: np.ndarray, gripper: np.ndarray, name: str, least: float, nothing: Callable[[str, np.ndarray], bool]) -> np.ndarray | None:  # fmt: skip
