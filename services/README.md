@@ -173,6 +173,17 @@ services/setup.sh embed && source services/.venv-embed/pi-embodied.env
 # and used the same way (PI_EMBODIED_DETECTOR_PYTHON, --serve-models detector, or python.detector and services.detector)
 services/setup.sh detector && source services/.venv-detector/pi-embodied.env
 
+# Scenes made from recordings (scenes/real2sim, packages/embodied/src/scripts/real2sim.mjs): a CPU venv of its own, exported as
+# PI_EMBODIED_REAL2SIM_PYTHON. It cuts colliders with CoACD (MIT) and asks two model servers: SAM 3 (above) and SAM 3D Objects
+services/setup.sh real2sim && source services/.venv-real2sim/pi-embodied.env
+# SAM 3D Objects (components/sam3d_server.py): Python 3.10, torch 2.6 for CUDA 12.4, and PyTorch3D and nvdiffrast compiled, so
+# it needs nvcc. The model's code and weights are under the SAM License, the weights gated (ask for them on
+# huggingface.co/facebook/sam-3d-objects with your own account and log in; --weights then downloads 12 GB from there, and is
+# refused while HF_ENDPOINT names another host); nvdiffrast is
+# under the NVIDIA Source Code License, for non-commercial use only; igraph, pymeshfix and plyfile, which the model's code imports,
+# are under the GPL. The venv has [real2sim] too: run from it, the job draws on the GPU (--device cuda)
+services/setup.sh sam3d --weights && source services/.venv-sam3d/pi-embodied.env
+
 # The pose of known shapes and the followed points of pi's --spatial (spatial/): two CPU libraries in the robot's own venv.
 # A venv that has cv2 already needs small_gicp only (two OpenCV packages overwrite each other's files)
 uv pip install -e "services[spatial]"
@@ -361,6 +372,11 @@ $PI_EMBODIED_EMBED_PYTHON -m pi_embodied_services.components.embed_server --port
 $PI_EMBODIED_DETECTOR_PYTHON -m pi_embodied_services.components.detector_server --port 18920 \
     --provider grounding-dino|owlv2 [--model <Hub id> | <folder>] [--box-threshold X] [--text-threshold X] \
     [--nms-iou 0.5] [--device auto|cpu|cuda] [--threads N]
+
+# SAM 3D Objects (own venv, which exports the three folders; real2sim.mjs asks it, --sam3d, port 18930 by default); it takes 16 to
+# 19 GB of the GPU
+$PI_EMBODIED_SAM3D_PYTHON -m pi_embodied_services.components.sam3d_server --port 18930 \
+    [--root $SAM3D_ROOT] [--dinov2 $SAM3D_DINOV2] [--checkpoints $SAM3D_CHECKPOINTS] [--cuda-device N]
 
 # Molmo (own venv; only needs this package on PYTHONPATH)
 MOLMO_CHECKPOINT_PATH=/ckpt/Molmo2-8B PYTHONPATH=services \

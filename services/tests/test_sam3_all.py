@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 
 from pi_embodied_services.components.sam3_server import Sam3Facade
+from pi_embodied_services.utils import sam3_segment
 from pi_embodied_services.utils.detections import decode_mask_png
 
 Image = pytest.importorskip("PIL.Image")
@@ -102,6 +103,67 @@ def test_all_returns_every_valid_mask_best_first() -> None:
     assert "score" not in out and "mask_png_base64" not in out, (
         "the all= shape is a list"
     )
+
+
+class OnTheGpu:
+    """A tensor that notes what of it is brought over."""
+
+    def __init__(self, value: np.ndarray, brought: list) -> None:
+        self.value, self.brought = value, brought
+        self.shape, self.ndim = value.shape, value.ndim
+
+    def __getitem__(self, at):
+        return OnTheGpu(self.value[at], self.brought)
+
+    def __gt__(self, other):
+        return OnTheGpu(self.value > other, self.brought)
+
+    def detach(self):
+        return self
+
+    float = cpu = detach
+
+    def numpy(self) -> np.ndarray:
+        self.brought.append(self.shape)
+        return self.value
+
+
+@pytest.mark.parametrize("all_, masks", [(True, 3), (False, 1)])
+def test_only_the_masks_that_are_asked_for_leave_the_gpu(all_, masks) -> None:
+    facade, brought = _facade(), []
+    given = facade._processor.set_text_prompt(prompt="bowl", state={})
+    there = {k: OnTheGpu(v, brought) for k, v in given.items()}
+    facade._processor.set_text_prompt = lambda *, prompt, state: there
+    call = {"image_base64": _png_base64(), "text_prompt": "bowl", "all": all_}
+    got = facade._dispatch("sam3.segment", (), call)
+    assert got == _facade()._dispatch("sam3.segment", (), call)
+    # The scores, the boxes, and one by one the masks down to min_score: the empty one too.
+    assert brought == [(4,), (4, 4), *[(H, W)] * masks]
+
+
+def test_a_picture_is_encoded_once_for_several_prompts(monkeypatch) -> None:
+    encoded, asked = [], []
+
+    class Client:
+        def call(self, method, kwargs, timeout_s):
+            asked.append(kwargs)
+
+    real = sam3_segment.png_base64
+    monkeypatch.setattr(
+        sam3_segment, "png_base64", lambda rgb: encoded.append(1) or real(rgb)
+    )
+    sam3 = sam3_segment.Sam3("http://127.0.0.1:1")
+    sam3._client = Client()
+    rgb = np.zeros((H, W, 3), np.uint8)
+    for prompt in ("bowl", "cup"):
+        sam3.segment(rgb, {"text_prompt": prompt})
+    assert len(encoded) == 1 and asked[0]["image_base64"] == asked[1]["image_base64"]
+    # The same array with another picture in it, and a picture of another shape with the same bytes.
+    rgb[0, 0] = 255
+    sam3.segment(rgb, {"text_prompt": "cup"})
+    sam3.segment(rgb.reshape(W, H, 3), {"text_prompt": "cup"})
+    assert len(encoded) == 3
+    assert len({a["image_base64"] for a in asked}) == 3
 
 
 def test_all_below_min_score_reports_reason() -> None:

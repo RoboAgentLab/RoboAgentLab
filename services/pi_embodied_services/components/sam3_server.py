@@ -389,30 +389,26 @@ class Sam3Facade(RpcFacade):
     @staticmethod
     def _candidates(
         masks: Any, scores: Any, boxes: Any
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None] | None:
-        """SAM3's candidate tensors as (masks [N,H,W], scores [N], boxes or None)."""
+    ) -> tuple[Any, np.ndarray, np.ndarray | None] | None:
+        """SAM3's candidate tensors as (masks [N,H,W], scores [N], boxes or None). The masks stay
+        where they are: a text prompt has 200 of the picture's size (see :meth:`_mask_of`)."""
         if masks is None or scores is None:
             return None
-        masks_array = (
-            masks
-            if isinstance(masks, np.ndarray)
-            else masks.detach().float().cpu().numpy()
-        )
         scores_array = (
             scores
             if isinstance(scores, np.ndarray)
             else scores.detach().float().cpu().numpy()
         ).reshape(-1)
-        if masks_array.size == 0 or scores_array.size == 0:
+        if 0 in masks.shape or scores_array.size == 0:
             return None
-        if masks_array.ndim == 4 and masks_array.shape[1] == 1:
-            masks_array = masks_array[:, 0]
-        if masks_array.ndim == 2:
-            masks_array = masks_array[None]
-        if masks_array.ndim != 3 or masks_array.shape[0] != scores_array.shape[0]:
+        if masks.ndim == 4 and masks.shape[1] == 1:
+            masks = masks[:, 0]
+        if masks.ndim == 2:
+            masks = masks[None]
+        if masks.ndim != 3 or masks.shape[0] != scores_array.shape[0]:
             raise RuntimeError(
                 "unexpected SAM3 candidate shapes: "
-                f"masks={masks_array.shape}, scores={scores_array.shape}"
+                f"masks={tuple(masks.shape)}, scores={scores_array.shape}"
             )
         boxes_array = None
         if boxes is not None:
@@ -421,7 +417,13 @@ class Sam3Facade(RpcFacade):
                 if isinstance(boxes, np.ndarray)
                 else boxes.detach().float().cpu().numpy()
             )
-        return masks_array, scores_array, boxes_array
+        return masks, scores_array, boxes_array
+
+    @staticmethod
+    def _mask_of(masks: Any, index: int) -> np.ndarray:
+        """One of the candidates as a binary mask, brought over from the GPU by itself."""
+        mask = masks[index] > 0
+        return mask if isinstance(mask, np.ndarray) else mask.cpu().numpy()
 
     @staticmethod
     def _box_of(boxes_array: np.ndarray | None, index: int) -> list[float] | None:
@@ -454,14 +456,14 @@ class Sam3Facade(RpcFacade):
                 "detections": [],
                 "reason": "SAM3 returned no candidate",
             }
-        masks_array, scores_array, boxes_array = arrays
+        masks, scores_array, boxes_array = arrays
         detections: list[dict[str, Any]] = []
         for source in np.argsort(-scores_array, kind="stable"):
             score = float(scores_array[source])
             if score < min_score:
                 break
-            mask = np.asarray(masks_array[source]) > 0
-            if mask.ndim != 2 or not mask.any():
+            mask = cls._mask_of(masks, int(source))
+            if not mask.any():
                 continue
             detection: dict[str, Any] = {
                 "index": len(detections),
@@ -498,7 +500,7 @@ class Sam3Facade(RpcFacade):
         arrays = cls._candidates(masks, scores, boxes)
         if arrays is None:
             return Sam3Result(found=False, reason="SAM3 returned no candidate")
-        masks_array, scores_array, boxes_array = arrays
+        masks, scores_array, boxes_array = arrays
 
         index = int(np.argmax(scores_array))
         score = float(scores_array[index])
@@ -511,8 +513,8 @@ class Sam3Facade(RpcFacade):
                 reason=f"top score {score:.3f} is below min_score {min_score:.3f}",
             )
 
-        mask = np.asarray(masks_array[index]) > 0
-        if mask.ndim != 2 or not mask.any():
+        mask = cls._mask_of(masks, index)
+        if not mask.any():
             return Sam3Result(
                 found=False,
                 score=score,

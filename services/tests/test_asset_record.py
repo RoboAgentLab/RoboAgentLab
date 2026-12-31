@@ -565,6 +565,15 @@ def test_a_wide_scene_is_written_whole_and_read_back(store):
     assert read_scene(to_mjcf(validate(alone)))[1]["bodies"] == [{"name": "b", "free": True}]  # fmt: skip
 
 
+def test_a_wide_scene_holds_more_assets_than_one_of_the_first_version(store):
+    crate = kept(store, one_box(store, size=(0.1, 0.1, 0.1)))
+    row = lambda n: {**scene(store), "world": {"size": [10, 10, 2]}, "bodies": [], "assets": [{"name": f"crate_{i}", "asset": crate, "pos": [0.2 * (i % 8), 0.2 * (i // 8), 0]} for i in range(n)]}  # noqa: E731  # fmt: skip
+    _, facts = read_scene(to_mjcf(validate(row(64), store)))
+    assert len(facts["assets"]) == 64
+    with pytest.raises(SpecError, match="at most 64 assets"):
+        validate(row(65), store)
+
+
 def test_a_scene_of_many_triangles_is_refused_and_not_cut(store, monkeypatch):
     monkeypatch.setattr(compiling, "SCENE_BYTES", 3000)
     with pytest.raises(SpecError, match="too many triangles together"):

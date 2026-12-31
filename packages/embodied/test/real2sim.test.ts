@@ -1,35 +1,25 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"; // biome-ignore format: one line
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { EXIT_REFUSED, type SceneAccount, type SceneBody, sceneRecord } from "../src/infra/gen-scene.ts";
 import {
 	accountError,
-	capturedFrom,
-	FORMAT,
 	type Reconstruction,
+	type Replay,
 	readReconstruction,
+	recordingOf,
+	recordingText,
+	replayError,
 	shortfalls,
-	viewsOf,
-	viewsText,
 } from "../src/infra/real2sim.ts";
-import { artifactError, listArtifacts, makeArtifact, readArtifact, writeArtifact } from "../src/infra/records.ts";
+import { artifactError, listArtifacts, readArtifact, writeArtifact } from "../src/infra/records.ts";
 
-const SCRIPT = fileURLToPath(new URL("../src/scripts/reconstruct.mjs", import.meta.url));
+const SCRIPT = fileURLToPath(new URL("../src/scripts/real2sim.mjs", import.meta.url));
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 const tmp = (t: TestContext) => {
 	const d = realpathSync(mkdtempSync(join(tmpdir(), "real2sim-")));
@@ -37,485 +27,361 @@ const tmp = (t: TestContext) => {
 	return d;
 };
 
+const CAN = "c".repeat(64);
+const ROOM = "e".repeat(64);
 const spec = (name: string) => ({
-	version: 1,
+	version: 2,
 	name,
 	world: { size: [2, 2, 1] },
-	bodies: [
-		{ name: "can", pos: [0, 0, 0.05], geoms: [{ type: "cylinder", radius: 0.03, length: 0.1 }] },
-		{ name: "box", pos: [0.2, 0, 0.05], geoms: [{ type: "box", size: [0.1, 0.1, 0.1] }] },
+	bodies: [],
+	assets: [
+		{ name: "room", record: ROOM, pos: [0, 0, 0] },
+		{ name: "can", record: CAN, pos: [0.1, 0, 0] },
 	],
 });
-const text = (name: string) => `${JSON.stringify(spec(name), null, 2)}\n`;
+const text = (name: string) => `${JSON.stringify(spec(name), null, 1)}\n`;
 
-/** A reconstruction's account of `spec(name)`, seen by two cameras. */
-const account = (name = "table", over: (a: Reconstruction) => void = () => {}): Reconstruction => {
-	const body = (name: string, form: string, open: string[], assumed: Record<string, string | number>) => ({
-		name,
-		object: name === "can" ? "Can" : name,
-		form,
-		on: "ground",
-		verdict: "good" as const,
-		explained: 0.9912,
-		overreach: 0.001,
-		median_error: 0.00021,
-		open,
-		assumed: { ...assumed, density: 1000, friction: 1 },
-		moved_apart: [0, 0],
-	});
+/** The job's account of `spec(name)`: a can on a table with one door. */
+const account = (name = "bench", over: (a: Reconstruction) => void = () => {}): Reconstruction => {
+	const made = {
+		material: "metal", mass_kg: 0.127, mass_by: "254 cm3 of metal", friction: 0.6, triangles: 4000, pieces: 1, in_hand: null,
+		collider: { how: "one hull", good: true, hollow_kept: 1, sticks_out_mm: 0.6, missed_share: 0.004 },
+	}; // biome-ignore format: one object
 	const a: Reconstruction = {
 		format: 1,
-		fitted: true,
-		views: {
+		name,
+		recording: {
 			sha256: "a".repeat(64),
-			cameras: ["view_1", "view_2"],
-			depth_from: "simulator",
-			ids_from: "simulator",
-			source: { scene: { name: "true_table", sha256: "b".repeat(64) } },
+			pictures: 40,
+			labelled: 24,
+			cameras: 3,
+			depth_from: "sensor",
+			up: "measured",
 		},
 		spec: { file: "spec.json", sha256: sha(text(name)) },
-		scene_from_source: [[1, 0, 0, -0.4], [0, 1, 0, 0], [0, 0, 1, -0.7], [0, 0, 0, 1]], // biome-ignore format: a matrix
-		objects: [body("can", "standing cylinder", [], {}), body("box", "box", ["+x"], { size_x: "as wide" })],
-		left_out: [{ name: null, reason: "large", why: "it is 0.90 m long; at most 0.5 m is taken for an object", pixels: 812 }], // biome-ignore format: one line
-		check: { pixels: 9000, agree: 0.987, scene_in_front: 0.005, scene_behind: 0.008 },
-		options: { name },
-		constants: { within: 0.01 },
+		scene_from_recording: [[1, 0, 0, -0.4], [0, 1, 0, 0], [0, 0, 1, -0.7], [0, 0, 0, 1]], // biome-ignore format: a matrix
+		things: {
+			can: { ...made, prompt: "soda can", kind: "free", asset: CAN, size_mm: [60, 60, 90], carried_by: ["right"], fit: { overlap: 0.96, pictures: 20, shape_by: "sam-3d-objects", stands_on: "board" } },
+			door: { ...made, prompt: "cabinet door", kind: "hinge", asset: null, size_mm: [400, 18, 600], carried_by: [], fit: { overlap: 0.91, pictures: 12, shape_by: "boards" } },
+		}, // biome-ignore format: a table
+		corrections: null,
+		left_out: [],
+		room: { asset: ROOM, pieces: 12 },
+		holds: { right: [{ from_s: 1, to_s: 3, object: "can", role: "carries" }] },
+		made_with: { outlines: "sam3", shapes: "facebook/sam-3d-objects", mujoco: "3.3.0", coacd: null, drawn_on: "cpu" },
+		options: { rounds: 1, seeds: 2, keep: 2, patience: 1 },
 	};
 	over(a);
 	return a;
 };
-const FIDELITY: NonNullable<Reconstruction["fidelity"]> = {
-	matched_by: "name",
-	objects: [
-		{ object: "Can", body: "can", type: "standing cylinder", true_type: "standing cylinder", type_right: true, centre_error: 0.0004, iou: 0.98, size_errors: { radius: 0.0001 }, approximate: false },
-		{ object: "box", body: "box", type: "box", true_type: "tilted box", type_right: false, centre_error: 0.0123, iou: 0.7, approximate: false },
-	],
-	missed: ["ball"],
-	unmatched: [],
-}; // biome-ignore format: a table
+const run = (carried_s: number, on_its_way_s = carried_s) => ({
+	carried_s,
+	on_its_way_s,
+	held_s: 2,
+	holds: [{ gripper: "right", thing: "can", from_s: 1, to_s: 3, of_s: 2, carried_s, on_its_way_s }],
+	places: [{ thing: "can", moved: true, median_mm: 1.2, end_mm: 2.4, on_its_way: 1 }],
+});
+const replay = (name = "bench", tied = 2, friction = 1.4): Replay => ({ format: 1, spec_sha256: sha(text(name)), tied: run(tied), friction: run(friction) }); // biome-ignore format: one line
 
 /** The scene job's account of `spec(name)`. */
-const sceneOf = (name = "table", over: Partial<SceneAccount["audit"]> = {}): SceneAccount => {
+const sceneOf = (name = "bench", over: Partial<SceneAccount["audit"]> = {}): SceneAccount => {
+	const rests = (moved: number) => ({ pos: [0, 0, 0], quat: [1, 0, 0, 0], moved, joints: {} });
 	const audit: SceneAccount["audit"] = {
 		mujoco: "3.3.0", settle_s: 2, penetration_tolerance: 0.001, loads: true, error: null, passed: true, reasons: [], steps: 1000,
-		start: { deepest: 0, count: 0 }, non_finite: false, left_world: [],
-		bodies: { can: { pos: [0, 0, 0.05], quat: [1, 0, 0, 0], moved: 0.0002 }, box: { pos: [0.2, 0, 0.05], quat: [1, 0, 0, 0], moved: 0 } },
+		start: { deepest: 0, count: 0 }, non_finite: false, left_world: [], bodies: {}, assets: { room: rests(0), can: rests(0.0002) },
 		energy: { potential: 1, kinetic: 0 }, at_rest: true, ...over,
 	}; // biome-ignore format: a report
 	const xml = `<mujoco model="${name}"/>\n`;
 	return {
-		format: 1, name, bodies: 2, spec: { file: "spec.json", sha256: sha(text(name)) },
+		format: 2, name, bodies: 0, assets: 2, robot: null, cameras: ["front"], files: [CAN, ROOM], spec: { file: "spec.json", sha256: sha(text(name)) },
 		xml: { file: audit.passed ? "scene.xml" : "rejected.xml", sha256: sha(xml) }, mujoco: "3.3.0", audit, passed: audit.passed,
 	}; // biome-ignore format: one object
 };
 
-test("a reconstruction is read only when its account holds and the spec beside it is the one it names", (t) => {
+test("a reconstruction is read only when its spec is the one it names and its replay is of that", (t) => {
 	const work = tmp(t);
-	const put = (a: unknown, body = text("table")) => {
+	const put = (a: unknown, body = text("bench"), r: unknown = replay()) => {
 		writeFileSync(join(work, "reconstruction.json"), typeof a === "string" ? a : JSON.stringify(a));
 		writeFileSync(join(work, "spec.json"), body);
+		writeFileSync(join(work, "replay.json"), JSON.stringify(r));
 	};
-	assert.throws(() => readReconstruction(work), /no such file \(the reconstruction job writes it last\)/);
+	assert.throws(() => readReconstruction(work), /no such file \(the job writes it when the scene is done\)/);
 	put(account());
-	assert.deepEqual(readReconstruction(work), account());
+	assert.deepEqual(readReconstruction(work), { made: account(), replay: replay() });
 	put(account(), text("other"));
 	assert.throws(() => readReconstruction(work), /spec\.json is not the spec .* names \(its SHA-256 differs\)/);
-	rmSync(join(work, "spec.json"));
-	assert.throws(() => readReconstruction(work), /spec\.json: no such file, though .* names it/);
+	put(account(), text("bench"), replay("other"));
+	assert.throws(() => readReconstruction(work), /replay\.json is of another spec than .* names/);
+	put(account(), text("bench"), { ...replay(), tied: { carried_s: "all" } });
+	assert.throws(() => readReconstruction(work), /replay\.json: tied does not say how long things were carried/);
 	put("{");
 	assert.throws(() => readReconstruction(work), /reconstruction\.json: /);
 	put({ ...account(), format: 2 });
 	assert.throws(() => readReconstruction(work), /reconstruction\.json: format is not 1/);
+	put(account());
+	rmSync(join(work, "replay.json"));
+	assert.deepEqual(readReconstruction(work).replay, null);
+	rmSync(join(work, "spec.json"));
+	assert.throws(() => readReconstruction(work), /spec\.json: no such file, though .* names it/);
 });
 
 test("an account that is no reconstruction's is refused, field by field", () => {
 	assert.equal(accountError(account()), undefined);
-	assert.equal(accountError(account("table", (a) => { a.fidelity = FIDELITY; delete a.views.source; })), undefined); // biome-ignore format: one line
-	const views = "views does not name the file's SHA-256 and its cameras";
-	const from = "views does not say where the depth and the masks came from";
-	const spec_ = "spec is not spec.json with its SHA-256";
-	const frame = "scene_from_source is not a 4x4 matrix";
-	const list = "objects is not a list of 1 to 64 bodies";
-	const left = "left_out is not a list of things with the reason";
 	const cases: [(a: any) => void, string][] = [
-		[(a) => { a.format = 0; }, "format is not 1"],
-		[(a) => { a.fitted = false; }, "it scores a scene and reconstructs none"],
-		[(a) => { a.views = null; }, views],
-		[(a) => { a.views.sha256 = "abc"; }, views],
-		[(a) => { a.views.cameras = []; }, views],
-		[(a) => { a.views.cameras = [1]; }, views],
-		[(a) => { delete a.views.depth_from; }, from],
-		[(a) => { a.views.ids_from = 0; }, from],
-		[(a) => { a.views.source = "a file"; }, "views.source is not an object"],
-		[(a) => { a.spec.file = "../spec.json"; }, spec_],
-		[(a) => { a.spec.sha256 = ""; }, spec_],
-		[(a) => { a.scene_from_source.pop(); }, frame],
-		[(a) => { a.scene_from_source[2] = [0, 0, 1]; }, frame],
-		[(a) => { a.scene_from_source[2][3] = null; }, frame],
-		[(a) => { a.objects = []; }, list],
-		[(a) => { a.objects = Array.from({ length: 65 }, () => a.objects[0]); }, list],
-		[(a) => { a.objects[1] = null; }, "a body has no name or shape"],
-		[(a) => { delete a.objects[1].form; }, "a body has no name or shape"],
-		[(a) => { a.objects[1].verdict = "fine"; }, "box has no verdict"],
-		[(a) => { a.objects[1].explained = null; }, "box has no numbers behind its verdict"],
-		[(a) => { a.objects[1].overreach = 1.1; }, "box has no numbers behind its verdict"],
-		[(a) => { a.objects[1].open = null; }, "box does not say what the views left open"],
-		[(a) => { a.objects[1].assumed = []; }, "box does not say what the views left open"],
-		[(a) => { a.objects[1].name = "can"; }, "two bodies have one name"],
-		[(a) => { a.left_out = null; }, left],
-		[(a) => { a.left_out[0].why = null; }, left],
-		[(a) => { delete a.left_out[0].reason; }, left],
-		[(a) => { a.check.agree = "most"; }, "check does not say how much of the views the scene gives"],
-		[(a) => { a.fidelity = { objects: 2 }; }, "fidelity is not a comparison per object"],
-		[(a) => { delete a.options; }, "options or constants is missing"],
-		[(a) => { a.constants = 1; }, "options or constants is missing"],
+		[(a) => { delete a.name; }, "it has no name"],
+		[(a) => { a.recording.sha256 = "abc"; }, "recording is not named by its SHA-256"],
+		[(a) => { a.recording.pictures = "many"; }, "recording does not count its pictures and cameras"],
+		[(a) => { a.spec.file = "../spec.json"; }, "spec is not spec.json with its SHA-256"],
+		[(a) => { a.scene_from_recording.pop(); }, "scene_from_recording is not a 4x4 matrix"],
+		[(a) => { a.scene_from_recording[0][0] = null; }, "scene_from_recording is not a 4x4 matrix"],
+		[(a) => { a.things = {}; }, "things names nothing that was made"],
+		[(a) => { a.things.can.asset = "can.json"; }, "can is no record of the store"],
+		[(a) => { a.things.can.fit.overlap = 1.2; }, "can does not say how it fits the pictures"],
+		[(a) => { delete a.things.can.collider.good; }, "can has no gates on its collider"],
+		[(a) => { a.things.can.mass_kg = null; }, "can has no mass, friction or pieces"],
+		[(a) => { delete a.corrections; }, "corrections is neither null nor an object"],
+		[(a) => { a.left_out = [{ name: "cup" }]; }, "left_out is not a list of things with the reason"],
+		[(a) => { delete a.holds; }, "holds does not name the grippers"],
+		[(a) => { delete a.options; }, "made_with or options is missing"],
 	]; // biome-ignore format: a table
-	for (const [edit, error] of cases) assert.equal(accountError(account("table", edit)), error, error);
-	for (const v of [null, [], "x"]) assert.equal(accountError(v), "not an object");
+	for (const [change, reason] of cases) assert.equal(accountError(account("bench", change)), reason);
+	assert.equal(replayError(replay()), undefined);
+	assert.equal(
+		replayError({ ...replay(), friction: undefined }),
+		"friction does not say how long things were carried",
+	);
+	assert.equal(replayError({ ...replay(), tied: { ...run(2), holds: [{}] } }), "tied does not list its holds");
+	assert.equal(replayError({ ...replay(), spec_sha256: 7 }), "spec_sha256 is no SHA-256");
 });
 
-test("what the views name and the scene lacks makes it partial; what nobody asked about does not", () => {
-	assert.deepEqual(shortfalls(account()), []);
-	const poor = account("table", (a) => {
-		a.objects[1].verdict = "poor";
-		a.objects[1].explained = 0.4321;
-		a.left_out.push({ name: "Mug", reason: "few", why: "12 pixels show it; 40 are needed", pixels: 12 });
+test("what is left out, fits badly, collides as something else or is lost makes a scene partial; friction alone does not", () => {
+	assert.deepEqual(shortfalls({ made: account(), replay: replay("bench", 2, 0) }), []);
+	assert.deepEqual(shortfalls({ made: account(), replay: null }), ["the replay was not made"]);
+	assert.deepEqual(shortfalls({ made: account("bench", (a) => { a.holds = {}; }), replay: null }), []); // biome-ignore format: one line
+	// One that slides in the hand as it did in the recording is not lost.
+	assert.deepEqual(shortfalls({ made: account(), replay: { ...replay(), tied: run(0.7, 2) } }), []);
+	const made = account("bench", (a) => {
+		a.left_out.push({ name: "straw", why: "no picture shows enough of it" });
+		a.things.can.fit.overlap = 0.61;
+		a.things.can.collider = { how: "cut", good: false, hollow_kept: 0.4, sticks_out_mm: 7.1, missed_share: 0.02 };
 	});
-	assert.deepEqual(shortfalls(poor), [
-		"box, a box, explains its pixels poorly: 43.2% of them within 1 cm",
-		"Mug is left out: 12 pixels show it; 40 are needed",
+	assert.deepEqual(shortfalls({ made, replay: replay("bench", 0.7) }), [
+		"straw is left out: no picture shows enough of it",
+		"can fills 61% of its outlines",
+		"the collider of can is not its shape: 40% of its hollows are kept, it sticks out 7.1 mm, and 2% of it is missed",
+		"tied to it, can goes with the right gripper for 0.7 s and is on its recorded way for 0.7 s of the 2 s from 1 s on",
 	]);
 });
 
-test("a scene is a capture's when one of the files captured is its model", () => {
-	assert.deepEqual(capturedFrom(account()), ["b".repeat(64)]);
-	const of = (source: Record<string, unknown> | undefined) =>
-		capturedFrom(account("table", (a) => { a.views.source = source; })); // biome-ignore format: one line
-	assert.deepEqual(of(undefined), []);
-	assert.deepEqual(of({ files: { "front.depth": { name: "d.npy", sha256: "c".repeat(64) } } }), []);
-	assert.deepEqual(of({ env: { id: "PiScene-v0", kwargs: {}, assets: { scene: "d".repeat(64) }, seed: 0 } }), ["d".repeat(64)]); // biome-ignore format: one line
-	assert.deepEqual(of({ env: { id: "Other-v0" } }), []);
-});
-
-test("the record of a scene made from views says what they were and what they left open; any other is as it was", () => {
-	const a = account("table", (x) => { x.fidelity = FIDELITY; }); // biome-ignore format: one line
-	const read = { account: sceneOf(), spec: spec("table") };
-	const views = viewsOf(a, read.account);
-	const r = sceneRecord("/runs/1/scene", read, { options: a.options }, [`scene-${"0".repeat(16)}`], views);
-	assert.equal(artifactError(r), undefined);
-	assert.deepEqual(r.produced_by, { pipeline: "infra/real2sim", params: { options: { name: "table" } }, run: "/runs/1/scene" }); // biome-ignore format: one line
-	assert.deepEqual(r.parents, [`scene-${"0".repeat(16)}`]);
-	assert.deepEqual(r.body.views, {
-		...a.views,
-		scene_from_source: a.scene_from_source,
-		objects: [
-			{ ...a.objects[0], moved: 0.0002 },
-			{ ...a.objects[1], moved: 0 },
-		],
-		left_out: a.left_out,
-		check: a.check,
-		fidelity: FIDELITY,
+test("the record of a scene made from a recording says what it was made from", (t) => {
+	const store = tmp(t);
+	const known = { format: 1, names: { can: "can|tin" } };
+	const made = account("bench", (a) => { a.corrections = known; }); // biome-ignore format: one line
+	const block = recordingOf({ made, replay: replay() }, sceneOf());
+	assert.deepEqual(block.corrections, known);
+	assert.equal(block.things.can.moved, 0.0002);
+	assert.equal(block.things.door.moved, null);
+	assert.deepEqual(block.replay, {
+		held_s: 2,
+		tied: { carried_s: 2, on_its_way_s: 2 },
+		friction: { carried_s: 1.4, on_its_way_s: 1.4 },
 	});
-	const { views: _, ...rest } = r.body;
-	const plain = sceneRecord("/runs/1/scene", read);
-	assert.deepEqual(plain.body, rest);
-	assert.ok(!("views" in plain.body));
+	const record = sceneRecord("/runs/1", { account: sceneOf(), spec: spec("bench") }, { seeds: 2 }, [], block);
+	assert.equal(artifactError(record), undefined);
+	assert.equal(record.produced_by.pipeline, "infra/real2sim");
+	const { id } = writeArtifact(store, record).record;
+	assert.deepEqual((readArtifact(store, id).body as SceneBody).recording, block);
+	const plain = sceneRecord("/runs/1", { account: sceneOf(), spec: spec("bench") });
 	assert.equal(plain.produced_by.pipeline, "infra/gen_scene");
-	// The same scene seen in other views is another record: what is known of it is not the same.
-	const other = viewsOf(account("table", (x) => { x.views.sha256 = "c".repeat(64); x.fidelity = FIDELITY; }), read.account); // biome-ignore format: one line
-	assert.notEqual(sceneRecord("/runs/2/scene", read, {}, [], other).id, sceneRecord("/runs/2/scene", read, {}, [], views).id); // biome-ignore format: one line
-	// The numbers of an audit that stopped before anything settled are not made up.
-	const fell = viewsOf(a, sceneOf("table", { passed: false, reasons: ["x"], bodies: undefined }));
-	assert.deepEqual(fell.objects.map((o) => o.moved), [null, null]); // biome-ignore format: one line
-});
-
-test("a reconstruction in a terminal: a line per body, what was left out, and how far off the truth", () => {
-	const a = account("table", (x) => { x.fidelity = FIDELITY; x.left_out[0].name = "Wall"; }); // biome-ignore format: one line
+	assert.ok(!("recording" in plain.body));
 	assert.equal(
-		viewsText(viewsOf(a, sceneOf())),
+		recordingText(block),
 		[
-			"  can: standing cylinder, good (99.1% of its pixels within 1 cm); assumed density 1000, friction 1",
-			"  box: box, good (99.1% of its pixels within 1 cm); open at +x; assumed size_x as wide, density 1000, friction 1",
-			"  left out Wall: it is 0.90 m long; at most 0.5 m is taken for an object",
-			"  the scene gives 98.7% of the views' depth within 1 cm",
-			"  against the truth: 1 of 3 the right shape, centres within 12.3 mm, overlap at least 0.70",
+			"  can: 60 x 60 x 90 mm, 127 g, 1 convex piece, fills 96% of its outlines in 20 pictures",
+			"  door: 400 x 18 x 600 mm, 127 g, 1 convex piece, fills 91% of its outlines in 12 pictures",
+			"  of the 2 s the recorded grippers have something, it goes with them for 2 s tied to them and for 1.4 s by friction alone, and is on its recorded way for 2 s and 1.4 s",
 		].join("\n"),
 	);
-	const without = viewsText(viewsOf(account(), sceneOf()));
-	assert.match(without, /^ {2}left out a group of 812 pixels: it is 0\.90 m long/m);
-	assert.ok(!without.includes("truth"));
-	const none = account("table", (x) => { x.fidelity = { ...FIDELITY, objects: [] }; }); // biome-ignore format: one line
-	assert.ok(!viewsText(viewsOf(none, sceneOf())).includes("truth"));
-});
-
-test("the numbers named here are the services'", () => {
-	const job = readFileSync(
-		fileURLToPath(new URL("../../../services/pi_embodied_services/scenes/reconstruct.py", import.meta.url)),
-		"utf8",
-	);
-	assert.match(job, new RegExp(`^FORMAT = ${FORMAT}$`, "m"));
-	assert.match(job, new RegExp(`^EXIT_REFUSED = ${EXIT_REFUSED}$`, "m"));
 });
 
 /**
- * A stand-in python for the three jobs. The capture writes the scene's digest, or the environment's id, into views.npz
- * (a stand-in too: one JSON object), and the reconstruction takes it into its account. The reconstruction is steered by
- * `--name`: `refuse` exits 4 and `broken` 1, `poor` explains a body poorly, `scored` writes the account of a scene that
- * was only scored. So is the scene job, by the spec's name: `topples` fails the audit, `liar` accounts for another spec,
- * `no_spec` is refused, and every job leaves MUJOCO_LOG.TXT where it runs.
+ * A stand-in for the interpreter: notes how it was called, and of each job writes the files that lie in `answers/<job>`,
+ * its last words from `answers/<job>.err`, and ends with the status in `answers/<job>.status`.
  */
-function standIn(work: string) {
-	const python = join(work, "python");
-	const good = account();
-	writeFileSync(
-		python,
-		`#!/usr/bin/env node
-const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
-const a = process.argv.slice(2), job = a[1].split(".").at(-1), sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
-fs.appendFileSync(${JSON.stringify(join(work, "calls"))}, JSON.stringify({ job, args: a.slice(2), cwd: process.cwd(), path: process.env.PYTHONPATH }) + "\\n");
-const arg = (n) => { const i = a.indexOf(n); return i >= 0 ? a[i + 1] : a.find((w) => w.startsWith(n + "="))?.slice(n.length + 1); };
-const out = arg("--out"), say = (why, code) => { console.error("Traceback (most recent call last):\\nscenes." + job + ": " + why); process.exit(code); };
-if (job === "capture") {
-	if (arg("--fovy") === "0") say("--fovy must be in [5, 150], not 0.0", 1);
-	const source = arg("--scene") ? { scene: { name: "true_table", sha256: sha(fs.readFileSync(arg("--scene"))) } } : { env: { id: arg("--env"), assets: { scene: "d".repeat(64) } } };
-	fs.writeFileSync(out, JSON.stringify(source), { flag: "wx" });
-} else if (job === "reconstruct") {
-	fs.writeFileSync("MUJOCO_LOG.TXT", process.cwd());
-	const name = arg("--name") ?? "table", views = fs.readFileSync(arg("--views"));
-	if (name === "refuse") say("the views show nothing to reconstruct: no pixel stands above the support", 4);
-	if (name === "broken") say("mug is not one of the objects: box, can", 1);
-	const account = ${JSON.stringify(good)}, spec = JSON.stringify({ ...${JSON.stringify(spec("table"))}, name }, null, 2) + "\\n";
-	account.spec.sha256 = sha(spec); account.options.name = name; account.views.sha256 = sha(views); account.views.source = JSON.parse(views);
-	if (name === "poor") Object.assign(account.objects[0], { verdict: "poor", explained: 0.5 });
-	if (name === "scored") account.fitted = false;
-	fs.writeFileSync(path.join(out, "spec.json"), spec); fs.writeFileSync(path.join(out, "reconstruction.json"), JSON.stringify(account), { flag: "wx" });
-} else {
-	fs.writeFileSync("MUJOCO_LOG.TXT", process.cwd());
-	const raw = fs.readFileSync(arg("--spec"), "utf8"), name = JSON.parse(raw).name;
-	if (name === "no_spec") say("bodies[0].pos: it is not inside the world", 4);
-	const fails = name === "topples", kept = name === "liar" ? raw + " " : raw, xml = '<mujoco model="' + name + '"/>\\n';
-	const account = fails ? ${JSON.stringify(sceneOf("table", { passed: false, reasons: ["box and can overlap by 0.004 m at the start"], start: { deepest: 0.004, count: 1 } }))} : ${JSON.stringify(sceneOf())};
-	Object.assign(account, { name, spec: { file: "spec.json", sha256: sha(kept) } }); account.xml.sha256 = sha(xml);
-	fs.mkdirSync(out, { recursive: true });
-	fs.writeFileSync(path.join(out, "spec.json"), kept); fs.writeFileSync(path.join(out, account.xml.file), xml); fs.writeFileSync(path.join(out, "scene.json"), JSON.stringify(account));
-}
-`,
-	);
-	chmodSync(python, 0o755);
-	for (const d of ["home", "launch"]) mkdirSync(join(work, d));
-	const scene = join(work, "true.xml");
-	writeFileSync(scene, '<mujoco model="true_table"/>\n');
-	return { python, scene, store: join(work, "store") };
-}
-type Call = { job: string; args: string[]; cwd: string; path: string };
-const calls = (work: string): Call[] =>
-	existsSync(join(work, "calls"))
-		? readFileSync(join(work, "calls"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) // biome-ignore format: one line
-		: [];
-/** The launcher with a HOME of its own, started from an empty directory. */
-const run = (work: string, args: string[], env: Record<string, string> = {}) => {
-	rmSync(join(work, "calls"), { force: true });
-	const r = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, ...args], {
-		cwd: join(work, "launch"),
-		encoding: "utf8",
-		env: { ...process.env, HOME: join(work, "home"), PI_EMBODIED_DIRS_RECORDS: "", PI_EMBODIED_RL_PYTHON: "", PYTHONPATH: "", ...env }, // biome-ignore format: one object
-	});
-	assert.deepEqual(readdirSync(join(work, "home")), [], "nothing is written into HOME");
-	return r;
+const python = (
+	work: string,
+	jobs: Record<string, { files?: Record<string, string>; says?: string; status?: number }>,
+) => {
+	const answers = join(work, "answers");
+	rmSync(answers, { recursive: true, force: true });
+	for (const [job, { files = {}, says = "", status = 0 }] of Object.entries(jobs)) {
+		mkdirSync(join(answers, job), { recursive: true });
+		for (const [name, body] of Object.entries(files)) writeFileSync(join(answers, job, name), body);
+		writeFileSync(join(answers, `${job}.err`), says);
+		writeFileSync(join(answers, `${job}.status`), String(status));
+	}
+	const exe = join(work, "python");
+	const script = `#!/bin/sh
+job=\${2#pi_embodied_services.}
+printf '%s\\n' "$job" "$@" --- >> "${work}/calls"
+for a in "$@"; do
+	case $last in --out) out=$a ;; esac
+	case $a in --out=*) out=\${a#--out=} ;; esac
+	last=$a
+done
+mkdir -p "$out"
+for f in "${answers}/$job"/*; do [ -e "$f" ] && cp "$f" "$out"; done
+cat "${answers}/$job.err" >&2
+exit "$(cat "${answers}/$job.status")"
+`;
+	writeFileSync(exe, script);
+	chmodSync(exe, 0o755);
+	return exe;
 };
-/** A stored scene whose model is `xml`, as gen-scene.mjs stores one. */
-const stored = (store: string, xml: string) =>
-	writeArtifact(store, makeArtifact("scene", { name: "true_table", xml_sha256: sha(xml) }, { pipeline: "infra/gen_scene" })).record.id; // biome-ignore format: one line
+const scene = (a = sceneOf(), name = "bench") => ({ files: { "scene.json": JSON.stringify(a), "spec.json": text(name), [a.xml.file]: `<mujoco model="${name}"/>\n` } }); // biome-ignore format: one line
+const reconstructed = (a = account(), r: Replay | null = replay(a.name)) => ({ files: { "reconstruction.json": JSON.stringify(a), "spec.json": text(a.name), ...(r ? { "replay.json": JSON.stringify(r) } : {}) }, says: "outlines: 40 s\n" }); // biome-ignore format: one line
+const launch = (work: string, args: string[], env: Record<string, string> = {}) =>
+	spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, join(work, "out"), ...args], {
+		encoding: "utf8",
+		env: { ...process.env, PI_EMBODIED_DIRS_RECORDS: "", PI_EMBODIED_REAL2SIM_PYTHON: join(work, "python"), ...env },
+	});
+const WORDS = ["--recording", "rec", "--things", "things.json", "--assets", "assets"];
 
-test("reconstruct.mjs: a scene is captured, reconstructed and audited, and the scene that passed is a child of the one it was taken of", (t) => {
+test("the launcher takes a recording to an audited scene and stores it", (t) => {
 	const work = tmp(t);
-	const { python, scene, store } = standIn(work);
-	const parent = stored(store, readFileSync(scene, "utf8"));
-	const from = (p: string) => relative(join(work, "launch"), p);
-	const dir = join(work, "run");
-	const line = [from(dir), "--scene", from(scene), "--view-count", "2", "--elevation=-10", "--objects", "can,box", "--noise", "0.002", "--name", "table",
-		"--mass", "can=0.3", "--mass", "box=1", "--settle", "3", "--python", from(python), "--store", store, "--parent", parent]; // biome-ignore format: one list
-	const r = run(work, line, { PYTHONPATH: "lib:/abs/lib" });
-	assert.equal(r.status, 0, r.stderr);
-	const [capture, reconstruct, gen] = calls(work);
-	assert.deepEqual(capture.args, ["--out", join(dir, "views.npz"), "--scene", scene, "--views=2", "--elevation=-10", "--objects=can,box", "--noise=0.002"]); // biome-ignore format: one line
-	assert.deepEqual(reconstruct.args, ["--views", join(dir, "views.npz"), "--out", dir, "--name=table", "--mass=can=0.3", "--mass=box=1"]); // biome-ignore format: one line
-	assert.deepEqual(gen.args, ["--spec", join(dir, "spec.json"), "--out", join(dir, "scene"), "--settle", "3"]);
-	assert.deepEqual([capture, reconstruct, gen].map((c) => [c.job, c.cwd]), [["capture", dir], ["reconstruct", dir], ["gen", dir]]); // biome-ignore format: one line
-	assert.deepEqual(gen.path.split(":").slice(1), [join(work, "launch", "lib"), "/abs/lib"]);
-	assert.deepEqual(readdirSync(join(work, "launch")), [], "nothing is written where the launcher was started");
-	assert.deepEqual(readdirSync(dir).sort(), ["MUJOCO_LOG.TXT", "real2sim.json", "reconstruction.json", "scene", "spec.json", "views.npz"]); // biome-ignore format: one line
-
-	const result = JSON.parse(r.stdout);
-	assert.deepEqual(result, JSON.parse(readFileSync(join(dir, "real2sim.json"), "utf8")));
-	assert.deepEqual([result.status, result.error, result.reasons], ["passed", null, []]);
-	assert.equal(result.views_file, join(dir, "views.npz"));
-	assert.equal(result.scene.xml_sha256, sha('<mujoco model="table"/>\n'));
-	assert.match(result.train, /rl-train\.mjs .*run\/train --env PiScene-v0 .*run\/scene\/scene\.xml.* --python /);
-	assert.ok(r.stderr.includes(`train on it: ${result.train}`));
-
-	const record = readArtifact<SceneBody>(store, result.record);
-	assert.deepEqual([record.kind, record.parents], ["scene", [parent]]);
-	assert.equal(record.produced_by.pipeline, "infra/real2sim");
-	assert.deepEqual(record.produced_by.params, { options: { name: "table" }, constants: { within: 0.01 } });
-	assert.deepEqual(record.body.views, result.views);
-	assert.deepEqual(record.body.views?.source, { scene: { name: "true_table", sha256: sha(readFileSync(scene)) } });
-	assert.equal(record.body.views?.sha256, sha(readFileSync(join(dir, "views.npz"))));
-	// Made again elsewhere it is the same record; in the same directory it is not made again.
-	const again = run(work, [join(work, "again"), ...line.slice(1)]);
-	assert.equal(JSON.parse(again.stdout).record, record.id);
-	assert.match(again.stderr, new RegExp(`already stored ${record.id}`));
-	const over = run(work, line);
-	assert.equal(over.status, 1);
-	assert.match(over.stderr, /real2sim\.json already exists: a run never overwrites another's/);
-	assert.deepEqual(calls(work), []);
+	python(work, { "scenes.real2sim": reconstructed(), "scenes.gen": scene() });
+	const ran = launch(work, [...WORDS, "--store", join(work, "records"), "--corrections", "known.json", "--gripper", "right=hand.json", "--seeds", "3", "--settle", "1"]); // biome-ignore format: one line
+	assert.equal(ran.status, 0, ran.stderr);
+	assert.match(ran.stderr, /^outlines: 40 s$/m);
+	const said = JSON.parse(ran.stdout);
+	assert.equal(said.status, "passed");
+	assert.deepEqual(said.reasons, []);
+	// The environment of a scene's training line is a puck that sees no assets, so there is none.
+	assert.ok(!("train" in said));
+	assert.doesNotMatch(ran.stderr, /rl-train/);
+	assert.deepEqual(JSON.parse(readFileSync(join(work, "out", "real2sim.json"), "utf8")), said);
+	const [stored] = listArtifacts(join(work, "records"));
+	assert.equal(stored.id, said.record);
+	assert.deepEqual(stored.produced_by.params, { rounds: 1, seeds: 2, keep: 2, patience: 1 });
+	const calls = readFileSync(join(work, "calls"), "utf8").split("---\n");
+	assert.match(calls[0], /^scenes\.real2sim\n-m\npi_embodied_services\.scenes\.real2sim\n--recording=\/.*\/rec\n--things=\/.*\/things\.json\n--corrections=\/.*\/known\.json\n--store=\/.*\/assets\n--out=.*\/out\/reconstruction\n--seeds=3\n--gripper=right=\/.*\/hand\.json\n$/); // biome-ignore format: one line
+	assert.match(calls[1], /^scenes\.gen\n.*\n.*\n--spec\n.*\/out\/reconstruction\/spec\.json\n--out\n.*\/out\/scene\n--store\n\/.*\/assets\n--settle\n1\n$/); // biome-ignore format: one line
+	// Another run does not write over it.
+	assert.match(launch(work, WORDS).stderr, /real2sim\.json already exists/);
 });
 
-test("reconstruct.mjs: views of a file are reconstructed without a capture, and the default interpreter is the trainer's to find", (t) => {
+test("a partial scene is kept only when asked for, and a failed or a refused one never", (t) => {
 	const work = tmp(t);
-	const { python } = standIn(work);
-	const file = join(work, "views.npz");
-	writeFileSync(file, JSON.stringify({ files: { "front.depth": { name: "d.npy", sha256: "e".repeat(64) } } }));
-	const r = run(work, [join(work, "run"), "--views", file, "--text"], { PI_EMBODIED_RL_PYTHON: python });
-	assert.equal(r.status, 0, r.stderr);
-	assert.deepEqual(calls(work).map((c) => c.job), ["reconstruct", "gen"]); // biome-ignore format: one line
-	assert.deepEqual(calls(work)[0].args, ["--views", file, "--out", join(work, "run")]);
-	assert.equal(r.stdout, `passed: table\n${viewsText(viewsOf(account(), sceneOf()))}\n`);
-	assert.ok(!r.stderr.includes("--python") && /train on it: node /.test(r.stderr));
-	const { record, views } = JSON.parse(readFileSync(join(work, "run", "real2sim.json"), "utf8"));
-	assert.equal(record, null);
-	assert.equal(views.sha256, sha(readFileSync(file)));
+	const poor = account("bench", (a) => { a.things.can.fit.overlap = 0.6; }); // biome-ignore format: one line
+	const again = () => rmSync(join(work, "out"), { recursive: true });
+	python(work, { "scenes.real2sim": reconstructed(poor), "scenes.gen": scene() });
+	const partial = launch(work, [...WORDS, "--text"]);
+	assert.equal(partial.status, 1);
+	assert.match(partial.stdout, /^partial: bench \(can fills 60% of its outlines\)\n {2}can: 60 x 60 x 90 mm/);
+	again();
+	assert.equal(launch(work, [...WORDS, "--keep-partial"]).status, 0);
+	again();
+	python(work, { "scenes.real2sim": reconstructed(account(), null), "scenes.gen": scene() });
+	const early = JSON.parse(launch(work, [...WORDS, "--until", "scene"]).stdout);
+	assert.deepEqual([early.status, early.reasons], ["partial", ["the replay was not made"]]);
+	again();
+	const fell = sceneOf("bench", { passed: false, reasons: ["can left the world"] });
+	python(work, { "scenes.real2sim": reconstructed(), "scenes.gen": scene(fell) });
+	const failed = launch(work, [...WORDS, "--keep-partial"]);
+	assert.equal(failed.status, 1);
+	assert.deepEqual(
+		[JSON.parse(failed.stdout).status, JSON.parse(failed.stdout).reasons],
+		["failed", ["can left the world"]],
+	);
+	again();
+	python(work, {
+		"scenes.real2sim": { says: "scenes.real2sim: things[0]: no word for it\n", status: EXIT_REFUSED },
+		"scenes.gen": scene(),
+	});
+	const refused = JSON.parse(launch(work, WORDS).stdout);
+	assert.deepEqual([refused.status, refused.error, refused.scene], ["refused", "things[0]: no word for it", null]);
+	again();
+	python(work, {
+		"scenes.real2sim": { says: "scenes.real2sim: no answer from http://127.0.0.1:18300\n", status: 1 },
+		"scenes.gen": scene(),
+	});
+	const broke = launch(work, WORDS);
+	assert.equal(broke.status, 1);
+	assert.match(broke.stderr, /real2sim: the scenes\.real2sim job exited 1: no answer from http/);
+	assert.ok(!existsSync(join(work, "out", "real2sim.json")));
 });
 
-test("reconstruct.mjs: an environment is captured where the launcher was started, by the kwargs as they were written", (t) => {
+test("a refused run leaves no real2sim.json, and --again and --keep-partial replace one that is there", (t) => {
 	const work = tmp(t);
-	const { python, store } = standIn(work);
-	const dir = join(work, "run");
-	const kwargs = '{ "scene": "./here/scene.xml" }';
-	const line = ["--env", "PiScene-v0", "--import", "one", "--import", "two.b", "--kwargs", kwargs, "--seed", "7", "--camera", "front", "--camera", "side", "--size", "160x120", "--python", python]; // biome-ignore format: one list
-	const r = run(work, [dir, ...line]);
-	assert.equal(r.status, 0, r.stderr);
-	const [capture, ...rest] = calls(work);
-	assert.deepEqual(capture.args, ["--out", join(dir, "views.npz"), "--env=PiScene-v0", "--import=one", "--import=two.b", `--kwargs=${kwargs}`, "--seed=7", "--camera=front", "--camera=side", "--size=160x120"]); // biome-ignore format: one line
-	assert.equal(capture.cwd, join(work, "launch"));
-	assert.deepEqual(rest.map((c) => c.cwd), [dir, dir]); // biome-ignore format: one line
-	// A scene the environment was made of is a parent too, by its file's digest.
-	const parent = writeArtifact(store, makeArtifact("scene", { xml_sha256: "d".repeat(64) }, { pipeline: "infra/gen_scene" })).record.id; // biome-ignore format: one line
-	const child = run(work, [join(work, "child"), ...line, "--store", store, "--parent", parent]);
-	assert.equal(child.status, 0, child.stderr);
-	assert.deepEqual(readArtifact(store, JSON.parse(child.stdout).record).parents, [parent]);
+	const file = join(work, "out", "real2sim.json");
+	const refusal = (says: string) => ({ says: `${says}\n`, status: EXIT_REFUSED });
+	// Refused by either job, the line it advises goes on.
+	python(work, { "scenes.real2sim": refusal("scenes.real2sim: another list: begin --again outlines") });
+	assert.match(launch(work, WORDS).stdout, /another list: begin --again outlines/);
+	assert.ok(!existsSync(file));
+	python(work, { "scenes.real2sim": reconstructed(), "scenes.gen": refusal("scenes.gen: too large") });
+	assert.match(launch(work, [...WORDS, "--again", "outlines"]).stdout, /too large/);
+	assert.ok(!existsSync(file));
+	// A partial scene is kept later on, by the audit that is there.
+	const poor = account("bench", (a) => { a.things.can.fit.overlap = 0.6; }); // biome-ignore format: one line
+	python(work, { "scenes.real2sim": reconstructed(poor), "scenes.gen": scene() });
+	assert.equal(launch(work, WORDS).status, 1);
+	assert.match(launch(work, WORDS).stderr, /real2sim\.json already exists/);
+	const kept = launch(work, [...WORDS, "--keep-partial", "--store", join(work, "records")]);
+	assert.equal(kept.status, 0, kept.stderr);
+	assert.equal(JSON.parse(readFileSync(file, "utf8")).record, listArtifacts(join(work, "records"))[0].id);
+	const audits = () => readFileSync(join(work, "calls"), "utf8").match(/^scenes\.gen$/gm)?.length;
+	assert.equal(audits(), 2);
+	// Made anew it is another scene with an audit of its own, also when the run was stopped on the way.
+	python(work, { "scenes.real2sim": reconstructed(account("other")), "scenes.gen": scene(sceneOf("other"), "other") });
+	assert.equal(launch(work, [...WORDS, "--again", "outlines", "--until", "place"]).status, 0);
+	assert.ok(!existsSync(file));
+	const anew = launch(work, WORDS);
+	assert.equal(anew.status, 0, anew.stderr);
+	assert.equal(JSON.parse(readFileSync(file, "utf8")).scene.name, "other");
+	python(work, { "scenes.real2sim": reconstructed(), "scenes.gen": scene() });
+	assert.equal(launch(work, [...WORDS, "--again", "place"]).status, 0);
+	assert.equal(JSON.parse(readFileSync(file, "utf8")).scene.name, "bench");
+	assert.equal(audits(), 4);
 });
 
-test("reconstruct.mjs: only a scene that passed is kept, and a partial one when it is asked for", (t) => {
+test("a run goes on where it was stopped, ends after a stage, and never takes the audit of another spec", (t) => {
 	const work = tmp(t);
-	const { python, scene, store } = standIn(work);
-	const go = (dir: string, ...args: string[]) => {
-		const r = run(work, [join(work, dir), "--scene", scene, "--python", python, "--store", store, ...args]);
-		return { status: r.status, err: r.stderr, result: JSON.parse(r.stdout) };
-	};
-	const poor = go("poor", "--name", "poor");
-	assert.equal(poor.status, 1);
-	assert.deepEqual([poor.result.status, poor.result.record, poor.result.train], ["partial", null, null]);
-	assert.deepEqual(poor.result.reasons, ["can, a standing cylinder, explains its pixels poorly: 50.0% of them within 1 cm"]); // biome-ignore format: one line
-	assert.ok(!poor.err.includes("train on it") && !existsSync(store));
-
-	const topples = go("topples", "--name", "topples", "--keep-partial");
-	assert.equal(topples.status, 1);
-	assert.deepEqual([topples.result.status, topples.result.record, topples.result.train], ["failed", null, null]);
-	assert.deepEqual(topples.result.reasons, ["box and can overlap by 0.004 m at the start"]);
-	assert.deepEqual([topples.result.scene.xml, existsSync(store)], ["rejected.xml", false]);
-
-	for (const [name, why, jobs] of [
-		["refuse", "the views show nothing to reconstruct: no pixel stands above the support", 2],
-		["no_spec", "bodies[0].pos: it is not inside the world", 3],
-	] as const) {
-		const refused = go(name, "--name", name, "--keep-partial");
-		assert.equal(refused.status, 1);
-		assert.equal(calls(work).length, jobs);
-		assert.deepEqual(refused.result, { status: "refused", error: why, reasons: [], views_file: join(work, name, "views.npz"), views: null, scene: null, record: null, train: null }); // biome-ignore format: one line
-		assert.ok(existsSync(join(work, name, "real2sim.json")) && !existsSync(store));
-	}
-
-	const kept = go("kept", "--name", "poor", "--keep-partial");
-	assert.equal(kept.status, 0);
-	assert.equal(kept.result.status, "partial");
-	assert.match(kept.err, /train on it: /);
-	const body = readArtifact<SceneBody>(store, kept.result.record).body;
-	assert.deepEqual(body.views?.objects.map((o) => o.verdict), ["poor", "good"]); // biome-ignore format: one line
-	assert.equal(listArtifacts(store).length, 1);
-	const said = run(work, [join(work, "said"), "--scene", scene, "--python", python, "--name", "refuse", "--text"]);
-	assert.equal(said.stdout, "refused (the views show nothing to reconstruct: no pixel stands above the support)\n");
+	python(work, { "scenes.real2sim": reconstructed(), "scenes.gen": scene() });
+	const until = launch(work, [...WORDS, "--until", "place"]);
+	assert.equal(until.status, 0, until.stderr);
+	assert.match(until.stderr, /reconstruction is done up to place/);
+	assert.ok(!existsSync(join(work, "out", "real2sim.json")));
+	assert.equal(launch(work, WORDS).status, 0);
+	rmSync(join(work, "out", "real2sim.json"));
+	assert.equal(launch(work, WORDS).status, 0);
+	const jobs = () => readFileSync(join(work, "calls"), "utf8").match(/^scenes\.\w+$/gm);
+	assert.deepEqual(jobs(), ["scenes.real2sim", "scenes.real2sim", "scenes.gen", "scenes.real2sim"]);
+	rmSync(join(work, "out", "real2sim.json"));
+	for (const [name, body] of Object.entries(scene(sceneOf("other"), "other").files))
+		writeFileSync(join(work, "out", "scene", name), body);
+	const other = launch(work, WORDS);
+	assert.equal(other.status, 1);
+	assert.match(
+		other.stderr,
+		/scene\.json is the account of another spec than .*: remove .*\/scene to have this one audited/,
+	);
 });
 
-test("reconstruct.mjs: a parent is the scene the views were taken of, or the run is no child of it", (t) => {
+test("the launcher says what is wrong with its line", (t) => {
 	const work = tmp(t);
-	const { python, scene, store } = standIn(work);
-	const other = stored(store, "<mujoco/>");
-	const asset = writeArtifact(store, makeArtifact("asset", { xml_sha256: sha(readFileSync(scene)) }, { pipeline: "infra/gen_asset" })).record.id; // biome-ignore format: one line
-	const go = (dir: string, ...args: string[]) => run(work, [join(work, dir), "--scene", scene, "--python", python, ...args]); // biome-ignore format: one line
-	const wrong = go("other", "--store", store, "--parent", other);
-	assert.equal(wrong.status, 1);
-	assert.match(wrong.stderr, /--parent scene-\w+ is not the scene the views were taken of/);
-	assert.equal(listArtifacts(store).length, 2);
-	assert.deepEqual(calls(work).map((c) => c.job), ["capture", "reconstruct"]); // biome-ignore format: one line
-	for (const [args, why] of [
-		[["--parent", other], /--parent is a record: it needs --store/],
-		[["--store", store, "--parent", asset], /--parent asset-\w+ is no scene/],
-		[["--store", store, "--parent", "scene-0123456789abcdef"], /no such record/],
-	] as const) {
-		const r = go("none", ...args);
-		assert.equal(r.status, 1);
-		assert.match(r.stderr, why);
-		assert.deepEqual([calls(work), existsSync(join(work, "none"))], [[], false]);
-	}
-});
-
-test("reconstruct.mjs: a line that names no views, or gives one job another's words, is refused before anything is made", (t) => {
-	const work = tmp(t);
-	const { python, scene } = standIn(work);
-	const what = /name what the views are, or are of: --views <file>, --scene <scene\.xml> or --env <gymnasium id>/;
 	const cases: [string[], RegExp][] = [
-		[["--scene", scene, "more"], /usage: reconstruct\.mjs <dir>/],
-		[[], what],
-		[["--scene", scene, "--env", "PiScene-v0"], what],
-		[["--scene", scene, "--views", "v.npz"], what],
-		[["--scene", scene, "--kwargs", "{}"], /--kwargs is an environment's: it needs --env/],
-		[["--views", "v.npz", "--import", "x"], /--import is an environment's: it needs --env/],
-		[["--scene", scene, "--seed", "1"], /--seed is an environment's: it needs --env/],
-		...["view-count", "distance", "elevation", "fovy", "camera", "size", "objects", "noise", "noise-seed"].map(
-			(o): [string[], RegExp] => [["--views", "v.npz", `--${o}`, "3"], new RegExp(`--${o} is the capture's: it needs --scene or --env`)], // biome-ignore format: one line
-		),
-		[["--env", "PiScene-v0", "--kwargs", "[1]"], /--kwargs must be a JSON object/],
-		[["--scene", scene, "--settle", "0.001"], /--settle must be a number in \[0\.002, 60\], not 0\.001/],
-		[["--scene", scene, "--penetration", "x"], /--penetration must be a number in \[0, 1\], not x/],
-		[["--scene", scene, "--depth", "1"], /--depth/],
+		[WORDS.slice(2), /--recording is missing/],
+		[WORDS.slice(0, 4), /--assets is missing/],
+		[[...WORDS, "--parent", "scene-0123456789abcdef"], /--parent is a record: it needs --store/],
+		[[...WORDS, "--gripper", "hand.json"], /--gripper hand\.json: name the recording's gripper and its file/],
+		[[...WORDS, "--settle", "never"], /--settle/],
+		[[...WORDS, "--model", "x"], /--model/],
 	];
-	for (const [args, why] of cases) {
-		const r = run(work, [join(work, "run"), "--python", python, ...args]);
-		assert.equal(r.status, 1, args.join(" "));
-		assert.match(r.stderr, why);
-		assert.deepEqual([calls(work), existsSync(join(work, "run")), r.stdout], [[], false, ""]);
+	for (const [args, reason] of cases) {
+		const ran = launch(work, args);
+		assert.equal(ran.status, 1);
+		assert.match(ran.stderr, reason);
 	}
-});
-
-test("reconstruct.mjs: a job that fails, or answers for something else, ends the run with its reason and keeps nothing", (t) => {
-	const work = tmp(t);
-	const { python, scene, store } = standIn(work);
-	const go = (dir: string, ...args: string[]) => run(work, [join(work, dir), "--store", store, "--python", python, ...args]); // biome-ignore format: one line
-	for (const [name, args, why] of [
-		["fovy", ["--scene", scene, "--fovy", "0"], "the scenes.capture job exited 1: --fovy must be in [5, 150], not 0.0"],
-		["broken", ["--scene", scene, "--name", "broken"], "the scenes.reconstruct job exited 1: mug is not one of the objects: box, can"],
-		["scored", ["--scene", scene, "--name", "scored"], "it scores a scene and reconstructs none"],
-		["liar", ["--scene", scene, "--name", "liar"], "scene.json is the account of another spec than"],
-		["no_python", ["--scene", scene, "--python", join(work, "nobody")], "nobody: "],
-	] as const) {
-		const r = go(name, ...args);
-		assert.equal(r.status, 1, name);
-		assert.ok(r.stderr.includes(why), r.stderr);
-		assert.deepEqual([r.stdout, existsSync(join(work, name, "real2sim.json")), existsSync(store)], ["", false, false]);
-	} // biome-ignore format: a table
-	// The views of a run that stopped after its capture are still there to be taken up.
-	const up = go("broken", "--views", join(work, "broken", "views.npz"));
-	assert.equal(up.status, 0, up.stderr);
-	assert.deepEqual(calls(work).map((c) => c.job), ["reconstruct", "gen"]); // biome-ignore format: one line
+	assert.ok(!existsSync(join(work, "calls")));
 });

@@ -584,7 +584,28 @@
 		{
 			"id": "infra/real2sim",
 			"state": "partial",
-			"title": "scans to a scene (posed depth views of things on a table or a floor, cast from a MuJoCo scene or recorded by a depth camera, become a scene spec of primitive bodies: each thing the simplest upright box, sphere, cylinder or capsule whose depth in every view is the depth that was read, with the sides no view bounds, the sizes made up and the things left out named, audited by the scene job of infra/gen_scene and stored as a scene record; depth estimated from RGB, segmentation by a model, meshes, articulated, tilted or hollow things, mass and friction, and a simulator other than MuJoCo not yet)"
+			"title": "recording to a scene (posed pictures of things on a table, with depth and, where there are some, the tracks of the grippers that moved them, become a MuJoCo scene of meshes: each thing's outline by SAM 3, its shape by SAM 3D Objects, and its size, its place and the way it was held fitted at once to every picture, the depth and the pads that closed on it; its colliders are convex pieces of the mesh with a measured gate on them; the support and the rest of the room come from the fused depth; doors and drawers are measured boards on a joint; the scene is settled, written as asset records and a scene spec, audited by the scene job of infra/gen_scene, and tried by driving the recorded grippers through it, with a rule that holds what they took and by friction alone; the way of a thing that moves without a gripper, a lid that comes off, cloth, liquids, depth estimated from RGB, mass and friction measured from the motion, and a simulator other than MuJoCo not yet)",
+			"merges": {
+				"outlines": ["Agentic Real2Sim", "SceneMosaic"],
+				"shapes": ["RoboSkills (OpenRoboKit)", "SceneRig", "Agentic Real2Sim", "SIMPACT", "StageCraft", "LiteReality-Agent", "RoboShadow", "EmbodiedSWE", "SceneMosaic"],
+				"place": ["RoboSkills (OpenRoboKit)", "RoboShadow", "SceneRig", "SimFoundry", "GALATEA", "Agentic Real2Sim", "SIMPACT", "SceneMosaic", "DexAgent"],
+				"colliders": ["SceneRig", "SimFoundry", "EmbodiedSWE", "EnRealWorld", "LiteReality-Agent", "RoboShadow", "InSpatio-R2S2R", "DexAgent"],
+				"room": ["EmbodiedSWE", "StageCraft", "LiteReality-Agent", "HomeBody", "SceneRig", "RoboSkills (OpenRoboKit)"],
+				"scene": ["RoboSkills (OpenRoboKit)", "SceneRig", "LiteReality-Agent", "SimFoundry", "DexAgent", "Agentic Real2Sim", "InSpatio-R2S2R"],
+				"replay": ["RoboSimStudio", "DexAgent", "RoboShadow", "RoboSkills (OpenRoboKit)", "Video2World"]
+			},
+			"apart": {
+				"do not publish the code that rebuilt their scenes": ["ABot-N1", "EmbodiVerse", "Recova", "RoboUniverse-10K", "RobotAgentBench", "RobotArena Infinity", "RobotArena∞ 360", "SkillWeaver"],
+				"has a guide to neural reconstruction": ["Nebius Physical AI"],
+				"rebuilds places as Gaussian splats, which the module does not do yet": ["Genie Sim"],
+				"rebuilds a scene by RoboSimStudio, which is above": ["BART (Berkeley Agentic Robotics Toolkit)"],
+				"have an agent make the scene, by instructions or as a program, which leaves no function to take over": ["Code2RSI", "DemoFoundry", "Gemini Robotics Plugin for Antigravity", "PyRUA-DataFarm", "STRING"],
+				"have a model name the parts, the joints or the materials of one object: here the list of things does": ["Articulate-Anything", "DiagGen", "RoboSimGS"],
+				"fit a simulator's numbers to what was recorded: not in the module yet": ["EMPIRIC", "LLMPhy", "RoboBuilder", "Swim2Real"],
+				"runs and scores the reconstructions of others on benchmarks": ["Real2SimLab"],
+				"writes a reward in a scene it is given": ["IKER"],
+				"are about driving": ["ChatSim", "DrivingBench"]
+			}
 		},
 		{
 			"id": "infra/reward_loop",

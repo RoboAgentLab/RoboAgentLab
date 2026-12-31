@@ -1010,8 +1010,8 @@ masses and joints of both against MuJoCo's model and read the USD with OpenUSD's
 The module is `partial`. Not covered: variants that differ in how many things they hold, a check of what a camera sees
 of a variant, reading a USD or an SDF scene, rooms that are no rectangles, stairs, ceilings, door leaves and panes, maps
 other than the base colour (normals, roughness), and a floor plan or a room's furniture chosen by a model: the launcher's prompt
-does not offer rooms or materials. A scene reconstructed from
-views is `infra/real2sim`'s, below. A model is asked once per scene: the fixes of a failed one are not sent back to it. The launcher's `--model` path is tested with a stand-in for pi: no layout written by a model was
+does not offer rooms or materials. A scene made from
+a recording is `infra/real2sim`'s, below. A model is asked once per scene: the fixes of a failed one are not sent back to it. The launcher's `--model` path is tested with a stand-in for pi: no layout written by a model was
 generated or audited here.
 
 `infra/gen_asset` (`src/infra/gen-asset.ts`, the services' `scenes/asset_spec.py`, `scenes/asset_check.py`) makes
@@ -1142,7 +1142,7 @@ A scene places assets in its `assets` list, each under a name of its own with a 
 `record` is an asset of the store `gen-scene.mjs` is given, and `file` a path below the `--proposals` folder (in a
 subfolder, since every `*.json` at its top is a scene); an entry may also hold the asset's `spec` itself, which is
 what the launcher turns the other two into before the scene job sees them. The scene's record therefore holds every
-asset whole, and names the ones from the store as its parents. A scene holds up to 8 assets. In the scene's model
+asset whole, and names the ones from the store as its parents. A scene holds up to 8 assets, one of version 2 up to 64. In the scene's model
 every name of an asset is behind the name it was placed under (`cupboard/door`), so one asset can be placed twice; at
 rest every geom of it must lie inside the world, and the audit counts its geoms as it does a body's. The audit reports
 where each asset came to rest and where each joint was at the start and at the end. A joint that moved there does not
@@ -1246,127 +1246,103 @@ the command above, and their report is no part of the record. The launcher's
 `--model` path is tested with a stand-in for pi: no asset written by a model was generated or checked here, and no
 policy was trained on opening one.
 
-`infra/real2sim` (`src/infra/real2sim.ts`, the services' `scenes/views.py`, `scenes/capture.py`,
-`scenes/reconstruct.py`) starts from the other end: posed depth views of things on a table or a floor, recorded by a
-depth camera or taken of a simulated scene, become a scene spec of primitive bodies, and the scene job above compiles
-and audits it as it does any spec. No model takes part. It is geometry: each thing gets the simplest upright shape
-whose depth, cast into every view, is the depth that was read, and the account says what the views do not show.
+`infra/real2sim` (the services' `scenes/real2sim/`) starts from the other end: a recording of things on a table becomes
+a scene of their meshes, which the scene job above compiles and audits as it does any spec.
 
 ```bash
-node packages/embodied/src/scripts/reconstruct.mjs <dir> --views views.npz --store <dir>
-node packages/embodied/src/scripts/reconstruct.mjs <dir> --scene <run>/0/scene/scene.xml --parent <scene record> \
-  --store <dir>
+services/setup.sh real2sim && source services/.venv-real2sim/pi-embodied.env   # the job's own venv (CoACD, fast-simplification, MuJoCo)
+services/setup.sh sam3d --weights && source services/.venv-sam3d/pi-embodied.env   # SAM 3D Objects, on a GPU, and the job, which draws there (--device cuda)
+# The two servers, each in a shell of its own. SAM 3 is the one of the robots, from a venv with [sam3]
+SAM3_CHECKPOINT_PATH=/ckpt/sam3/sam3.pt python -m pi_embodied_services.components.sam3_server --port 18300
+$PI_EMBODIED_SAM3D_PYTHON -m pi_embodied_services.components.sam3d_server --port 18930
+node packages/embodied/src/scripts/real2sim.mjs <dir> --recording <dir> --things things.json --assets <store> --device cuda \
+  --sam3 http://127.0.0.1:18300 --sam3d http://127.0.0.1:18930 --store <records> --text
 ```
 
-The views file is an `.npz` of plain arrays (`scenes/views.py` states the format and is the authority on it). For each
-camera it holds the depth in metres along the optical axis (0, NaN and infinity are no reading), the pinhole matrix
-`K` and the pose `cam2world` (x right, y down, z forward), and optionally the colours and `ids`, a mask that numbers
-the objects. The file also names those objects, says where its depth and its masks came from and what was captured,
-and may hold the truth. It can come from anywhere, so nothing is unpacked on its word and nothing is unpickled: every
-array's shape and type are read from its header first and held to limits (16 cameras, 2048 pixels a side, 64 objects,
-256 MiB), and a refusal names the array. A recorded capture gets in from plain files per camera:
+A **recording** is a folder with a `recording.json` (`scenes/real2sim/capture.py` states the format and is the authority
+on it): pinhole cameras, worn, standing or carried by a gripper; pictures with the time and the pose of their camera and,
+where there is one, a metric depth, a map of how much of it was measured, and a mask of the person and the grippers; and for
+each gripper its track, the opening of its jaw, the force on its pads (felt by a sensor, or read
+from pictures of the pads) and where its two pads are. It can come from anywhere, so
+every file is looked for below the folder and never through a link, every array's header is held to its bytes, nothing
+is unpickled, and a refusal names the field. `capture.write` makes one of arrays, for whoever turns another format into
+this one. Its z is up and its 0 about the height of the board; a recording that only guesses these says `"up": "guessed"`,
+and the board is looked for farther off. When a gripper had something in it is read from the force on its pads and its
+opening (`scenes/real2sim/holds.py`), unless the recording lists its holds itself. What the scene should hold is a **list of
+things** (`scenes/real2sim/things.py`): a name, the words a segmenter is asked for (several names with a `|` between them), the material, and for a door or a
+drawer its joint and its measured boards.
 
-```bash
-python -m pi_embodied_services.scenes.views --out views.npz --depth-from sensor \
-  --camera front depth=front.npy K=front_K.txt cam2world=front_pose.txt rgb=front.png
-```
+What somebody who has looked at the recording knows better goes into one more file, `--corrections`
+(`scenes/real2sim/corrections.py` states it), and holds in every run: `drop` leaves things out and `add` puts more in, by where a gripper closes on them or by a
+pixel of a picture; `names` has other words for a thing (`unknown_words` in the account of a run are those SAM 3 found nothing by); `held` says who has a thing when; and `first` turns a thing that came the wrong way
+round, or was seen only after it had been tipped over, before it is fitted. The record of the scene keeps them.
+`lids` names the screw caps that come off, and a run that is given one is refused, since nothing cuts a cap from its bottle yet.
 
-`scenes/capture.py` takes the views of a compiled scene (`--scene`) or of a gymnasium environment whose model and data
-are MuJoCo's (`--env`). It casts one ray per pixel and renders nothing, so it runs on a host without OpenGL. Three
-cameras stand on a ring around the objects, 40 degrees above the horizon and as far away as shows all of them (the
-launcher's `--view-count`, `--elevation`, `--distance`, `--fovy` and `--size`), or the views are those of the model's
-own cameras (`--camera`). The objects are the free bodies or the ones `--objects` names; a robot, a table and an
-articulated asset are 0 in the masks. `--noise` gives the depth an error that grows with its square, as a depth
-camera's does, from a recorded seed.
+The job is one pipeline put together from what the catalogued works of this kind do: a part for each function and no
+second way to do it. The code is written here; the works' methods are what it follows (the registry's entry lists them too):
 
-The reconstruction job (`python -m pi_embodied_services.scenes.reconstruct`, which needs numpy only) first finds the
-support: the plane, level to within 10 degrees, that most readings lie on (near the objects, when masks say where they
-are), which becomes the ground. A thing is what one mask shows over all views; of a mask that no simulator made, the
-depth decides the rim, three pixels wide. Without masks a thing is the pixels more than 1.2 cm above the support that
-hang together in an image, joined across the images by the spot they stand on. Its shape is a sphere, a standing or
-lying cylinder or capsule, or a box turned about the vertical, and its underside is on the support or on top of the
-body under it. The few numbers of each shape are searched for, without derivatives, so that the depth it gives is the
-depth that was read, on the mean over the thing's pixels and up to 2 cm at each. A pixel of the thing that the shape
-misses counts, and so does any other pixel it would stand in front of; what is hidden behind something nearer does
-not. Of the shapes about as good as the best one the simplest is taken, and the runner-up is reported with its misfit.
-Bodies that then overlap are moved apart, and the finished scene is cast back into every view, its ground included, to
-be compared with what was read there. What the views do not show, or the scene does not give, is in the account:
+| stage | what it does | after |
+| --- | --- | --- |
+| `outlines` | SAM 3 names every thing's pixels in every picture by the words of the list. The answers of all pictures are one thing where they lie in one place, like things are told apart by where they are, and what a gripper took hold of that the list does not name becomes a thing of its own. What a gripper has at the first moment is the thing the pictures show in its place only once that gripper has been there; where they do not tell, it is left out | Agentic Real2Sim, SceneMosaic |
+| `shapes` | SAM 3D Objects gives several shapes from several pictures, with the recording's own depth as its point map. Each is held against all the pictures, and only the best are worked out as meshes. A door or a drawer is its measured boards on its joint, a paper its own outline | RoboSkills (OpenRoboKit), SceneRig, Agentic Real2Sim, SIMPACT, StageCraft, LiteReality-Agent, RoboShadow, EmbodiedSWE, SceneMosaic |
+| `place` | One fit gives the size, the place, the shape and each hold's own small move together (a hold whose pictures want more is tried turned about the line between the pads, as a thing swings there): the outlines of all pictures with what hides them left out, the depth, and the opening of the pads that closed on the thing. The feet of all the things say where the board is, and each is set down on what is under it | RoboSkills (OpenRoboKit), RoboShadow, SceneRig, SimFoundry, GALATEA, Agentic Real2Sim, SIMPACT, SceneMosaic, DexAgent |
+| `track` | A thing goes with the gripper that has it and rests otherwise. Its own way through the pictures is not followed yet | |
+| `colliders` | One hull where that is the shape, cut through its middle into up to eight parts, because nothing rights a hull that leans on its one flat side and it creeps, else convex pieces by CoACD from coarse to fine, until the hollows stay open, nothing sticks out and nothing is missed; flat sides are made flat; what takes CoACD too long is cut with less detail | SceneRig, SimFoundry, EmbodiedSWE, EnRealWorld, LiteReality-Agent, RoboShadow, InSpatio-R2S2R, DexAgent |
+| `room` | The depth of all pictures without the things is one surface. What is flat in it becomes slabs, the rest convex pieces, and what a picture looks through stays open | EmbodiedSWE, StageCraft, LiteReality-Agent, HomeBody, SceneRig, RoboSkills (OpenRoboKit) |
+| `scene` | The pictures become textures, the material gives density and friction, overlaps are parted, and everything comes to rest before it is written as asset records and a scene spec | RoboSkills (OpenRoboKit), SceneRig, LiteReality-Agent, SimFoundry, DexAgent, Agentic Real2Sim, InSpatio-R2S2R |
+| `replay` | The recorded grippers go their ways through the scene twice, with the strength of an arm (80 N), so that they stay behind where something is in their way. First what they carried is tied to them and led along its recorded way until they let it go; then friction alone has to hold it. For either it counts the seconds a thing went with its gripper, those it was within 3 cm and 30 degrees of its recorded way, and how far it was from that in the end | RoboSimStudio, DexAgent, RoboShadow, RoboSkills (OpenRoboKit), Video2World |
 
-| in the account | when |
-| --- | --- |
-| a side is `open` | the side could be 1 cm further out and no view would deny it: the size is a lower bound there |
-| `size_x` or `size_y` is `assumed` | one upright face is all that is seen, so the depth is made as large as the width, or as there is room for |
-| `mass` or `density`, and `friction`, are `assumed` | always: they are `--mass`, `--density` and `--friction`, or a spec's defaults |
-| a body `hovers` | its underside is seen 1 cm or more above what is under it: it stays there, `fixed` |
-| `moved_apart` | two bodies overlapped, and were moved by this much, 1 cm at most |
-| the verdict is `poor` | under 90% of its pixels within 1 cm, more than 5% of the pixels it fills more than 1 cm in front of what was read, or a median error over 5 mm: a tilted or hollow thing, or two in one |
-| left out as `few` | fewer than 40 pixels show it |
-| left out as `cut` | the image's edge cuts it in every view that shows it |
-| left out as `large` | it is longer than `--largest` (0.5 m): a wall, a part of the room |
-| left out as `held` | no mask names it and it stands on nothing: a robot's arm |
-| left out as `many` | the scene holds 64 bodies already |
+Of the other catalogued works of this kind ABot-N1, EmbodiVerse, Recova, RoboUniverse-10K, RobotAgentBench, RobotArena Infinity, RobotArena∞ 360 and SkillWeaver do not publish the code that rebuilt their scenes; Nebius Physical AI has a guide to neural reconstruction; Genie Sim rebuilds places as Gaussian splats, which the module does not do yet; BART (Berkeley Agentic Robotics Toolkit) rebuilds a scene by RoboSimStudio, which is above; Code2RSI, DemoFoundry, Gemini Robotics Plugin for Antigravity, PyRUA-DataFarm and STRING have an agent make the scene, by instructions or as a program, which leaves no function to take over; Articulate-Anything, DiagGen and RoboSimGS have a model name the parts, the joints or the materials of one object: here the list of things does; EMPIRIC, LLMPhy, RoboBuilder and Swim2Real fit a simulator's numbers to what was recorded: not in the module yet; Real2SimLab runs and scores the reconstructions of others on benchmarks; IKER writes a reward in a scene it is given; ChatSim and DrivingBench are about driving.
 
-The thresholds are this platform's own choices, and every account carries them. Views with too little of a level plane
-to be a support, or with nothing on it, are refused. The same views give the same bytes on the same host.
-`scene_from_source` takes points of the cameras' frame to the scene's, whose origin lies on the support under the
-middle of the things. When the views hold the truth, as a capture's do, `fidelity` compares the two per object: the
-shape, the centre, the turn, the sizes and the overlap of the solids. With `--spec` the job fits nothing: it casts a
-scene somebody else wrote into the views and scores it by the same check, for an agent that writes scenes.
+Every stage leaves its result in `<dir>/reconstruction/stages`, so a run goes on where it was stopped, `--until <stage>` ends
+one early and `--again <stage>` makes one and all after it anew; a run whose recording, list, corrections or options have changed since is
+refused. The job writes `spec.json`, `reconstruction.json` (for each
+thing how well it fills its outlines, what its collider's gates say, what it stands on, its mass and where that is from) and
+`replay.json`. The launcher then has the scene audited. It is `passed` when nothing came out badly, and `partial`, kept
+only with `--keep-partial`, when a thing is left out, fills less than 75% of its outlines, has a collider that fails its gates
+or, tied to a gripper, neither goes with it nor is on its recorded way for 90% of a hold, or when the recorded grippers were not
+driven through it (`--until scene`); what friction alone holds is said and decides nothing. A stored `scene` record has a
+`recording` block with these numbers.
 
-The launcher captures when it is asked to, reconstructs, and hands the spec to the scene job, which alone decides
-whether the scene loads and stands. `real2sim.json` says how it went: `passed` when the scene passed its audit and
-every body is good, `partial` when a body is poor or a thing the views name has none, `failed` when the audit failed
-it, `refused` when the views were. A scene that passed is kept, and a partial one with `--keep-partial`: the launcher
-prints the `rl-train.mjs` command as `gen-scene.mjs` does, and with a store the scene becomes a `scene` record like any
-other, produced by `infra/real2sim`, with one block more. `views` holds the digest of the views, their cameras and
-where they came from, and for each body its shape, its verdict, the open sides, the assumed values and how far it moved
-while the scene settled, then what was left out, the check and the fidelity. `--parent` names the record of the scene
-the views were taken of, and is refused when that scene's model is not the one that was captured.
+Without `--gripper` a recorded gripper is its two pads in the replay. With `--gripper <name>=<file>` it is a MuJoCo model
+of the user's own (`scenes/real2sim/verify.py` states the file: the model, the body the track is of, the joint of each
+finger with its places by opening, and the friction of its pads). Each finger's collision mesh is cut into slices, because the hull of a whole finger
+fills the opening behind its pad. `replay.json` names what it was made with by its digest, and a run with another model makes
+it anew. The contacts of the replay are not those of the scene as it is compiled, which are MuJoCo's defaults as in every scene here. They are
+firmer (`solref` 0.006, `solimp` 0.95 0.99), because by the defaults 20 N press a carton of 150 g through a board of 3 cm, and their
+friction cone is elliptic with `impratio` 100, because by the defaults a held thing creeps out from between the pads.
 
-How close it comes was measured on scenes made of these very shapes, which is the best case: it says what the views
-determine and nothing about things of other shapes. Scene A is hand-written, six bodies captured in MuJoCo with their
-masks (two boxes, one with a third on it, a can standing, a can lying and a ball), at 320 by 240 pixels and with ten
-draws of noise. Set B is twelve random scenes of three to five things, 51 in all, at 240 by 180 pixels and without
-masks, their images made by a ray marcher that shares no code with the fit.
+The job runs on the CPU. `--device cuda` draws through nvdiffrast instead, which NVIDIA licenses for non-commercial use
+only; SAM 3D Objects uses it too. That model's code and weights are under the SAM License, and the weights are gated: ask for
+them with your own account. CoACD and fast-simplification are MIT.
 
-| scene | views | noise at 1 m | right shape | centre off, median and worst | size off, worst |
-| --- | --- | --- | --- | --- | --- |
-| A | 3 | 2 mm | 60 of 60 | 0.07 and 0.26 mm | 0.3 mm |
-| A | 3 | 5 mm | 60 of 60 | 0.09 and 0.20 mm | 0.3 mm |
-| A | 1 | 2 mm | 60 of 60 | 0.18 and 4.8 mm | 10.4 mm |
-| A | 1 | 5 mm | 60 of 60, 13 of them `poor` | 0.24 and 4.8 mm | 10.1 mm |
-| B | 3 | 2 mm | 51 of 51 | 0.13 and 0.3 mm | not taken |
-| B | 1 | 2 mm | 51 of 51 | 0.32 and 1.7 mm | not taken |
+The module is `partial`. What a thing does without a gripper, or between its fingers, is not followed: `track.json` and `track.npz`
+(`scenes/real2sim/track.py` states both) have room for it and the replay leads by it, and until a tracker writes them a thing in a gripper goes
+stiffly with that, as the pictures of the hold have it between the pads. A lid does not come off its jar, though the corrections have a place for it. Without
+depth every thing of the list needs its `rough` place, and the scene has no room. Not covered: cloth and liquids, depth
+estimated from the pictures, mass and friction measured from the motion, and light (a texture keeps that of the recording, and
+the scene lights it once more). The tests hold each part against made-up recordings whose truth is known, and run all
+stages once with stand-ins for the two models.
 
-The 10 mm are always the length of one box: the box standing on it hides three quarters of its far edge from the one
-camera, and that side is `open` in each of the three draws that made it short. The 13 `poor` verdicts are those two
-boxes', which stand farthest from the camera: the noise there is 6 mm, and by itself puts a tenth of the readings more
-than 1 cm off. With the single camera of set B only 12 degrees above the horizon 47 of the 51 things were found; the
-other four stood behind them, and one of the four showed 27 pixels. The launcher took 10 to 17 seconds of processor
-time for scene A from three views.
+With both models three real recordings of 20 s each went through the job from start to end, on one GPU and four processor cores. Who had
+what when was given through the corrections, and either gripper was a model with the friction of its pads. The seconds are those of all holds in
+which the thing was on its recorded way:
 
-Whether a plan transfers was tried with `push` in `PiScene-v0`, `exec/mpc`'s MPPI and an adapter that is not part of
-this repository, on two bodies of scene A, the density given and the goal 3 cm in radius. Of 16 plans made in the
-reconstruction 15 arrived there, and their actions, replayed in the true scene, brought the body to the goal in 2 runs.
-That is the task's doing more than the reconstruction's: plans made in the true scene itself and replayed in it with
-the agent 0.1 mm aside arrived in 4 of 40. Planned anew at every step in the reconstruction and acted out in the true
-scene, the push arrived in 14 of 20 runs with the scene made from three views and in 16 of 20 with the one made from a
-single view, against 16 of 20 with the true scene as the model.
+| recording | things | outlines filled, median and lowest | tied | by friction alone | by friction alone, contacts of the exported scene | minutes |
+| --- | --- | --- | --- | --- | --- | --- |
+| first | 4 | 96%, 93% | 9.6 of 9.6 s | 9.6 of 9.6 s | 1.9 of 9.6 s | 18 |
+| second | 6 | 92%, 90% | 14.7 of 16.8 s | 4.4 of 16.8 s | 0.2 of 16.8 s | 23 |
+| third | 13 | 91%, 70% | 7.5 of 10.8 s | 2.8 of 10.8 s | 2.2 of 10.8 s | 30 |
 
-Of an environment that is not this platform's, gymnasium's `Pusher-v5`, the cylinder came back within 0.1 mm, and the
-arm above it, which is in no mask, is in no scene. One recorded capture was reconstructed: SIMPACT's push capture, a single view of a table with two cartons and a robot's
-arm, the depth a sensor's and no masks. Both cartons were found, 3 and 5 mm across the table from where that
-repository's own meshes and poses have them (other models' estimates, and no truth) and 6 mm taller; but as cylinders,
-since the depth the sensor gives on their flat faces is rounded. One explains 94% of its pixels and is good, the other
-88% and a third thing 73%, so the scene is `partial`. Ten groups were left out: the arm and three more that the
-image's edge cuts, one of 0.74 m, and five of a few pixels each.
+The friction of the first two needs the contacts of the replay. The scene that is written out compiles to MuJoCo's defaults, and the last column
+but one is the same replay with those: little stays on its way in the first two, while the third, which loses most either way, hardly differs. A
+simulation in which a gripper has to hold such things has to set the elliptic cone and `impratio` 100 itself.
 
-The module is `partial`. Depth estimated from RGB, masks made by a model, meshes and textures, articulated objects,
-tilted and hollow shapes, mass and friction, and any simulator but MuJoCo are not covered. Without masks, things that
-touch are one thing, a thing that something nearer parts in every view can be two, and one lower than 1.2 cm is not
-seen. A mask that is too small by a few pixels can, with one view, put a body centimetres off while it still explains
-its pixels, so the verdict is no measure of the error. No capture of several real cameras was reconstructed, no mask
-of a segmenter was used, and no policy was trained in a reconstructed scene.
+By the launcher's rules the first is `passed` and the other two are `partial`: in each of them one collider fails its gates, in the third two things
+fill 70 and 71% of their outlines, and five of their fifteen holds lose the thing before the end, among them such in which it turns between the
+fingers, which is not followed yet. The first went through the launcher's command above too, as it stands there, with neither corrections nor a
+model of the grippers: its holds were read from the pads, and it is `passed` after 20 minutes. One thing falls 42 cm there once it is let go,
+because what it was put on was not rebuilt whole; how far each thing ends from its recorded place is in `replay.json` and decides nothing.
 
 `infra/curriculum` (`src/infra/curriculum.ts`) teaches a target task in stages, as CurricuLLM and Eurekaverse do. A
 proposer splits the task into stages of rising difficulty, the last being the task itself, and writes each stage's

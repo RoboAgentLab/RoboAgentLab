@@ -28,6 +28,10 @@ export type Module = {
 	title: string;
 	tier?: "O1" | "O2" | "O3";
 	level?: "A1" | "A2" | "A3";
+	/** Of a module put together from the catalogued works of its kind: for each of its parts the works whose method it follows. */
+	merges?: Record<string, string[]>;
+	/** The other works of that kind, by why nothing of theirs is in it. */
+	apart?: Record<string, string[]>;
 };
 
 export const GATES = ["none", "train_success", "held_out", "parent_vs_candidate", "human"] as const;

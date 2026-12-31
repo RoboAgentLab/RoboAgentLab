@@ -555,6 +555,41 @@ test("mem/preferences is partial with its provider, and TidyBot's declaration cl
 			assert.doesNotMatch(said, /\(mem\/preferences\),? is not on the platform/, p.id);
 });
 
+test("infra/real2sim says of every catalogued work of its kind what it takes from it, and the document's table says the same", () => {
+	const m = registry.find((x) => x.id === "infra/real2sim");
+	const taken = Object.values(m?.merges ?? {}).flat();
+	const apart = Object.values(m?.apart ?? {}).flat();
+	assert.equal(new Set([...taken, ...apart]).size, 44);
+	assert.equal(apart.length, new Set(apart).size);
+	assert.deepEqual(
+		apart.filter((w) => taken.includes(w)),
+		[],
+	);
+	const doc = readFileSync(fileURLToPath(new URL("../docs/modules-and-papers.md", import.meta.url)), "utf8");
+	const section = doc.slice(
+		doc.indexOf("`infra/real2sim` (the services' `scenes/real2sim/`)"),
+		doc.indexOf("`infra/curriculum` (`src/infra/curriculum.ts`)"),
+	);
+	const rows = [...section.matchAll(/^\| `(\w+)` \| .* \| ?(.*?) ?\|$/gm)].map(([, stage, works]) => [
+		stage,
+		works ? works.split(", ") : [],
+	]);
+	assert.deepEqual(Object.fromEntries(rows.filter(([, works]) => works.length)), m?.merges);
+	for (const w of apart) assert.ok(section.includes(w), w);
+	// The stages are the job's.
+	const job = readFileSync(
+		fileURLToPath(new URL("../../../services/pi_embodied_services/scenes/real2sim/cli.py", import.meta.url)),
+		"utf8",
+	);
+	const names = [...job.matchAll(/^(?:ROUND|AFTER) = \((.*)\)$/gm)].flatMap(([, l]) =>
+		[...l.matchAll(/"(\w+)"/g)].map((x) => x[1]),
+	);
+	assert.deepEqual(
+		rows.map(([stage]) => stage),
+		names,
+	);
+});
+
 test("infra/gen_scene is partial with its provider; Text2MuJoCo claims no run, and no sentence still calls a present module planned", () => {
 	const state = new Map(registry.map((m) => [m.id, m.state]));
 	// The title names what makes a scene, and what does not yet.
@@ -598,10 +633,11 @@ test("infra/real2sim is partial with its provider; SIMPACT claims no run, and St
 	// The title names what makes the scene, and what does not yet.
 	const title = registry.find((m) => m.id === "infra/real2sim")?.title ?? "";
 	assert.equal(state.get("infra/real2sim"), "partial");
-	assert.match(title, /posed depth views .* become a scene spec of primitive bodies/);
-	assert.match(title, /the simplest upright box, sphere, cylinder or capsule whose depth in every view is the depth that was read/); // biome-ignore format: one line
-	assert.match(title, /the sides no view bounds, the sizes made up and the things left out named/);
-	for (const gap of [/depth estimated from RGB/, /segmentation by a model/, /meshes/, /articulated, tilted or hollow things/, /mass and friction/, /a simulator other than MuJoCo not yet/])
+	assert.match(title, /posed pictures .* become a MuJoCo scene of meshes/);
+	assert.match(title, /outline by SAM 3, its shape by SAM 3D Objects, .* fitted at once to every picture/);
+	assert.match(title, /colliders are convex pieces of the mesh with a measured gate/);
+	assert.match(title, /driving the recorded grippers through it, with a rule .* and by friction alone/);
+	for (const gap of [/cloth, liquids/, /depth estimated from RGB/, /mass and friction measured/, /a simulator other than MuJoCo not yet/])
 		assert.match(title, gap); // biome-ignore format: one list
 	const p = papers.find((x) => x.id === "simpact") as PaperDeclaration;
 	assert.ok(p, "simpact is declared");
@@ -613,10 +649,8 @@ test("infra/real2sim is partial with its provider; SIMPACT claims no run, and St
 	assert.deepEqual(missing(p, registry), []);
 	const said = (start: string) => (p.taxonomy.also ?? []).find((s) => s.startsWith(start)) ?? "";
 	assert.match(said("covered here:"), /\(infra\/real2sim\), written natively with none of the repository's code/);
-	assert.match(said("differs here:"), /no model takes part/);
-	// The comparison says what it is with, how the shapes differ, and that neither side is the truth.
-	assert.match(said("measured on the repository's own push capture"), /3 and 5 mm .* as cylinders .* no ground truth/);
-	for (const gap of [/meshes and textures/, /the detector and the segmenter/, /a rope/, /plans a vision-language model proposes/])
+	assert.match(said("differs here:"), /one fit over all pictures, .* in place of a pose estimator/);
+	for (const gap of [/a rope/, /dough/, /plans a vision-language model proposes/])
 		assert.match(said("not covered here:"), gap); // biome-ignore format: one list
 	assert.match(
 		said("near it:"),

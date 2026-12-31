@@ -70,6 +70,13 @@
 #   graspnet1b      [graspnet1b] py3.11, graspnet-baseline + GSNet with their CUDA ops and MinkowskiEngine
 #                   (components/graspnet1b_install.sh; needs nvcc and libopenblas-dev; on sm_120 install a
 #                   cu128 torch into the venv first)   --weights: GSNet and graspnet-baseline checkpoints
+#   real2sim        [real2sim] py3.12: scenes made from recordings (scenes/real2sim; packages/embodied/src/scripts/real2sim.mjs)
+#                   on the CPU, exported as PI_EMBODIED_REAL2SIM_PYTHON. It asks SAM 3 and SAM 3D Objects as services, from
+#                   venvs of their own ([sam3]; the target sam3d)
+#   sam3d           [real2sim] py3.10 and SAM 3D Objects with a torch 2.6 for CUDA 12.4 (components/sam3d_install.sh; needs
+#                   nvcc: PyTorch3D and nvdiffrast are compiled; SAM License and NVIDIA's non-commercial one) for
+#                   components/sam3d_server.py; scenes/real2sim run from this venv draws on the GPU (--device cuda)
+#                   --weights: facebook/sam-3d-objects (gated, 12 GB, from huggingface.co alone: refused with another HF_ENDPOINT)
 #
 # Defaults: --venv services/.venv-<target>, --weights-dir $PI_EMBODIED_WEIGHTS (default
 # ~/.cache/pi-embodied), assets under the same directory; relative paths are taken from the current
@@ -127,6 +134,8 @@ asr) extra=asr py=3.11 ;;
 embed) extra=embed py=3.11 ;;
 detector) extra=detector py=3.11 ;;
 lerobot-policy) extra=lerobot-policy py=3.12 ;;
+real2sim) extra=real2sim py=3.12 ;;
+sam3d) extra=real2sim py=3.10 ;;
 rl-train) extra=rl-sb3,rl-rsl,rl-onnx py=3.11 ;;
 franka | dual-franka) extra=franka,sam3 py=3.11 ;;
 franka-polymetis) extra=franka-polymetis py=3.10 ;;
@@ -160,7 +169,7 @@ export_env() { ENV_LINES+=("export $1=$(printf '%q' "$2")"); }
 # env_lines: the steps' lines, then the venv's own.
 env_lines() {
 	[ ${#ENV_LINES[@]} -eq 0 ] || printf '%s\n' "${ENV_LINES[@]}"
-	case $target in finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy | rl-train | asr | embed | detector) ;; *) printf 'export PI_EMBODIED_PYTHON=%q\n' "$PY" ;; esac
+	case $target in finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy | rl-train | asr | embed | detector | real2sim | sam3d) ;; *) printf 'export PI_EMBODIED_PYTHON=%q\n' "$PY" ;; esac
 	printf 'export PI_EMBODIED_SERVICES=%q\n' "$SERVICES"
 }
 venv_ready=false
@@ -408,6 +417,19 @@ llamafactory)
 		export_env GRASPNESS_ROOT "$wdir/graspnet1b/src/graspness_implementation"
 		export_env GRASPNET1B_PYTHON "$PY"
 		;;
+	real2sim)
+		$dry || "$PY" -c 'import coacd, fast_simplification, mujoco' || die "coacd, fast-simplification or mujoco does not import in $venv"
+		export_env PI_EMBODIED_REAL2SIM_PYTHON "$PY"
+		;;
+	sam3d)
+		run bash "$SERVICES/pi_embodied_services/components/sam3d_install.sh" "$PY" "$wdir/sam3d" $($weights && echo --weights)
+		export_env PI_EMBODIED_SAM3D_PYTHON "$PY"
+		export_env PI_EMBODIED_REAL2SIM_PYTHON "$PY"
+		export_env SAM3D_ROOT "$wdir/sam3d/src/sam-3d-objects"
+		export_env SAM3D_DINOV2 "$wdir/sam3d/src/dinov2"
+		export_env SAM3D_CHECKPOINTS "$wdir/sam3d/weights/checkpoints"
+		note "serve it: $PY -m pi_embodied_services.components.sam3d_server --port 18930"
+		;;
 	flywheel)
 		# The export writes LeRobot v3.0: a lerobot that writes another codebase version is refused here.
 		$dry || "$PY" -c 'from lerobot.datasets.lerobot_dataset import CODEBASE_VERSION as v
@@ -493,7 +515,7 @@ nav-sim) robot=nav_sim ;;
 ros2-bridge) robot=ros2_bridge ;;
 isaaclab) robot="gym_bridge --gym-backend isaaclab" ;;
 libero-pro | libero-plus) robot=libero ;;
-finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy | rl-train | asr | embed | detector) robot="" ;;
+finetuned | llamafactory | graspnet1b | flywheel | lerobot-policy | rl-train | asr | embed | detector | real2sim | sam3d) robot="" ;;
 *) robot=$target ;;
 esac
 if [ -n "$robot" ] && [ -n "$PKG" ]; then

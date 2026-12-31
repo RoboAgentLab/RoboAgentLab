@@ -20,6 +20,7 @@ mask tinted red on the image); a program's reply drops it and keeps ``mask``."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 from collections.abc import Callable
 from typing import Any
@@ -36,6 +37,7 @@ class Sam3:
     def __init__(self, url: str | None):
         self.url = url or ""
         self._client: Any = None
+        self._last: tuple[bytes, str] = b"", ""
 
     def __bool__(self) -> bool:
         return bool(self.url)
@@ -51,9 +53,18 @@ class Sam3:
             self._client = HttpRpcClient(self.url)
         return self._client.call(
             "sam3.segment",
-            kwargs={"image_base64": png_base64(rgb), **kwargs},
+            kwargs={"image_base64": self._encoded(rgb), **kwargs},
             timeout_s=120,
         )
+
+    def _encoded(self, rgb: np.ndarray) -> str:
+        """The picture as PNG, kept for the next prompt: several are often about one picture, and
+        encoding it takes longer than an answer."""
+        rgb = np.ascontiguousarray(rgb)
+        seen = hashlib.sha256(repr((rgb.shape, rgb.dtype.str)).encode() + rgb.tobytes())
+        if seen.digest() != self._last[0]:
+            self._last = seen.digest(), png_base64(rgb)
+        return self._last[1]
 
 
 def png_base64(rgb: np.ndarray) -> str:

@@ -69,7 +69,7 @@ Every service except the LingBot-VLA launcher speaks the same JSON-over-HTTP RPC
 
 Service names: `libero-env`, `robocasa-env`, `maniskill-env`, `metaworld-env`, `genesis-env`, `rldx-vla`,
 `robotwin-env`, `robolab-env`, `robodojo-env`, `behavior-env`, `humanclaw-env`, `franka-env`, `dual-franka-env`, `franka-polymetis-env`, `ur5e-env`, `pi05-vla`, `sam3`, `molmo`,
-`unidepth`, `openvla`, `openvla-oft`, `gr00t`, `openpi`, `ik`, `asr`, `embed`, `detector`, `xpolicy-bridge` (`xpolicy.*`, see
+`unidepth`, `openvla`, `openvla-oft`, `gr00t`, `openpi`, `ik`, `asr`, `embed`, `detector`, `sam3d`, `xpolicy-bridge` (`xpolicy.*`, see
 `components/xpolicy_bridge.py`).
 
 ### `stop` semantics
@@ -102,7 +102,7 @@ client's queued calls.
 | ur5e-env | queued calls; `env.move_delta` / `env.move_pose` / `env.rotate_delta` between polls of the running moveL (`limits.poll_s`, default 20 ms), which is then brought to rest with ur_rtde `stopL`; `env.open_gripper` / `env.close_gripper` between Robotiq register polls; `env.reset` and `env.move_to_joints` between polls of the moveJ (`stopJ`) | the deceleration itself (stopL at 10 m/s^2, stopJ at 2 rad/s^2); a Robotiq command already sent (the fingers finish it). After a stop the setpoint is cleared: the next command starts from the measured pose |
 | dual-franka-env | as franka-env; `env.recover_joint_posture` skips its return-to-start moves and reports `cancelled: true, ok: false` | as franka-env; in `recover_joint_posture` the two-arm joint reset and the gripper re-commands that restore the pre-recovery gripper state |
 | ros2-bridge-env | queued calls; `env.move_ahead` / `env.turn` at their next velocity tick (1 / the profile's `rate_hz`), which publishes a zero velocity instead (`cancelled: true`); `env.navigate_to` at its next look at the pose, which cancels the goal | the velocity already published (it runs until the zero); `env.reset` (the reset and teleport service calls and the wait for the start pose); `env.stop_here`; a navigation stack that does not take the cancellation (the reply says it did not confirm it). On a real graph a stop only stops sending velocities: it is not an emergency stop |
-| pi05-vla, openvla, openvla-oft, gr00t, openpi, rldx-vla, sam3, molmo, unidepth | queued calls | a running inference |
+| pi05-vla, openvla, openvla-oft, gr00t, openpi, rldx-vla, sam3, sam3d, molmo, unidepth | queued calls | a running inference |
 | ik | queued calls | a running solve or plan (milliseconds with PyRoKi; up to the plan `timeout` with cuRobo, up to `--plan-time` and a second with MuJoCo) |
 | LingBot-VLA (RoboTwin) | nothing (WebSocket server, no `/call`) | - |
 
@@ -1171,6 +1171,9 @@ Same method names; poses are reported in the `right_base` frame. `arm` is `"left
 | embed | `embed.encode` | `texts` (1 to 256 non-empty strings), `kind` `query` \| `passage` | `{"vectors" float32[texts, dim] (each of length 1), "model", "cut"}`: `cut` counts the texts longer than the 512 tokens the model reads |
 | detector | `detect.info` | - | `{"provider" (`grounding-dino` \| `owlv2`), "model" (its name and the first 16 hex of a SHA-256 over its weights), "box_threshold", "text_threshold" (null for owlv2), "nms_iou"}`: what a call without its own thresholds uses |
 | detector | `detect.boxes` | `image_base64` (PNG/JPEG bytes), `phrases` (1 to 32 different strings), kw `box_threshold=null`, `text_threshold=null` (grounding-dino), `all=true` | `{"detections": [{"box" [x0, y0, x1, y1] (pixels of the image sent, clipped to it), "score", "phrase", "phrase_index", "text"? (grounding-dino: the phrase's words at or above the text threshold)}], "provider", "model", "image_size" [W, H], "reason"?}`, best first; `all=false` keeps the best box of each phrase |
+| sam3d | `shape.info` | - | `{"model" (the repository and the first 12 hex of the commit its weights were downloaded at), "licence"}` |
+| sam3d | `shape.sample` | `rgb` uint8[H,W,3] (or a base64 PNG), `mask` bool[H,W], `depth` float[H,W] metres along the camera's axis (0 = none; at least 50 pixels of the mask need one), `K` 3x3, kw `seed=0` | `{"points" float32[N,3] (the middles of a coarse shape's cells, metres, the picture's camera: x right, y down, z ahead), "cell" float32[3] (the size of one), "pose" 4x4 (that camera from the shape's own frame), "model", "inference_s"}` |
+| sam3d | `shape.mesh` | the same | `{"vertices" float32[N,3] (metres, the shape's own frame), "faces" int32[M,3], "colours" uint8[N,3], "pose" 4x4, "model", "inference_s"}`: the shape `shape.sample` gives for the same arguments, worked out |
 | ik | `ik.robots` | - | `{"backend": "pyroki" \| "curobo" \| "mujoco", "robots": {name: {"description", "ee_link", "tool_offset_xyz", "arm_joints", "fixed_joints", "home_q", "note", "loaded"[, "lower", "upper"][, "curobo_config", "supported"]}}}` |
 | ik | `ik.solve` | `robot` str, `target_pose` (`{"pos": [x, y, z], "quat_xyzw": [...]}` or flat `[x, y, z, qx, qy, qz, qw]`, TCP in the robot base frame, m), kw `seed_q=null` (arm joints, rad) | `{"robot", "q": [arm joints] \| null, "ok", "error" str \| null, "position_err" m, "orientation_err" rad, "solve_ms"}` plus `seeds_tried` (pyroki) or `self_collision_checked` (curobo, mujoco); `ok` needs both errors within `--pos-tol` (5 mm) / `--ori-tol` (0.05 rad) and the joints within limits; `q` on failure is the best attempt |
 | ik | `ik.check` | `robot`, exactly one of kw `q` / `path`, kw `obstacles=null` (as `ik.plan`), `margin=0.0` (m) | `{"robot", "backend", "checked", "obstacles", "collision_free", "min_clearance_m" \| null, "clearances", "worst_index", "nearest", "check_ms"}`: PyRoKi's collision capsules or cuRobo's collision spheres against the obstacles |
@@ -1223,6 +1226,13 @@ that holds its highest token, whose probability is the score; OWLv2 gets one que
 Two boxes of one phrase that overlap by more than `--nms-iou` (0.5) are one. Its port is 18920 (`services.detector`); the
 robots that start their own model servers start it with `--serve-models detector` (`DETECTOR_MODEL` and `DETECTOR_DEVICE`
 pass `--model` and `--device`), and the env servers ask it (`--detector`, above).
+
+`sam3d` (`components/sam3d_server.py`) makes a whole mesh of a thing that a picture shows from one side, with SAM 3D Objects,
+in its own venv (`services/setup.sh sam3d`; a CUDA GPU with about 18 GB free). The model has no scale of its own: a caller sends
+the depth it measured, from which sizes and places are metres, and the model that would guess one is not loaded. One seed
+gives one shape. `infra/real2sim` draws several coarse ones from several pictures, holds them against all the pictures it has
+and has the best worked out (`scenes/real2sim/shapes.py`). Its port is 18930; no robot starts it. The model's code and weights
+are under the SAM License, the weights gated: they are downloaded with the user's own account.
 
 `ik` (`components/ik_server.py`) is an internal dependency of the env servers (`env.preview_reach`,
 their motion primitives' reach check and collision-free moves, a Robosuite `move_to`), not an
