@@ -343,6 +343,28 @@ def test_a_hand_is_no_thing(bench):
     assert (label[:20, :30] == HAND).all() and (label == HAND).sum() == 600
 
 
+@pytest.mark.parametrize("dropped", [(), ("held_right_2",)])
+def test_what_a_gripper_showed_keeps_its_name_in_the_next_round(dropped):
+    # The gripper has something here and later something there, neither of which the list knows.
+    hand = made_gripper()
+    base = np.where((hand.time_s > 2.0)[:, None, None], rigid.motion(shift=[0.5, 0, 0]), np.eye(4))  # fmt: skip
+    hand = replace(hand, base=base)
+    given = [Hold("right", 0.5, 1.8), Hold("right", 2.2, 3.8)]
+
+    class Rec:
+        pictures, grippers = [], {"right": hand}
+
+    things, guesses, named, ways, missed = outlines.handled(Rec, [], {}, given, dropped=dropped)  # fmt: skip
+    names = [h.thing for h in named]
+    assert names == ["held_right_1", None if dropped else "held_right_2"]
+    # The first came out well, and is a thing like any other from there on.
+    first = {"held_right_1": replace(guesses["held_right_1"], by="an earlier round", sure=True)}  # fmt: skip
+    again, guesses, named, _, missed = outlines.handled(Rec, things[:1], first, given, dropped=dropped)  # fmt: skip
+    assert [h.thing for h in named] == names
+    assert [t.name for t in again] == [n for n in names if n] and missed == [n for n in names[1:] if n]  # fmt: skip
+    assert guesses["held_right_1"].points is first["held_right_1"].points
+
+
 def test_when_a_picture_says_where_a_thing_is():
     grippers = {"right": made_gripper()}
     way = outlines.Way().taken(grippers["right"], 1.0, 3.0, grippers)

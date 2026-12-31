@@ -12,9 +12,9 @@
 from __future__ import annotations
 
 import math
-from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from itertools import count
 
 import numpy as np
 from scipy import ndimage
@@ -202,7 +202,7 @@ def handled(recording: Recording, things: list[Thing], guesses: dict[str, Guess]
     the ``dropped`` are not made: their holds are of nothing."""
     start = first_moment(recording)
     things, guesses, missed = list(things), dict(guesses), []
-    shown, nothing = Counter(), set()
+    numbers, nothing = {n: count(1) for n in recording.grippers}, set()
     for _ in range(len(given) + 1):
         near = {n: (g.thing, g.points) for n, g in guesses.items()}
         ways, named = tracks.assigned(recording.grippers, near, given, held=held)
@@ -214,8 +214,10 @@ def handled(recording: Recording, things: list[Thing], guesses: dict[str, Guess]
         if len(nowhere) == 1:
             thing = nowhere[0]
         else:
-            shown[alone.gripper] += 1
-            thing = Thing(f"held_{alone.gripper}_{shown[alone.gripper]}", "object")
+            # Some may be there from an earlier round.
+            have = {t.name for t in things}
+            names = (f"held_{alone.gripper}_{n}" for n in numbers[alone.gripper])
+            thing = Thing(next(n for n in names if n not in have), "object")
             if thing.name in dropped:
                 nothing.add((alone.gripper, alone.from_s))
                 continue
