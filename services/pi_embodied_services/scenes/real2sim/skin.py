@@ -59,6 +59,15 @@ class Skin:
     #: The share of it that a picture of the recording shows.
     seen: float
 
+    def cut(self, n: int) -> list[Skin]:
+        """The same in ``n`` parts, or as many as it has triangles, which have one picture."""
+        out = []
+        for faces in np.array_split(self.mesh.faces, min(n, len(self.mesh.faces))):
+            used, faces = np.unique(faces, return_inverse=True)
+            part = Mesh(self.mesh.vertices[used], faces.reshape(-1, 3), self.mesh.uv[used])  # fmt: skip
+            out.append(replace(self, mesh=part))
+        return out
+
     def visual(self, store: AssetStore, frame: np.ndarray) -> dict:
         """A visual of an asset record, whose frame from the mesh's is ``frame``."""
         v = rigid.put(frame, self.mesh.vertices.astype(np.float64)).astype(np.float32)

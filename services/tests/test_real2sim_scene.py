@@ -219,6 +219,30 @@ def test_a_drawer_is_a_link_of_the_room(bench, room, tmp_path):
     assert got["links"][-1]["inertial"]["mass"] == pytest.approx(0.018 * 0.3 * 0.12 * 700)  # fmt: skip
 
 
+def test_a_room_of_many_pieces_is_not_drawn_as_those(bench, room, tmp_path):
+    rec, _, _, _, _ = bench
+    store, colour = AssetStore(tmp_path), lambda v: np.full((len(v), 3), 90, np.uint8)
+    small, large = box_mesh((0.1, 0.1, 0.1)), (room.vertices, room.faces[:3000])
+    skins = [skin._skin(v, f, 64, [], colour(v)) for v, f in (large, small)]
+    pieces = (room.pieces * 130)[:130]
+    digest = record.of_room(pieces, skins, [], record.Maker(rec, store))
+    got = asset_spec.fetch(digest, "the room", store).spec
+    assert len(got["links"]) == 3 and all(link["visuals"] for link in got["links"])
+    seen = [v for link in got["links"] for v in link["visuals"]]
+    # The two skins are there whole, the larger one in parts that share its picture.
+    assert len(seen) == len(got["links"]) + 1
+    assert len({v["material"]["texture"] for v in seen}) == 2
+    xml = compile.asset_mjcf(asset_spec.fetch(digest, "the room", store))
+    touching = [line for line in xml.splitlines() if "<geom " in line and 'contype="0"' not in line]  # fmt: skip
+    assert len(touching) == len(pieces)
+    assert all('group="3"' in line for line in touching)
+    parts = skins[0].cut(3)
+    corners = [p.mesh.vertices[p.mesh.faces] for p in parts]
+    assert np.array_equal(np.concatenate(corners), skins[0].mesh.vertices[skins[0].mesh.faces])  # fmt: skip
+    ends = [p.mesh.uv[p.mesh.faces] for p in parts]
+    assert np.array_equal(np.concatenate(ends), skins[0].mesh.uv[skins[0].mesh.faces])
+
+
 def test_a_thin_thing_has_an_inertia_that_can_be(tmp_path):
     v, f = box_mesh((0.2, 0.15, 0.0016))
     p = Placed(Thing("slip", "paper slip", "sheet", "paper"), Shape(v, f, np.zeros((8, 3), np.uint8)), np.eye(4), 0.9)  # fmt: skip

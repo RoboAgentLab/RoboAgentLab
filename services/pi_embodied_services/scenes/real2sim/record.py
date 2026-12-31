@@ -127,7 +127,11 @@ def of_room(pieces: list[Mesh], skins: list[Skin], jointed: list[tuple[Placed, C
     parts = [geoms[k : k + MAX_GEOMS] for k in range(0, len(geoms), MAX_GEOMS)] or [[]]
     links = [{"name": ROOM if k == 0 else f"{ROOM}_{k + 1}", "geoms": g} for k, g in enumerate(parts)]  # fmt: skip
     fixed = [link["name"] for link in links]
-    links[0]["visuals"] = [s.visual(maker.store, np.eye(4)) for s in skins]
+    # A link with nothing to be seen is drawn as what it touches with: each gets its part of the largest skin.
+    *rest, largest = sorted(skins, key=lambda s: len(s.mesh.faces)) or [None]
+    for link, skin in zip(links, largest.cut(len(links)) if largest else []):
+        link["visuals"] = [skin.visual(maker.store, np.eye(4))]
+    links[0].setdefault("visuals", []).extend(s.visual(maker.store, np.eye(4)) for s in rest)  # fmt: skip
     joints = [{"name": n, "parent": ROOM, "child": n, "type": "fixed", "origin": [0, 0, 0]} for n in fixed[1:]]  # fmt: skip
     for p, c, skin in jointed:
         name, joint = p.thing.name, p.way.joint
