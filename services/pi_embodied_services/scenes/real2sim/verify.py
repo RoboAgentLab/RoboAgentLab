@@ -53,7 +53,8 @@ FREE, PRESS = 20.0, (5.0, 12.0)
 SHUTS, SMOOTH = 0.020, 0.08
 #: The fingers' drive at the pad: N/m, and N s/m of damping.
 STIFF, DAMPED = 1000.0, 15.0
-#: What pads are to a contact, which no recording measures: sliding, spinning and rolling friction, and the time a contact takes.
+#: What pads are to a contact, whatever they touch: sliding, spinning and rolling friction, unless the gripper's file has others, and the
+#: time a contact takes.
 PAD_FRICTION, PAD_SOLREF = (1.5, 0.05, 0.001), (0.004, 1.0)
 #: What everything else is to a contact: the time one takes, and how little it gives. By MuJoCo's defaults 20 N press a carton of 150 g
 #: through a board of 3 cm.
@@ -111,8 +112,8 @@ class Hand:
     of: str = "its two pads alone"
 
 
-def _as_pad(geom) -> None:
-    geom.friction, geom.solref = PAD_FRICTION, PAD_SOLREF
+def _as_pad(geom, friction=PAD_FRICTION) -> None:
+    geom.friction, geom.solref = friction, PAD_SOLREF
     geom.condim, geom.priority = 4, 1
 
 
@@ -145,17 +146,19 @@ def load(path: str | Path) -> Hand:
     """A gripper of the user's own, from a file beside its MuJoCo model:
 
     {"model": "gripper.xml", "base": "palm", "pads": ["left_pad", "right_pad"],
+     "pad_friction": [1.3, 0.007, 0.0002],
      "jaws": [{"joint": "left", "at": [[0.0, 0.40], [0.10, 0.0]], "arm": 0.125},
               {"joint": "right", "at": [[0.0, -0.40], [0.10, 0.0]], "arm": 0.125}]}
 
     ``base`` is the body whose frame the recording's track gives, ``pads`` the geoms that touch, and ``at`` where a joint is
-    at an opening between them. ``arm`` is for a joint that turns: the metres from it to the pad."""
+    at an opening between them. ``pad_friction`` is theirs where it is known: sliding, spinning (m) and rolling (m), as MuJoCo has it. ``arm`` is for a joint that turns: the metres from it to the pad."""
     path = Path(path)
     if path.stat().st_size > FILE_BYTES:
         raise SpecError(f"{path.name} is over {FILE_BYTES} bytes")
     body = base.parse(path.read_bytes(), FILE_BYTES)
-    base._object(body, "the gripper", ("model", "base", "jaws"), ("pads",))
+    base._object(body, "the gripper", ("model", "base", "jaws"), ("pads", "pad_friction"))  # fmt: skip
     jaws, pads = body["jaws"], body.get("pads", [])
+    friction = base._vector(body.get("pad_friction", list(PAD_FRICTION)), "pad_friction", 3, 0, 5)  # fmt: skip
     if not isinstance(jaws, list) or len(jaws) != 2:
         raise SpecError("jaws must be the joints of the two fingers")
     names = [body["model"], body["base"], *(pads if isinstance(pads, list) else [None])]
@@ -173,10 +176,10 @@ def load(path: str | Path) -> Hand:
             raise SpecError(f"{at}.at must be rows of [opening, position] by rising opening, in which the joint moves")  # fmt: skip
         out.append(Jaw(given["joint"], rows, base._number(given.get("arm", 1.0), f"{at}.arm", 1e-3, 10)))  # fmt: skip
     model = path.parent / body["model"]
-    return Hand(lambda gripper: _own(model, gripper, body["base"], out, pads), body["base"], tuple(out), False, path.name)  # fmt: skip
+    return Hand(lambda gripper: _own(model, gripper, body["base"], out, pads, friction), body["base"], tuple(out), False, path.name)  # fmt: skip
 
 
-def _own(path: Path, gripper: Gripper, top: str, jaws: list[Jaw], pads: list[str]):
+def _own(path: Path, gripper: Gripper, top: str, jaws: list[Jaw], pads: list[str], friction: list[float]):  # fmt: skip
     """The spec of a gripper's model, its fingers cut into slices."""
     import mujoco
 
@@ -198,7 +201,7 @@ def _own(path: Path, gripper: Gripper, top: str, jaws: list[Jaw], pads: list[str
         for i, geom in enumerate(list(part.geoms)):
             g = int(model.body_geomadr[k]) + i
             if g in soft:
-                _as_pad(geom)
+                _as_pad(geom, friction)
             elif _finger(model, k, fingers) and (model.geom_contype[g] or model.geom_conaffinity[g]) and model.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH:  # fmt: skip
                 _slice(spec, part, geom, f"slice_{g}", *_mesh_of(model, g), data.xmat[k].reshape(3, 3).T @ along)  # fmt: skip
     return spec

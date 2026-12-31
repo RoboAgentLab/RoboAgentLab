@@ -292,6 +292,18 @@ def test_a_gripper_of_ones_own_with_its_fingers_in_slices(bench, tmp_path):
     assert got["carried_s"] > 0.9 * got["held_s"]
 
 
+def test_pads_hold_by_their_own_friction_whatever_they_touch(bench, tmp_path):
+    _, rec, _, _ = bench
+    path, body = gripper(tmp_path)
+    own = [0.8, 0.007, 0.0002]
+    for given, friction in (({}, verify.PAD_FRICTION), ({"pad_friction": own}, own)):
+        path.write_text(json.dumps({**body, **given}))
+        model = verify._named(verify.load(path).make(rec.grippers["right"]))
+        for name in body["pads"]:
+            pad = model.geom(name)
+            assert np.allclose(pad.friction, friction) and pad.priority[0] == 1
+
+
 def verify_distance(model, data, g, at):
     """From a place to the corners of a slice's mesh, which are millimetres apart."""
     k = model.geom_dataid[g]
@@ -313,3 +325,4 @@ def test_a_gripper_that_is_none_is_refused(tmp_path):
     refused({"pads": "pad0"}, "pads a list")
     refused({"base": "wrist"}, "wrist")
     refused({"pads": ["pad9"]}, "pad9")
+    refused({"pad_friction": [1.3]}, "pad_friction")
